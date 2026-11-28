@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkspaceLayout } from './WorkspaceLayout';
+import { WorkspacePageHeading } from './shared/WorkspacePageHeading';
 import { WorkspaceGuide } from './WorkspaceGuide';
 import {
   workspaceNavigation,
@@ -43,6 +44,35 @@ function show(page = 'overview', role: WorkspaceRole = 'supplier') {
 }
 
 describe('workspace navigation and guidance', () => {
+  it.each(['manufacturer', 'distributor', 'retailer'] as const)(
+    'places an opted-in %s shipment heading before unchanged navigation tabs',
+    (role) => {
+      render(
+        <MemoryRouter>
+          <WorkspaceLayout
+            role={role}
+            page="shipments"
+            pathForPage={(id) => workspacePath(role, id)}
+            status="Wallet authorized"
+          >
+            <WorkspacePageHeading>
+              <h2>Shipments</h2>
+            </WorkspacePageHeading>
+            <div aria-label="Shipment filters">Search and statuses</div>
+          </WorkspaceLayout>
+        </MemoryRouter>,
+      );
+      const heading = screen.getByRole('heading', { name: 'Shipments', level: 2 });
+      const tabs = document.querySelector('.workspace-section-tabs')!;
+      expect(heading.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(
+        tabs.compareDocumentPosition(screen.getByLabelText('Shipment filters')) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(within(tabs as HTMLElement).getAllByRole('tab').length).toBeGreaterThan(1);
+      expect(within(tabs as HTMLElement).getByRole('tab', { selected: true })).toBeTruthy();
+    },
+  );
   it('groups every existing role route exactly once and starts with Overview', () => {
     for (const role of Object.keys(workspaceNavigation) as WorkspaceRole[]) {
       const ids = workspaceNavigationGroups(role).flatMap((group) => group.items.map(([id]) => id));

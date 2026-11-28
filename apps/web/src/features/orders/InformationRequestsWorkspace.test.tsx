@@ -53,6 +53,30 @@ vi.mock('../production-flow/CompanyIdentityProofAction', () => ({
 }));
 import { InformationRequestsWorkspace } from './InformationRequestsWorkspace';
 import { workspaceNavigation, workspaceNavigationGroups } from '../workspaces/workspace-navigation';
+it('places evidence category tabs before a stable contextual header without reloading when switching', async () => {
+  render(
+    <MemoryRouter>
+      <InformationRequestsWorkspace role="supplier">
+        <p>Ingredient request list</p>
+      </InformationRequestsWorkspace>
+    </MemoryRouter>,
+  );
+  const heading = screen.getByRole('heading', { name: 'Evidence requests' });
+  const tabs = screen.getByRole('tablist', { name: 'Information request category' });
+  expect(tabs.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(heading.closest('.workspace-page')).toBeTruthy();
+  expect(heading.closest('header')?.contains(screen.getByRole('button', { name: 'Refresh' }))).toBe(
+    true,
+  );
+  await screen.findByRole('button', { name: 'Respond request from Warehouse Company' });
+  fireEvent.click(screen.getByRole('tab', { name: /^Ingredient evidence/ }));
+  expect(await screen.findByText('Ingredient request list')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Evidence requests' })).toBe(heading);
+  expect(
+    screen.getByRole('tab', { name: /^Ingredient evidence/ }).getAttribute('aria-selected'),
+  ).toBe('true');
+  expect(api.requests).toHaveBeenCalledTimes(1);
+});
 const supplier = '0x1000000000000000000000000000000000000001',
   distributor = '0x2000000000000000000000000000000000000002',
   shipment = '0x' + 'a'.repeat(64);

@@ -1153,6 +1153,17 @@ notifications.
 Shared order lists use compact filter chips, a full-width search/bounded sort toolbar and one rounded
 table. Duplicate result totals are screen-reader-only; necessary pagination and role-specific request
 cards remain. Refresh status stays beside Refresh, with retained records and one progress message.
+Directional navigation labels stay in the tabs; content headings use shorter resource names such
+as Ingredient requests and Custody inventory. Shared page spacing uses the
+existing spacing scale: 28px from tabs to headings on desktop (16px on mobile), then 24px to the
+controls (20px on mobile). Inner control gaps stay compact. Evidence category tabs precede their
+header, and shipment/custody headings remain in place while initial records load.
+
+Shipment lists use a single Shipments heading above their existing directional navigation tabs,
+with update status and Refresh alongside. Their shared toolbar places search and bounded sorting
+above the unchanged status pills, with Clear filters shown only for non-default selections and
+one result count below. Supplier, Manufacturer, Distributor and Retailer share this presentation;
+shipment cards, detail screens, permissions and requests are unchanged.
 
 Success notifications disappear after 4 seconds; error notifications after 7 seconds. Only the exact
 current sidebar page is highlighted, including the single Evidence Exchange destination.

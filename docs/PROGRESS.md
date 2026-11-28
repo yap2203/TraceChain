@@ -1,5 +1,19 @@
 # Project Progress
 
+## 2026-11-29 - Shipment list top-section hierarchy
+
+- Shared shipment lists now place a truck icon, Shipments heading and short subtitle above their existing directional navigation tabs. Update status and compact Refresh stay alongside the heading. An opt-in shared layout heading slot preserves DOM/keyboard order without moving other page headings or adding requests.
+- Search and bounded sorting precede existing status pills/counts in one themed toolbar. Clear filters appears only for non-default selections; one result count follows. Distributor ingredient deliveries retain their additional company/warehouse filters and summary cards. Shipment cards and their actions are unchanged.
+- Loading reserves toolbar/count space, while background refresh retains existing content. Mobile controls stack using shared responsive rules; existing light/dark tokens, badges, filtering, statuses, permissions and polling are preserved.
+- Validation: all 603 frontend tests across 85 files passed (85 focused shipment/navigation tests also passed), including heading-before-tabs DOM order, role-specific headers, unchanged tabs, search/sort/status filtering, conditional Clear filters, empty/loading and retained refresh content. Frontend production build/typecheck, changed-file Prettier and Git whitespace checks passed. Root typecheck retains four existing CompanyProofRegistry.reject test typing errors; repository-wide Prettier reports 339 unrelated files. Desktop/mobile dark/light CSS was reviewed, but interactive browser rendering remains unverified because browser tooling is unavailable.
+
+## 2026-11-29 - Tab and content-heading hierarchy
+
+- Kept all navigation labels and routes unchanged while shortening content headings to Ingredient requests/Product requests, Ingredient shipments/Product shipments, Ingredient deliveries/Product deliveries, Custody inventory, Evidence requests and Receipt history where appropriate. Context subtitles stay short and retain useful stakeholder direction and the custody acceptance-before-pickup rule.
+- Shared page-spacing variables reuse the existing Tailwind spacing scale: 28px from the tab underline to the header and 24px from the header to controls on desktop; 16px/20px on mobile. Compact 12px control spacing is preserved. Refresh stays with the content heading, and subtitle bottom margins no longer add unintended spacing.
+- Evidence category tabs now precede their stable header in DOM and keyboard reading order. Shipment and custody inventory lists reuse the same header during initial loading, populated and error states; no duplicate header or additional fetch is introduced. Existing detail/transaction controls, navigation, counts, filters and API behavior are unchanged.
+- Validation: 112 focused UI tests and all 594 frontend tests across 85 files passed. Frontend/API/shared/SSI typechecks, frontend production build, changed-file Prettier and Git whitespace checks passed. Root typecheck retains four existing CompanyProofRegistry.reject contract-test typing errors. Tests cover directional navigation, short headings, header retention through loading and evidence-tab switching without extra fetches. Responsive spacing rules were inspected; interactive desktop/mobile rendering remains visually unverified because browser tooling is unavailable.
+
 ## 2026-11-29 - Tracking-focused shared shipment lists
 
 - Supplier, Manufacturer, Distributor and Retailer shipment lists share compact truck headings, grouped filter/search/sort/Clear controls, one count/pager and 96px thumbnail cards. Distributor ingredient deliveries reuse the same card styling, compact image and shared ShipmentJourney; their authorized filters and dispatch/review actions remain. Existing navigation stays in place with transparent underline tabs.

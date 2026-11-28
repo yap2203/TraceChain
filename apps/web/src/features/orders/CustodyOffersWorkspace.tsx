@@ -669,7 +669,7 @@ export function CustodyOffersWorkspace({
     );
   return (
     <section
-      className="workspace-flow-page"
+      className="workspace-flow-page workspace-page"
       aria-label={receiver ? 'Custody offers' : 'Send stock into custody'}
     >
       {params.get('offerId') ? (
@@ -692,7 +692,7 @@ export function CustodyOffersWorkspace({
         </header>
       ) : (
         <SectionTitle
-          title={receiver ? 'Custody offers' : 'Send stock to Distributor custody'}
+          title="Custody offers"
           action={
             <Btn
               variant="outline"
@@ -706,8 +706,8 @@ export function CustodyOffersWorkspace({
           }
           sub={
             receiver
-              ? 'Review offers from Suppliers and Manufacturers, arrange pickup, then confirm warehouse receipt.'
-              : 'Choose your stock and a Distributor warehouse. The Distributor accepts and schedules pickup first.'
+              ? 'Review offers and arrange pickup.'
+              : 'Distributor acceptance precedes pickup.'
           }
         />
       )}

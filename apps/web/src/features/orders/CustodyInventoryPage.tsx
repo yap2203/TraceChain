@@ -93,11 +93,43 @@ export function CustodyInventoryPage({
     }
   };
 
+  const copy = inventoryCopy(role, kind);
+  const pageHeader = (
+    <SectionTitle
+      title={copy.title}
+      sub={copy.subtitle}
+      action={
+        <div className="flex flex-wrap items-center gap-3">
+          <ReadModelStatus state={data} refreshing={!!data && refreshing} />
+          <Btn
+            variant="outline"
+            icon={<RefreshCw size={16} />}
+            disabled={refreshing || !data}
+            onClick={() => void load(true)}
+          >
+            Refresh inventory
+          </Btn>
+        </div>
+      }
+    />
+  );
   if (!data)
-    return error ? (
-      <LoadFailed message={error} onRetry={() => void load()} />
-    ) : (
-      <LoadingIndicator page label="Reading your authorized custody inventory…" />
+    return (
+      <section
+        className="ingredient-inventory custody-inventory workspace-page"
+        aria-label={copy.title}
+      >
+        {pageHeader}
+        {error ? (
+          <LoadFailed message={error} onRetry={() => void load()} />
+        ) : (
+          <LoadingIndicator
+            embedded
+            layout="table"
+            label="Reading your authorized custody inventory…"
+          />
+        )}
+      </section>
     );
 
   const ingredientRows: InventoryRow[] = (data.logistics?.positions ?? [])
@@ -160,7 +192,6 @@ export function CustodyInventoryPage({
   const summary = inventorySummary(kindRows);
   const filtersActive =
     Boolean(search.trim()) || locationFilter !== '' || statusFilter !== 'all' || sort !== 'name';
-  const copy = inventoryCopy(role, kind);
 
   const clearFilters = () => {
     setSearch('');
@@ -170,24 +201,11 @@ export function CustodyInventoryPage({
   };
 
   return (
-    <section className="ingredient-inventory custody-inventory" aria-label={copy.title}>
-      <SectionTitle
-        title={copy.title}
-        sub={copy.subtitle}
-        action={
-          <div className="flex flex-wrap items-center gap-3">
-            <ReadModelStatus state={data} refreshing={!!data && refreshing} />
-            <Btn
-              variant="outline"
-              icon={<RefreshCw size={16} />}
-              disabled={refreshing}
-              onClick={() => void load(true)}
-            >
-              Refresh inventory
-            </Btn>
-          </div>
-        }
-      />
+    <section
+      className="ingredient-inventory custody-inventory workspace-page"
+      aria-label={copy.title}
+    >
+      {pageHeader}
 
       {error && <Alert type="error" message={error} />}
       {!data.warehouseSupported && (
@@ -722,23 +740,23 @@ function inventoryCopy(role: InventoryRole, kind: InventoryKind) {
     return kind === 'ingredient'
       ? {
           title: 'Ingredient stock',
-          subtitle: 'Ingredient stock physically held at your authorized warehouses.',
+          subtitle: 'Stock physically held at your warehouses.',
           resultNote: 'Physical custody balances for your Distributor company.',
         }
       : {
           title: 'Product stock',
-          subtitle: 'Finished-product stock physically held at your authorized warehouses.',
+          subtitle: 'Stock physically held at your warehouses.',
           resultNote: 'Physical custody balances for your Distributor company.',
         };
   if (role === 'manufacturer')
     return {
-      title: 'Stock at distributors',
-      subtitle: 'Your finished-product stock held at authorized Distributor locations.',
+      title: 'Custody inventory',
+      subtitle: 'Product stock held by Distributors.',
       resultNote: 'Manufacturer-owned stock in Distributor custody.',
     };
   return {
-    title: 'Stock at distributors',
-    subtitle: 'Your ingredient batches physically held by authorized Distributors.',
+    title: 'Custody inventory',
+    subtitle: 'Ingredient stock held by Distributors.',
     resultNote: 'Supplier-owned stock in Distributor custody.',
   };
 }

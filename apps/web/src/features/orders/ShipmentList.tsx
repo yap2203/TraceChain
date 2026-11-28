@@ -32,6 +32,16 @@ export function ShipmentListLoading() {
       aria-busy="true"
     >
       <span className="sr-only">Loading shipments</span>
+      <div className="shipment-filters shipment-filters--loading" aria-hidden="true">
+        <div className="shipment-filter-toolbar">
+          <span className="page-skeleton__line" />
+          <span className="page-skeleton__line" />
+        </div>
+        <div className="shipment-filter-status-row">
+          <span className="page-skeleton__line" />
+        </div>
+      </div>
+      <span className="page-skeleton__line shipment-results-loading" aria-hidden="true" />
       {Array.from({ length: 3 }, (_, index) => (
         <div key={index} className="shipment-card shipment-card--skeleton" aria-hidden="true">
           <div className="shipment-card__media">
@@ -125,35 +135,9 @@ export function ShipmentList({
   const pagination = usePagination(visible.map((entry) => entry.shipmentId));
   const page = visible.slice(pagination.start, pagination.end);
 
-  if (!shipments.length)
-    return (
-      <EmptyState
-        icon={<Package size={38} />}
-        title="No shipments yet"
-        sub="Confirmed shipments involving your company will appear here."
-      />
-    );
-
   return (
     <section className="shipment-list" aria-label="Shipment records">
       <div className="shipment-filters" role="group" aria-label="Shipment filters">
-        <StatusTabs
-          label="Filter shipments by status"
-          value={filter}
-          onChange={setFilter}
-          tabs={[
-            { value: 'all', label: 'All', count: shipments.length },
-            { value: 'attention', label: 'Needs action', count: counts.attention },
-            { value: 'pickup', label: 'Waiting for pickup', count: counts.pickup },
-            { value: 'transit', label: 'In transit', count: counts.transit },
-            { value: 'receipt', label: 'Awaiting receipt', count: counts.receipt },
-            { value: 'completed', label: 'Completed', count: counts.completed },
-            ...(counts.closed || filter === 'closed'
-              ? [{ value: 'closed' as const, label: 'Closed', count: counts.closed }]
-              : []),
-          ]}
-        />
-
         <div className="shipment-filter-toolbar">
           <Input
             label="Search shipments"
@@ -161,7 +145,7 @@ export function ShipmentList({
             type="search"
             value={search}
             onChange={setSearch}
-            placeholder="Item, company, location or shipment reference"
+            placeholder="Search shipments…"
           />
           <SelectField
             label="Sort"
@@ -173,17 +157,38 @@ export function ShipmentList({
               { value: 'item', label: 'Item name' },
             ]}
           />
-          <Btn
-            variant="ghost"
-            disabled={!search && filter === 'all' && sort === 'newest'}
-            onClick={() => {
-              setSearch('');
-              setFilter('all');
-              setSort('newest');
-            }}
-          >
-            Clear filters
-          </Btn>
+        </div>
+        <div className="shipment-filter-status-row">
+          <StatusTabs
+            label="Filter shipments by status"
+            value={filter}
+            onChange={setFilter}
+            tabs={[
+              { value: 'all', label: 'All', count: shipments.length },
+              { value: 'attention', label: 'Needs action', count: counts.attention },
+              { value: 'pickup', label: 'Waiting for pickup', count: counts.pickup },
+              { value: 'transit', label: 'In transit', count: counts.transit },
+              { value: 'receipt', label: 'Awaiting receipt', count: counts.receipt },
+              { value: 'completed', label: 'Completed', count: counts.completed },
+              ...(counts.closed || filter === 'closed'
+                ? [{ value: 'closed' as const, label: 'Closed', count: counts.closed }]
+                : []),
+            ]}
+          />
+          <div className="shipment-filter-clear">
+            {(search || filter !== 'all' || sort !== 'newest') && (
+              <Btn
+                variant="ghost"
+                onClick={() => {
+                  setSearch('');
+                  setFilter('all');
+                  setSort('newest');
+                }}
+              >
+                Clear filters
+              </Btn>
+            )}
+          </div>
         </div>
       </div>
 
@@ -192,7 +197,13 @@ export function ShipmentList({
           {visible.length} {visible.length === 1 ? 'shipment' : 'shipments'}
         </strong>
       </div>
-      {!visible.length ? (
+      {!shipments.length ? (
+        <EmptyState
+          icon={<Package size={38} />}
+          title="No shipments yet"
+          sub="Confirmed shipments involving your company will appear here."
+        />
+      ) : !visible.length ? (
         <EmptyState
           icon={<Search size={36} />}
           title="No shipments match these filters"

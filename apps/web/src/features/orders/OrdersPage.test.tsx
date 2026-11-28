@@ -32,6 +32,35 @@ const state = {
   locations: [{ company: actor, location: 'factory', label: 'My factory' }],
 };
 describe('browse and request-only UI', () => {
+  it.each([
+    ['sent', 'Ingredient requests', 'Track requests to Suppliers.'],
+    ['received', 'Product requests', 'Review requests from Retailers.'],
+  ] as const)(
+    'keeps the %s content header stable through loading with a short contextual title',
+    async (fixedDirection, title, subtitle) => {
+      let finish!: (value: typeof state) => void;
+      api.getOrders.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      render(
+        <MemoryRouter>
+          <OrdersPage role="manufacturer" mode="manage" fixedDirection={fixedDirection} />
+        </MemoryRouter>,
+      );
+      const heading = screen.getByRole('heading', { name: title });
+      expect(heading.closest('.workspace-page')).toBeTruthy();
+      expect(screen.getByText(subtitle)).toBeTruthy();
+      expect(
+        heading.closest('header')?.contains(screen.getByRole('button', { name: 'Refresh' })),
+      ).toBe(true);
+      await act(async () => finish(state));
+      expect(screen.getByRole('heading', { name: title })).toBe(heading);
+      expect(api.getOrders).toHaveBeenCalledTimes(1);
+      expect(api.prepareOrder).not.toHaveBeenCalled();
+    },
+  );
   it('keeps the compact request header and records during refresh, with one progress message and a retained error state', async () => {
     let resolveInitial!: (value: unknown) => void;
     api.getOrders.mockReturnValueOnce(
@@ -44,7 +73,7 @@ describe('browse and request-only UI', () => {
         <OrdersPage role="manufacturer" mode="manage" fixedDirection="received" />
       </MemoryRouter>,
     );
-    const heading = screen.getByRole('heading', { name: 'Product requests from Retailers' });
+    const heading = screen.getByRole('heading', { name: 'Product requests' });
     expect(heading.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Refresh' }).hasAttribute('disabled')).toBe(true);
     const summary = {

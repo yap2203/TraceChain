@@ -106,11 +106,8 @@ export function ProductHistory({ onView }: { onView: (batch: string) => void }) 
   }, [records, search, sort]);
 
   return (
-    <div className="received-product-page">
-      <SectionTitle
-        title="Received products"
-        sub="Products physically received by this Retailer with recorded blockchain traceability."
-      />
+    <div className="received-product-page workspace-page">
+      <SectionTitle title="Receipt history" sub="Products you have physically received." />
       <div className="received-product-toolbar">
         <Input
           label="Search received products"

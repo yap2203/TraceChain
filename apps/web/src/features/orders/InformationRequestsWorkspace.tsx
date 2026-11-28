@@ -281,21 +281,7 @@ export function InformationRequestsWorkspace({
     );
 
   return (
-    <div className="information-requests-page">
-      <SectionTitle
-        title="Evidence Exchange"
-        sub="Share and verify company and ingredient evidence."
-        action={
-          <Btn
-            variant="outline"
-            icon={<RefreshCw size={16} />}
-            disabled={loading}
-            onClick={() => void load()}
-          >
-            Refresh
-          </Btn>
-        }
-      />
+    <div className="information-requests-page workspace-page">
       {children && (
         <StatusTabs
           label="Information request category"
@@ -330,6 +316,20 @@ export function InformationRequestsWorkspace({
           ]}
         />
       )}
+      <SectionTitle
+        title="Evidence requests"
+        sub="Review requests to share or verify evidence."
+        action={
+          <Btn
+            variant="outline"
+            icon={<RefreshCw size={16} />}
+            disabled={loading}
+            onClick={() => void load()}
+          >
+            Refresh
+          </Btn>
+        }
+      />
       <div className="evidence-toolbar">
         {!showEvidence && !initialDirection && (
           <div className="evidence-segmented" role="group" aria-label="Request direction">

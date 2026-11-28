@@ -17,6 +17,7 @@ import {
 import { StatusTabs } from './shared/ui';
 import './workspace.css';
 import { CompanyAvatar } from '../orders/CatalogueMedia';
+import { WorkspaceHeadingBoundary } from './shared/WorkspacePageHeading';
 
 interface WorkspaceLayoutProps {
   role: WorkspaceRole;
@@ -210,22 +211,24 @@ export function WorkspaceLayout({
             </button>
           </header>
           <main id="workspace-content" className="workspace-content" key={`${role}/${page}`}>
-            {section && (
-              <div className="workspace-section-tabs">
-                <StatusTabs
-                  variant="tabs"
-                  label={section.label}
-                  value={page}
-                  onChange={(id) => navigate(pathForPage(id))}
-                  tabs={section.pages.map(([value, label]) => ({
-                    value,
-                    label,
-                    actionCount: navigationActionCount(actions, [value]),
-                  }))}
-                />
-              </div>
-            )}
-            {children}
+            <WorkspaceHeadingBoundary>
+              {section && (
+                <div className="workspace-section-tabs">
+                  <StatusTabs
+                    variant="tabs"
+                    label={section.label}
+                    value={page}
+                    onChange={(id) => navigate(pathForPage(id))}
+                    tabs={section.pages.map(([value, label]) => ({
+                      value,
+                      label,
+                      actionCount: navigationActionCount(actions, [value]),
+                    }))}
+                  />
+                </div>
+              )}
+              {children}
+            </WorkspaceHeadingBoundary>
           </main>
         </div>
       </div>

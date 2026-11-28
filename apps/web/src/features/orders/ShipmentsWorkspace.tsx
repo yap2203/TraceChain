@@ -8,6 +8,7 @@ import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, CheckCircle2, Package, Plus, RefreshCw, Truck, Upload } from 'lucide-react';
 import { ReadModelStatus } from './ReadModelStatus';
+import { WorkspacePageHeading } from '../workspaces/shared/WorkspacePageHeading';
 import { decodeShipmentQr } from '@tracechain/shared';
 import { shipmentAppOrigin } from './shipment-receipt-link';
 import {
@@ -593,9 +594,106 @@ export function ShipmentsWorkspace({
     setReceiveVehicle('');
     setRecordVehicle('');
   };
+  const listLanding =
+    view === 'shipments' &&
+    !selected &&
+    !selectedDeliveryOrder &&
+    !pickupOfferId &&
+    !reviewDeliveryOrderId;
+  const refreshControls = (
+    <div className="shipment-heading-controls">
+      <span className="shipment-heading-status">
+        <ReadModelStatus state={data} refreshing={!!data && refreshing} failed={refreshFailed} />
+      </span>
+      <Btn
+        variant="outline"
+        size="sm"
+        icon={<RefreshCw size={16} />}
+        disabled={busy || !data}
+        onClick={() => void run(() => load(true))}
+      >
+        Refresh
+      </Btn>
+    </div>
+  );
+  const pageHeader = listLanding ? (
+    <WorkspacePageHeading>
+      <header className="shipment-list-heading">
+        <div className="shipment-list-heading__identity">
+          <span className="shipment-list-heading__icon" aria-hidden="true">
+            <Truck size={30} />
+          </span>
+          <div>
+            <h2>Shipments</h2>
+            <p>Track incoming and outgoing shipments.</p>
+          </div>
+        </div>
+        {refreshControls}
+      </header>
+    </WorkspacePageHeading>
+  ) : (
+    <SectionTitle
+      compact={view === 'shipments'}
+      icon={view === 'shipments' ? <Truck size={21} /> : undefined}
+      title={
+        view === 'locations'
+          ? 'Profile & locations'
+          : section === 'intake'
+            ? 'Custody intake'
+            : role === 'distributor' && section === 'deliveries' && kind === 'ingredient'
+              ? 'Ingredient deliveries'
+              : view === 'transfer'
+                ? 'Create road transfer'
+                : role === 'supplier'
+                  ? 'Ingredient shipments'
+                  : role === 'distributor'
+                    ? kind === 'ingredient'
+                      ? 'Ingredient deliveries'
+                      : 'Product deliveries'
+                    : role === 'manufacturer'
+                      ? kind === 'product'
+                        ? 'Product shipments'
+                        : 'Ingredient shipments'
+                      : 'Product deliveries'
+      }
+      sub={
+        role === 'supplier'
+          ? 'Track stock sent to custody and deliveries arranged from approved orders.'
+          : role === 'distributor' && section === 'deliveries' && kind === 'ingredient'
+            ? 'Manage ingredient shipments to Manufacturers.'
+            : role === 'distributor'
+              ? section === 'intake'
+                ? 'Review stock arriving at your warehouses.'
+                : 'Track deliveries to Retailers.'
+              : role === 'manufacturer' && kind === 'product'
+                ? 'Track deliveries to warehouses or Retailers.'
+                : role === 'manufacturer'
+                  ? 'Track deliveries from Suppliers.'
+                  : 'Track incoming product deliveries.'
+      }
+      action={
+        <div className="flex flex-wrap items-center gap-3">
+          <ReadModelStatus state={data} refreshing={!!data && refreshing} failed={refreshFailed} />
+          <Btn
+            variant="outline"
+            icon={<RefreshCw size={16} />}
+            disabled={busy || !data}
+            onClick={() => void run(() => load(true))}
+          >
+            Refresh
+          </Btn>
+        </div>
+      }
+    />
+  );
   if (!data)
     return (
-      <>
+      <div
+        className={
+          listLanding ? 'shipment-workspace workspace-page grid min-w-0 gap-[12px]' : undefined
+        }
+      >
+        {listLanding && pageHeader}
         {error ? (
           <LoadFailed
             message={error}
@@ -604,15 +702,12 @@ export function ShipmentsWorkspace({
               void load().catch((cause) => setError(cause.message));
             }}
           />
-        ) : initialView === 'shipments' &&
-          !initialShipmentId &&
-          !initialOfferId &&
-          !initialOrderId ? (
+        ) : listLanding ? (
           <ShipmentListLoading />
         ) : (
           <LoadingIndicator page layout="detail" label="Reading shipment and custody records…" />
         )}
-      </>
+      </div>
     );
   if (!data.warehouseSupported && section !== 'profile')
     return (
@@ -925,60 +1020,8 @@ export function ShipmentsWorkspace({
     />
   );
   return (
-    <div className="shipment-workspace grid min-w-0 gap-[12px]">
-      {!workflowDetail && !distributorIngredientDispatch && (
-        <SectionTitle
-          compact={view === 'shipments'}
-          icon={view === 'shipments' ? <Truck size={21} /> : undefined}
-          title={
-            view === 'locations'
-              ? 'Profile & locations'
-              : section === 'intake'
-                ? 'Custody intake'
-                : role === 'distributor' && section === 'deliveries' && kind === 'ingredient'
-                  ? 'Ingredients to Manufacturers'
-                  : view === 'transfer'
-                    ? 'Create road transfer'
-                    : role === 'supplier'
-                      ? 'Ingredient shipments'
-                      : role === 'distributor'
-                        ? kind === 'ingredient'
-                          ? 'Ingredients to Manufacturers'
-                          : 'Products to Retailers'
-                        : role === 'manufacturer'
-                          ? kind === 'product'
-                            ? 'Products leaving'
-                            : 'Ingredients arriving'
-                          : 'Products arriving'
-          }
-          sub={
-            role === 'supplier'
-              ? 'Track stock sent to custody and deliveries arranged from approved orders.'
-              : role === 'distributor' && section === 'deliveries' && kind === 'ingredient'
-                ? 'Manage ingredient shipments to Manufacturers.'
-                : role === 'distributor'
-                  ? 'Review custody offers, scan incoming stock and dispatch assigned deliveries.'
-                  : role === 'manufacturer' && kind === 'product'
-                    ? 'To Distributor warehouses or Retailers. Track dispatch and receipt.'
-                    : role === 'manufacturer'
-                      ? 'From Suppliers, delivered by Distributors.'
-                      : 'Track product deliveries from Manufacturers via Distributors.'
-          }
-          action={
-            <div className="flex flex-wrap items-center gap-3">
-              <ReadModelStatus state={data} refreshing={refreshing} failed={refreshFailed} />
-              <Btn
-                variant="outline"
-                icon={<RefreshCw size={16} />}
-                disabled={busy}
-                onClick={() => void run(() => load(true))}
-              >
-                Refresh
-              </Btn>
-            </div>
-          }
-        />
-      )}
+    <div className="shipment-workspace workspace-page grid min-w-0 gap-[12px]">
+      {!workflowDetail && !distributorIngredientDispatch && pageHeader}
       {!section && (
         <nav className="workspace-task-toolbar" aria-label="Shipment actions">
           <Btn

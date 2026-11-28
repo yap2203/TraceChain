@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OrdersState } from './orders.api';
@@ -99,6 +99,24 @@ afterEach(() => {
 });
 
 describe('shared custody inventory presentation', () => {
+  it('retains the custody heading during loading without repeating the navigation label', async () => {
+    let finish!: (value: typeof state) => void;
+    api.get.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    renderPage('supplier');
+    const heading = screen.getByRole('heading', { name: 'Custody inventory' });
+    expect(heading.closest('.workspace-page')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Stock at distributors' })).toBeNull();
+    expect(
+      screen.getByRole('status', { name: 'Reading your authorized custody inventory…' }),
+    ).toBeTruthy();
+    await act(async () => finish(state));
+    expect(screen.getByRole('heading', { name: 'Custody inventory' })).toBe(heading);
+    expect(api.get).toHaveBeenCalledTimes(1);
+  });
   it('renders Distributor Ingredient custody with the shared list layout and private stock only', async () => {
     renderPage();
 
@@ -232,7 +250,7 @@ describe('shared custody inventory presentation', () => {
     api.get.mockResolvedValue({ ...structuredClone(state), actor: supplier, role: 'SUPPLIER' });
     renderPage('supplier');
 
-    expect(await screen.findByRole('heading', { name: 'Stock at distributors' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Custody inventory' })).toBeTruthy();
     expect(screen.getByText('Owned flour')).toBeTruthy();
     expect(screen.queryByText('Foreign flour')).toBeNull();
     expect(screen.getByText('Supplier-owned stock in Distributor custody.')).toBeTruthy();
@@ -276,7 +294,7 @@ describe('shared custody inventory presentation', () => {
     api.get.mockResolvedValue(next);
     renderPage('manufacturer');
 
-    expect(await screen.findByRole('heading', { name: 'Stock at distributors' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Custody inventory' })).toBeTruthy();
     expect(screen.getByText('Manufacturer product')).toBeTruthy();
     expect(screen.queryByText('Registered product')).toBeNull();
     expect(screen.getByText('Manufacturer-owned stock in Distributor custody.')).toBeTruthy();

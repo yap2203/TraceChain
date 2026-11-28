@@ -181,48 +181,13 @@ export function DistributorIngredientDeliveries({
 
   return (
     <section className="distributor-deliveries" aria-label="Ingredient delivery records">
-      <div
-        className="ingredient-summary-grid distributor-deliveries__summary"
-        aria-label="Ingredient delivery summary"
-      >
-        <InventorySummaryCard
-          label="Awaiting dispatch"
-          value={summary.awaitingDispatch}
-          icon={<PackageCheck size={29} />}
-        />
-        <InventorySummaryCard
-          label="In transit"
-          value={summary.inTransit}
-          icon={<Truck size={29} />}
-        />
-        <InventorySummaryCard
-          label="Awaiting Manufacturer receipt"
-          value={summary.awaitingReceipt}
-          icon={<CalendarClock size={29} />}
-        />
-        <InventorySummaryCard
-          label="Completed"
-          value={summary.completed}
-          icon={<CheckCircle2 size={29} />}
-        />
-      </div>
-
       <div className="shipment-filters">
-        <StatusTabs
-          label="Ingredient delivery status"
-          tabs={tabs}
-          value={tab}
-          onChange={(next) => {
-            setTab(next);
-          }}
-        />
-
         <div className="distributor-deliveries__controls">
           <Input
             label="Search deliveries"
             type="search"
             icon={<Search size={17} />}
-            placeholder="Search deliveries..."
+            placeholder="Search shipments…"
             value={search}
             onChange={setSearch}
           />
@@ -249,15 +214,23 @@ export function DistributorIngredientDeliveries({
               <option value="expected">Expected arrival</option>
             </select>
           </label>
-          <Btn
-            variant="ghost"
-            size="sm"
-            icon={<FilterX size={15} />}
-            disabled={!filtersActive}
-            onClick={clearFilters}
-          >
-            Clear filters
-          </Btn>
+        </div>
+        <div className="shipment-filter-status-row">
+          <StatusTabs
+            label="Ingredient delivery status"
+            tabs={tabs}
+            value={tab}
+            onChange={(next) => {
+              setTab(next);
+            }}
+          />
+          <div className="shipment-filter-clear">
+            {filtersActive && (
+              <Btn variant="ghost" size="sm" icon={<FilterX size={15} />} onClick={clearFilters}>
+                Clear filters
+              </Btn>
+            )}
+          </div>
         </div>
       </div>
 
@@ -303,6 +276,32 @@ export function DistributorIngredientDeliveries({
           {shown.length} {shown.length === 1 ? 'delivery' : 'deliveries'}
         </div>
       )}
+
+      <div
+        className="ingredient-summary-grid distributor-deliveries__summary"
+        aria-label="Ingredient delivery summary"
+      >
+        <InventorySummaryCard
+          label="Awaiting dispatch"
+          value={summary.awaitingDispatch}
+          icon={<PackageCheck size={29} />}
+        />
+        <InventorySummaryCard
+          label="In transit"
+          value={summary.inTransit}
+          icon={<Truck size={29} />}
+        />
+        <InventorySummaryCard
+          label="Awaiting Manufacturer receipt"
+          value={summary.awaitingReceipt}
+          icon={<CalendarClock size={29} />}
+        />
+        <InventorySummaryCard
+          label="Completed"
+          value={summary.completed}
+          icon={<CheckCircle2 size={29} />}
+        />
+      </div>
 
       {shown.length ? (
         <div className="distributor-deliveries__list">

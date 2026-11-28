@@ -3070,18 +3070,114 @@
   background: var(--c-surface);
 }
 .shipment-filters .shipment-filter-toolbar {
-  grid-template-columns: minmax(0, 1fr) minmax(160px, 210px) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, 210px);
   padding: 0;
   border: 0;
   background: transparent;
 }
 .shipment-filters .distributor-deliveries__controls {
-  grid-template-columns: minmax(0, 1fr) auto minmax(150px, 190px) auto;
+  grid-template-columns: minmax(0, 1fr) auto minmax(150px, 190px);
   padding: 0;
   border: 0;
 }
 .shipment-filters .workspace-form-field > label > span:first-child {
   @apply sr-only;
+}
+
+.shipment-filter-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--workspace-control-gap);
+  min-width: 0;
+}
+.shipment-filter-status-row > .workspace-status-tabs {
+  min-width: 0;
+  flex: 1 1 400px;
+}
+.shipment-filter-clear {
+  min-height: 36px;
+  flex-shrink: 0;
+}
+.shipment-filters--loading .shipment-filter-toolbar > span {
+  height: 42px;
+  margin: 0;
+}
+.shipment-filters--loading .shipment-filter-status-row {
+  min-height: 36px;
+}
+.shipment-filters--loading .shipment-filter-status-row > span {
+  max-width: 600px;
+  margin: 0;
+}
+.shipment-results-loading {
+  width: 10ch;
+}
+
+.workspace-page-heading-host:empty {
+  display: none;
+}
+.shipment-list-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--workspace-heading-body-gap);
+  margin-bottom: var(--workspace-heading-body-gap);
+}
+.shipment-list-heading__identity {
+  display: flex;
+  align-items: center;
+  gap: var(--workspace-heading-body-gap);
+  min-width: 0;
+}
+.shipment-list-heading__icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 64px;
+  height: 64px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius);
+  color: var(--c-teal);
+  background: var(--c-teal-light);
+}
+.shipment-list-heading h2 {
+  margin: 0;
+  font-size: var(--text-title);
+  color: var(--c-navy);
+}
+.shipment-list-heading p {
+  margin: 4px 0 0;
+  color: var(--c-text2);
+  font-size: var(--text-body);
+}
+.shipment-heading-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--workspace-control-gap);
+}
+.shipment-heading-status {
+  min-width: 140px;
+  min-height: 20px;
+}
+.workspace-page-heading-host:not(:empty) + .workspace-section-tabs {
+  margin-bottom: var(--workspace-heading-body-gap);
+}
+@media (max-width: 720px) {
+  .shipment-list-heading__identity {
+    gap: var(--workspace-control-gap);
+  }
+  .shipment-list-heading__icon {
+    flex-basis: 48px;
+    height: 48px;
+  }
+  .shipment-list-heading > .shipment-heading-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
 }
 
 .shipment-summary-grid {
@@ -5949,7 +6045,33 @@
 
 /* Tabs for merged sidebar sections (e.g. Orders: Buying / Selling). */
 .workspace-section-tabs {
-  margin-bottom: 12px;
+  margin-bottom: var(--workspace-tab-heading-gap);
+}
+
+/* Page hierarchy uses the existing Tailwind spacing scale; inner control groups stay compact. */
+.workspace-ui {
+  --workspace-tab-heading-gap: calc(var(--spacing, 0.25rem) * 7);
+  --workspace-heading-body-gap: calc(var(--spacing, 0.25rem) * 6);
+  --workspace-control-gap: calc(var(--spacing, 0.25rem) * 3);
+}
+.workspace-page {
+  row-gap: var(--workspace-control-gap);
+}
+.workspace-page > :is(.workspace-section-title, .orders-page-header) {
+  margin-block: 0 calc(var(--workspace-heading-body-gap) - var(--workspace-control-gap));
+  align-items: flex-start;
+}
+.workspace-page > .workspace-section-title p {
+  margin-bottom: 0;
+}
+.workspace-page > .workspace-status-tabs--tabs {
+  margin-bottom: calc(var(--workspace-tab-heading-gap) - var(--workspace-control-gap));
+}
+@media (max-width: 720px) {
+  .workspace-ui {
+    --workspace-tab-heading-gap: calc(var(--spacing, 0.25rem) * 4);
+    --workspace-heading-body-gap: calc(var(--spacing, 0.25rem) * 5);
+  }
 }
 
 /* Clickable inventory cards (My ingredients, custody inventory, product batches): the whole card opens details. */

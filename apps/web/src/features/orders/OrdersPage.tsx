@@ -310,7 +310,7 @@ export function OrdersPage({
       if (order) setIdentityStatus(await orderIdentity(order.orderId, { action: 'status' }));
     });
   return (
-    <div className="orders-page">
+    <div className="orders-page workspace-page">
       {!manufacturerIngredientDetail && (
         <header className="orders-page-header">
           <div>
@@ -323,11 +323,11 @@ export function OrdersPage({
                     ? 'Ingredient deliveries'
                     : fixedDirection === 'received'
                       ? role === 'supplier'
-                        ? 'Ingredient requests from Manufacturers'
-                        : 'Product requests from Retailers'
+                        ? 'Ingredient requests'
+                        : 'Product requests'
                       : role === 'retailer'
-                        ? 'Product requests to Manufacturers'
-                        : 'Ingredient requests to Suppliers'
+                        ? 'Product requests'
+                        : 'Ingredient requests'
                   : mode === 'browse'
                     ? role === 'retailer'
                       ? 'Browse products'
@@ -343,10 +343,12 @@ export function OrdersPage({
                 ? role === 'distributor'
                   ? 'Review assigned deliveries and confirm physical pickup.'
                   : role === 'manufacturer' && fixedDirection !== 'received'
-                    ? 'From Suppliers, delivered by Distributors.'
+                    ? 'Track requests to Suppliers.'
                     : role === 'retailer'
-                      ? 'Request products from Manufacturers and track delivery.'
-                      : 'Review requests, arrange delivery and track receipt.'
+                      ? 'Track requests to Manufacturers.'
+                      : role === 'manufacturer'
+                        ? 'Review requests from Retailers.'
+                        : 'Review requests from Manufacturers.'
                 : mode === 'browse'
                   ? role === 'manufacturer'
                     ? 'Browse supplier ingredients, check stock, or request evidence.'
