@@ -48,7 +48,7 @@ import { ShipmentWorkflowDetail } from './ShipmentWorkflowDetail';
 import { DistributorIngredientDeliveries } from './DistributorIngredientDeliveries';
 import { DistributorIngredientDeliveryReview } from './DistributorIngredientDeliveryReview';
 import { DistributorIngredientDispatchForm } from './DistributorIngredientDispatchForm';
-import { ShipmentList } from './ShipmentList';
+import { ShipmentList, ShipmentListLoading } from './ShipmentList';
 import { CustodyPickupPanel } from './CustodyPickupPanel';
 
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -246,7 +246,8 @@ export function ShipmentsWorkspace({
   }, [pickupOffer?.shipmentId, shipments.length]);
   // One status per shipment for the list and the detail page.
   const listStatus = (entry: OrderRecord) =>
-    entry.pickupOfferId
+    entry.workflowLabel ??
+    (entry.pickupOfferId
       ? 'Waiting for pickup'
       : // A custody offer accepts before pickup, so its shipment needs no separate review.
         entry.kind === 'ingredient' &&
@@ -254,7 +255,7 @@ export function ShipmentsWorkspace({
           Number(entry.status) === 1 &&
           custodyOffers.some((offer) => same(offer.shipmentId, entry.shipmentId))
         ? 'Awaiting receipt'
-        : stateLabel(entry);
+        : stateLabel(entry));
   // Arranged pickups join the shipment list as "Waiting for pickup" rows: on the sender's
   // shipments page and the Distributor's warehouse arrivals, not its outgoing deliveries.
   const pickupRows: OrderRecord[] = custodyOffers
@@ -476,7 +477,11 @@ export function ShipmentsWorkspace({
                 ? 'Awaiting dispatch'
                 : Number(entry.productDelivery.stage) === 5
                   ? 'Received by Retailer'
-                  : 'Delivery arrangement',
+                  : Number(entry.productDelivery.stage) === 6
+                    ? 'Cancelled'
+                    : Number(entry.productDelivery.stage) === 4
+                      ? 'In transit'
+                      : 'Delivery arrangement',
         }));
   const distributorIngredientShipments = shipments.filter(
     (entry) =>
@@ -599,8 +604,13 @@ export function ShipmentsWorkspace({
               void load().catch((cause) => setError(cause.message));
             }}
           />
+        ) : initialView === 'shipments' &&
+          !initialShipmentId &&
+          !initialOfferId &&
+          !initialOrderId ? (
+          <ShipmentListLoading />
         ) : (
-          <LoadingIndicator page label="Reading shipment and custody records…" />
+          <LoadingIndicator page layout="detail" label="Reading shipment and custody records…" />
         )}
       </>
     );
@@ -915,9 +925,11 @@ export function ShipmentsWorkspace({
     />
   );
   return (
-    <div className="grid min-w-0 gap-[16px]">
+    <div className="shipment-workspace grid min-w-0 gap-[12px]">
       {!workflowDetail && !distributorIngredientDispatch && (
         <SectionTitle
+          compact={view === 'shipments'}
+          icon={view === 'shipments' ? <Truck size={21} /> : undefined}
           title={
             view === 'locations'
               ? 'Profile & locations'

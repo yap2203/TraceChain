@@ -14,7 +14,7 @@ import {
 import type { OrderRecord } from './orders.api';
 import { CatalogueImage } from './CatalogueMedia';
 import { Alert, Badge, Btn, Card, StatusTimeline, TechnicalDetails } from '../workspaces/shared/ui';
-import { shipmentStatusVariant } from '../workspaces/shared/shipment-status';
+import { shipmentProgress, shipmentStatusVariant } from '../workspaces/shared/shipment-status';
 import type { TechnicalField } from '../workspaces/shared/ui/TechnicalDetails';
 
 const when = (value: unknown) =>
@@ -64,10 +64,7 @@ export function ShipmentWorkflowDetail({
   /** The status the shipment list shows, so list and detail always agree. */
   statusLabel?: string;
 }) {
-  const status = Number(shipment.status);
-  const complete = shipment.kind === 'product' ? status === 2 : status === 3 || status === 5;
-  const partiallyReceived = shipment.kind === 'ingredient' && status === 2;
-  const expectedPassed = Number(shipment.expectedAt) <= Date.now() / 1000;
+  const { received: complete, partial: partiallyReceived, exception } = shipmentProgress(shipment);
   const arrived = complete || partiallyReceived || qrVerified;
   const productName = shipment.itemName ?? catalogueItem?.name ?? 'Registered shipment item';
   const shipmentReference = `SHP-${shipment.shipmentId.slice(2, 10).toUpperCase()}`;
@@ -87,26 +84,29 @@ export function ShipmentWorkflowDetail({
             state: 'complete' as const,
           },
           {
-            actor: complete || expectedPassed ? 'Transit completed' : 'Shipment is on the way',
+            actor:
+              exception ??
+              (complete || partiallyReceived ? 'Transit completed' : 'Shipment is on the way'),
             detail:
-              !complete && !expectedPassed && shipment.expectedAt
+              !complete && shipment.expectedAt
                 ? `Expected ${when(shipment.expectedAt)}`
                 : undefined,
             icon: <Truck size={25} />,
             label: 'In transit',
-            state:
-              complete || expectedPassed || partiallyReceived
+            state: exception
+              ? ('blocked' as const)
+              : complete || partiallyReceived
                 ? ('complete' as const)
                 : ('current' as const),
           },
           {
-            actor: complete ? when(shipment.receivedAt) : recipientName,
+            actor: exception ?? (complete ? when(shipment.receivedAt) : recipientName),
             detail: complete ? 'Physical receipt confirmed' : 'Awaiting physical receipt',
             icon: <Warehouse size={25} />,
             label: 'Manufacturer receives',
             state: complete
               ? ('complete' as const)
-              : expectedPassed || partiallyReceived
+              : partiallyReceived
                 ? ('current' as const)
                 : ('pending' as const),
           },
@@ -119,33 +119,25 @@ export function ShipmentWorkflowDetail({
             state: 'complete' as const,
           },
           {
-            actor: arrived ? 'Transit completed' : 'Shipment is on the way',
+            actor: exception ?? (arrived ? 'Transit completed' : 'Shipment is on the way'),
             detail:
               !arrived && shipment.expectedAt ? `Expected ${when(shipment.expectedAt)}` : undefined,
             icon: <Truck size={25} />,
             label: 'In Transit',
-            state: arrived
-              ? ('complete' as const)
-              : expectedPassed
+            state: exception
+              ? ('blocked' as const)
+              : arrived
                 ? ('complete' as const)
                 : ('current' as const),
           },
           {
-            actor: arrived
-              ? 'Shipment label verified'
-              : expectedPassed
-                ? 'Awaiting QR verification'
-                : 'Not yet arrived',
+            actor: arrived ? 'Shipment label verified' : 'Not yet arrived',
             icon: <MapPin size={25} />,
             label: 'Arrived',
-            state: arrived
-              ? ('complete' as const)
-              : expectedPassed
-                ? ('current' as const)
-                : ('pending' as const),
+            state: arrived ? ('complete' as const) : ('pending' as const),
           },
           {
-            actor: complete ? when(shipment.receivedAt) : 'Pending confirmation',
+            actor: exception ?? (complete ? when(shipment.receivedAt) : 'Pending confirmation'),
             icon: <Warehouse size={25} />,
             label: 'Received',
             state: complete

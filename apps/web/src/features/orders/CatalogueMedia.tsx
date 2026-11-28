@@ -1,4 +1,4 @@
-import { Building2, Image as ImageIcon, Leaf, Package } from 'lucide-react';
+import { Building2, Image as ImageIcon, ImageOff, Leaf, Package } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { CatalogueMediaError, fetchCatalogueMedia } from './orders.api';
 
@@ -9,11 +9,13 @@ export function CatalogueImage({
   alt,
   category,
   large = false,
+  compact = false,
 }: {
   path?: string;
   alt: string;
   category?: string;
   large?: boolean;
+  compact?: boolean;
 }) {
   const [source, setSource] = useState('');
   const [state, setState] = useState<MediaState>('idle');
@@ -79,11 +81,17 @@ export function CatalogueImage({
     );
   const text = category?.toLowerCase() ?? '';
   const Icon =
-    text.includes('plant') || text.includes('produce') ? Leaf : text ? Package : ImageIcon;
+    compact && (state === 'failed' || state === 'denied')
+      ? ImageOff
+      : text.includes('plant') || text.includes('produce')
+        ? Leaf
+        : text
+          ? Package
+          : ImageIcon;
   return (
     <div
       ref={setElement}
-      className={`catalogue-image catalogue-image--fallback ${large ? 'catalogue-image--large' : ''}`}
+      className={`catalogue-image catalogue-image--fallback ${large ? 'catalogue-image--large' : ''}${compact ? ' catalogue-image--compact' : ''}`}
       role="img"
       aria-label={
         state === 'denied'
@@ -95,8 +103,8 @@ export function CatalogueImage({
       data-media-state={state}
     >
       <Icon aria-hidden="true" size={large ? 52 : 34} />
-      <span>{category || 'Ingredient'}</span>
-      <small>
+      {!compact && <span>{category || 'Ingredient'}</span>}
+      <small className={compact ? 'sr-only' : undefined}>
         {state === 'denied'
           ? 'Image access unavailable'
           : state === 'failed'

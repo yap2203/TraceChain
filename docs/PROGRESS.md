@@ -1,5 +1,13 @@
 # Project Progress
 
+## 2026-11-29 - Tracking-focused shared shipment lists
+
+- Supplier, Manufacturer, Distributor and Retailer shipment lists share compact truck headings, grouped filter/search/sort/Clear controls, one count/pager and 96px thumbnail cards. Distributor ingredient deliveries reuse the same card styling, compact image and shared ShipmentJourney; their authorized filters and dispatch/review actions remain. Existing navigation stays in place with transparent underline tabs.
+- Added a compact variant to the existing StatusTimeline, with labeled Pickup, In transit and Received steps. A shared presentation helper reads actual shipment/workflow states; partial, rejected, cancelled, discrepancy and returned records never receive a successful receipt marker. Cancelled/returned records are separate from Completed. Planned pickup, actual dispatch, expected arrival and receipt timestamps are not substituted for one another.
+- Removed ETA-based progress inference from delivery cards and shipment details. Fixed pending product-order rows being shown as Dispatched before carrier acceptance, and closed workflow rows incorrectly waiting for the Distributor. These are read-only presentation corrections; stock, authorization, transaction and QR validation rules are untouched.
+- Existing CatalogueImage supports an opt-in icon-only thumbnail with accessible missing/failed/denied states and the same lazy authenticated media access/cleanup. Shipment loading uses matching thumbnail cards; background refresh retains records. Responsive layouts, existing theme tokens and reduced-motion support are preserved. No extra API calls, polling, dependencies, standalone onward-transfer feature, contracts, deployment or environment changes.
+- Validation: all 588 frontend tests across 85 files passed with two workers (89 focused shipment/media/navigation checks also passed before the final closed-filter and refresh regressions). Frontend/API/shared/SSI typechecks, frontend production build, changed-file Prettier and Git whitespace checks passed. Root typecheck retains four existing CompanyProofRegistry.reject contract-test typing errors. CSS review also narrowed hidden toolbar labels to the label-text span so search-input wrappers remain visible. Interactive desktop/mobile dark/light rendering and live wallet journeys remain unverified because browser tooling is unavailable.
+
 ## 2026-11-29 - Compact shared Orders presentation
 
 - Navigation tabs retain cyan active text/underline with a transparent background; status filters use compact rounded accent chips with theme contrast tokens. Unknown action counts remain accessible without a visible dash/help icon; real badges and existing loading/count logic are unchanged.

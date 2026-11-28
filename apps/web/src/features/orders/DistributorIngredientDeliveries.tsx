@@ -1,4 +1,8 @@
-import { shipmentStatusAccent, shipmentStatusVariant } from '../workspaces/shared/shipment-status';
+import {
+  shipmentProgress,
+  shipmentStatusAccent,
+  shipmentStatusVariant,
+} from '../workspaces/shared/shipment-status';
 import { useMemo, useState, type ReactNode } from 'react';
 import {
   ArrowUpDown,
@@ -13,7 +17,7 @@ import {
 
 import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
 import { CatalogueImage } from './CatalogueMedia';
-import { JourneyStop } from './ShipmentList';
+import { ShipmentJourney } from './ShipmentList';
 import type { OrderRecord, OrdersState } from './orders.api';
 import {
   Badge,
@@ -29,7 +33,8 @@ import { formatOperationalQuantity } from '../workspaces/shared/operational-form
 
 type DeliveryTab =
   'all' | 'needs-action' | 'scheduled' | 'in-transit' | 'awaiting-receipt' | 'completed';
-type DeliveryStatus = 'awaiting-dispatch' | 'in-transit' | 'awaiting-receipt' | 'completed';
+type DeliveryStatus =
+  'awaiting-dispatch' | 'in-transit' | 'awaiting-receipt' | 'completed' | 'attention';
 
 interface DeliveryRecord {
   batchId: string;
@@ -54,6 +59,7 @@ interface DeliveryRecord {
   statusLabel: string;
   supplierLogoPath?: string;
   supplierName: string;
+  senderName: string;
   tab: Exclude<DeliveryTab, 'all'>;
   unit: string;
   vehicle?: string;
@@ -201,47 +207,58 @@ export function DistributorIngredientDeliveries({
         />
       </div>
 
-      <StatusTabs
-        label="Ingredient delivery status"
-        tabs={tabs}
-        value={tab}
-        onChange={(next) => {
-          setTab(next);
-        }}
-      />
-
-      <div className="distributor-deliveries__controls">
-        <Input
-          label="Search deliveries"
-          type="search"
-          icon={<Search size={17} />}
-          placeholder="Search deliveries..."
-          value={search}
-          onChange={setSearch}
+      <div className="shipment-filters">
+        <StatusTabs
+          label="Ingredient delivery status"
+          tabs={tabs}
+          value={tab}
+          onChange={(next) => {
+            setTab(next);
+          }}
         />
-        <Btn
-          variant="outline"
-          size="sm"
-          icon={<SlidersHorizontal size={16} />}
-          aria-expanded={filtersOpen}
-          aria-controls="ingredient-delivery-filters"
-          onClick={() => setFiltersOpen((open) => !open)}
-        >
-          Filters{detailedFiltersActive ? ' •' : ''}
-        </Btn>
-        <label className="distributor-deliveries__sort">
-          <span className="sr-only">Sort deliveries</span>
-          <ArrowUpDown size={15} aria-hidden="true" />
-          <select
-            aria-label="Sort deliveries"
-            value={sort}
-            onChange={(event) => setSort(event.target.value)}
+
+        <div className="distributor-deliveries__controls">
+          <Input
+            label="Search deliveries"
+            type="search"
+            icon={<Search size={17} />}
+            placeholder="Search deliveries..."
+            value={search}
+            onChange={setSearch}
+          />
+          <Btn
+            variant="outline"
+            size="sm"
+            icon={<SlidersHorizontal size={16} />}
+            aria-expanded={filtersOpen}
+            aria-controls="ingredient-delivery-filters"
+            onClick={() => setFiltersOpen((open) => !open)}
           >
-            <option value="newest">Newest</option>
-            <option value="oldest">Oldest</option>
-            <option value="expected">Expected arrival</option>
-          </select>
-        </label>
+            Filters{detailedFiltersActive ? ' •' : ''}
+          </Btn>
+          <label className="distributor-deliveries__sort">
+            <span className="sr-only">Sort deliveries</span>
+            <ArrowUpDown size={15} aria-hidden="true" />
+            <select
+              aria-label="Sort deliveries"
+              value={sort}
+              onChange={(event) => setSort(event.target.value)}
+            >
+              <option value="newest">Newest</option>
+              <option value="oldest">Oldest</option>
+              <option value="expected">Expected arrival</option>
+            </select>
+          </label>
+          <Btn
+            variant="ghost"
+            size="sm"
+            icon={<FilterX size={15} />}
+            disabled={!filtersActive}
+            onClick={clearFilters}
+          >
+            Clear filters
+          </Btn>
+        </div>
       </div>
 
       {filtersOpen && (
@@ -277,15 +294,6 @@ export function DistributorIngredientDeliveries({
             <strong aria-live="polite">
               {shown.length} {shown.length === 1 ? 'delivery' : 'deliveries'}
             </strong>
-            <Btn
-              variant="ghost"
-              size="sm"
-              icon={<FilterX size={15} />}
-              disabled={!filtersActive}
-              onClick={clearFilters}
-            >
-              Clear filters
-            </Btn>
           </div>
         </div>
       )}
@@ -379,6 +387,7 @@ function DeliveryGroup({
 }
 
 const GROUP: Record<DeliveryStatus, string> = {
+  attention: 'attention',
   'awaiting-dispatch': 'attention',
   'in-transit': 'transit',
   'awaiting-receipt': 'receipt',
@@ -403,6 +412,7 @@ function DeliveryCard({
     >
       <div className="shipment-card__media">
         <CatalogueImage
+          compact
           path={record.imagePath}
           category={record.itemCategory ?? 'Ingredient'}
           alt={`${record.itemName} presentation image`}
@@ -422,29 +432,19 @@ function DeliveryCard({
           <Badge label={record.statusLabel} variant={shipmentStatusVariant(record.statusLabel)} />
         </div>
 
-        <div className="shipment-journey" aria-label="Delivery journey">
-          <JourneyStop
-            role="From"
-            company="Your warehouse"
-            place={record.warehouse}
-            timeLabel="Pickup"
-            time={record.pickupAt}
-          />
-          <div className="shipment-journey__leg" aria-hidden="true">
-            <span className="shipment-journey__line" />
-            <span className="shipment-journey__vehicle">
-              {record.status === 'completed' ? <CheckCircle2 size={16} /> : <Truck size={16} />}
-            </span>
-          </div>
-          <JourneyStop
-            role="To"
-            company={record.manufacturerName}
-            logoPath={record.manufacturerLogoPath}
-            place={record.destination}
-            timeLabel={record.status === 'completed' ? 'Expected' : 'Arrives'}
-            time={record.expectedAt}
-          />
-        </div>
+        <ShipmentJourney
+          shipment={
+            record.shipment ?? {
+              pickupOfferId: record.id,
+              pickupAt: record.pickupAt,
+              expectedAt: record.expectedAt,
+            }
+          }
+          sender={record.senderName}
+          recipient={record.manufacturerName}
+          origin={record.warehouse}
+          destination={record.destination}
+        />
 
         <div className="shipment-card__next">
           <dl className="shipment-card__chips">
@@ -513,6 +513,7 @@ function buildDeliveryRecords(
       supplierLogoPath: order.sellerLogoPath ?? item?.sellerLogoPath,
       supplierName:
         order.sellerName ?? item?.sellerName ?? companyName(data, order.seller, 'Supplier'),
+      senderName: companyName(data, data.actor, 'Distributor'),
       tab: scheduled ? 'scheduled' : 'needs-action',
       unit: order.custodyOrder.unit,
       vehicle: order.custodyOrder.vehicle,
@@ -522,15 +523,14 @@ function buildDeliveryRecords(
   const shipmentRecords: DeliveryRecord[] = shipments.map((shipment) => {
     const order = data.orders.find((candidate) => same(candidate.orderId, shipment.orderId)) ?? {};
     const item = catalogueItem(data, shipment.batchId);
-    const complete = Number(shipment.status) >= 3;
-    const awaitingReceipt =
-      !complete &&
-      (Number(shipment.status) === 2 || Number(shipment.expectedAt) <= Date.now() / 1_000);
-    const status: DeliveryStatus = complete
-      ? 'completed'
-      : awaitingReceipt
-        ? 'awaiting-receipt'
-        : 'in-transit';
+    const { received: complete, partial: awaitingReceipt, exception } = shipmentProgress(shipment);
+    const status: DeliveryStatus = exception
+      ? 'attention'
+      : complete
+        ? 'completed'
+        : awaitingReceipt
+          ? 'awaiting-receipt'
+          : 'in-transit';
     return {
       batchId: shipment.batchId,
       batchReference: item?.batchReference ?? 'Batch reference unavailable',
@@ -546,11 +546,13 @@ function buildDeliveryRecords(
         order.buyerName ??
         shipment.recipientName ??
         companyName(data, shipment.recipient, 'Manufacturer'),
-      nextAction: complete
-        ? 'Review the completed delivery record.'
-        : awaitingReceipt
-          ? 'The Manufacturer must verify the shipment and confirm physical receipt.'
-          : 'Track the shipment until it reaches the Manufacturer.',
+      nextAction: exception
+        ? 'Review delivery details'
+        : complete
+          ? 'No action required'
+          : awaitingReceipt
+            ? 'The Manufacturer must verify the shipment and confirm physical receipt.'
+            : 'Track the shipment until it reaches the Manufacturer.',
       order,
       pickupAt: Number(shipment.dispatchedAt) || undefined,
       quantity: String(shipment.quantity),
@@ -559,17 +561,19 @@ function buildDeliveryRecords(
       sortTime: Number(shipment.dispatchedAt ?? shipment.recordedAt ?? 0),
       status,
       statusLabel:
-        status === 'completed'
+        exception ??
+        (status === 'completed'
           ? 'Completed'
           : status === 'awaiting-receipt'
             ? 'Awaiting Manufacturer receipt'
-            : 'In transit',
+            : 'In transit'),
+      senderName: shipment.senderName ?? companyName(data, data.actor, 'Distributor'),
       supplierLogoPath: order.sellerLogoPath ?? item?.sellerLogoPath,
       supplierName:
         order.sellerName ??
         item?.sellerName ??
         companyName(data, order.seller, 'Registered Supplier'),
-      tab: status,
+      tab: status === 'attention' ? 'needs-action' : status,
       unit: String(shipment.unit),
       vehicle: shipment.vehicle,
       warehouse: locationName(shipment.fromLocation),
@@ -585,7 +589,20 @@ function catalogueItem(data: OrdersState, batchId?: string) {
 }
 
 function companyName(data: OrdersState, wallet: string | undefined, fallback: string) {
-  return data.companies?.find((company) => same(company.wallet, wallet))?.companyName ?? fallback;
+  const company =
+    data.companies?.find((company) => same(company.wallet, wallet))?.companyName ??
+    data.distributors?.find((company) => same(company.wallet, wallet))?.companyName;
+  if (company) return company;
+  const shipment = data.logistics?.shipments.find(
+    (row) =>
+      (same(row.sender, wallet) && row.senderName) ||
+      (same(row.recipient, wallet) && row.recipientName),
+  );
+  return shipment
+    ? same(shipment.sender, wallet)
+      ? shipment.senderName
+      : shipment.recipientName
+    : fallback;
 }
 
 function same(left?: string, right?: string) {

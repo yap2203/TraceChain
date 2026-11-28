@@ -1,4 +1,33 @@
 import { BADGE, type BadgeVariant } from './ui/Badge';
+import type { OrderRecord } from '../../orders/orders.api';
+
+/** Receipt/dispatch facts only. Expected arrival never advances physical progress. */
+export function shipmentProgress(shipment: OrderRecord) {
+  const status = Number(shipment.status);
+  const workflow = !!shipment.workflowOrderId;
+  const stage = Number(shipment.productDelivery?.stage);
+  const pendingPickup = !!shipment.pickupOfferId || (workflow && [1, 2, 3].includes(stage));
+  const received =
+    !pendingPickup &&
+    (workflow ? stage === 5 : shipment.kind === 'product' ? status === 2 : status === 3);
+  const partial = !workflow && shipment.kind === 'ingredient' && status === 2;
+  const exception = workflow
+    ? stage === 6
+      ? 'Cancelled'
+      : undefined
+    : shipment.kind === 'product'
+      ? ({ 3: 'Rejected', 4: 'Cancelled', 5: 'Discrepancy' } as Record<number, string>)[status]
+      : ({ 4: 'Rejected — return pending', 5: 'Returned to sender' } as Record<number, string>)[
+          status
+        ];
+  const dispatched =
+    !pendingPickup &&
+    (Number(shipment.dispatchedAt) > 0 ||
+      received ||
+      partial ||
+      (workflow ? stage === 4 : [1, 2, 3, 4, 5].includes(status)));
+  return { pendingPickup, received, partial, exception, dispatched };
+}
 
 /**
  * The one shipment status → badge colour mapping (enforce-ui-consistency, section 3):

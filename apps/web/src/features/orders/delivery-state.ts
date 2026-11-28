@@ -71,7 +71,14 @@ export function shipmentNextAction(shipment: OrderRecord, actor: string) {
   }
   if (shipment.pickupOfferId)
     return `Waiting for ${shipment.senderName ?? 'sender'} to confirm handoff`;
-  if (shipment.workflowOrderId) return 'Waiting for the assigned Distributor';
+  if (shipment.workflowOrderId) {
+    const stage = Number(shipment.productDelivery?.stage);
+    return [5, 6].includes(stage)
+      ? 'No action required'
+      : stage === 4
+        ? 'Waiting for Retailer to confirm receipt'
+        : 'Waiting for the assigned Distributor';
+  }
   if (shipmentNeedsAction(shipment, shipment.recipient))
     return `Waiting for ${shipment.recipientName ?? (shipment.kind === 'product' && shipment.orderId ? 'Retailer' : 'recipient')} to confirm receipt`;
   return 'No action required';

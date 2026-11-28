@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ShipmentList } from './ShipmentList';
+import { ShipmentList, ShipmentListLoading } from './ShipmentList';
 import { shipmentStatusVariant } from '../workspaces/shared/shipment-status';
 
 afterEach(cleanup);
@@ -51,7 +51,7 @@ it('pages long shipment lists and opens a shipment by clicking its card', () => 
 it('counts a received custody shipment as completed', () => {
   render(
     <ShipmentList
-      shipments={[shipment(1)] as never}
+      shipments={[{ ...shipment(1), status: 3 }] as never}
       catalogue={[]}
       locationName={() => 'Warehouse A'}
       statusLabel={() => 'Received'}
@@ -61,6 +61,138 @@ it('counts a received custody shipment as completed', () => {
   expect(document.querySelector('.shipment-card.is-completed')).toBeTruthy();
   expect(screen.getByText('No action required')).toBeTruthy();
 });
+
+it.each([
+  ['product', 1, 'Dispatched', 'Pending'],
+  ['product', 2, 'Received', 'Complete'],
+  ['product', 3, 'Rejected', 'Pending'],
+  ['product', 4, 'Cancelled', 'Pending'],
+  ['product', 5, 'Discrepancy', 'Pending'],
+  ['ingredient', 1, 'Awaiting Distributor review', 'Pending'],
+  ['ingredient', 2, 'Partially received', 'Current'],
+  ['ingredient', 3, 'Received', 'Complete'],
+  ['ingredient', 4, 'Rejected — return pending', 'Pending'],
+  ['ingredient', 5, 'Returned to Supplier', 'Pending'],
+] as const)('shows truthful %s progress for %s (%s)', (kind, status, label, receiptState) => {
+  const row = {
+    ...shipment(1),
+    kind,
+    status,
+    leg: 1,
+    sender: 'sender',
+    recipient: 'recipient',
+    expectedAt: 1,
+  };
+  render(
+    <ShipmentList
+      shipments={[row]}
+      actor="recipient"
+      catalogue={[]}
+      locationName={(id) => (id === 'from' ? 'Origin site' : 'Destination site')}
+      statusLabel={() => label}
+      onOpen={vi.fn()}
+    />,
+  );
+  const progress = screen.getByRole('list', { name: 'Delivery progress' });
+  expect(
+    within(progress).getByRole('listitem', { name: `Received: ${receiptState}` }),
+  ).toBeTruthy();
+  expect(within(progress).getAllByRole('listitem')).toHaveLength(3);
+  expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+  expect(screen.getByText('Origin site')).toBeTruthy();
+  expect(screen.getByText('Destination site')).toBeTruthy();
+  expect(
+    within(document.querySelector('.shipment-card__heading') as HTMLElement).getAllByText(label),
+  ).toHaveLength(1);
+  if (receiptState === 'Complete') {
+    expect(screen.getByText('Received Not recorded')).toBeTruthy();
+    expect(
+      within(screen.getByLabelText('Shipment journey')).queryByText(/^Expected arrival/),
+    ).toBeNull();
+    expect(screen.getByText('No action required')).toBeTruthy();
+  }
+  if (kind === 'ingredient' && status === 2) {
+    expect(document.querySelector('.shipment-card.is-completed')).toBeNull();
+    expect(screen.getByText('Confirm receipt')).toBeTruthy();
+  }
+  if (/Rejected|Cancelled|Discrepancy|Returned/.test(label)) {
+    expect(
+      within(progress).getByRole('listitem', { name: 'In transit: Needs attention' }),
+    ).toBeTruthy();
+  }
+});
+
+it('keeps planned pickup separate from dispatch and groups Clear filters with search and sorting', () => {
+  const row = {
+    ...shipment(1),
+    pickupOfferId: 'offer',
+    status: undefined,
+    dispatchedAt: undefined,
+    pickupAt: 1800000100,
+    expectedAt: 1800001000,
+  };
+  const onOpen = vi.fn();
+  render(
+    <ShipmentList
+      shipments={[row]}
+      catalogue={[]}
+      locationName={() => 'Site'}
+      statusLabel={() => 'Waiting for pickup'}
+      onOpen={onOpen}
+    />,
+  );
+  const toolbar = screen.getByRole('group', { name: 'Shipment filters' });
+  const clear = within(toolbar).getByRole('button', { name: 'Clear filters' }) as HTMLButtonElement;
+  expect(clear.disabled).toBe(true);
+  expect(within(toolbar).getByLabelText('Search shipments')).toBeTruthy();
+  fireEvent.change(within(toolbar).getByLabelText('Search shipments'), {
+    target: { value: 'missing' },
+  });
+  expect(clear.disabled).toBe(false);
+  expect(screen.getAllByRole('button', { name: 'Clear filters' })).toHaveLength(1);
+  fireEvent.click(clear);
+  expect(screen.getByText(/^Planned pickup/)).toBeTruthy();
+  expect(screen.queryByText(/^Dispatched /)).toBeNull();
+  const progress = screen.getByRole('list', { name: 'Delivery progress' });
+  expect(within(progress).getByRole('listitem', { name: 'Pickup: Current' })).toBeTruthy();
+  expect(within(progress).getByRole('listitem', { name: 'Received: Pending' })).toBeTruthy();
+  expect(screen.getByText('No image provided').classList.contains('sr-only')).toBe(true);
+  expect(screen.getByRole('img', { name: 'ingredient image placeholder' })).toBeTruthy();
+  expect(onOpen).not.toHaveBeenCalled();
+});
+
+it('uses shipment-shaped loading cards with one accessible announcement and no duplicate headings', () => {
+  const { container } = render(<ShipmentListLoading />);
+  expect(screen.getByRole('status', { name: 'Loading shipments' }).getAttribute('aria-busy')).toBe(
+    'true',
+  );
+  expect(container.querySelectorAll('.shipment-card--skeleton')).toHaveLength(3);
+  expect(container.querySelector('.page-skeleton__heading')).toBeNull();
+  expect(screen.queryByRole('button')).toBeNull();
+});
+
+it.each([
+  ['product', 4, 'Cancelled'],
+  ['ingredient', 5, 'Returned to Supplier'],
+] as const)(
+  'keeps closed %s records separate from successfully completed receipts',
+  (kind, status, label) => {
+    render(
+      <ShipmentList
+        shipments={[{ ...shipment(1), kind, status }]}
+        catalogue={[]}
+        locationName={() => 'Site'}
+        statusLabel={() => label}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(document.querySelector('.shipment-card.is-completed')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Completed/ }));
+    expect(screen.getByText('No shipments match these filters')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Closed/ }));
+    expect(screen.getByText('Item 1')).toBeTruthy();
+  },
+);
 
 it('lists arranged pickups as "Waiting for pickup" and filters them', () => {
   const pickup = { ...shipment(2), status: undefined, vehicle: '', pickupOfferId: 'offer' };

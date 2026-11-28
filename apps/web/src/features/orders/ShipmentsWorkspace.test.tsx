@@ -2,6 +2,7 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import type { ReactElement } from 'react';
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render as baseRender,
@@ -204,6 +205,101 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 describe('unified warehouse shipments', () => {
+  it('keeps shipment cards visible during refresh and updates their authoritative progress without a transaction', async () => {
+    render(<ShipmentsWorkspace role="distributor" section="intake" />);
+    expect(await screen.findByText('Actual flour')).toBeTruthy();
+    const card = document.querySelector('.shipment-card');
+    let finish!: (value: typeof state) => void;
+    mocks.get.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Refreshing…')).toBeTruthy();
+    expect(screen.getByText('Actual flour')).toBeTruthy();
+    expect(screen.queryByRole('status', { name: 'Loading shipments' })).toBeNull();
+    const next = structuredClone(state);
+    next.logistics!.shipments[0].status = 3;
+    next.logistics!.shipments[0].receivedAt = now;
+    await act(async () => finish(next));
+    expect(document.querySelector('.shipment-card')).toBe(card);
+    expect(
+      within(screen.getByRole('list', { name: 'Delivery progress' })).getByRole('listitem', {
+        name: 'Received: Complete',
+      }),
+    ).toBeTruthy();
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
+  it.each([
+    [2, 'Awaiting carrier acceptance', 'Current', 'Pending', 'Review delivery request'],
+    [3, 'Awaiting dispatch', 'Current', 'Pending', 'Record dispatch'],
+    [4, 'In transit', 'Complete', 'Pending', 'Waiting for Retailer to confirm receipt'],
+    [5, 'Received by Retailer', 'Complete', 'Complete', 'No action required'],
+    [6, 'Cancelled', 'Pending', 'Pending', 'No action required'],
+  ])(
+    'keeps product delivery stage %s truthful before a recorded shipment is discovered',
+    async (stage, statusLabel, pickupState, receiptState, nextAction) => {
+      const next = structuredClone(state);
+      next.orders = [
+        {
+          orderId: hash('a'),
+          itemId: hash('5'),
+          seller: supplier,
+          buyer: manufacturer,
+          sellerName: 'Manufacturer One',
+          buyerName: 'Retailer One',
+          requested: '4',
+          status: 1,
+          expiresAt: now + 86400,
+          productDelivery: {
+            stage,
+            distributor: carrier,
+            fromLocation: source,
+            toLocation: location,
+          },
+        },
+      ];
+      mocks.get.mockResolvedValue(next);
+      render(<ShipmentsWorkspace role="distributor" section="deliveries" initialKind="product" />);
+      const progress = await screen.findByRole('list', { name: 'Delivery progress' });
+      expect(
+        within(progress).getByRole('listitem', { name: `Pickup: ${pickupState}` }),
+      ).toBeTruthy();
+      expect(
+        within(progress).getByRole('listitem', { name: `Received: ${receiptState}` }),
+      ).toBeTruthy();
+      expect(
+        within(document.querySelector('.shipment-card__heading') as HTMLElement).getByText(
+          statusLabel,
+        ),
+      ).toBeTruthy();
+      expect(screen.getByText(nextAction)).toBeTruthy();
+      expect(mocks.prepare).not.toHaveBeenCalled();
+      expect(mocks.sign).not.toHaveBeenCalled();
+    },
+  );
+  it('does not infer arrival or receipt from a passed expected arrival time', async () => {
+    const next = structuredClone(state);
+    next.logistics!.shipments[0].expectedAt = now - 30;
+    mocks.get.mockResolvedValue(next);
+    render(
+      <ShipmentsWorkspace role="distributor" section="intake" initialShipmentId={shipmentId} />,
+    );
+    const progress = await screen.findByRole('list', { name: 'Shipment progress' });
+    expect(
+      within(progress).getByText('In Transit').closest('li')?.classList.contains('is-current'),
+    ).toBe(true);
+    expect(
+      within(progress).getByText('Arrived').closest('li')?.classList.contains('is-pending'),
+    ).toBe(true);
+    expect(
+      within(progress).getByText('Received').closest('li')?.classList.contains('is-pending'),
+    ).toBe(true);
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
   it('verifies a receipt landing QR without a public URL setting and never auto-confirms receipt', async () => {
     vi.stubEnv('VITE_PUBLIC_APP_URL', undefined);
     const qr = encodeShipmentQr({
@@ -408,8 +504,9 @@ describe('unified warehouse shipments', () => {
     ).toBeTruthy();
     expect(screen.getByRole('img', { name: 'Ingredient image placeholder' })).toBeTruthy();
     // Journey: from the Distributor's warehouse to the Manufacturer's destination.
-    const journey = screen.getByLabelText('Delivery journey');
-    expect(journey.textContent).toContain('Your warehouse');
+    const journey = screen.getByLabelText('Shipment journey');
+    expect(journey.textContent).toContain('Warehouse A');
+    expect(journey.textContent).toContain('Actual Distributor Company');
     expect(journey.textContent).toContain('Actual Manufacturer Company');
     expect(screen.queryByText('No matching shipments')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Record physical dispatch' })).toBeNull();
@@ -575,8 +672,8 @@ describe('unified warehouse shipments', () => {
 
     render(<ShipmentsWorkspace role="distributor" section="deliveries" initialKind="ingredient" />);
 
-    expect(await screen.findByText('Pickup Not recorded')).toBeTruthy();
-    expect(screen.getByText('Arrives Not recorded')).toBeTruthy();
+    expect(await screen.findByText('Planned pickup Not recorded')).toBeTruthy();
+    expect(screen.getByText('Expected arrival Not recorded')).toBeTruthy();
     expect(screen.getAllByText('Not recorded').length).toBeGreaterThanOrEqual(1);
     expect(document.querySelector('.shipment-journey')).toBeTruthy();
   });

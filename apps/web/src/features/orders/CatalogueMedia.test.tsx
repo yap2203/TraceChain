@@ -132,3 +132,25 @@ it.each([404, 409, 503])(
     expect(screen.queryByText('No image provided')).toBeNull();
   },
 );
+
+it('uses an icon-only shipment fallback while preserving missing and failed media distinctions', async () => {
+  const missing = render(<CatalogueImage compact alt="Shipment" category="Ingredient" />);
+  expect(screen.getByRole('img', { name: 'Ingredient image placeholder' })).toBeTruthy();
+  expect(screen.getByText('No image provided').classList.contains('sr-only')).toBe(true);
+  expect(screen.queryByText('Ingredient')).toBeNull();
+  missing.unmount();
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 503 })));
+  render(
+    <CatalogueImage
+      compact
+      alt="Shipment"
+      category="Ingredient"
+      path="/catalogue/compact-failed/image"
+    />,
+  );
+  expect(
+    await screen.findByRole('img', { name: 'Ingredient image could not be loaded' }),
+  ).toBeTruthy();
+  expect(screen.getByText('Image could not be loaded').classList.contains('sr-only')).toBe(true);
+  expect(screen.queryByText('No image provided')).toBeNull();
+});

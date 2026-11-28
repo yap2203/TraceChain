@@ -1,4 +1,4 @@
-import { Check, Circle, Clock3 } from 'lucide-react';
+import { AlertTriangle, Check, Circle, Clock3 } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 export interface StatusTimelineStep {
@@ -6,7 +6,7 @@ export interface StatusTimelineStep {
   detail?: string;
   icon?: ReactNode;
   label: string;
-  state: 'complete' | 'current' | 'pending';
+  state: 'complete' | 'current' | 'pending' | 'blocked';
 }
 
 export function StatusTimeline({
@@ -16,7 +16,7 @@ export function StatusTimeline({
 }: {
   label?: string;
   steps: StatusTimelineStep[];
-  variant?: 'default' | 'custody' | 'arrival' | 'route';
+  variant?: 'default' | 'custody' | 'arrival' | 'route' | 'shipment';
 }) {
   return (
     <ol
@@ -24,11 +24,23 @@ export function StatusTimeline({
       aria-label={label}
     >
       {steps.map((step) => {
-        const Icon = step.state === 'complete' ? Check : step.state === 'current' ? Clock3 : Circle;
+        const Icon =
+          step.state === 'complete'
+            ? Check
+            : step.state === 'current'
+              ? Clock3
+              : step.state === 'blocked'
+                ? AlertTriangle
+                : Circle;
         return (
           <li
             key={step.label}
             className={`is-${step.state}`}
+            aria-label={
+              variant === 'shipment'
+                ? `${step.label}: ${step.state === 'complete' ? 'Complete' : step.state === 'current' ? 'Current' : step.state === 'blocked' ? 'Needs attention' : 'Pending'}`
+                : undefined
+            }
             aria-current={step.state === 'current' ? 'step' : undefined}
           >
             <span className="workspace-status-timeline__icon" aria-hidden="true">

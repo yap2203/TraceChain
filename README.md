@@ -1132,11 +1132,19 @@ transaction. Confirmed decisions remain protected during refresh recovery. Produ
 separate detail and list destinations using the existing query URLs. Shipment status is selected once
 via tabs; additional ingredient-delivery filters cover companies and warehouses. Refresh metadata is
 compact and relative beside Refresh, with explicit stale/failed states; its local clock never polls RPC.
+Shared shipment lists use compact tracking cards, 96px thumbnails and one grouped status/search/sort/
+clear toolbar. Supplier, Manufacturer, Distributor and Retailer journeys share Pickup, In transit and
+Received progress from recorded shipment/workflow state. Planned pickup, actual dispatch, expected
+arrival and actual receipt remain separate; a passed ETA never advances the timeline. Partial and
+exceptional records are not completed receipts; cancelled/returned records have a Closed filter.
+Icon-only thumbnails preserve accessible missing/failed image distinctions. Card-shaped loading and
+existing background-refresh retention add no requests or polling. Order-assigned dispatch and explicit
+recipient QR/MetaMask receipt remain unchanged.
 Evidence keeps disclosed content and the verification outcome visible, with detailed checks collapsed.
 Navigation and page tabs use a shared red needs-action badge (hidden at zero, 99+ above 99). Counts
 observe existing wallet/session-bound query results only: no new polling or RPC requests. Normal
-refreshes update them; confirmed actions invalidate old counts. Tabs reserve badge space and use a
-transparent tabs with a cyan active underline/text, hover/focus states and horizontal mobile scrolling.
+refreshes update them; confirmed actions invalidate old counts. Transparent tabs reserve badge space
+with a cyan active underline/text, hover/focus states and horizontal mobile scrolling.
 Existing requests show a small loading indicator; unknown/failed/stale counts retain accessible
 unavailable text without a visible symbol or false zero. Unsupported destinations remain quiet. Complete
 received-order aggregates survive unrelated sent/detail/partial queries; incomplete responses cannot
