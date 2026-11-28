@@ -8,7 +8,7 @@ export function actionCountLabel(count: ActionCount, label: string) {
   return label;
 }
 
-/** Needs-action counts, never unread notifications. Failed/stale counts are neutral, not zero. */
+/** Needs-action counts, never unread notifications. Unknown counts remain accessible, not zero. */
 export function ActionCountBadge({
   count,
   label,
@@ -21,7 +21,7 @@ export function ActionCountBadge({
   const content =
     count === null || count === 'loading' ? (
       <span
-        className={`workspace-action-indicator${count === 'loading' ? ' is-loading' : ''}`}
+        className={count === 'loading' ? 'workspace-action-indicator is-loading' : 'sr-only'}
         role={count === 'loading' ? 'status' : 'img'}
         aria-label={
           count === 'loading'

@@ -937,6 +937,9 @@
   }
   .orders-page {
     @apply min-w-[0] max-w-[100%];
+    display: grid;
+    gap: 12px;
+    width: 100%;
   }
   .orders-page-header {
     @apply flex items-start justify-between gap-[16px] flex-wrap;
@@ -947,6 +950,24 @@
   .orders-page-header h2,
   .orders-page-header p {
     @apply m-0;
+  }
+  .orders-page-header h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--text-title);
+  }
+  .orders-page-header h2 > svg {
+    flex-shrink: 0;
+    color: var(--c-teal);
+  }
+  .orders-page-header > .orders-page-header__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    max-width: 100%;
+    margin-left: auto;
   }
   .orders-page-header p {
     @apply text-[13px] leading-[1.5];
@@ -1837,14 +1858,25 @@
     @apply w-full text-[12px];
   }
   .requests-toolbar {
-    grid-template-columns: minmax(220px, 2fr) minmax(180px, 1fr);
-    max-width: 720px;
+    grid-template-columns: minmax(0, 1fr) minmax(160px, 210px);
+    width: 100%;
+    max-width: none;
+  }
+  .requests-toolbar .workspace-form-field > label > span {
+    @apply sr-only;
   }
   .requests-mobile {
     @apply hidden gap-[12px];
   }
-  .requests-desktop {
+  .requests-desktop,
+  .requests-loading {
     @apply min-w-[0] max-w-[100%] overflow-hidden;
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius);
+    background: var(--c-surface);
+  }
+  .requests-loading {
+    padding: 14px;
   }
   .requests-mobile > .workspace-card {
     @apply grid gap-[12px];
@@ -5146,6 +5178,18 @@
     color: var(--c-text);
     background: var(--c-border2);
   }
+  .workspace-status-tabs--chips button {
+    border-radius: 999px;
+  }
+  .workspace-status-tabs--chips button[aria-pressed='true'] {
+    color: var(--c-on-accent);
+    background: var(--c-teal);
+    border-color: var(--c-teal);
+  }
+  .workspace-status-tabs--chips button[aria-pressed='true'] strong {
+    color: inherit;
+    background: color-mix(in srgb, var(--c-on-accent) 14%, transparent);
+  }
   .ingredient-summary-card--navigation {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -5213,7 +5257,7 @@
     color: var(--c-teal);
     font-weight: 700;
     border-bottom-color: var(--c-teal);
-    background: var(--c-teal-light);
+    background: transparent;
   }
   .workspace-status-tabs--tabs button:focus-visible {
     outline: 2px solid var(--c-teal);
@@ -5912,7 +5956,7 @@
 
 /* Tabs for merged sidebar sections (e.g. Orders: Buying / Selling). */
 .workspace-section-tabs {
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
 /* Clickable inventory cards (My ingredients, custody inventory, product batches): the whole card opens details. */
@@ -6103,5 +6147,24 @@
 }
 .requests-overview__filters > strong {
   white-space: nowrap;
+  color: var(--c-text2);
+}
+
+/* Shared order lists override the generic Table cell utilities, across stakeholder roles. */
+.requests-desktop :is(th, td) {
+  padding: 10px 14px;
+}
+.requests-desktop :is(th, td):nth-child(4) {
+  width: 11rem;
+}
+.requests-desktop :is(th, td):last-child {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+.requests-desktop tbody tr:last-child {
+  border-bottom: 0;
+}
+.requests-desktop td:nth-child(5) {
   color: var(--c-text2);
 }

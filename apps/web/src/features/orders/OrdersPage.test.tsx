@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
@@ -32,6 +32,66 @@ const state = {
   locations: [{ company: actor, location: 'factory', label: 'My factory' }],
 };
 describe('browse and request-only UI', () => {
+  it('keeps the compact request header and records during refresh, with one progress message and a retained error state', async () => {
+    let resolveInitial!: (value: unknown) => void;
+    api.getOrders.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveInitial = resolve;
+      }),
+    );
+    render(
+      <MemoryRouter>
+        <OrdersPage role="manufacturer" mode="manage" fixedDirection="received" />
+      </MemoryRouter>,
+    );
+    const heading = screen.getByRole('heading', { name: 'Product requests from Retailers' });
+    expect(heading.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Refresh' }).hasAttribute('disabled')).toBe(true);
+    const summary = {
+      ...state,
+      orders: [
+        {
+          orderId: 'summary',
+          itemId: 'product',
+          seller: actor,
+          buyer: 'retailer',
+          buyerName: 'Retailer A',
+          kind: 2,
+          requested: '2',
+          status: 1,
+          decision: { status: 0 },
+          expiresAt: 2000000000,
+        },
+      ],
+      catalogue: [{ itemId: 'product', name: 'Chocolate bars', unit: 'each', kind: 2 }],
+      pagination: { page: 1, pageSize: 20, total: 1, counts: { all: 1, attention: 1 } },
+      readModel: {
+        updatedAt: new Date().toISOString(),
+        stale: false,
+        refreshing: false,
+        refreshFailed: false,
+      },
+    };
+    await act(async () => resolveInitial(summary));
+    expect(await screen.findByText('Updated just now')).toBeTruthy();
+    expect(screen.getByText('1 result').classList.contains('sr-only')).toBe(true);
+    let rejectRefresh!: (reason: Error) => void;
+    api.getOrders.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectRefresh = reject;
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Refreshing…')).toBeTruthy();
+    expect(screen.queryByText('Updating requests…')).toBeNull();
+    expect(screen.getAllByText('Chocolate bars').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Refresh' }).hasAttribute('disabled')).toBe(true);
+    await act(async () => rejectRefresh(new Error('The order service is unavailable.')));
+    expect(await screen.findByText(/Refresh failed · saved records/)).toBeTruthy();
+    expect(screen.getAllByText('Chocolate bars').length).toBeGreaterThan(0);
+    expect(api.getOrders).toHaveBeenCalledTimes(2);
+    expect(api.prepareOrder).not.toHaveBeenCalled();
+  });
   it('requests summary pages first and fetches full detail only when a row is opened', async () => {
     const rows = [
       {

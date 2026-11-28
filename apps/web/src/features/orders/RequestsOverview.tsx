@@ -233,6 +233,9 @@ export function RequestsOverview({
 
   return (
     <section className="requests-overview" aria-label="Requests">
+      <span className="sr-only" aria-live="polite">
+        {resultLabel}
+      </span>
       <div className="requests-overview__filters">
         <StatusTabs
           label="Filter requests by status"
@@ -258,7 +261,6 @@ export function RequestsOverview({
             { value: 'closed', label: 'Closed', count: summaryCount('closed', summaries.closed) },
           ]}
         />
-        <strong aria-live="polite">{resultLabel}</strong>
       </div>
       <div className="requests-toolbar">
         <Input
@@ -402,7 +404,11 @@ export function RequestsOverview({
 }
 
 export function RequestsLoading() {
-  return <LoadingIndicator page layout="table" label="Loading requests" />;
+  return (
+    <div className="requests-loading">
+      <LoadingIndicator embedded layout="table" columns={6} label="Loading requests" />
+    </div>
+  );
 }
 
 function SummaryFilter({

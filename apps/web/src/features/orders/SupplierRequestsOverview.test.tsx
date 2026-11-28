@@ -163,6 +163,8 @@ describe('Supplier quantity request inbox', () => {
   it('shows clear loading, empty and filtered-empty states without fixtures', () => {
     const { rerender } = render(<RequestsLoading />);
     expect(screen.getByRole('status', { name: 'Loading requests' })).toBeTruthy();
+    expect(document.querySelector('.requests-loading .embedded-skeleton')).toBeTruthy();
+    expect(document.querySelector('.page-skeleton__heading')).toBeNull();
     rerender(
       <RequestsOverview
         actor={actor}
@@ -270,7 +272,10 @@ it.each([
       />,
     );
     expect(screen.getByPlaceholderText(placeholder)).toBeTruthy();
-    expect(screen.getByText('1 result')).toBeTruthy();
+    expect(screen.getByText('1 result').classList.contains('sr-only')).toBe(true);
+    expect(screen.getByLabelText('Search requests')).toBeTruthy();
+    expect(screen.getByLabelText('Sort')).toBeTruthy();
+    expect(document.querySelector('.requests-overview__filters > strong')).toBeNull();
     expect(screen.queryByText('1 results')).toBeNull();
     expect(screen.queryByRole('navigation', { name: 'Order pages' })).toBeNull();
   },
@@ -287,7 +292,7 @@ it('keeps plural results and a concise, role-aware next action', () => {
       onView={vi.fn()}
     />,
   );
-  expect(screen.getByText('2 results')).toBeTruthy();
+  expect(screen.getByText('2 results').classList.contains('sr-only')).toBe(true);
   const product = { ...request, productDelivery: { stage: 5 } };
   expect(nextAction(product, actor)).toBe('No action required');
   expect(nextAction({ ...product, productDelivery: { stage: 4 } }, buyer)).toBe('Confirm receipt');

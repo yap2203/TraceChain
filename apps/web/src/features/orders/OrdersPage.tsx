@@ -14,7 +14,7 @@ import { reportError } from '../../components/ui/feedback';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { RefreshCw } from 'lucide-react';
+import { ClipboardList, RefreshCw } from 'lucide-react';
 import { targetChainId } from '../../config/chain';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
@@ -310,11 +310,12 @@ export function OrdersPage({
       if (order) setIdentityStatus(await orderIdentity(order.orderId, { action: 'status' }));
     });
   return (
-    <div className="orders-page" style={{ display: 'grid', gap: 16, width: '100%' }}>
+    <div className="orders-page">
       {!manufacturerIngredientDetail && (
         <header className="orders-page-header">
           <div>
             <h2 style={{ color: T.navy }}>
+              <ClipboardList size={21} aria-hidden="true" />
               {evidenceOnly
                 ? 'Company evidence request'
                 : mode === 'manage'
@@ -357,19 +358,19 @@ export function OrdersPage({
                     : 'Find products, request quantities and track delivery. No payments are processed.'}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="orders-page-header__actions">
             <ReadModelStatus state={data} refreshing={!!data && loading} failed={refreshFailed} />
             <Btn
               variant="outline"
               icon={<RefreshCw size={16} />}
-              disabled={busy}
+              disabled={busy || loading}
               onClick={() =>
                 void run(async () => {
                   await load();
                 })
               }
             >
-              {busy ? 'Working…' : 'Refresh data'}
+              {tab === 'orders' ? 'Refresh' : 'Refresh data'}
             </Btn>
           </div>
         </header>
@@ -403,7 +404,6 @@ export function OrdersPage({
           />
         )}
       {notice && <Alert type="success" message={notice} />}
-      {loading && data?.pagination && <p role="status">Updating requests…</p>}
       {!data && !error && (tab === 'orders' ? <RequestsLoading /> : <CatalogueSkeleton />)}
       {data && role !== 'supplier' && tab === 'catalogue' && (
         <CatalogueBrowser

@@ -36,6 +36,7 @@ it('separates refresh progress, stale data, failed refresh and missing timestamp
   vi.setSystemTime(new Date('2026-11-28T10:02:00Z'));
   const { rerender } = render(<ReadModelStatus state={state} refreshing />);
   expect(screen.getByRole('status').textContent).toContain('Refreshing');
+  expect(screen.getByRole('status').querySelector('svg[aria-hidden="true"]')).toBeTruthy();
   rerender(<ReadModelStatus state={{ readModel: { ...state.readModel, stale: true } }} />);
   expect(screen.getByRole('status').textContent).toContain('Stale data');
   rerender(<ReadModelStatus state={state} failed />);

@@ -1136,12 +1136,15 @@ Evidence keeps disclosed content and the verification outcome visible, with deta
 Navigation and page tabs use a shared red needs-action badge (hidden at zero, 99+ above 99). Counts
 observe existing wallet/session-bound query results only: no new polling or RPC requests. Normal
 refreshes update them; confirmed actions invalidate old counts. Tabs reserve badge space and use a
-cyan active underline/background, with hover/focus states and horizontal mobile scrolling. Existing
-requests show a small loading indicator; unknown/failed/stale counts use a neutral dash with accessible
-unavailable text, never a question mark or false zero. Unsupported destinations remain quiet. Complete
+transparent tabs with a cyan active underline/text, hover/focus states and horizontal mobile scrolling.
+Existing requests show a small loading indicator; unknown/failed/stale counts retain accessible
+unavailable text without a visible symbol or false zero. Unsupported destinations remain quiet. Complete
 received-order aggregates survive unrelated sent/detail/partial queries; incomplete responses cannot
 establish a total. No extra badge queries or polling are added. These are action counts, not unread
 notifications.
+Shared order lists use compact filter chips, a full-width search/bounded sort toolbar and one rounded
+table. Duplicate result totals are screen-reader-only; necessary pagination and role-specific request
+cards remain. Refresh status stays beside Refresh, with retained records and one progress message.
 
 Success notifications disappear after 4 seconds; error notifications after 7 seconds. Only the exact
 current sidebar page is highlighted, including the single Evidence Exchange destination.

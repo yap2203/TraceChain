@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import type { OrdersState } from './orders.api';
 
 /** Display clock only. Never fetches or treats a saved snapshot as a fresh chain read. */
@@ -44,9 +45,12 @@ export function ReadModelStatus({
   return (
     <span
       role="status"
-      className="text-[length:var(--text-label)] text-ws-text2"
+      className="inline-flex items-center gap-2 text-[length:var(--text-label)] text-ws-text2"
       title={model?.updatedAt}
     >
+      {text === 'Refreshing…' && (
+        <RefreshCw size={13} aria-hidden="true" className="motion-safe:animate-spin shrink-0" />
+      )}
       {text}
     </span>
   );

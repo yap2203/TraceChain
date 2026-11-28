@@ -1,5 +1,13 @@
 # Project Progress
 
+## 2026-11-29 - Compact shared Orders presentation
+
+- Navigation tabs retain cyan active text/underline with a transparent background; status filters use compact rounded accent chips with theme contrast tokens. Unknown action counts remain accessible without a visible dash/help icon; real badges and existing loading/count logic are unchanged.
+- Shared Orders headers have a modest icon, compact spacing and a stable right-aligned Refresh/status group. The shared update status adds a reduced-motion-aware spinner; removed the duplicate Updating requests paragraph. Existing rows remain during background refresh and failed refresh still shows the saved-record warning.
+- Shared request lists use the full available search width with bounded sort, accessible visually hidden toolbar labels, one rounded/bordered compact table, consistent cells and a right-aligned secondary View details action. Repeated floating totals are screen-reader-only; pagination, counts, filters and Supplier request cards remain intact. Initial request loading reuses the existing embedded skeleton without another heading/card stack.
+- No new requests/polling, business logic, permissions, transaction, contract, configuration or deployment changes.
+- Validation: all 566 frontend tests across 85 files passed with two workers, including 78 focused request/navigation/evidence/shipment/refresh tests. Frontend/API/shared/SSI typechecks, frontend production build, changed-file Prettier and Git whitespace checks passed. Root typecheck retains four existing CompanyProofRegistry.reject contract-test typing errors. Desktop/mobile dark/light rendering was not visually verified because browser tooling is unavailable; loading/populated/empty/error/background-refresh behavior is covered by tests.
+
 ## 2026-11-29 - Shared navigation tabs and reliable count states
 
 - Shared navigation tabs now have a cyan underline, selected background, consistent sizing, hover/focus states and reserved badge slots; status-filter chips remain distinct. Existing route/ARIA/arrow-key behavior and horizontally scrolling mobile tabs are preserved across Orders, Deliveries, Custody, Warehouse stock and Evidence Exchange.

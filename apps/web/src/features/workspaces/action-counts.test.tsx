@@ -153,6 +153,12 @@ it('uses server aggregate order counts and a consistent accessible 99+ badge', (
 it('distinguishes a failed count from confirmed zero without showing a red number', () => {
   const { container, rerender } = render(<ActionCountBadge count={null} label="Orders" />);
   expect(screen.getByRole('img', { name: 'Orders action count unavailable' })).toBeTruthy();
+  expect(
+    screen
+      .getByRole('img', { name: 'Orders action count unavailable' })
+      .classList.contains('sr-only'),
+  ).toBe(true);
+  expect(container.querySelector('.workspace-action-indicator')).toBeNull();
   expect(container.querySelector('.workspace-action-count')).toBeNull();
   expect(container.querySelector('svg')).toBeNull();
   expect(container.textContent).not.toContain('?');
