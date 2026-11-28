@@ -1,4 +1,6 @@
 import { BackNavigation } from '../../components/ui/BackNavigation';
+import { ListPageHeader, ListToolbar, ListResultCount } from '../workspaces/shared/ui/ListPage';
+import { ReadModelStatus } from './ReadModelStatus';
 import { formatLocationLabel } from './location-format';
 import { CatalogueImage } from './CatalogueMedia';
 import { reportError } from '../../components/ui/feedback';
@@ -13,6 +15,7 @@ import {
   Hourglass,
   Inbox,
   Package,
+  Search,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -507,6 +510,7 @@ export function CustodyOffersWorkspace({
     [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
+  const [search, setSearch] = useState('');
   const [batch, setBatch] = useState(''),
     [from, setFrom] = useState(''),
     [warehouse, setWarehouse] = useState(''),
@@ -581,6 +585,12 @@ export function CustodyOffersWorkspace({
       : undefined;
   const visible = offers
     .filter((offer) => data && same(receiver ? offer.distributor : offer.sender, data.actor))
+    .filter((offer) =>
+      [offer.itemName, offer.senderName, offer.distributorName, offer.offerId]
+        .join(' ')
+        .toLocaleLowerCase()
+        .includes(search.trim().toLocaleLowerCase()),
+    )
     // Newest first; offers without a creation time fall back to their expiry.
     .sort(
       (a, b) =>
@@ -691,20 +701,19 @@ export function CustodyOffersWorkspace({
           </div>
         </header>
       ) : (
-        <SectionTitle
+        <ListPageHeader
           title="Custody offers"
-          action={
-            <Btn
-              variant="outline"
-              icon={<RefreshCw size={16} />}
-              loading={busy === 'refresh'}
-              disabled={loading || !!busy}
-              onClick={() => void run('refresh', async () => {})}
-            >
-              Refresh
-            </Btn>
+          icon={<Inbox size={30} />}
+          status={
+            <ReadModelStatus
+              state={data}
+              refreshing={loading || busy === 'refresh'}
+              failed={!!error}
+            />
           }
-          sub={
+          refreshDisabled={loading || !!busy}
+          onRefresh={() => void run('refresh', async () => {})}
+          subtitle={
             receiver
               ? 'Review offers and arrange pickup.'
               : 'Distributor acceptance precedes pickup.'
@@ -713,9 +722,35 @@ export function CustodyOffersWorkspace({
       )}
       {error && <Alert type="error" message={error} />}
       {notice && <Alert type="success" message={notice} />}
+      {!params.get('offerId') && (
+        <>
+          <ListToolbar
+            label="Custody offer filters"
+            search={
+              <Input
+                label="Search custody offers"
+                type="search"
+                icon={<Search size={17} />}
+                placeholder="Search custody offers…"
+                value={search}
+                onChange={setSearch}
+              />
+            }
+            clear={!!search}
+            onClear={() => setSearch('')}
+          />
+          {(!error || data) && (
+            <ListResultCount
+              count={data ? visible.length : undefined}
+              singular="offer"
+              plural="offers"
+            />
+          )}
+        </>
+      )}
       {loading ? (
         <LoadingIndicator page label="Loading custody offers…" />
-      ) : selected && data ? (
+      ) : error && !data ? null : selected && data ? (
         <CustodyRequestDetail
           offer={selected}
           role={role}

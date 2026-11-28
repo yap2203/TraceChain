@@ -1,3 +1,4 @@
+import { ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { IngredientEvidenceReview } from '../../../production-flow/IngredientEvidenceReview';
 import {
@@ -452,8 +453,9 @@ export function IngredientEvidence({
           </div>
         </section>
       )}
-      {requests.length > 0 && (
-        <div className="evidence-toolbar">
+      <ListToolbar
+        label="Ingredient evidence filters"
+        filters={
           <EvidenceStatusSelect
             value={statusFilter}
             onChange={setStatusFilter}
@@ -462,8 +464,11 @@ export function IngredientEvidence({
                 .length
             }
           />
-        </div>
-      )}
+        }
+        clear={statusFilter !== 'all'}
+        onClear={() => setStatusFilter('all')}
+      />
+      <ListResultCount count={ordered.length} singular="request" plural="requests" />
       {ordered.length === 0 ? (
         <EmptyState
           icon={<FileCheck size={30} />}

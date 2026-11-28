@@ -1,15 +1,7 @@
+import { ListPageHeader, ListToolbar, ListToolbarLoading } from '../../shared/ui/ListPage';
+import { ReadModelStatus } from '../../../orders/ReadModelStatus';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
-import {
-  Archive,
-  Boxes,
-  CalendarClock,
-  FilterX,
-  Package,
-  PackageCheck,
-  Plus,
-  RefreshCw,
-  Search,
-} from 'lucide-react';
+import { Archive, Boxes, CalendarClock, Package, PackageCheck, Plus, Search } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import type { OperationalProductBatch } from '../../../blockchain/blockchain.api';
@@ -27,7 +19,6 @@ import {
   InventorySummaryCard,
   InventoryViewToggle,
   openCardOnClick,
-  SectionTitle,
   SelectField,
   type InventoryView,
 } from '../../shared/ui';
@@ -181,23 +172,23 @@ function OwnedProducts({
 
   return (
     <section className="ingredient-inventory manufacturer-product-inventory" aria-label="Products">
-      <SectionTitle
+      <ListPageHeader
         title="Products"
-        sub="Manage products made by your company."
-        action={
-          <div className="ingredient-page-actions action-row">
-            <Btn
-              variant="outline"
-              icon={<RefreshCw size={16} />}
-              disabled={refreshing}
-              onClick={() => void refresh()}
-            >
-              {refreshing ? 'Refreshing…' : 'Refresh'}
-            </Btn>
-            <Btn icon={<Plus size={16} />} onClick={onNew}>
-              Create product batch
-            </Btn>
-          </div>
+        subtitle="Manage products made by your company."
+        icon={<Package size={30} />}
+        status={
+          <ReadModelStatus
+            state={orders}
+            refreshing={loading || refreshing}
+            failed={!!error || !!metadataError}
+          />
+        }
+        refreshDisabled={refreshing}
+        onRefresh={() => void refresh()}
+        actions={
+          <Btn icon={<Plus size={16} />} onClick={onNew}>
+            Create product batch
+          </Btn>
         }
       />
 
@@ -212,7 +203,10 @@ function OwnedProducts({
       {metadataError && <Alert type="warning" message={metadataError} />}
 
       {loading ? (
-        <LoadingIndicator page label="Loading registered products…" />
+        <>
+          <ListToolbarLoading />
+          <LoadingIndicator page label="Loading registered products…" />
+        </>
       ) : error ? null : (
         <>
           <div className="ingredient-summary-grid" aria-label="Product inventory summary">
@@ -240,75 +234,76 @@ function OwnedProducts({
             />
           </div>
 
-          <div className="ingredient-toolbar" aria-label="Product batch filters">
-            <Input
-              label="Search products"
-              type="search"
-              icon={<Search size={17} />}
-              placeholder="Product name, batch reference or batch ID"
-              value={search}
-              onChange={setSearch}
-            />
-            <SelectField
-              label="Status"
-              value={status}
-              onChange={(value) => setStatus(value as typeof status)}
-              options={[
-                { value: 'all', label: 'All statuses' },
-                { value: 'active', label: 'Active' },
-                { value: 'suspended', label: 'Suspended' },
-                { value: 'recalled', label: 'Recalled' },
-                { value: 'expired', label: 'Expired' },
-                { value: 'archived', label: 'Archived' },
-              ]}
-            />
-            <SelectField
-              label="Expiry"
-              value={expiry}
-              onChange={(value) => setExpiry(value as typeof expiry)}
-              options={[
-                { value: 'all', label: 'Any expiry' },
-                { value: '30-days', label: 'Within 30 days' },
-                { value: '90-days', label: 'Within 90 days' },
-                { value: 'expired', label: 'Already expired' },
-              ]}
-            />
-            <SelectField
-              label="Sort"
-              value={sort}
-              onChange={(value) => setSort(value as typeof sort)}
-              options={[
-                { value: 'newest', label: 'Newest' },
-                { value: 'name', label: 'Name A–Z' },
-                { value: 'expiry', label: 'Expiry soonest' },
-                { value: 'quantity', label: 'Highest quantity' },
-              ]}
-            />
-            <label className="ingredient-archive-toggle">
-              <input
-                type="checkbox"
-                checked={showArchived}
-                onChange={(event) => setShowArchived(event.target.checked)}
+          <ListToolbar
+            label="Product batch filters"
+            search={
+              <Input
+                label="Search products"
+                type="search"
+                icon={<Search size={17} />}
+                placeholder="Product name, batch reference or batch ID"
+                value={search}
+                onChange={setSearch}
               />
-              Show archived
-            </label>
-            <Btn
-              variant="ghost"
-              size="sm"
-              icon={<FilterX size={15} />}
-              disabled={!filtersActive}
-              onClick={clearFilters}
-            >
-              Clear filters
-            </Btn>
-          </div>
+            }
+            sort={
+              <SelectField
+                label="Sort"
+                value={sort}
+                onChange={(value) => setSort(value as typeof sort)}
+                options={[
+                  { value: 'newest', label: 'Newest' },
+                  { value: 'name', label: 'Name A–Z' },
+                  { value: 'expiry', label: 'Expiry soonest' },
+                  { value: 'quantity', label: 'Highest quantity' },
+                ]}
+              />
+            }
+            extra={
+              <div className="workspace-list-toolbar__extra">
+                <SelectField
+                  label="Status"
+                  value={status}
+                  onChange={(value) => setStatus(value as typeof status)}
+                  options={[
+                    { value: 'all', label: 'All statuses' },
+                    { value: 'active', label: 'Active' },
+                    { value: 'suspended', label: 'Suspended' },
+                    { value: 'recalled', label: 'Recalled' },
+                    { value: 'expired', label: 'Expired' },
+                    { value: 'archived', label: 'Archived' },
+                  ]}
+                />
+                <SelectField
+                  label="Expiry"
+                  value={expiry}
+                  onChange={(value) => setExpiry(value as typeof expiry)}
+                  options={[
+                    { value: 'all', label: 'Any expiry' },
+                    { value: '30-days', label: 'Within 30 days' },
+                    { value: '90-days', label: 'Within 90 days' },
+                    { value: 'expired', label: 'Already expired' },
+                  ]}
+                />
+                <label className="ingredient-archive-toggle">
+                  <input
+                    type="checkbox"
+                    checked={showArchived}
+                    onChange={(event) => setShowArchived(event.target.checked)}
+                  />
+                  Show archived
+                </label>
+              </div>
+            }
+            clear={filtersActive}
+            onClear={clearFilters}
+          />
 
           <div className="ingredient-results-heading">
             <div className="ingredient-results-copy">
               <strong aria-live="polite">
                 {shown.length} {shown.length === 1 ? 'product' : 'products'}
               </strong>
-              <span>Quantities and status come from registered product records.</span>
             </div>
             <InventoryViewToggle value={view} onChange={changeView} label="Product view" />
           </div>
@@ -325,7 +320,6 @@ function OwnedProducts({
               icon={<Search size={44} />}
               title="No products match these filters"
               sub="Clear or adjust the filters to see more product batches."
-              action={<Btn onClick={clearFilters}>Clear filters</Btn>}
             />
           ) : (
             <div className={`ingredient-grid ingredient-grid--${view} manufacturer-product-grid`}>

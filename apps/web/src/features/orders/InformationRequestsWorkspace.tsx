@@ -14,6 +14,8 @@ import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { BadgeCheck, Inbox, Layers, RefreshCw, Search } from 'lucide-react';
+import { ListPageHeader, ListToolbar, ListResultCount } from '../workspaces/shared/ui/ListPage';
+import { ReadModelStatus } from './ReadModelStatus';
 import {
   getInformationRequests,
   getOrders,
@@ -47,7 +49,6 @@ import {
   Btn,
   EmptyState,
   Input,
-  SectionTitle,
   StatusTabs,
   TechnicalDetails,
 } from '../workspaces/shared/ui';
@@ -282,6 +283,14 @@ export function InformationRequestsWorkspace({
 
   return (
     <div className="information-requests-page workspace-page">
+      <ListPageHeader
+        title="Evidence Exchange"
+        subtitle="Review requests to share or verify evidence."
+        icon={<BadgeCheck size={30} />}
+        status={<ReadModelStatus state={data} refreshing={loading} failed={!!error} />}
+        refreshDisabled={loading}
+        onRefresh={() => void load()}
+      />
       {children && (
         <StatusTabs
           label="Information request category"
@@ -316,61 +325,66 @@ export function InformationRequestsWorkspace({
           ]}
         />
       )}
-      <SectionTitle
-        title="Evidence requests"
-        sub="Review requests to share or verify evidence."
-        action={
-          <Btn
-            variant="outline"
-            icon={<RefreshCw size={16} />}
-            disabled={loading}
-            onClick={() => void load()}
-          >
-            Refresh
-          </Btn>
-        }
-      />
-      <div className="evidence-toolbar">
-        {!showEvidence && !initialDirection && (
-          <div className="evidence-segmented" role="group" aria-label="Request direction">
-            {(['received', 'sent'] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={direction === value}
-                onClick={() => {
-                  setDirection(value);
-                  setParams({ direction: value });
-                }}
-              >
-                {value === 'received' ? 'Received' : 'Sent'}
-                <strong>{rows.filter((row) => row.direction === value).length}</strong>
-              </button>
-            ))}
-          </div>
-        )}
-        {!showEvidence && (
-          <>
-            <EvidenceStatusSelect value={status} onChange={setStatus} actionCount={actionCount} />
-            <div className="evidence-toolbar__search">
-              <Input
-                label="Search evidence requests"
-                type="search"
-                icon={<Search size={16} />}
-                value={search}
-                onChange={setSearch}
-                placeholder="Search company or purpose"
-              />
-            </div>
-          </>
-        )}
-      </div>
+      {!showEvidence && (
+        <ListToolbar
+          label="Evidence filters"
+          search={
+            <Input
+              label="Search evidence requests"
+              type="search"
+              icon={<Search size={16} />}
+              value={search}
+              onChange={setSearch}
+              placeholder="Search evidence requests…"
+            />
+          }
+          filters={
+            <EvidenceStatusSelect
+              value={status}
+              onChange={setStatus}
+              actionCount={data ? actionCount : undefined}
+            />
+          }
+          extra={
+            !initialDirection ? (
+              <div className="evidence-segmented" role="group" aria-label="Request direction">
+                {(['received', 'sent'] as const).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={direction === value}
+                    onClick={() => {
+                      setDirection(value);
+                      setParams({ direction: value });
+                    }}
+                  >
+                    {value === 'received' ? 'Received' : 'Sent'}
+                    <strong>{rows.filter((row) => row.direction === value).length}</strong>
+                  </button>
+                ))}
+              </div>
+            ) : undefined
+          }
+          clear={!!search || status !== 'all'}
+          onClear={() => {
+            setSearch('');
+            setStatus('all');
+          }}
+        />
+      )}
+      {!showEvidence && (!error || data) && (
+        <ListResultCount
+          count={data ? visibleRows.length : undefined}
+          singular="request"
+          plural="requests"
+        />
+      )}
       {error && <Alert type="error" message={error} />}
       {showEvidence ? (
         <Fragment key={ingredientMount}>{children}</Fragment>
-      ) : loading ? (
+      ) : loading && !data ? (
         <LoadingIndicator page layout="table" label="Loading evidence requests…" />
-      ) : visibleRows.length ? (
+      ) : error && !data ? null : visibleRows.length ? (
         <div className="evidence-table-card">
           <PaginatedTable>
             <table className="evidence-table" aria-label="Evidence requests">

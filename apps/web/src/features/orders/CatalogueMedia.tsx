@@ -10,12 +10,14 @@ export function CatalogueImage({
   category,
   large = false,
   compact = false,
+  packageFallback = false,
 }: {
   path?: string;
   alt: string;
   category?: string;
   large?: boolean;
   compact?: boolean;
+  packageFallback?: boolean;
 }) {
   const [source, setSource] = useState('');
   const [state, setState] = useState<MediaState>('idle');
@@ -83,11 +85,13 @@ export function CatalogueImage({
   const Icon =
     compact && (state === 'failed' || state === 'denied')
       ? ImageOff
-      : text.includes('plant') || text.includes('produce')
-        ? Leaf
-        : text
-          ? Package
-          : ImageIcon;
+      : packageFallback
+        ? Package
+        : text.includes('plant') || text.includes('produce')
+          ? Leaf
+          : text
+            ? Package
+            : ImageIcon;
   return (
     <div
       ref={setElement}

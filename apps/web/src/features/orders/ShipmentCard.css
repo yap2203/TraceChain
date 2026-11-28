@@ -1,0 +1,150 @@
+.shipment-card.compact-shipment-card {
+  grid-template-columns: minmax(240px, 360px) minmax(260px, 1fr) minmax(130px, 160px);
+  align-items: center;
+  gap: 20px;
+  min-height: 168px;
+  border-left-width: 1px;
+  grid-template-areas: none;
+}
+.compact-shipment-card__product {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+.compact-shipment-card .shipment-card__media img {
+  object-fit: contain;
+}
+.compact-shipment-card .shipment-card__heading {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  grid-area: auto;
+}
+.compact-shipment-card .shipment-card__media {
+  grid-area: auto;
+}
+.compact-shipment-card .shipment-card__heading h3 {
+  margin: 0;
+}
+.compact-shipment-card .shipment-card__chips > div {
+  align-items: center;
+  max-width: 100%;
+}
+.compact-shipment-card .shipment-card__chips dt {
+  display: flex;
+  flex-shrink: 0;
+}
+.compact-shipment-card .shipment-card__chips dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.compact-shipment-card .shipment-card__heading .compact-shipment-card__action {
+  color: var(--c-teal);
+  font-size: var(--text-label);
+}
+.shipment-card.compact-shipment-card .compact-shipment-card__journey {
+  display: block;
+  min-width: 0;
+  padding: 8px 0 8px 20px;
+  border-left: 1px solid var(--c-border);
+  border-radius: 0;
+  background: transparent;
+  grid-area: auto;
+}
+.compact-shipment-card .workspace-status-timeline--shipment .workspace-status-timeline__icon {
+  width: 28px;
+  height: 28px;
+}
+.compact-shipment-card .workspace-status-timeline--shipment li:not(:last-child)::after {
+  top: 14px;
+  left: calc(50% + 18px);
+  right: calc(-50% + 10px);
+}
+.compact-shipment-card__facts {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--text-meta);
+  color: var(--c-text2);
+  overflow-wrap: anywhere;
+}
+.compact-shipment-card__facts :is(span, time) {
+  color: var(--c-text2);
+  font-size: var(--text-meta);
+}
+.compact-shipment-card__actions {
+  display: grid;
+  justify-items: end;
+  align-content: center;
+  gap: 24px;
+  min-width: 0;
+}
+.compact-shipment-card__actions > span {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.compact-shipment-card__actions > .workspace-button {
+  min-width: 116px;
+}
+.compact-shipment-card.shipment-card--skeleton .page-skeleton__line {
+  width: 100%;
+}
+.compact-shipment-card.shipment-card--skeleton .shipment-card__heading {
+  gap: 16px;
+}
+.compact-shipment-card__skeleton-progress {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.compact-shipment-card__skeleton-progress > span {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+}
+.compact-shipment-card.shipment-card--skeleton
+  .compact-shipment-card__skeleton-progress
+  > span
+  > span:first-child {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+}
+.compact-shipment-card.shipment-card--skeleton .compact-shipment-card__actions > span:first-child {
+  height: 24px;
+}
+.compact-shipment-card.shipment-card--skeleton .compact-shipment-card__actions > span:last-child {
+  height: 32px;
+}
+@container workspace (max-width: 760px) {
+  .shipment-card.compact-shipment-card {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    gap: 16px;
+  }
+  .compact-shipment-card__product {
+    grid-template-columns: 80px minmax(0, 1fr);
+  }
+  .compact-shipment-card .shipment-card__media {
+    width: 80px;
+    height: 80px;
+  }
+  .shipment-card.compact-shipment-card .compact-shipment-card__journey {
+    border-left: 0;
+    border-top: 1px solid var(--c-border);
+    padding: 16px 0 0;
+  }
+  .compact-shipment-card__actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .compact-shipment-card__actions > .workspace-button {
+    min-height: 40px;
+  }
+}

@@ -255,8 +255,8 @@ it('keeps received-request filter wording when search returns no rows', () => {
 });
 
 it.each([
-  ['sent', buyer, 'Ingredient or Supplier'],
-  ['received', actor, 'Product or Retailer'],
+  ['sent', buyer, 'Search orders…'],
+  ['received', actor, 'Search orders…'],
 ] as const)(
   'uses contextual search and singular results for %s requests without a disabled server pager',
   (direction, wallet, placeholder) => {
@@ -272,7 +272,7 @@ it.each([
       />,
     );
     expect(screen.getByPlaceholderText(placeholder)).toBeTruthy();
-    expect(screen.getByText('1 result').classList.contains('sr-only')).toBe(true);
+    expect(screen.getByText('1 result').closest('.shipment-results-heading')).toBeTruthy();
     expect(screen.getByLabelText('Search requests')).toBeTruthy();
     expect(screen.getByLabelText('Sort')).toBeTruthy();
     expect(document.querySelector('.requests-overview__filters > strong')).toBeNull();
@@ -292,7 +292,7 @@ it('keeps plural results and a concise, role-aware next action', () => {
       onView={vi.fn()}
     />,
   );
-  expect(screen.getByText('2 results').classList.contains('sr-only')).toBe(true);
+  expect(screen.getByText('2 results').closest('.shipment-results-heading')).toBeTruthy();
   const product = { ...request, productDelivery: { stage: 5 } };
   expect(nextAction(product, actor)).toBe('No action required');
   expect(nextAction({ ...product, productDelivery: { stage: 4 } }, buyer)).toBe('Confirm receipt');

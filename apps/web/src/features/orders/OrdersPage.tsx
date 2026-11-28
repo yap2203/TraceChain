@@ -46,6 +46,7 @@ import { getEvidenceDetails, prepareEvidenceRequest } from '../production-flow/p
 import { CatalogueBrowser, CatalogueSkeleton } from './CatalogueBrowser';
 import { SupplierStockSummary } from './SupplierStockSummary';
 import { ReadModelStatus } from './ReadModelStatus';
+import { ListPageHeader, ListToolbarLoading } from '../workspaces/shared/ui/ListPage';
 import { EvidenceRequestModal } from './EvidenceRequestModal';
 import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
@@ -309,74 +310,121 @@ export function OrdersPage({
     run(async () => {
       if (order) setIdentityStatus(await orderIdentity(order.orderId, { action: 'status' }));
     });
+  const catalogueHeader = (
+    <ListPageHeader
+      title={role === 'manufacturer' ? 'Supplier ingredients' : 'Browse products'}
+      subtitle={
+        role === 'manufacturer'
+          ? 'Browse supplier ingredients, check stock, or request evidence.'
+          : 'Browse products and send requests.'
+      }
+      icon={<ClipboardList size={30} />}
+      status={<ReadModelStatus state={data} refreshing={loading} failed={refreshFailed} />}
+      refreshDisabled={busy || loading}
+      refreshLabel="Refresh data"
+      onRefresh={() =>
+        void run(async () => {
+          await load();
+        })
+      }
+    />
+  );
   return (
     <div className="orders-page workspace-page">
-      {!manufacturerIngredientDetail && (
-        <header className="orders-page-header">
-          <div>
-            <h2 style={{ color: T.navy }}>
-              <ClipboardList size={21} aria-hidden="true" />
-              {evidenceOnly
-                ? 'Company evidence request'
-                : mode === 'manage'
+      {mode === 'browse' && !evidenceOnly && !data && !initialBatchId && catalogueHeader}
+      {(mode !== 'browse' || evidenceOnly) &&
+        !manufacturerIngredientDetail &&
+        (!selected &&
+        !evidenceOnly &&
+        (mode === 'manage' || (role === 'supplier' && tab === 'orders')) ? (
+          <ListPageHeader
+            title="Orders"
+            icon={<ClipboardList size={30} />}
+            subtitle={
+              role === 'supplier'
+                ? 'Review requests from Manufacturers.'
+                : role === 'retailer'
+                  ? 'Track requests to Manufacturers.'
+                  : fixedDirection === 'received'
+                    ? 'Review requests from Retailers.'
+                    : 'Track requests to Suppliers.'
+            }
+            status={
+              <ReadModelStatus state={data} refreshing={!!data && loading} failed={refreshFailed} />
+            }
+            refreshDisabled={busy || loading}
+            onRefresh={() =>
+              void run(async () => {
+                await load();
+              })
+            }
+          />
+        ) : (
+          <header className="orders-page-header">
+            <div>
+              <h2 style={{ color: T.navy }}>
+                <ClipboardList size={21} aria-hidden="true" />
+                {evidenceOnly
+                  ? 'Company evidence request'
+                  : mode === 'manage'
+                    ? role === 'distributor'
+                      ? 'Ingredient deliveries'
+                      : fixedDirection === 'received'
+                        ? role === 'supplier'
+                          ? 'Ingredient requests'
+                          : 'Product requests'
+                        : role === 'retailer'
+                          ? 'Product requests'
+                          : 'Ingredient requests'
+                    : mode === 'browse'
+                      ? role === 'retailer'
+                        ? 'Browse products'
+                        : 'Supplier ingredients'
+                      : role === 'supplier'
+                        ? evidenceOnly
+                          ? 'Company evidence request'
+                          : 'Incoming quantity requests'
+                        : 'Browse & requests'}
+              </h2>
+              <p>
+                {mode === 'manage'
                   ? role === 'distributor'
-                    ? 'Ingredient deliveries'
-                    : fixedDirection === 'received'
-                      ? role === 'supplier'
-                        ? 'Ingredient requests'
-                        : 'Product requests'
+                    ? 'Review assigned deliveries and confirm physical pickup.'
+                    : role === 'manufacturer' && fixedDirection !== 'received'
+                      ? 'Track requests to Suppliers.'
                       : role === 'retailer'
-                        ? 'Product requests'
-                        : 'Ingredient requests'
+                        ? 'Track requests to Manufacturers.'
+                        : role === 'manufacturer'
+                          ? 'Review requests from Retailers.'
+                          : 'Review requests from Manufacturers.'
                   : mode === 'browse'
-                    ? role === 'retailer'
-                      ? 'Browse products'
-                      : 'Supplier ingredients'
+                    ? role === 'manufacturer'
+                      ? 'Browse supplier ingredients, check stock, or request evidence.'
+                      : 'Open an item to see its registered details or send a request.'
                     : role === 'supplier'
                       ? evidenceOnly
-                        ? 'Company evidence request'
-                        : 'Incoming quantity requests'
-                      : 'Browse & requests'}
-            </h2>
-            <p>
-              {mode === 'manage'
-                ? role === 'distributor'
-                  ? 'Review assigned deliveries and confirm physical pickup.'
-                  : role === 'manufacturer' && fixedDirection !== 'received'
-                    ? 'Track requests to Suppliers.'
-                    : role === 'retailer'
-                      ? 'Track requests to Manufacturers.'
-                      : role === 'manufacturer'
-                        ? 'Review requests from Retailers.'
-                        : 'Review requests from Manufacturers.'
-                : mode === 'browse'
-                  ? role === 'manufacturer'
-                    ? 'Browse supplier ingredients, check stock, or request evidence.'
-                    : 'Open an item to see its registered details or send a request.'
-                  : role === 'supplier'
-                    ? evidenceOnly
-                      ? 'Manage company evidence linked to this request. Verification does not approve the order automatically.'
-                      : 'Review quantity requests and approve or reject them.'
-                    : 'Find products, request quantities and track delivery. No payments are processed.'}
-            </p>
-          </div>
-          <div className="orders-page-header__actions">
-            <ReadModelStatus state={data} refreshing={!!data && loading} failed={refreshFailed} />
-            <Btn
-              variant="outline"
-              icon={<RefreshCw size={16} />}
-              disabled={busy || loading}
-              onClick={() =>
-                void run(async () => {
-                  await load();
-                })
-              }
-            >
-              {tab === 'orders' ? 'Refresh' : 'Refresh data'}
-            </Btn>
-          </div>
-        </header>
-      )}
+                        ? 'Manage company evidence linked to this request. Verification does not approve the order automatically.'
+                        : 'Review quantity requests and approve or reject them.'
+                      : 'Find products, request quantities and track delivery. No payments are processed.'}
+              </p>
+            </div>
+            <div className="orders-page-header__actions">
+              <ReadModelStatus state={data} refreshing={!!data && loading} failed={refreshFailed} />
+              <Btn
+                variant="outline"
+                icon={<RefreshCw size={16} />}
+                disabled={busy || loading}
+                onClick={() =>
+                  void run(async () => {
+                    await load();
+                  })
+                }
+              >
+                {tab === 'orders' ? 'Refresh' : 'Refresh data'}
+              </Btn>
+            </div>
+          </header>
+        ))}
       {role !== 'supplier' && mode === 'combined' && !evidenceOnly && (
         <nav aria-label="Browse and requests" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <Btn
@@ -406,9 +454,19 @@ export function OrdersPage({
           />
         )}
       {notice && <Alert type="success" message={notice} />}
-      {!data && !error && (tab === 'orders' ? <RequestsLoading /> : <CatalogueSkeleton />)}
+      {!data &&
+        !error &&
+        (tab === 'orders' ? (
+          <>
+            {!selected && !evidenceOnly && <ListToolbarLoading />}
+            <RequestsLoading />
+          </>
+        ) : (
+          <CatalogueSkeleton />
+        ))}
       {data && role !== 'supplier' && tab === 'catalogue' && (
         <CatalogueBrowser
+          listHeader={mode === 'browse' ? catalogueHeader : undefined}
           actor={data.actor}
           busy={busy}
           items={availableItems}

@@ -30,6 +30,20 @@ const sender = '0x1000000000000000000000000000000000000001',
   distributor = '0x2000000000000000000000000000000000000002',
   offerId = '0x' + '12'.repeat(32);
 let offer: any;
+it('retains the list header and retry control without claiming an empty inbox when loading fails', async () => {
+  api.list.mockRejectedValueOnce(new Error('Custody service unavailable'));
+  render(
+    <MemoryRouter>
+      <CustodyOffersWorkspace role="distributor" receiver />
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText('Custody service unavailable')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Custody offers' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Refresh' }).hasAttribute('disabled')).toBe(false);
+  expect(screen.queryByText('No custody offers')).toBeNull();
+  expect(screen.queryByText('0 offers')).toBeNull();
+  expect(api.sign).not.toHaveBeenCalled();
+});
 beforeEach(() => {
   offer = {
     offerId,

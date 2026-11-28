@@ -1150,20 +1150,33 @@ unavailable text without a visible symbol or false zero. Unsupported destination
 received-order aggregates survive unrelated sent/detail/partial queries; incomplete responses cannot
 establish a total. No extra badge queries or polling are added. These are action counts, not unread
 notifications.
-Shared order lists use compact filter chips, a full-width search/bounded sort toolbar and one rounded
-table. Duplicate result totals are screen-reader-only; necessary pagination and role-specific request
-cards remain. Refresh status stays beside Refresh, with retained records and one progress message.
-Directional navigation labels stay in the tabs; content headings use shorter resource names such
-as Ingredient requests and Custody inventory. Shared page spacing uses the
-existing spacing scale: 28px from tabs to headings on desktop (16px on mobile), then 24px to the
-controls (20px on mobile). Inner control gaps stay compact. Evidence category tabs precede their
-header, and shipment/custody headings remain in place while initial records load.
+Shared list pages reuse the Shipments presentation through `ListPageHeader`, `ListToolbar`,
+`ListResultCount` and `ListToolbarLoading`. A cyan icon and short heading precede the existing
+directional navigation tabs, with refresh feedback and compact actions alongside. Orders, custody
+offers/inventory and Evidence Exchange use this layout across stakeholder roles; ingredient/product
+batch lists, catalogues, Retailer receipt history and Admin applications also reuse it. Existing
+Create/Register actions and role-specific summaries remain.
 
-Shipment lists use a single Shipments heading above their existing directional navigation tabs,
-with update status and Refresh alongside. Their shared toolbar places search and bounded sorting
-above the unchanged status pills, with Clear filters shown only for non-default selections and
-one result count below. Supplier, Manufacturer, Distributor and Retailer share this presentation;
-shipment cards, detail screens, permissions and requests are unchanged.
+The toolbar places search and bounded sorting above existing status pills and additional filters.
+Pages omit controls they do not use. Clear filters appears only for non-default selections, with
+one result count below the toolbar and necessary pagination retained. Shared navy/cyan and light
+theme tokens, responsive stacking and keyboard controls match Shipments. Loading placeholders
+reserve toolbar/count space, and refresh keeps existing records where available. Catalogue detail
+views hide the list header. Forms, detail workflows, dashboards, permissions, query
+scopes and polling are unchanged.
+
+Shipment lists share one compact `ShipmentCard`: a contained 96px product thumbnail, name and short
+shipment/order reference with quantity/vehicle chips, a Pickup → In transit → Received timeline,
+and one status badge with View details. Only viewer-actionable records show a short action label;
+assigned Distributor delivery jobs retain Record dispatch. Company/address blocks and duplicate
+batch references stay in details. Timeline dates use recorded dispatch/receipt facts or explicitly
+labelled planned pickup; missing facts and intermediate stops are omitted, and expected arrival
+never proves receipt. Partial, rejected, cancelled and returned states retain their original
+meaning. Mobile stacking and the shared loading skeleton follow the same card structure.
+This applies to Supplier shipments; Manufacturer incoming ingredients/outgoing products; Distributor
+warehouse arrivals and outgoing ingredient/product deliveries; and Retailer incoming products.
+Product receipt history, legacy receiving tables, direct-collection order notices, custody offers
+and shipment detail workflows keep their distinct presentation.
 
 Success notifications disappear after 4 seconds; error notifications after 7 seconds. Only the exact
 current sidebar page is highlighted, including the single Evidence Exchange destination.

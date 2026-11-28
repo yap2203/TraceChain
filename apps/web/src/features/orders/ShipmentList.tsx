@@ -1,25 +1,11 @@
+import { ShipmentCard, ShipmentCardSkeleton } from './ShipmentCard';
+import { ListToolbar, ListResultCount, ListToolbarLoading } from '../workspaces/shared/ui/ListPage';
 import { shipmentNeedsAction, shipmentNextAction } from './delivery-state';
 import { useMemo, useState } from 'react';
-import { Package, Search, Truck } from 'lucide-react';
+import { Package, Search } from 'lucide-react';
 import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
 
-import {
-  shipmentProgress,
-  shipmentStatusAccent,
-  shipmentStatusVariant,
-} from '../workspaces/shared/shipment-status';
-import {
-  Badge,
-  Btn,
-  EmptyState,
-  Input,
-  SelectField,
-  StatusTabs,
-  StatusTimeline,
-  openCardOnClick,
-} from '../workspaces/shared/ui';
-import { formatOperationalQuantity } from '../workspaces/shared/operational-format';
-import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
+import { EmptyState, Input, SelectField, StatusTabs } from '../workspaces/shared/ui';
 import type { OrderRecord } from './orders.api';
 import '../../components/ui/loading.css';
 
@@ -32,27 +18,9 @@ export function ShipmentListLoading() {
       aria-busy="true"
     >
       <span className="sr-only">Loading shipments</span>
-      <div className="shipment-filters shipment-filters--loading" aria-hidden="true">
-        <div className="shipment-filter-toolbar">
-          <span className="page-skeleton__line" />
-          <span className="page-skeleton__line" />
-        </div>
-        <div className="shipment-filter-status-row">
-          <span className="page-skeleton__line" />
-        </div>
-      </div>
-      <span className="page-skeleton__line shipment-results-loading" aria-hidden="true" />
+      <ListToolbarLoading />
       {Array.from({ length: 3 }, (_, index) => (
-        <div key={index} className="shipment-card shipment-card--skeleton" aria-hidden="true">
-          <div className="shipment-card__media">
-            <span className="page-skeleton__image" />
-          </div>
-          <div className="shipment-card__content">
-            <span className="page-skeleton__line page-skeleton__line--short" />
-            <span className="page-skeleton__line" />
-            <span className="page-skeleton__line" />
-          </div>
-        </div>
+        <ShipmentCardSkeleton key={index} />
       ))}
     </div>
   );
@@ -67,6 +35,7 @@ export function ShipmentList({
   actor,
   catalogue,
   locationName,
+  locationDisplayName,
   statusLabel,
   onOpen,
 }: {
@@ -74,6 +43,7 @@ export function ShipmentList({
   actor?: string;
   catalogue: OrderRecord[];
   locationName: (id?: string) => string;
+  locationDisplayName?: (id?: string) => string | undefined;
   statusLabel: (shipment: OrderRecord) => string;
   onOpen: (shipmentId: string) => void;
 }) {
@@ -137,8 +107,9 @@ export function ShipmentList({
 
   return (
     <section className="shipment-list" aria-label="Shipment records">
-      <div className="shipment-filters" role="group" aria-label="Shipment filters">
-        <div className="shipment-filter-toolbar">
+      <ListToolbar
+        label="Shipment filters"
+        search={
           <Input
             label="Search shipments"
             icon={<Search size={17} />}
@@ -147,6 +118,8 @@ export function ShipmentList({
             onChange={setSearch}
             placeholder="Search shipments…"
           />
+        }
+        sort={
           <SelectField
             label="Sort"
             value={sort}
@@ -157,8 +130,8 @@ export function ShipmentList({
               { value: 'item', label: 'Item name' },
             ]}
           />
-        </div>
-        <div className="shipment-filter-status-row">
+        }
+        filters={
           <StatusTabs
             label="Filter shipments by status"
             value={filter}
@@ -175,28 +148,15 @@ export function ShipmentList({
                 : []),
             ]}
           />
-          <div className="shipment-filter-clear">
-            {(search || filter !== 'all' || sort !== 'newest') && (
-              <Btn
-                variant="ghost"
-                onClick={() => {
-                  setSearch('');
-                  setFilter('all');
-                  setSort('newest');
-                }}
-              >
-                Clear filters
-              </Btn>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className="shipment-results-heading">
-        <strong aria-live="polite">
-          {visible.length} {visible.length === 1 ? 'shipment' : 'shipments'}
-        </strong>
-      </div>
+        }
+        clear={!!search || filter !== 'all' || sort !== 'newest'}
+        onClear={() => {
+          setSearch('');
+          setFilter('all');
+          setSort('newest');
+        }}
+      />
+      <ListResultCount count={visible.length} singular="shipment" plural="shipments" />
       {!shipments.length ? (
         <EmptyState
           icon={<Package size={38} />}
@@ -216,72 +176,28 @@ export function ShipmentList({
               const item = catalogueItem(catalogue, entry.batchId);
               const state = statusLabel(entry);
               const group = shipmentGroup(entry, state);
-              const sender = entry.senderName ?? 'Sending company';
-              const recipient = entry.recipientName ?? 'Receiving company';
-              const name = entry.itemName ?? item?.name ?? 'Registered shipment item';
-              const open = () => onOpen(entry.shipmentId);
               return (
-                <article
-                  className={`shipment-card is-${group}`}
-                  style={shipmentStatusAccent(state)}
+                <ShipmentCard
                   key={entry.shipmentId}
-                  onClick={openCardOnClick(open)}
-                >
-                  <div className="shipment-card__media">
-                    <CatalogueImage
-                      compact
-                      path={item?.imagePath}
-                      category={item?.category ?? entry.kind}
-                      alt={`${name} image`}
-                    />
-                  </div>
-                  <div className="shipment-card__content">
-                    <div className="shipment-card__heading">
-                      <div>
-                        <h3>{name}</h3>
-                        <p>
-                          {[
-                            item?.batchReference,
-                            `${entry.workflowOrderId ? 'ORD' : 'SHP'}-${String(entry.shipmentId).replace(/^0x/, '').slice(0, 8).toUpperCase()}`,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </p>
-                      </div>
-                      <Badge label={state} variant={shipmentStatusVariant(state)} />
-                    </div>
-
-                    <ShipmentJourney
-                      shipment={entry}
-                      sender={sender}
-                      recipient={recipient}
-                      origin={locationName(entry.fromLocation)}
-                      destination={locationName(entry.toLocation)}
-                    />
-
-                    <div className="shipment-card__next">
-                      <dl className="shipment-card__chips">
-                        <div>
-                          <dt>Quantity</dt>
-                          <dd>{formatOperationalQuantity(entry.quantity, entry.unit)}</dd>
-                        </div>
-                        <div>
-                          <dt>Vehicle</dt>
-                          <dd>{entry.vehicle || 'Not recorded'}</dd>
-                        </div>
-                      </dl>
-                      <p>
-                        <span>Next</span>
-                        {actor
-                          ? shipmentNextAction(entry, actor)
-                          : nextShipmentAction(group, recipient, sender)}
-                      </p>
-                      <Btn variant="outline" size="sm" onClick={open}>
-                        View details
-                      </Btn>
-                    </div>
-                  </div>
-                </article>
+                  shipment={entry}
+                  name={nameFor(entry, item)}
+                  reference={`${entry.workflowOrderId ? 'ORD' : 'SHP'}-${String(entry.shipmentId).replace(/^0x/, '').slice(0, 8).toUpperCase()}`}
+                  status={state}
+                  group={group}
+                  imagePath={item?.imagePath}
+                  category={item?.category ?? entry.kind}
+                  quantity={entry.quantity}
+                  unit={entry.unit}
+                  vehicle={entry.vehicle}
+                  origin={(locationDisplayName ?? locationName)(entry.fromLocation)}
+                  destination={(locationDisplayName ?? locationName)(entry.toLocation)}
+                  actionLabel={
+                    actor && shipmentNeedsAction(entry, actor)
+                      ? shipmentNextAction(entry, actor)
+                      : undefined
+                  }
+                  onView={() => onOpen(entry.shipmentId)}
+                />
               );
             })}
           </div>
@@ -292,117 +208,8 @@ export function ShipmentList({
   );
 }
 
-/** Same physical-progress presentation for shipment cards and order-assigned delivery cards. */
-export function ShipmentJourney({
-  shipment,
-  sender,
-  recipient,
-  origin,
-  destination,
-}: {
-  shipment: OrderRecord;
-  sender: string;
-  recipient: string;
-  origin: string;
-  destination: string;
-}) {
-  const progress = shipmentProgress(shipment);
-  return (
-    <div className="shipment-journey shipment-journey--tracking" aria-label="Shipment journey">
-      <JourneyStop
-        role="Sender"
-        company={sender}
-        logoPath={shipment.senderLogoPath}
-        place={origin}
-        timeLabel={progress.dispatched ? 'Dispatched' : 'Planned pickup'}
-        time={progress.dispatched ? shipment.dispatchedAt : shipment.pickupAt}
-      />
-      <StatusTimeline
-        variant="shipment"
-        label="Delivery progress"
-        steps={[
-          {
-            label: 'Pickup',
-            state: progress.dispatched
-              ? 'complete'
-              : progress.pendingPickup
-                ? 'current'
-                : 'pending',
-          },
-          {
-            label: 'In transit',
-            state: progress.exception
-              ? 'blocked'
-              : progress.received || progress.partial
-                ? 'complete'
-                : progress.dispatched
-                  ? 'current'
-                  : 'pending',
-            icon:
-              progress.dispatched &&
-              !progress.received &&
-              !progress.partial &&
-              !progress.exception ? (
-                <Truck size={14} />
-              ) : undefined,
-            detail: progress.exception,
-          },
-          {
-            label: 'Received',
-            state: progress.received ? 'complete' : progress.partial ? 'current' : 'pending',
-            detail: progress.partial
-              ? 'Partially received'
-              : progress.exception
-                ? 'Receipt not completed'
-                : undefined,
-          },
-        ]}
-      />
-      <JourneyStop
-        role="Recipient"
-        company={recipient}
-        logoPath={shipment.recipientLogoPath}
-        place={destination}
-        timeLabel={
-          progress.received ? 'Received' : progress.partial ? 'Latest receipt' : 'Expected arrival'
-        }
-        time={progress.received || progress.partial ? shipment.receivedAt : shipment.expectedAt}
-      />
-    </div>
-  );
-}
-
-/** One end of a shipment journey: company, place and time. */
-export function JourneyStop({
-  role,
-  company,
-  logoPath,
-  place,
-  timeLabel,
-  time,
-}: {
-  role: string;
-  company: string;
-  logoPath?: string;
-  place: string;
-  timeLabel: string;
-  time: unknown;
-}) {
-  return (
-    <div className="shipment-journey__stop">
-      <span className="shipment-journey__company">
-        <CompanyAvatar name={company} logoPath={logoPath} size="sm" />
-        <span>
-          <small>{role}</small>
-          <strong>{company}</strong>
-        </span>
-      </span>
-      <span className="shipment-journey__place">{place}</span>
-      <span className="shipment-journey__time">
-        {timeLabel} {dateTime(time)}
-      </span>
-    </div>
-  );
+function nameFor(entry: OrderRecord, item?: OrderRecord) {
+  return entry.itemName ?? item?.name ?? 'Registered shipment item';
 }
 
 function catalogueItem(catalogue: OrderRecord[], batchId?: string) {
@@ -439,20 +246,4 @@ function compareShipments(
     Number(right.dispatchedAt ?? right.createdAt ?? 0) -
     Number(left.dispatchedAt ?? left.createdAt ?? 0)
   );
-}
-
-export function dateTime(value: unknown) {
-  return Number(value) ? new Date(Number(value) * 1_000).toLocaleString() : 'Not recorded';
-}
-
-function nextShipmentAction(
-  group: Exclude<ShipmentFilter, 'all'>,
-  recipient: string,
-  sender: string,
-) {
-  if (group === 'completed' || group === 'closed') return 'No action required';
-  if (group === 'pickup') return `${sender} prints the label and confirms the handoff at pickup`;
-  if (group === 'receipt') return `${recipient} reviews and confirms physical receipt`;
-  if (group === 'transit') return 'Track the physical shipment until arrival';
-  return 'Open the shipment and review its current requirement';
 }

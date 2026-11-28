@@ -1,18 +1,9 @@
+import { ListPageHeader, ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
+import { ReadModelStatus } from '../../../orders/ReadModelStatus';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { ClipboardList } from 'lucide-react';
 import { useState } from 'react';
-import {
-  Alert,
-  Badge,
-  Btn,
-  Card,
-  EmptyState,
-  SectionTitle,
-  StatusTabs,
-  Table,
-  TD,
-  TR,
-} from '../../shared/ui';
+import { Alert, Badge, Btn, Card, EmptyState, StatusTabs, Table, TD, TR } from '../../shared/ui';
 import { AppDetail } from './ApplicationDetail';
 import type { ApplicationStatus, ChainApplication } from './types';
 import { useChainApplications } from './useChainApplications';
@@ -47,39 +38,49 @@ export function Applications() {
   ] as const;
   return (
     <div className="grid min-w-0 gap-[16px]">
-      <SectionTitle
+      <ListPageHeader
         title="Company applications"
-        sub="Review company details and record an approval or rejection."
-        action={
-          <Btn variant="outline" disabled={loading} onClick={() => void reload()}>
-            {loading && applications.length
-              ? 'Refreshing…'
-              : error
-                ? 'Retry'
-                : 'Refresh applications'}
-          </Btn>
+        subtitle="Review company applications."
+        icon={<ClipboardList size={30} />}
+        status={<ReadModelStatus refreshing={loading} failed={!!error} />}
+        refreshDisabled={loading}
+        refreshLabel={error ? 'Retry' : 'Refresh applications'}
+        onRefresh={() => void reload()}
+      />
+      <ListToolbar
+        label="Application filters"
+        clear={filter !== 'all'}
+        onClear={() => setFilter('all')}
+        filters={
+          <StatusTabs
+            label="Application status"
+            value={filter}
+            onChange={setFilter}
+            tabs={filters.map((value) => ({
+              value,
+              label:
+                value === 'all'
+                  ? 'All'
+                  : value === 'additional evidence required'
+                    ? 'Needs evidence'
+                    : value.charAt(0).toUpperCase() + value.slice(1),
+              count:
+                loading || error
+                  ? undefined
+                  : value === 'all'
+                    ? applications.length
+                    : applications.filter((application) => application.status === value).length,
+            }))}
+          />
         }
       />
-      <StatusTabs
-        label="Application status"
-        value={filter}
-        onChange={setFilter}
-        tabs={filters.map((value) => ({
-          value,
-          label:
-            value === 'all'
-              ? 'All'
-              : value === 'additional evidence required'
-                ? 'Needs evidence'
-                : value.charAt(0).toUpperCase() + value.slice(1),
-          count:
-            loading || error
-              ? undefined
-              : value === 'all'
-                ? applications.length
-                : applications.filter((application) => application.status === value).length,
-        }))}
-      />
+      {!error && (
+        <ListResultCount
+          count={loading ? undefined : filtered.length}
+          singular="application"
+          plural="applications"
+        />
+      )}
       {error && (
         <Alert type="error" announce={false} message={`Applications unavailable: ${error}`} />
       )}

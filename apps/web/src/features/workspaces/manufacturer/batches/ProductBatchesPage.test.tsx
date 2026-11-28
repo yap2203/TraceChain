@@ -210,10 +210,10 @@ describe('Manufacturer Products inventory', () => {
   it('keeps filters through a view switch and distinguishes filtered-empty from empty inventory', async () => {
     mount();
     await screen.findByText('Boxed chocolate');
-    const clear = screen.getByRole('button', { name: 'Clear filters' });
-    expect(clear.hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'no matching product' } });
     expect(screen.getByText('No products match these filters')).toBeTruthy();
+    const clear = screen.getByRole('button', { name: 'Clear filters' });
     expect(clear.hasAttribute('disabled')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
     expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('no matching product');

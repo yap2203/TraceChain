@@ -1,3 +1,4 @@
+import { ListPageHeader, ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { IngredientEvidenceReview } from '../../../production-flow/IngredientEvidenceReview';
 import {
@@ -10,7 +11,7 @@ import { EvidenceClaimSelector } from '../../../production-flow/EvidenceClaimSel
 import { reportError } from '../../../../components/ui/feedback';
 import { useEffect, useState } from 'react';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
-import { FileCheck2, Plus, RefreshCw } from 'lucide-react';
+import { FileCheck2, Plus } from 'lucide-react';
 import { PaginatedTable } from '../../../../components/ui/PaginatedTable';
 import {
   EvidenceDecision,
@@ -43,7 +44,7 @@ import {
   completePreparedWorkflow,
   WorkflowRefreshPendingError,
 } from '../../../production-flow/production-flow.transaction';
-import { Alert, Badge, Btn, EmptyState, Input, SectionTitle } from '../../shared/ui';
+import { Alert, Badge, Btn, EmptyState, Input } from '../../shared/ui';
 import { chainDate, shortChainId } from '../../shared/operational-format';
 import { textError, futureDateError } from '../../../validation/form-validation';
 
@@ -334,31 +335,43 @@ export function RetailerEvidenceRequests({
   return (
     <div className="information-requests-page">
       {!embedded && (
-        <SectionTitle
+        <ListPageHeader
           title="Ingredient evidence"
-          sub="Ask the original Supplier for evidence about an ingredient in a product you received."
-          action={
-            <Btn variant="outline" icon={<RefreshCw size={16} />} onClick={() => void load()}>
-              Refresh
-            </Btn>
-          }
+          subtitle="Review evidence about ingredients in received products."
+          icon={<FileCheck2 size={30} />}
+          refreshDisabled={loading}
+          onRefresh={() => void load()}
         />
       )}
       {banners}
-      <div className="evidence-toolbar">
-        <EvidenceStatusSelect
-          value={statusFilter}
-          onChange={setStatusFilter}
-          actionCount={requests.filter((request) => retailerGroup(request) === 'action').length}
+      <ListToolbar
+        label="Ingredient evidence filters"
+        filters={
+          <EvidenceStatusSelect
+            value={statusFilter}
+            onChange={setStatusFilter}
+            actionCount={requests.filter((request) => retailerGroup(request) === 'action').length}
+          />
+        }
+        extra={
+          <Btn
+            variant={composing ? 'outline' : 'primary'}
+            icon={<Plus size={16} />}
+            onClick={() => setComposing((open) => !open)}
+          >
+            {composing ? 'Close request form' : 'New evidence request'}
+          </Btn>
+        }
+        clear={statusFilter !== 'all'}
+        onClear={() => setStatusFilter('all')}
+      />
+      {
+        <ListResultCount
+          count={loading ? undefined : ordered.length}
+          singular="request"
+          plural="requests"
         />
-        <Btn
-          variant={composing ? 'outline' : 'primary'}
-          icon={<Plus size={16} />}
-          onClick={() => setComposing((open) => !open)}
-        >
-          {composing ? 'Close request form' : 'New evidence request'}
-        </Btn>
-      </div>
+      }
       {composing && (
         <section
           className="evidence-request-details evidence-request-composer"

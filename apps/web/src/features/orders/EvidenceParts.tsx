@@ -4,7 +4,15 @@ import { useState, type ReactNode } from 'react';
 import { Contact, type LucideIcon } from 'lucide-react';
 import { EvidenceCard, FieldPairs, IdentifierFields, verificationBadge } from './EvidenceIdentity';
 import { COMPANY_ALWAYS_CLAIMS } from '@tracechain/shared';
-import { Alert, Badge, Btn, ClaimRow, Input, TechnicalDetails } from '../workspaces/shared/ui';
+import {
+  Alert,
+  Badge,
+  Btn,
+  ClaimRow,
+  Input,
+  TechnicalDetails,
+  StatusTabs,
+} from '../workspaces/shared/ui';
 import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
 import './evidence-exchange.css';
 
@@ -407,21 +415,20 @@ export function EvidenceStatusSelect({
 }: {
   value: EvidenceStatusFilter;
   onChange: (value: EvidenceStatusFilter) => void;
-  actionCount: number;
+  actionCount?: number;
 }) {
   return (
-    <label className="evidence-toolbar__select">
-      <span className="sr-only">Filter by status</span>
-      <select
-        value={value}
-        onChange={(event) => onChange(event.target.value as EvidenceStatusFilter)}
-      >
-        <option value="all">All statuses</option>
-        <option value="action">Needs your action ({actionCount})</option>
-        <option value="open">Open</option>
-        <option value="closed">Closed</option>
-      </select>
-    </label>
+    <StatusTabs
+      label="Filter by status"
+      value={value}
+      onChange={onChange}
+      tabs={[
+        { value: 'all', label: 'All statuses' },
+        { value: 'action', label: 'Needs your action', count: actionCount },
+        { value: 'open', label: 'Open' },
+        { value: 'closed', label: 'Closed' },
+      ]}
+    />
   );
 }
 

@@ -1,3 +1,5 @@
+import { ListPageHeader, ListToolbar, ListToolbarLoading } from '../../shared/ui/ListPage';
+import { ReadModelStatus } from '../../../orders/ReadModelStatus';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { PaginationBar, usePagination } from '../../../../components/ui/PaginatedTable';
@@ -10,12 +12,10 @@ import {
   Boxes,
   CalendarClock,
   FileText,
-  FilterX,
   ImagePlus,
   PackageCheck,
   Pencil,
   Plus,
-  RefreshCw,
   RotateCcw,
   Search,
   Upload,
@@ -44,7 +44,6 @@ import {
   InventoryViewToggle,
   openCardOnClick,
   Modal,
-  SectionTitle,
   SelectField,
   TechnicalDetails,
 } from '../../shared/ui';
@@ -279,23 +278,17 @@ export function IngredientBatches({
   return (
     <section className="ingredient-inventory" aria-label="Ingredient batches">
       {!selected && (
-        <SectionTitle
+        <ListPageHeader
           title="My ingredients"
-          sub="Your registered ingredient batches, their stock and listing status."
-          action={
-            <div className="ingredient-page-actions action-row">
-              <Btn
-                variant="outline"
-                icon={<RefreshCw size={16} />}
-                disabled={busy || loading}
-                onClick={() => void load(true)}
-              >
-                Refresh
-              </Btn>
-              <Btn icon={<Plus size={16} />} onClick={onNew}>
-                Register ingredient batch
-              </Btn>
-            </div>
+          subtitle="Manage your ingredient batches and stock."
+          icon={<Boxes size={30} />}
+          status={<ReadModelStatus state={data} refreshing={loading} failed={!!error} />}
+          refreshDisabled={busy || loading}
+          onRefresh={() => void load(true)}
+          actions={
+            <Btn icon={<Plus size={16} />} onClick={onNew}>
+              Register ingredient batch
+            </Btn>
           }
         />
       )}
@@ -316,7 +309,7 @@ export function IngredientBatches({
         </div>
       )}
 
-      {!selected && !loading && data && (
+      {!selected && data && (
         <>
           <div className="ingredient-summary-grid" aria-label="Ingredient inventory summary">
             <InventorySummaryCard
@@ -343,58 +336,60 @@ export function IngredientBatches({
             />
           </div>
 
-          <div className="ingredient-toolbar" aria-label="Ingredient batch filters">
-            <Input
-              label="Search batches"
-              type="search"
-              icon={<Search size={17} />}
-              placeholder="Ingredient name or batch reference"
-              value={search}
-              onChange={setSearch}
-            />
-            <SelectField
-              label="Category"
-              value={category}
-              onChange={setCategory}
-              options={[
-                { value: 'all', label: 'All categories' },
-                ...categories.map((value) => ({ value, label: value })),
-              ]}
-            />
-            <SelectField
-              label="Status"
-              value={status}
-              onChange={(value) => setStatus(value as typeof status)}
-              options={[
-                { value: 'all', label: 'All except archived' },
-                { value: 'active', label: 'Active' },
-                { value: 'suspended', label: 'Suspended' },
-                { value: 'recalled', label: 'Recalled' },
-                { value: 'expired', label: 'Expired' },
-                { value: 'archived', label: 'Archived' },
-              ]}
-            />
-            <SelectField
-              label="Sort"
-              value={sort}
-              onChange={setSort}
-              options={[
-                { value: 'newest', label: 'Newest' },
-                { value: 'name', label: 'Name A–Z' },
-                { value: 'expiry', label: 'Expiry soonest' },
-                { value: 'stock', label: 'Lowest stock' },
-              ]}
-            />
-            <Btn
-              variant="ghost"
-              size="sm"
-              icon={<FilterX size={15} />}
-              disabled={!filtersActive}
-              onClick={clearFilters}
-            >
-              Clear filters
-            </Btn>
-          </div>
+          <ListToolbar
+            label="Ingredient batch filters"
+            search={
+              <Input
+                label="Search batches"
+                type="search"
+                icon={<Search size={17} />}
+                placeholder="Ingredient name or batch reference"
+                value={search}
+                onChange={setSearch}
+              />
+            }
+            sort={
+              <SelectField
+                label="Sort"
+                value={sort}
+                onChange={setSort}
+                options={[
+                  { value: 'newest', label: 'Newest' },
+                  { value: 'name', label: 'Name A–Z' },
+                  { value: 'expiry', label: 'Expiry soonest' },
+                  { value: 'stock', label: 'Lowest stock' },
+                ]}
+              />
+            }
+            extra={
+              <div className="workspace-list-toolbar__extra">
+                <SelectField
+                  label="Category"
+                  value={category}
+                  onChange={setCategory}
+                  options={[
+                    { value: 'all', label: 'All categories' },
+                    ...categories.map((value) => ({ value, label: value })),
+                  ]}
+                />
+                <SelectField
+                  label="Status"
+                  value={status}
+                  onChange={(value) => setStatus(value as typeof status)}
+                  options={[
+                    { value: 'all', label: 'All except archived' },
+                    { value: 'active', label: 'Active' },
+                    { value: 'suspended', label: 'Suspended' },
+                    { value: 'recalled', label: 'Recalled' },
+                    { value: 'expired', label: 'Expired' },
+                    { value: 'archived', label: 'Archived' },
+                  ]}
+                />
+              </div>
+            }
+            clear={filtersActive}
+            onClear={clearFilters}
+          />
 
           <div className="ingredient-results-heading">
             <div className="ingredient-results-copy">
@@ -407,8 +402,11 @@ export function IngredientBatches({
         </>
       )}
 
-      {selected ? null : loading ? (
-        <IngredientLoading />
+      {selected ? null : loading && !data ? (
+        <>
+          <ListToolbarLoading />
+          <IngredientLoading />
+        </>
       ) : !data ? null : !items.length ? (
         <EmptyState
           icon={<Boxes size={44} />}
@@ -421,7 +419,6 @@ export function IngredientBatches({
           icon={<Search size={44} />}
           title="No batches match these filters"
           sub="Clear or adjust the filters to see more ingredient batches."
-          action={<Btn onClick={clearFilters}>Clear filters</Btn>}
         />
       ) : (
         <>

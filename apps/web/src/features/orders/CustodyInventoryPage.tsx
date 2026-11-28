@@ -1,6 +1,8 @@
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { useCallback, useEffect, useState } from 'react';
-import { Boxes, FilterX, Layers, MapPin, RefreshCw, Search, Warehouse } from 'lucide-react';
+import { Boxes, Layers, MapPin, RefreshCw, Search, Warehouse } from 'lucide-react';
+import { ListPageHeader, ListToolbar, ListToolbarLoading } from '../workspaces/shared/ui/ListPage';
+import { StatusTabs } from '../workspaces/shared/ui';
 import { useSearchParams } from 'react-router-dom';
 
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
@@ -94,7 +96,17 @@ export function CustodyInventoryPage({
   };
 
   const copy = inventoryCopy(role, kind);
-  const pageHeader = (
+  const pageHeader = !params.get('id') ? (
+    <ListPageHeader
+      title={copy.title}
+      subtitle={copy.subtitle}
+      icon={<Warehouse size={30} />}
+      status={<ReadModelStatus state={data} refreshing={refreshing} failed={!!error} />}
+      refreshDisabled={refreshing || !data}
+      refreshLabel="Refresh inventory"
+      onRefresh={() => void load(true)}
+    />
+  ) : (
     <SectionTitle
       title={copy.title}
       sub={copy.subtitle}
@@ -120,6 +132,7 @@ export function CustodyInventoryPage({
         aria-label={copy.title}
       >
         {pageHeader}
+        {!params.get('id') && !error && <ListToolbarLoading />}
         {error ? (
           <LoadFailed message={error} onRetry={() => void load()} />
         ) : (
@@ -255,61 +268,62 @@ export function CustodyInventoryPage({
             />
           </div>
 
-          <div
-            className="ingredient-toolbar custody-inventory-toolbar"
-            aria-label={`${copy.title} filters`}
-          >
-            <Input
-              label="Search custody inventory"
-              type="search"
-              icon={<Search size={16} />}
-              placeholder="Batch, company or location"
-              value={search}
-              onChange={setSearch}
-            />
-            <SelectField
-              label="Location"
-              value={locationFilter}
-              onChange={setLocationFilter}
-              options={[
-                { value: '', label: 'All locations' },
-                ...locations.map(([value, label]) => ({ value, label })),
-              ]}
-            />
-            <SelectField
-              label="Stock status"
-              value={statusFilter}
-              onChange={(value) => setStatusFilter(value as typeof statusFilter)}
-              options={[
-                { value: 'all', label: 'All stock statuses' },
-                { value: 'available', label: 'Available' },
-                { value: 'reserved', label: 'Fully reserved' },
-                { value: 'empty', label: 'No available stock' },
-                { value: 'inactive', label: 'Inactive batch' },
-                { value: 'unknown', label: 'Status unavailable' },
-              ]}
-            />
-            <SelectField
-              label="Sort"
-              value={sort}
-              onChange={setSort}
-              options={[
-                { value: 'name', label: 'Name A–Z' },
-                { value: 'available-high', label: 'Highest available' },
-                { value: 'available-low', label: 'Lowest available' },
-                { value: 'location', label: 'Location A–Z' },
-              ]}
-            />
-            <Btn
-              variant="ghost"
-              size="sm"
-              icon={<FilterX size={15} />}
-              disabled={!filtersActive}
-              onClick={clearFilters}
-            >
-              Clear filters
-            </Btn>
-          </div>
+          <ListToolbar
+            label={`${copy.title} filters`}
+            search={
+              <Input
+                label="Search custody inventory"
+                type="search"
+                icon={<Search size={16} />}
+                placeholder="Search custody inventory…"
+                value={search}
+                onChange={setSearch}
+              />
+            }
+            sort={
+              <SelectField
+                label="Sort"
+                value={sort}
+                onChange={setSort}
+                options={[
+                  { value: 'name', label: 'Name A–Z' },
+                  { value: 'available-high', label: 'Highest available' },
+                  { value: 'available-low', label: 'Lowest available' },
+                  { value: 'location', label: 'Location A–Z' },
+                ]}
+              />
+            }
+            filters={
+              <StatusTabs
+                label="Stock status"
+                value={statusFilter}
+                onChange={(value) => setStatusFilter(value as typeof statusFilter)}
+                tabs={[
+                  { value: 'all', label: 'All stock statuses' },
+                  { value: 'available', label: 'Available' },
+                  { value: 'reserved', label: 'Fully reserved' },
+                  { value: 'empty', label: 'No available stock' },
+                  { value: 'inactive', label: 'Inactive batch' },
+                  { value: 'unknown', label: 'Status unavailable' },
+                ]}
+              />
+            }
+            extra={
+              <div className="workspace-list-toolbar__extra">
+                <SelectField
+                  label="Location"
+                  value={locationFilter}
+                  onChange={setLocationFilter}
+                  options={[
+                    { value: '', label: 'All locations' },
+                    ...locations.map(([value, label]) => ({ value, label })),
+                  ]}
+                />
+              </div>
+            }
+            clear={filtersActive}
+            onClear={clearFilters}
+          />
 
           <div className="ingredient-results-heading">
             <div className="ingredient-results-copy">
@@ -342,7 +356,6 @@ export function CustodyInventoryPage({
               icon={<Search size={36} />}
               title="No matching inventory"
               sub="Try another search, location, stock status or sort order."
-              action={<Btn onClick={clearFilters}>Clear filters</Btn>}
             />
           ) : (
             <EmptyState

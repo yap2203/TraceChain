@@ -101,7 +101,7 @@ it('counts a received custody shipment as completed', () => {
     />,
   );
   expect(document.querySelector('.shipment-card.is-completed')).toBeTruthy();
-  expect(screen.getByText('No action required')).toBeTruthy();
+  expect(screen.queryByText('No action required')).toBeNull();
 });
 
 it.each([
@@ -144,14 +144,16 @@ it.each([
   expect(screen.getByText('Origin site')).toBeTruthy();
   expect(screen.getByText('Destination site')).toBeTruthy();
   expect(
-    within(document.querySelector('.shipment-card__heading') as HTMLElement).getAllByText(label),
+    within(document.querySelector('.compact-shipment-card__actions') as HTMLElement).getAllByText(
+      label,
+    ),
   ).toHaveLength(1);
   if (receiptState === 'Complete') {
-    expect(screen.getByText('Received Not recorded')).toBeTruthy();
+    expect(screen.queryByText('Not recorded')).toBeNull();
     expect(
       within(screen.getByLabelText('Shipment journey')).queryByText(/^Expected arrival/),
     ).toBeNull();
-    expect(screen.getByText('No action required')).toBeTruthy();
+    expect(screen.queryByText('No action required')).toBeNull();
   }
   if (kind === 'ingredient' && status === 2) {
     expect(document.querySelector('.shipment-card.is-completed')).toBeNull();
@@ -201,7 +203,7 @@ it('keeps planned pickup separate from dispatch and groups Clear filters with se
   expect(screen.getAllByRole('button', { name: 'Clear filters' })).toHaveLength(1);
   fireEvent.click(clear);
   expect(within(toolbar).queryByRole('button', { name: 'Clear filters' })).toBeNull();
-  expect(screen.getByText(/^Planned pickup/)).toBeTruthy();
+  expect(screen.getByLabelText('Planned pickup')).toBeTruthy();
   expect(screen.queryByText(/^Dispatched /)).toBeNull();
   const progress = screen.getByRole('list', { name: 'Delivery progress' });
   expect(within(progress).getByRole('listitem', { name: 'Pickup: Current' })).toBeTruthy();
@@ -260,7 +262,7 @@ it('lists arranged pickups as "Waiting for pickup" and filters them', () => {
   expect(screen.getByText('1 shipment')).toBeTruthy();
   expect(screen.getByText('Item 2')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'View details' })).toBeTruthy();
-  expect(screen.getByText(/prints the label and confirms the handoff/)).toBeTruthy();
+  expect(screen.queryByText(/prints the label and confirms the handoff/)).toBeNull();
 });
 
 it('colours shipment statuses by the shared meaning of each colour', () => {
@@ -301,7 +303,7 @@ it('has one status control, keeps search/sort/clear and uses recipient-aware act
   const { rerender } = render(<ShipmentList {...props} actor="sender" />);
   expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull();
   expect(screen.queryByRole('combobox', { name: 'Shipment status' })).toBeNull();
-  expect(screen.getByText('Waiting for Retailer One to confirm receipt')).toBeTruthy();
+  expect(screen.queryByText('Waiting for Retailer One to confirm receipt')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /Needs action/ }));
   expect(screen.getByText('No shipments match these filters')).toBeTruthy();
   fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]);

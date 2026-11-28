@@ -1,5 +1,6 @@
+import { ListToolbar } from '../workspaces/shared/ui/ListPage';
 import { useMemo, useState } from 'react';
-import { Boxes, CalendarClock, FilterX, Search, Warehouse, Building2 } from 'lucide-react';
+import { Boxes, CalendarClock, Search, Warehouse, Building2 } from 'lucide-react';
 import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
 import '../workspaces/supplier/batches/ingredients.css';
 import {
@@ -130,54 +131,55 @@ export function CustodyIngredientList({
         />
       </div>
 
-      <div className="ingredient-toolbar" aria-label="Supplier ingredient filters">
-        <Input
-          label="Search catalogue"
-          type="search"
-          icon={<Search size={17} />}
-          placeholder="Ingredient, Supplier or warehouse"
-          value={search}
-          onChange={setSearch}
-        />
-        <SelectField
-          label="Category"
-          value={category}
-          onChange={setCategory}
-          options={[
-            { value: 'all', label: 'All categories' },
-            ...categories.map((value) => ({ value, label: value })),
-          ]}
-        />
-        <SelectField
-          label="Supplier"
-          value={supplier}
-          onChange={setSupplier}
-          options={[
-            { value: 'all', label: 'All Suppliers' },
-            ...suppliers.map((value) => ({ value, label: value })),
-          ]}
-        />
-        <SelectField
-          label="Sort"
-          value={sort}
-          onChange={setSort}
-          options={[
-            { value: 'name', label: 'Name A–Z' },
-            { value: 'expiry', label: 'Expiry soonest' },
-            { value: 'stock', label: 'Most in custody' },
-          ]}
-        />
-        <Btn
-          variant="ghost"
-          size="sm"
-          icon={<FilterX size={15} />}
-          disabled={!filtersActive}
-          onClick={clear}
-        >
-          Clear filters
-        </Btn>
-      </div>
-
+      <ListToolbar
+        label="Supplier ingredient filters"
+        search={
+          <Input
+            label="Search catalogue"
+            type="search"
+            icon={<Search size={17} />}
+            placeholder="Ingredient, Supplier or warehouse"
+            value={search}
+            onChange={setSearch}
+          />
+        }
+        sort={
+          <SelectField
+            label="Sort"
+            value={sort}
+            onChange={setSort}
+            options={[
+              { value: 'name', label: 'Name A–Z' },
+              { value: 'expiry', label: 'Expiry soonest' },
+              { value: 'stock', label: 'Most in custody' },
+            ]}
+          />
+        }
+        extra={
+          <div className="workspace-list-toolbar__extra">
+            <SelectField
+              label="Category"
+              value={category}
+              onChange={setCategory}
+              options={[
+                { value: 'all', label: 'All categories' },
+                ...categories.map((value) => ({ value, label: value })),
+              ]}
+            />
+            <SelectField
+              label="Supplier"
+              value={supplier}
+              onChange={setSupplier}
+              options={[
+                { value: 'all', label: 'All Suppliers' },
+                ...suppliers.map((value) => ({ value, label: value })),
+              ]}
+            />
+          </div>
+        }
+        clear={filtersActive}
+        onClear={clear}
+      />
       <div className="ingredient-results-heading">
         <div className="ingredient-results-copy">
           <strong aria-live="polite">
@@ -198,7 +200,6 @@ export function CustodyIngredientList({
           icon={<Search size={44} />}
           title="No ingredients match these filters"
           sub="Clear or adjust the filters to see more ingredients."
-          action={<Btn onClick={clear}>Clear filters</Btn>}
         />
       ) : (
         <>

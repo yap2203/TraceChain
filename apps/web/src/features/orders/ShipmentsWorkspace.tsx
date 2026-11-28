@@ -8,7 +8,7 @@ import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, CheckCircle2, Package, Plus, RefreshCw, Truck, Upload } from 'lucide-react';
 import { ReadModelStatus } from './ReadModelStatus';
-import { WorkspacePageHeading } from '../workspaces/shared/WorkspacePageHeading';
+import { ListPageHeader } from '../workspaces/shared/ui/ListPage';
 import { decodeShipmentQr } from '@tracechain/shared';
 import { shipmentAppOrigin } from './shipment-receipt-link';
 import {
@@ -322,6 +322,11 @@ export function ShipmentsWorkspace({
         custodyOffers.find((offer) => same(offer.toLocation, id))?.toLocationName ??
         short(id),
     );
+  const cardLocationName = (id?: string) =>
+    data?.locations.find((entry) => same(entry.location, id))?.label ??
+    warehouse?.warehouses.find((entry) => same(entry.location, id))?.name ??
+    custodyOffers.find((offer) => same(offer.fromLocation, id))?.fromLocationName ??
+    custodyOffers.find((offer) => same(offer.toLocation, id))?.toLocationName;
   const item = (id?: string) =>
     data?.catalogue.find((entry) => entry.batches?.some((batch: string) => same(batch, id)));
   const shipmentItem = item(shipment?.batchId);
@@ -600,37 +605,17 @@ export function ShipmentsWorkspace({
     !selectedDeliveryOrder &&
     !pickupOfferId &&
     !reviewDeliveryOrderId;
-  const refreshControls = (
-    <div className="shipment-heading-controls">
-      <span className="shipment-heading-status">
-        <ReadModelStatus state={data} refreshing={!!data && refreshing} failed={refreshFailed} />
-      </span>
-      <Btn
-        variant="outline"
-        size="sm"
-        icon={<RefreshCw size={16} />}
-        disabled={busy || !data}
-        onClick={() => void run(() => load(true))}
-      >
-        Refresh
-      </Btn>
-    </div>
-  );
   const pageHeader = listLanding ? (
-    <WorkspacePageHeading>
-      <header className="shipment-list-heading">
-        <div className="shipment-list-heading__identity">
-          <span className="shipment-list-heading__icon" aria-hidden="true">
-            <Truck size={30} />
-          </span>
-          <div>
-            <h2>Shipments</h2>
-            <p>Track incoming and outgoing shipments.</p>
-          </div>
-        </div>
-        {refreshControls}
-      </header>
-    </WorkspacePageHeading>
+    <ListPageHeader
+      title="Shipments"
+      subtitle="Track incoming and outgoing shipments."
+      icon={<Truck size={30} />}
+      status={
+        <ReadModelStatus state={data} refreshing={!!data && refreshing} failed={refreshFailed} />
+      }
+      refreshDisabled={busy || !data}
+      onRefresh={() => void run(() => load(true))}
+    />
   ) : (
     <SectionTitle
       compact={view === 'shipments'}
@@ -1299,6 +1284,7 @@ export function ShipmentsWorkspace({
                 shipments={distributorIngredientShipments}
                 hasDirectDeliveries={directIngredientDeliveries.length > 0}
                 locationName={label}
+                locationDisplayName={cardLocationName}
                 onReviewOrder={setReviewDeliveryOrderId}
                 onRecordOrder={(deliveryOrderId) => {
                   compose('ingredient');
@@ -1353,6 +1339,7 @@ export function ShipmentsWorkspace({
                     catalogue={data.catalogue}
                     actor={data.actor}
                     locationName={label}
+                    locationDisplayName={cardLocationName}
                     statusLabel={listStatus}
                     onOpen={(shipmentId) => {
                       if (pendingProductRows.some((row) => same(row.workflowOrderId, shipmentId))) {

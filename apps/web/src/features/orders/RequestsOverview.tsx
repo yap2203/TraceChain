@@ -1,7 +1,8 @@
+import { ListToolbar, ListResultCount } from '../workspaces/shared/ui/ListPage';
 import { requestDisplayStatus as requestStatus } from './delivery-state';
 export { requestDisplayStatus as requestStatus } from './delivery-state';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
-import { ClipboardList, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
@@ -97,12 +98,10 @@ export function RequestsOverview({
   }, [catalogue, orders, search, sort, status, supplierView, pagination, actor]);
   const total = pagination?.total ?? records.length;
   const summaryCount = (group: string, fallback: number) => pagination?.counts[group] ?? fallback;
-  const resultLabel = `${total} ${total === 1 ? 'result' : 'results'}`;
   const pager = pagination && total > pagination.pageSize && (
     <nav aria-label="Order pages" className="flex flex-wrap items-center justify-end gap-3 mt-4">
       <span>
-        Page {pagination.page} of {Math.max(1, Math.ceil(total / pagination.pageSize))} · {total}{' '}
-        {total === 1 ? 'result' : 'results'}
+        Page {pagination.page} of {Math.max(1, Math.ceil(total / pagination.pageSize))}
       </span>
       <Btn
         variant="outline"
@@ -121,69 +120,21 @@ export function RequestsOverview({
     </nav>
   );
 
-  if (!orders.length && (!pagination || pagination.counts.all === 0))
-    return (
-      <EmptyState
-        icon={<ClipboardList size={44} />}
-        title={supplierView ? 'No incoming requests' : 'No requests yet'}
-        sub={
-          supplierView
-            ? 'New Manufacturer quantity requests will appear here when they are recorded.'
-            : 'Quantity and information requests appear here when they are recorded.'
-        }
-      />
-    );
-
-  if (supplierView)
-    return (
-      <section className="requests-overview supplier-request-inbox" aria-label="Quantity requests">
-        <div className="request-summary-grid" aria-label="Filter requests by status">
-          <SummaryFilter
-            label="All requests"
-            value={summaryCount('all', orders.length)}
-            tone="all"
-            selected={status === 'all'}
-            onSelect={() => setStatus('all')}
-          />
-          <SummaryFilter
-            label="Needs review"
-            value={summaryCount('attention', summaries.attention)}
-            tone="attention"
-            selected={status === 'attention'}
-            onSelect={() => setStatus('attention')}
-          />
-          <SummaryFilter
-            label="Waiting for company evidence"
-            value={summaryCount('evidence', summaries.evidence)}
-            tone="evidence"
-            selected={status === 'evidence'}
-            onSelect={() => setStatus('evidence')}
-          />
-          <SummaryFilter
-            label="Approved"
-            value={summaryCount('approved', summaries.approved)}
-            tone="approved"
-            selected={status === 'approved'}
-            onSelect={() => setStatus('approved')}
-          />
-          <SummaryFilter
-            label="Rejected or closed"
-            value={summaryCount('closed', summaries.closed)}
-            tone="closed"
-            selected={status === 'closed'}
-            onSelect={() => setStatus('closed')}
-          />
-        </div>
-
-        <div className="supplier-request-toolbar">
+  const toolbar = (
+    <>
+      <ListToolbar
+        label="Order filters"
+        search={
           <Input
             label="Search requests"
             type="search"
             icon={<Search size={17} />}
             value={search}
             onChange={setSearch}
-            placeholder="Ingredient, batch or Manufacturer"
+            placeholder="Search orders…"
           />
+        }
+        sort={
           <SelectField
             label="Sort"
             value={sort}
@@ -195,25 +146,72 @@ export function RequestsOverview({
               { value: 'updated', label: 'Recently updated' },
             ]}
           />
-          <strong aria-live="polite">{resultLabel}</strong>
-        </div>
+        }
+        filters={
+          <StatusTabs
+            label="Filter requests by status"
+            value={status as RequestFilter}
+            onChange={setStatus}
+            tabs={[
+              {
+                value: 'all',
+                label: supplierView ? 'All requests' : 'All',
+                count: summaryCount('all', orders.length),
+              },
+              {
+                value: 'attention',
+                label: supplierView
+                  ? 'Needs review'
+                  : responding
+                    ? 'Needs action'
+                    : 'Awaiting response',
+                count: summaryCount('attention', summaries.attention),
+              },
+              {
+                value: 'evidence',
+                label: supplierView ? 'Waiting for company evidence' : 'Evidence',
+                count: summaryCount('evidence', summaries.evidence),
+              },
+              {
+                value: 'approved',
+                label: 'Approved',
+                count: summaryCount('approved', summaries.approved),
+              },
+              {
+                value: 'closed',
+                label: supplierView ? 'Rejected or closed' : 'Closed',
+                count: summaryCount('closed', summaries.closed),
+              },
+            ]}
+          />
+        }
+        clear={!!search || status !== 'all' || sort !== 'newest'}
+        onClear={() => {
+          setSearch('');
+          setStatus('all');
+          setSort('newest');
+        }}
+      />
+      <ListResultCount count={total} />
+    </>
+  );
+
+  if (supplierView)
+    return (
+      <section className="requests-overview supplier-request-inbox" aria-label="Quantity requests">
+        {toolbar}
 
         {!records.length ? (
           <EmptyState
             icon={<Search size={44} />}
-            title="No requests match these filters"
-            sub="Change the search or selected status to see other requests."
-            action={
-              <Btn
-                onClick={() => {
-                  setSearch('');
-                  setStatus('all');
-                  setSort('newest');
-                }}
-              >
-                Clear filters
-              </Btn>
+            title={
+              !orders.length && (!pagination || pagination.counts.all === 0)
+                ? supplierView
+                  ? 'No incoming requests'
+                  : 'No requests yet'
+                : 'No requests match these filters'
             }
+            sub="Change the search or selected status to see other requests."
           />
         ) : (
           <div className="supplier-requests-list" aria-label="Responsive request list">
@@ -233,77 +231,16 @@ export function RequestsOverview({
 
   return (
     <section className="requests-overview" aria-label="Requests">
-      <span className="sr-only" aria-live="polite">
-        {resultLabel}
-      </span>
-      <div className="requests-overview__filters">
-        <StatusTabs
-          label="Filter requests by status"
-          value={status as RequestFilter}
-          onChange={setStatus}
-          tabs={[
-            { value: 'all', label: 'All', count: summaryCount('all', orders.length) },
-            {
-              value: 'attention',
-              label: responding ? 'Needs action' : 'Awaiting response',
-              count: summaryCount('attention', summaries.attention),
-            },
-            {
-              value: 'evidence',
-              label: 'Evidence',
-              count: summaryCount('evidence', summaries.evidence),
-            },
-            {
-              value: 'approved',
-              label: 'Approved',
-              count: summaryCount('approved', summaries.approved),
-            },
-            { value: 'closed', label: 'Closed', count: summaryCount('closed', summaries.closed) },
-          ]}
-        />
-      </div>
-      <div className="requests-toolbar">
-        <Input
-          label="Search requests"
-          type="search"
-          icon={<Search size={17} />}
-          value={search}
-          onChange={setSearch}
-          placeholder={
-            responding
-              ? 'Product or Retailer'
-              : role === 'retailer'
-                ? 'Product or Manufacturer'
-                : 'Ingredient or Supplier'
-          }
-        />
-        <SelectField
-          label="Sort"
-          value={sort}
-          onChange={(value) => setSort(value as RequestSort)}
-          options={[
-            { value: 'newest', label: 'Newest request' },
-            { value: 'oldest', label: 'Oldest request' },
-            { value: 'deadline', label: 'Deadline soonest' },
-            { value: 'updated', label: 'Recently updated' },
-          ]}
-        />
-      </div>
+      {toolbar}
       {!records.length ? (
         <EmptyState
           icon={<Search size={44} />}
-          title="No requests match these filters"
-          sub="Change the search or status filter to see other requests."
-          action={
-            <Btn
-              onClick={() => {
-                setSearch('');
-                setStatus('all');
-              }}
-            >
-              Clear filters
-            </Btn>
+          title={
+            !orders.length && (!pagination || pagination.counts.all === 0)
+              ? 'No requests yet'
+              : 'No requests match these filters'
           }
+          sub="Change the search or status filter to see other requests."
         />
       ) : (
         <>
@@ -408,32 +345,6 @@ export function RequestsLoading() {
     <div className="requests-loading">
       <LoadingIndicator embedded layout="table" columns={6} label="Loading requests" />
     </div>
-  );
-}
-
-function SummaryFilter({
-  label,
-  value,
-  tone,
-  selected,
-  onSelect,
-}: {
-  label: string;
-  value: number;
-  tone: RequestFilter;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={`request-summary-filter request-summary-filter--${tone}`}
-      aria-pressed={selected}
-      onClick={onSelect}
-    >
-      <strong>{value}</strong>
-      <span>{label}</span>
-    </button>
   );
 }
 

@@ -1,3 +1,4 @@
+import { ListPageHeader, ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
 import { reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { useEffect, useMemo, useState } from 'react';
@@ -17,7 +18,6 @@ import {
   Btn,
   EmptyState,
   Input,
-  SectionTitle,
   SelectField,
   TechnicalDetails,
 } from '../../shared/ui';
@@ -107,27 +107,44 @@ export function ProductHistory({ onView }: { onView: (batch: string) => void }) 
 
   return (
     <div className="received-product-page workspace-page">
-      <SectionTitle title="Receipt history" sub="Products you have physically received." />
-      <div className="received-product-toolbar">
-        <Input
-          label="Search received products"
-          type="search"
-          icon={<Search size={16} />}
-          value={search}
-          onChange={setSearch}
-          placeholder="Product, batch reference or company"
-        />
-        <SelectField
-          label="Sort"
-          value={sort}
-          onChange={(value) => setSort(value as typeof sort)}
-          options={[
-            { value: 'newest', label: 'Newest receipt' },
-            { value: 'name', label: 'Product name' },
-            { value: 'manufacturer', label: 'Manufacturer' },
-          ]}
-        />
-      </div>
+      <ListPageHeader
+        title="Receipt history"
+        subtitle="Products you have physically received."
+        icon={<PackageCheck size={30} />}
+      />
+      <ListToolbar
+        label="Receipt history filters"
+        search={
+          <Input
+            label="Search received products"
+            type="search"
+            icon={<Search size={16} />}
+            value={search}
+            onChange={setSearch}
+            placeholder="Product, batch reference or company"
+          />
+        }
+        sort={
+          <SelectField
+            label="Sort"
+            value={sort}
+            onChange={(value) => setSort(value as typeof sort)}
+            options={[
+              { value: 'newest', label: 'Newest receipt' },
+              { value: 'name', label: 'Product name' },
+              { value: 'manufacturer', label: 'Manufacturer' },
+            ]}
+          />
+        }
+        clear={!!search || sort !== 'newest'}
+        onClear={() => {
+          setSearch('');
+          setSort('newest');
+        }}
+      />
+      {!loading && !error && !operationalError && (
+        <ListResultCount count={filtered.length} singular="product" plural="products" />
+      )}
       {(error || operationalError) && <Alert type="error" message={error || operationalError} />}
       {loading ? (
         <LoadingIndicator page layout="detail" label="Resolving blockchain custody history" />

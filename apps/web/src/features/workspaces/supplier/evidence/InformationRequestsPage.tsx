@@ -1,3 +1,4 @@
+import { ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
@@ -212,26 +213,42 @@ export function InformationRequests({
   if (hideDirection && direction === 'received')
     return (
       <div className="information-requests-page">
-        <div className="evidence-toolbar">
-          <EvidenceStatusSelect
-            value={status}
-            onChange={setStatus}
-            actionCount={
-              requests.filter((request) => ingredientRequestGroup(request, 'received') === 'action')
-                .length
-            }
-          />
-          <div className="evidence-toolbar__search">
+        <ListToolbar
+          label="Ingredient evidence filters"
+          search={
             <Input
               label="Search ingredient evidence requests"
               type="search"
               icon={<Search size={16} />}
-              placeholder="Search company or ingredient"
+              placeholder="Search ingredient evidence…"
               value={search}
               onChange={setSearch}
             />
-          </div>
-        </div>
+          }
+          filters={
+            <EvidenceStatusSelect
+              value={status}
+              onChange={setStatus}
+              actionCount={
+                requests.filter(
+                  (request) => ingredientRequestGroup(request, 'received') === 'action',
+                ).length
+              }
+            />
+          }
+          clear={!!search || status !== 'all'}
+          onClear={() => {
+            setSearch('');
+            setStatus('all');
+          }}
+        />
+        {!error && (
+          <ListResultCount
+            count={loading ? undefined : receivedShown.length}
+            singular="request"
+            plural="requests"
+          />
+        )}
         {error && <Alert type="error" message={error} />}
         {loading ? (
           <LoadingIndicator page layout="table" label="Loading ingredient evidence requests…" />

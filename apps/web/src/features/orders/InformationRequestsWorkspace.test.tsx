@@ -52,8 +52,20 @@ vi.mock('../production-flow/CompanyIdentityProofAction', () => ({
   CompanyIdentityProofAction: () => <p>Company presenter</p>,
 }));
 import { InformationRequestsWorkspace } from './InformationRequestsWorkspace';
+it('keeps unavailable evidence distinct from an empty request list', async () => {
+  api.requests.mockRejectedValueOnce(new Error('Evidence service unavailable'));
+  render(
+    <MemoryRouter>
+      <InformationRequestsWorkspace role="supplier" />
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText('Evidence service unavailable')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Evidence Exchange' })).toBeTruthy();
+  expect(screen.queryByText('No evidence requests')).toBeNull();
+  expect(screen.queryByText('0 requests')).toBeNull();
+});
 import { workspaceNavigation, workspaceNavigationGroups } from '../workspaces/workspace-navigation';
-it('places evidence category tabs before a stable contextual header without reloading when switching', async () => {
+it('places a stable contextual header before evidence category tabs without reloading when switching', async () => {
   render(
     <MemoryRouter>
       <InformationRequestsWorkspace role="supplier">
@@ -61,9 +73,9 @@ it('places evidence category tabs before a stable contextual header without relo
       </InformationRequestsWorkspace>
     </MemoryRouter>,
   );
-  const heading = screen.getByRole('heading', { name: 'Evidence requests' });
+  const heading = screen.getByRole('heading', { name: 'Evidence Exchange' });
   const tabs = screen.getByRole('tablist', { name: 'Information request category' });
-  expect(tabs.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(heading.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(heading.closest('.workspace-page')).toBeTruthy();
   expect(heading.closest('header')?.contains(screen.getByRole('button', { name: 'Refresh' }))).toBe(
     true,
@@ -71,7 +83,7 @@ it('places evidence category tabs before a stable contextual header without relo
   await screen.findByRole('button', { name: 'Respond request from Warehouse Company' });
   fireEvent.click(screen.getByRole('tab', { name: /^Ingredient evidence/ }));
   expect(await screen.findByText('Ingredient request list')).toBeTruthy();
-  expect(screen.getByRole('heading', { name: 'Evidence requests' })).toBe(heading);
+  expect(screen.getByRole('heading', { name: 'Evidence Exchange' })).toBe(heading);
   expect(
     screen.getByRole('tab', { name: /^Ingredient evidence/ }).getAttribute('aria-selected'),
   ).toBe('true');

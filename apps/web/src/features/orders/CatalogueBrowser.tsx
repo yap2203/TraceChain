@@ -1,3 +1,4 @@
+import { ListToolbar } from '../workspaces/shared/ui/ListPage';
 import { CustodyIngredientList } from './CustodyIngredientList';
 import {
   CURRENT_INGREDIENT_REQUEST_CLAIMS as INGREDIENT_REQUEST_CLAIMS,
@@ -6,8 +7,8 @@ import {
 import { IngredientRequestPolicyFields } from '../production-flow/IngredientRequestPolicyFields';
 import { formatLocationLabel } from './location-format';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
-import { FilterX, PackageSearch, Search, ShieldCheck } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { PackageSearch, Search, ShieldCheck } from 'lucide-react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { workspacePath } from '../workspaces/workspace-paths';
@@ -20,6 +21,7 @@ import {
   Input,
   Modal,
   SelectField,
+  StatusTabs,
   TechnicalDetails,
 } from '../workspaces/shared/ui';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
@@ -69,6 +71,7 @@ export function CatalogueBrowser({
   locations = [],
   onRegisterLocation,
   presentation,
+  listHeader,
 }: {
   actor: string;
   busy: boolean;
@@ -81,6 +84,7 @@ export function CatalogueBrowser({
   onOpenEvidence: () => void;
   onQuantityRequest: (item: OrderRecord, input: QuantityRequestInput) => Promise<void>;
   presentation?: CataloguePresentation;
+  listHeader?: ReactNode;
 }) {
   const eligible = useMemo(
     () =>
@@ -203,21 +207,31 @@ export function CatalogueBrowser({
   // Manufacturer's Supplier ingredients: the "My ingredients" layout, custody stock only.
   if (presentation?.custodyOnly)
     return (
-      <CustodyIngredientList
-        items={eligible}
-        custody={custodyStock}
-        custodyName={custodyName}
-        onDetails={(item) => open(item, 'details')}
-        onRequest={(item) => open(item, 'quantity')}
-      />
+      <>
+        {listHeader}
+        <CustodyIngredientList
+          items={eligible}
+          custody={custodyStock}
+          custodyName={custodyName}
+          onDetails={(item) => open(item, 'details')}
+          onRequest={(item) => open(item, 'quantity')}
+        />
+      </>
     );
   return (
     <section
       className="catalogue-browser"
-      aria-labelledby={presentation?.hideIntro ? undefined : 'catalogue-title'}
-      aria-label={presentation?.hideIntro ? 'Supplier ingredient catalogue' : undefined}
+      aria-labelledby={presentation?.hideIntro || listHeader ? undefined : 'catalogue-title'}
+      aria-label={
+        presentation?.hideIntro || listHeader
+          ? role === 'retailer'
+            ? 'Product catalogue'
+            : 'Supplier ingredient catalogue'
+          : undefined
+      }
     >
-      {!presentation?.hideIntro && (
+      {listHeader}
+      {!presentation?.hideIntro && !listHeader && (
         <div className="catalogue-heading">
           <div>
             <h3 id="catalogue-title">Registered ingredients & products</h3>
@@ -228,8 +242,23 @@ export function CatalogueBrowser({
           </div>
         </div>
       )}
-      <div className="catalogue-filter-panel">
-        <div className="catalogue-toolbar" aria-label="Catalogue filters">
+      <ListToolbar
+        label="Catalogue filters"
+        filters={
+          kinds.length > 1 ? (
+            <StatusTabs
+              label="Item type"
+              value={kind}
+              onChange={setKind}
+              tabs={[
+                { value: 'all', label: 'All items' },
+                { value: '1', label: 'Ingredients' },
+                { value: '2', label: 'Products' },
+              ]}
+            />
+          ) : undefined
+        }
+        search={
           <Input
             label="Search catalogue"
             type="search"
@@ -238,28 +267,8 @@ export function CatalogueBrowser({
             onChange={setSearch}
             placeholder="Ingredient, category or Supplier"
           />
-          <SelectField
-            label="Category"
-            value={category}
-            onChange={setCategory}
-            options={[{ value: 'all', label: 'All categories' }, ...options(categories)]}
-          />
-          <SelectField
-            label="Country of origin"
-            value={country}
-            onChange={setCountry}
-            options={[{ value: 'all', label: 'All disclosed origins' }, ...options(countries)]}
-          />
-          <SelectField
-            label="Credential status"
-            value={credential}
-            onChange={setCredential}
-            options={[
-              { value: 'all', label: 'All credential states' },
-              { value: 'active', label: 'Active credential' },
-              { value: 'inactive', label: 'Unavailable credential' },
-            ]}
-          />
+        }
+        sort={
           <SelectField
             label="Sort"
             value={sort}
@@ -270,45 +279,44 @@ export function CatalogueBrowser({
               { value: 'price', label: 'Indicative price' },
             ]}
           />
-        </div>
-        <div className="catalogue-filter-footer">
-          <label className="catalogue-check">
-            <input
-              type="checkbox"
-              checked={availableOnly}
-              onChange={(event) => setAvailableOnly(event.target.checked)}
+        }
+        extra={
+          <div className="workspace-list-toolbar__extra">
+            <SelectField
+              label="Category"
+              value={category}
+              onChange={setCategory}
+              options={[{ value: 'all', label: 'All categories' }, ...options(categories)]}
             />
-            Active and available only
-          </label>
-          <Btn
-            variant="ghost"
-            size="sm"
-            icon={<FilterX size={15} />}
-            onClick={clear}
-            disabled={!filtersChanged}
-          >
-            Clear filters
-          </Btn>
-        </div>
-      </div>
-      {kinds.length > 1 && (
-        <div className="catalogue-type-tabs" role="group" aria-label="Item type">
-          {[
-            { value: 'all', label: 'All items' },
-            { value: '1', label: 'Ingredients' },
-            { value: '2', label: 'Products' },
-          ].map((entry) => (
-            <button
-              key={entry.value}
-              type="button"
-              aria-pressed={kind === entry.value}
-              onClick={() => setKind(entry.value)}
-            >
-              {entry.label}
-            </button>
-          ))}
-        </div>
-      )}
+            <SelectField
+              label="Country of origin"
+              value={country}
+              onChange={setCountry}
+              options={[{ value: 'all', label: 'All disclosed origins' }, ...options(countries)]}
+            />
+            <SelectField
+              label="Credential status"
+              value={credential}
+              onChange={setCredential}
+              options={[
+                { value: 'all', label: 'All credential states' },
+                { value: 'active', label: 'Active credential' },
+                { value: 'inactive', label: 'Unavailable credential' },
+              ]}
+            />
+            <label className="catalogue-check">
+              <input
+                type="checkbox"
+                checked={availableOnly}
+                onChange={(event) => setAvailableOnly(event.target.checked)}
+              />
+              Active and available only
+            </label>
+          </div>
+        }
+        clear={filtersChanged}
+        onClear={clear}
+      />
       <div className="catalogue-results-heading">
         <strong aria-live="polite">{resultLabel}</strong>
       </div>
@@ -323,7 +331,6 @@ export function CatalogueBrowser({
           icon={<Search size={44} />}
           title="No items match these filters"
           sub="Clear or adjust the catalogue filters to see more items."
-          action={<Btn onClick={clear}>Clear filters</Btn>}
         />
       ) : (
         <div className="catalogue-grid">

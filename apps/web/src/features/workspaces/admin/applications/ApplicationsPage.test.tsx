@@ -77,6 +77,9 @@ it('retains existing application rows with refreshing feedback', () => {
   });
   render(<Applications />);
   expect(screen.getByText('Registered supplier')).toBeTruthy();
-  expect(screen.getByRole('button', { name: /Refreshing/ }).hasAttribute('disabled')).toBe(true);
+  expect(
+    screen.getByRole('button', { name: 'Refresh applications' }).hasAttribute('disabled'),
+  ).toBe(true);
+  expect(screen.getByText('Refreshing…')).toBeTruthy();
   expect(screen.queryByRole('status', { name: /Loading applications/ })).toBeNull();
 });

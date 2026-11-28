@@ -3075,6 +3075,24 @@
   border: 0;
   background: transparent;
 }
+.shipment-filters .shipment-filter-toolbar.is-search-only {
+  grid-template-columns: minmax(0, 1fr);
+}
+.workspace-list-toolbar .workspace-list-toolbar__extra {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--workspace-control-gap);
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.workspace-list-toolbar .workspace-list-toolbar__extra > * {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.shipment-list-heading__icon > svg {
+  width: 30px;
+  height: 30px;
+}
 .shipment-filters .distributor-deliveries__controls {
   grid-template-columns: minmax(0, 1fr) auto minmax(150px, 190px);
   padding: 0;
@@ -3214,6 +3232,7 @@
 }
 
 .shipment-results-heading {
+  min-height: calc(var(--text-body) * 1.5);
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -3265,12 +3284,6 @@
   object-fit: cover;
 }
 
-.shipment-card__content {
-  display: grid;
-  min-width: 0;
-  gap: 12px;
-}
-
 .shipment-card__heading {
   display: flex;
   justify-content: space-between;
@@ -3302,71 +3315,6 @@
   padding: 12px 14px;
   border-radius: 10px;
   background: var(--c-surface2);
-}
-.shipment-journey__stop {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-.shipment-journey__stop:last-child {
-  justify-items: end;
-  text-align: right;
-}
-.shipment-journey__company {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.shipment-journey__stop:last-child .shipment-journey__company {
-  flex-direction: row-reverse;
-}
-.shipment-journey__company > span:last-child {
-  display: grid;
-  min-width: 0;
-}
-.shipment-journey__company small {
-  color: var(--c-text3);
-  font-size: var(--text-meta);
-}
-.shipment-journey__company strong {
-  overflow: hidden;
-  color: var(--c-text);
-  font-size: var(--text-body);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.shipment-journey__place {
-  overflow-wrap: anywhere;
-  color: var(--c-navy);
-  font-size: var(--text-body);
-  font-weight: 600;
-}
-.shipment-journey__time {
-  color: var(--c-text2);
-  font-size: var(--text-meta);
-}
-
-/* Footer: key facts, the next step, and the action. */
-.shipment-card__next {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 16px;
-}
-.shipment-card__next > div:first-child,
-.shipment-card__next > p {
-  flex: 1 1 220px;
-  display: grid;
-  gap: 2px;
-  margin: 0;
-  color: var(--c-text);
-  font-size: var(--text-body);
-}
-.shipment-card__next > p > span,
-.shipment-card__next > div:first-child > span {
-  color: var(--c-text3);
-  font-size: var(--text-meta);
 }
 .shipment-card__chips {
   display: flex;
@@ -6284,17 +6232,6 @@
   color: var(--c-text2);
 }
 
-/* Compact shared shipment journey; no nested panel or page-level timeline chrome. */
-.shipment-journey--tracking {
-  grid-template-columns: minmax(0, 1fr) minmax(230px, 1.2fr) minmax(0, 1fr);
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.shipment-journey--tracking .shipment-journey__company strong {
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
 .workspace-status-timeline--shipment {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
@@ -6353,71 +6290,11 @@
   width: 100%;
   height: 100%;
 }
-.shipment-card--skeleton .shipment-card__content {
-  align-content: space-between;
-  padding-block: 4px;
-}
-.shipment-card__next > .workspace-button {
-  margin-left: auto;
-}
-@media (max-width: 1050px) {
-  .shipment-journey--tracking {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .shipment-journey--tracking .workspace-status-timeline--shipment {
-    max-width: 400px;
-    justify-self: center;
-  }
-  .shipment-journey--tracking .shipment-journey__stop:last-child {
-    justify-items: start;
-    text-align: left;
-  }
-  .shipment-journey--tracking .shipment-journey__stop:last-child .shipment-journey__company {
-    flex-direction: row;
-  }
-}
+
 @media (max-width: 720px) {
   .shipment-filters .shipment-filter-toolbar,
   .shipment-filters .distributor-deliveries__controls {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .shipment-card {
-    grid-template-columns: 72px minmax(0, 1fr);
-    grid-template-areas: 'media heading' 'journey journey' 'footer footer';
-    padding: 14px;
-  }
-  .shipment-card__media {
-    grid-area: media;
-    width: 72px;
-    height: 72px;
-  }
-  .shipment-card__content {
-    display: contents;
-  }
-  .shipment-card__heading {
-    grid-area: heading;
-    gap: 6px;
-  }
-  .shipment-card .shipment-journey {
-    grid-area: journey;
-  }
-  .shipment-card__next {
-    grid-area: footer;
-    align-items: stretch;
-  }
-  .shipment-card__next > p {
-    flex: 0 1 auto;
-  }
-  .shipment-card__next > .workspace-button {
-    width: 100%;
-    margin-left: 0;
-  }
-  .shipment-card--skeleton {
-    grid-template-areas: 'media heading';
-  }
-  .shipment-card--skeleton .shipment-card__content {
-    display: grid;
-    grid-area: heading;
   }
 }
 @media (prefers-reduced-motion: reduce) {

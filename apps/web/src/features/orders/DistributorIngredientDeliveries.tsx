@@ -1,8 +1,4 @@
-import {
-  shipmentProgress,
-  shipmentStatusAccent,
-  shipmentStatusVariant,
-} from '../workspaces/shared/shipment-status';
+import { shipmentProgress } from '../workspaces/shared/shipment-status';
 import { useMemo, useState, type ReactNode } from 'react';
 import {
   ArrowUpDown,
@@ -16,20 +12,17 @@ import {
 } from 'lucide-react';
 
 import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
-import { CatalogueImage } from './CatalogueMedia';
-import { ShipmentJourney } from './ShipmentList';
+import { ShipmentCard } from './ShipmentCard';
+import { shipmentNeedsAction, shipmentNextAction } from './delivery-state';
 import type { OrderRecord, OrdersState } from './orders.api';
 import {
-  Badge,
   Btn,
   EmptyState,
   Input,
   InventorySummaryCard,
   SelectField,
   StatusTabs,
-  openCardOnClick,
 } from '../workspaces/shared/ui';
-import { formatOperationalQuantity } from '../workspaces/shared/operational-format';
 
 type DeliveryTab =
   'all' | 'needs-action' | 'scheduled' | 'in-transit' | 'awaiting-receipt' | 'completed';
@@ -46,9 +39,7 @@ interface DeliveryRecord {
   itemCategory?: string;
   itemName: string;
   kind: 'job' | 'shipment';
-  manufacturerLogoPath?: string;
   manufacturerName: string;
-  nextAction: string;
   order: OrderRecord;
   pickupAt?: number;
   quantity: string;
@@ -57,9 +48,7 @@ interface DeliveryRecord {
   sortTime: number;
   status: DeliveryStatus;
   statusLabel: string;
-  supplierLogoPath?: string;
   supplierName: string;
-  senderName: string;
   tab: Exclude<DeliveryTab, 'all'>;
   unit: string;
   vehicle?: string;
@@ -72,6 +61,7 @@ export function DistributorIngredientDeliveries({
   shipments,
   hasDirectDeliveries,
   locationName,
+  locationDisplayName,
   onReviewOrder,
   onRecordOrder,
   onReviewShipment,
@@ -81,6 +71,7 @@ export function DistributorIngredientDeliveries({
   shipments: OrderRecord[];
   hasDirectDeliveries: boolean;
   locationName: (location?: string) => string;
+  locationDisplayName?: (location?: string) => string | undefined;
   onReviewOrder: (orderId: string) => void;
   onRecordOrder: (orderId: string) => void;
   onReviewShipment: (shipmentId: string) => void;
@@ -316,6 +307,8 @@ export function DistributorIngredientDeliveries({
                   <DeliveryCard
                     key={`${record.kind}:${record.id}`}
                     record={record}
+                    actor={data.actor}
+                    locationDisplayName={locationDisplayName}
                     onReview={() => onReviewOrder(record.id)}
                     onSecondary={() => onRecordOrder(record.id)}
                   />
@@ -333,6 +326,8 @@ export function DistributorIngredientDeliveries({
                   <DeliveryCard
                     key={`${record.kind}:${record.id}`}
                     record={record}
+                    actor={data.actor}
+                    locationDisplayName={locationDisplayName}
                     onReview={() => onReviewShipment(record.id)}
                     onSecondary={() => onReviewShipment(record.id)}
                   />
@@ -395,86 +390,54 @@ const GROUP: Record<DeliveryStatus, string> = {
 
 function DeliveryCard({
   record,
+  actor,
+  locationDisplayName,
   onReview,
   onSecondary,
 }: {
   record: DeliveryRecord;
+  actor: string;
+  locationDisplayName?: (location?: string) => string | undefined;
   onReview: () => void;
   onSecondary: () => void;
 }) {
   const job = record.kind === 'job';
+  const shipment = record.shipment ?? { pickupOfferId: record.id, pickupAt: record.pickupAt };
+  const origin = locationDisplayName
+    ? (locationDisplayName(record.shipment?.fromLocation ?? record.order.custodyOrder?.location) ??
+      (job ? record.order.custodyOrder?.warehouseName : undefined))
+    : record.warehouse;
+  const destination = locationDisplayName
+    ? locationDisplayName(
+        record.shipment?.toLocation ?? record.order.custodyOrder?.receivingLocation,
+      )
+    : record.destination;
   return (
-    <article
-      className={`shipment-card is-${GROUP[record.status]}`}
-      style={shipmentStatusAccent(record.statusLabel)}
-      onClick={openCardOnClick(onReview)}
-    >
-      <div className="shipment-card__media">
-        <CatalogueImage
-          compact
-          path={record.imagePath}
-          category={record.itemCategory ?? 'Ingredient'}
-          alt={`${record.itemName} presentation image`}
-        />
-      </div>
-      <div className="shipment-card__content">
-        <div className="shipment-card__heading">
-          <div>
-            <span>
-              {job ? 'Delivery job' : 'Ingredient delivery'} · {record.reference}
-            </span>
-            <h3>{record.itemName}</h3>
-            <p>
-              {record.batchReference} · Supplier {record.supplierName}
-            </p>
-          </div>
-          <Badge label={record.statusLabel} variant={shipmentStatusVariant(record.statusLabel)} />
-        </div>
-
-        <ShipmentJourney
-          shipment={
-            record.shipment ?? {
-              pickupOfferId: record.id,
-              pickupAt: record.pickupAt,
-              expectedAt: record.expectedAt,
-            }
-          }
-          sender={record.senderName}
-          recipient={record.manufacturerName}
-          origin={record.warehouse}
-          destination={record.destination}
-        />
-
-        <div className="shipment-card__next">
-          <dl className="shipment-card__chips">
-            <div>
-              <dt>Quantity</dt>
-              <dd>{formatOperationalQuantity(record.quantity, record.unit)}</dd>
-            </div>
-            <div>
-              <dt>Vehicle</dt>
-              <dd>{record.vehicle || 'Not recorded'}</dd>
-            </div>
-          </dl>
-          <p>
-            <span>Next</span>
-            {record.nextAction}
-          </p>
-          {job ? (
-            <>
-              <Btn variant="outline" onClick={onReview}>
-                View details
-              </Btn>
-              <Btn onClick={onSecondary}>Record dispatch</Btn>
-            </>
-          ) : (
-            <Btn variant="outline" onClick={onReview}>
-              View details
-            </Btn>
-          )}
-        </div>
-      </div>
-    </article>
+    <ShipmentCard
+      shipment={shipment}
+      name={record.itemName}
+      reference={
+        job ? 'ORD-' + record.id.replace(/^0x/, '').slice(0, 8).toUpperCase() : record.reference
+      }
+      status={record.statusLabel}
+      group={GROUP[record.status]}
+      imagePath={record.imagePath}
+      category={record.itemCategory ?? 'Ingredient'}
+      quantity={record.quantity}
+      unit={record.unit}
+      vehicle={record.vehicle}
+      origin={origin}
+      destination={destination}
+      actionLabel={
+        job
+          ? 'Record dispatch'
+          : shipmentNeedsAction(shipment, actor)
+            ? shipmentNextAction(shipment, actor)
+            : undefined
+      }
+      onAction={job ? onSecondary : undefined}
+      onView={onReview}
+    />
   );
 }
 
@@ -499,9 +462,7 @@ function buildDeliveryRecords(
       itemCategory: item?.category,
       itemName: item?.name ?? 'Registered ingredient',
       kind: 'job',
-      manufacturerLogoPath: order.buyerLogoPath,
       manufacturerName: order.buyerName ?? companyName(data, order.buyer, 'Manufacturer'),
-      nextAction: 'Review the reserved stock and route before recording physical dispatch.',
       order,
       pickupAt: pickupAt || undefined,
       quantity: (BigInt(order.requested) - BigInt(order.custodyOrder.dispatched)).toString(),
@@ -509,10 +470,8 @@ function buildDeliveryRecords(
       sortTime: pickupAt || arrangedAt || 0,
       status: 'awaiting-dispatch',
       statusLabel: scheduled ? 'Scheduled' : 'Awaiting dispatch',
-      supplierLogoPath: order.sellerLogoPath ?? item?.sellerLogoPath,
       supplierName:
         order.sellerName ?? item?.sellerName ?? companyName(data, order.seller, 'Supplier'),
-      senderName: companyName(data, data.actor, 'Distributor'),
       tab: scheduled ? 'scheduled' : 'needs-action',
       unit: order.custodyOrder.unit,
       vehicle: order.custodyOrder.vehicle,
@@ -540,18 +499,10 @@ function buildDeliveryRecords(
       itemCategory: item?.category,
       itemName: shipment.itemName ?? item?.name ?? 'Registered ingredient',
       kind: 'shipment',
-      manufacturerLogoPath: order.buyerLogoPath ?? shipment.recipientLogoPath,
       manufacturerName:
         order.buyerName ??
         shipment.recipientName ??
         companyName(data, shipment.recipient, 'Manufacturer'),
-      nextAction: exception
-        ? 'Review delivery details'
-        : complete
-          ? 'No action required'
-          : awaitingReceipt
-            ? 'The Manufacturer must verify the shipment and confirm physical receipt.'
-            : 'Track the shipment until it reaches the Manufacturer.',
       order,
       pickupAt: Number(shipment.dispatchedAt) || undefined,
       quantity: String(shipment.quantity),
@@ -566,8 +517,6 @@ function buildDeliveryRecords(
           : status === 'awaiting-receipt'
             ? 'Awaiting Manufacturer receipt'
             : 'In transit'),
-      senderName: shipment.senderName ?? companyName(data, data.actor, 'Distributor'),
-      supplierLogoPath: order.sellerLogoPath ?? item?.sellerLogoPath,
       supplierName:
         order.sellerName ??
         item?.sellerName ??

@@ -33,8 +33,8 @@ const state = {
 };
 describe('browse and request-only UI', () => {
   it.each([
-    ['sent', 'Ingredient requests', 'Track requests to Suppliers.'],
-    ['received', 'Product requests', 'Review requests from Retailers.'],
+    ['sent', 'Orders', 'Track requests to Suppliers.'],
+    ['received', 'Orders', 'Review requests from Retailers.'],
   ] as const)(
     'keeps the %s content header stable through loading with a short contextual title',
     async (fixedDirection, title, subtitle) => {
@@ -73,8 +73,10 @@ describe('browse and request-only UI', () => {
         <OrdersPage role="manufacturer" mode="manage" fixedDirection="received" />
       </MemoryRouter>,
     );
-    const heading = screen.getByRole('heading', { name: 'Product requests' });
-    expect(heading.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
+    const heading = screen.getByRole('heading', { name: 'Orders' });
+    expect(
+      heading.closest('header')?.querySelector('.shipment-list-heading__icon svg'),
+    ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Refresh' }).hasAttribute('disabled')).toBe(true);
     const summary = {
       ...state,
@@ -103,7 +105,7 @@ describe('browse and request-only UI', () => {
     };
     await act(async () => resolveInitial(summary));
     expect(await screen.findByText('Updated just now')).toBeTruthy();
-    expect(screen.getByText('1 result').classList.contains('sr-only')).toBe(true);
+    expect(screen.getByText('1 result').closest('.shipment-results-heading')).toBeTruthy();
     let rejectRefresh!: (reason: Error) => void;
     api.getOrders.mockReturnValueOnce(
       new Promise((_, reject) => {
@@ -321,15 +323,20 @@ describe('browse and request-only UI', () => {
     ).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Registered ingredients & products' })).toBeNull();
     expect(screen.getByText('1 ingredient')).toBeTruthy();
-    const clear = screen.getByRole('button', { name: 'Clear filters' }) as HTMLButtonElement;
-    expect(clear.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
     fireEvent.change(screen.getByLabelText('Search catalogue'), {
       target: { value: 'cocoa' },
     });
+    const clear = screen.getByRole('button', { name: 'Clear filters' }) as HTMLButtonElement;
     expect(clear.disabled).toBe(false);
     fireEvent.click(clear);
     expect((screen.getByLabelText('Search catalogue') as HTMLInputElement).value).toBe('');
-    expect(clear.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'View details' }));
+    expect(screen.queryByRole('heading', { name: 'Supplier ingredients' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to catalogue' }));
+    expect(screen.getByRole('heading', { name: 'Supplier ingredients' })).toBeTruthy();
+    expect(api.getOrders).toHaveBeenCalledTimes(1);
   });
   it('shows registered items in a grid with price and a detail view without publishing', async () => {
     api.getOrders.mockResolvedValue({

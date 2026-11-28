@@ -205,6 +205,48 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 describe('unified warehouse shipments', () => {
+  it.each([
+    ['supplier', 'ingredient', 'tracking'],
+    ['manufacturer', 'ingredient', 'tracking'],
+    ['manufacturer', 'product', 'tracking'],
+    ['distributor', 'ingredient', 'intake'],
+    ['distributor', 'product', 'intake'],
+    ['distributor', 'ingredient', 'deliveries'],
+    ['distributor', 'product', 'deliveries'],
+    ['retailer', 'product', 'tracking'],
+  ] as const)(
+    'shares the compact %s %s shipment card in %s without extra requests',
+    async (role, initialKind, section) => {
+      const next = structuredClone(state);
+      const actor =
+        role === 'supplier' ? supplier : role === 'distributor' ? carrier : manufacturer;
+      next.actor = actor;
+      next.role = role.toUpperCase();
+      next.catalogue[0].kind = initialKind === 'product' ? 2 : 1;
+      const row = next.logistics!.shipments[0];
+      row.kind = initialKind;
+      row.leg = section === 'deliveries' ? 2 : 1;
+      row.sender =
+        section === 'deliveries' ||
+        role === 'supplier' ||
+        (role === 'manufacturer' && initialKind === 'product')
+          ? actor
+          : supplier;
+      row.recipient = row.sender === actor ? manufacturer : actor;
+      next.locations[0].address = '123 Full Street Address';
+      mocks.get.mockResolvedValue(next);
+      render(<ShipmentsWorkspace role={role} section={section} initialKind={initialKind} />);
+      expect(await screen.findByText('Actual flour')).toBeTruthy();
+      expect(document.querySelectorAll('.compact-shipment-card')).toHaveLength(1);
+      expect(screen.getAllByRole('list', { name: 'Delivery progress' })).toHaveLength(1);
+      expect(screen.getAllByRole('button', { name: 'View details' })).toHaveLength(1);
+      expect(screen.queryByText('123 Full Street Address')).toBeNull();
+      expect(document.querySelector('.shipment-journey__company')).toBeNull();
+      expect(mocks.get).toHaveBeenCalledTimes(1);
+      expect(mocks.sign).not.toHaveBeenCalled();
+      expect(mocks.prepare).not.toHaveBeenCalled();
+    },
+  );
   it.each(['supplier', 'manufacturer', 'distributor', 'retailer'] as const)(
     'uses the same compact shipment list heading for %s without extra reads',
     async (role) => {
@@ -309,11 +351,13 @@ describe('unified warehouse shipments', () => {
         within(progress).getByRole('listitem', { name: `Received: ${receiptState}` }),
       ).toBeTruthy();
       expect(
-        within(document.querySelector('.shipment-card__heading') as HTMLElement).getByText(
+        within(document.querySelector('.compact-shipment-card__actions') as HTMLElement).getByText(
           statusLabel,
         ),
       ).toBeTruthy();
-      expect(screen.getByText(nextAction)).toBeTruthy();
+      if (['Review delivery request', 'Record dispatch'].includes(nextAction))
+        expect(screen.getByText(nextAction)).toBeTruthy();
+      else expect(screen.queryByText(nextAction)).toBeNull();
       expect(mocks.prepare).not.toHaveBeenCalled();
       expect(mocks.sign).not.toHaveBeenCalled();
     },
@@ -529,21 +573,19 @@ describe('unified warehouse shipments', () => {
       ),
     ).toBeTruthy();
     expect(screen.getByText('Actual flour')).toBeTruthy();
-    expect(screen.getAllByText(/Actual Supplier Company/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Actual Manufacturer Company').length).toBeGreaterThan(0);
-    expect(screen.getByText(/FLOUR-2026-001/)).toBeTruthy();
+    expect(screen.queryByText('Actual Supplier Company')).toBeNull();
+    expect(screen.queryByText('Actual Manufacturer Company')).toBeNull();
+    expect(screen.queryByText(/FLOUR-2026-001/)).toBeNull();
     expect(screen.getByText('10 kg')).toBeTruthy();
     expect(screen.getByText('Manufacturer receiving dock')).toBeTruthy();
     expect(screen.getByText('WXY 7788')).toBeTruthy();
-    expect(
-      screen.getByText(/Review the reserved stock and route before recording physical dispatch/),
-    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Record dispatch' })).toBeTruthy();
     expect(screen.getByRole('img', { name: 'Ingredient image placeholder' })).toBeTruthy();
     // Journey: from the Distributor's warehouse to the Manufacturer's destination.
     const journey = screen.getByLabelText('Shipment journey');
     expect(journey.textContent).toContain('Warehouse A');
-    expect(journey.textContent).toContain('Actual Distributor Company');
-    expect(journey.textContent).toContain('Actual Manufacturer Company');
+    expect(journey.textContent).not.toContain('Actual Distributor Company');
+    expect(journey.textContent).not.toContain('Actual Manufacturer Company');
     expect(screen.queryByText('No matching shipments')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Record physical dispatch' })).toBeNull();
     const needsAction = screen.getByRole('button', { name: /Needs action\s*1/ });
@@ -622,7 +664,7 @@ describe('unified warehouse shipments', () => {
     );
     fireEvent.click(tab);
     expect(screen.getByText(/SHP-BBBBBBBB/)).toBeTruthy();
-    expect(screen.getByText(/Track the shipment until it reaches the Manufacturer/)).toBeTruthy();
+    expect(screen.queryByText(/Track the shipment until it reaches the Manufacturer/)).toBeNull();
 
     expect(screen.queryByLabelText('Status')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
@@ -708,9 +750,10 @@ describe('unified warehouse shipments', () => {
 
     render(<ShipmentsWorkspace role="distributor" section="deliveries" initialKind="ingredient" />);
 
-    expect(await screen.findByText('Planned pickup Not recorded')).toBeTruthy();
-    expect(screen.getByText('Expected arrival Not recorded')).toBeTruthy();
-    expect(screen.getAllByText('Not recorded').length).toBeGreaterThanOrEqual(1);
+    await screen.findByText('Actual flour');
+    expect(screen.queryByText('Planned pickup Not recorded')).toBeNull();
+    expect(screen.queryByText('Expected arrival Not recorded')).toBeNull();
+    expect(document.querySelector('.compact-shipment-card time')).toBeNull();
     expect(document.querySelector('.shipment-journey')).toBeTruthy();
   });
   it('shows the genuine ingredient-delivery empty state without a false shipment message', async () => {
