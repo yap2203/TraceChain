@@ -796,7 +796,7 @@ creating a duplicate.
 
 ### Environment variables
 
-The root `.env` is shared by the API and Vite. Vite explicitly exposes `VITE_API_BASE_URL`, `VITE_PUBLIC_APP_URL`, the public `CHAIN_*` network values, and the ProductRegistry and CustodyTransfer addresses; server secrets remain backend-only:
+The root `.env` is shared by the API and Vite. Vite explicitly exposes `VITE_API_BASE_URL`, `VITE_PUBLIC_APP_URL`, the public `CHAIN_*` network values, and the CustodyTransfer address; server secrets remain backend-only. Product QR generation reads the ProductRegistry deployment from the API at runtime:
 
 ```text
 PORT=3000
@@ -1394,6 +1394,16 @@ deployment, and real `bytes32` product batch ID. Manufacturers can display it af
 creation, download a PNG, print a name-first label containing the readable product name and batch
 reference, or copy the link. The readable values are display data resolved outside the QR payload.
 It is distinct from the custody-transfer QR and can never confirm receipt or change custody.
+
+Product labels obtain `{ chainId, productRegistryAddress, publicAppUrl }` from
+`GET /api/product-traceability/configuration`, using the same API deployment configuration as
+product operations and QR resolution. On Render, configure `PRODUCT_REGISTRY_ADDRESS`, `CHAIN_ID`
+and `VITE_PUBLIC_APP_URL` on the API service (`tracechain-cunk`); the latter must be the canonical
+HTTPS frontend origin. The frontend service (`tracechain-web`) uses `VITE_API_BASE_URL` to reach
+that API. It no longer needs a separate product-registry build variable. Deploy the updated API
+and rebuild the frontend once to install this fix. Subsequent product QR deployment-value changes
+require an API restart, not a frontend registry rebuild. Other frontend network settings remain
+build-time configuration. The configuration response contains no RPC credentials or secrets.
 
 The public `/trace/product` page and `POST /api/product-traceability/resolve` reject malformed,
 duplicate, missing, unknown, wrong-chain, and wrong-registry parameters before resolving configured

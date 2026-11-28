@@ -404,6 +404,16 @@ Resolution is read-only. It does not call `confirmReceipt`, prepare a transactio
 custody. The frontend supports canonical QR generation plus camera, image-file, and manual-paste
 scanning.
 
+### `GET /api/product-traceability/configuration`
+
+Public, read-only, `no-store` configuration for product QR generation. Returns only `chainId`,
+`productRegistryAddress` and `publicAppUrl` from the same API configuration used by product
+operations and the resolver (`CHAIN_ID`, `PRODUCT_REGISTRY_ADDRESS`, `VITE_PUBLIC_APP_URL`).
+No blockchain request, session change, RPC URL or secret is included. Invalid deployment
+configuration returns a safe `503 PRODUCT_QR_CONFIGURATION_UNAVAILABLE`. Frontend QR creation
+deduplicates concurrent configuration reads and rejects malformed responses without falling back
+to a different browser deployment.
+
 ### `POST /api/product-traceability/resolve`
 
 Accepts a canonical product link in `{ "qrPayload": "https://.../trace/product?..." }`. It is a

@@ -6,7 +6,7 @@ import { CatalogueImage, CompanyAvatar } from '../../../orders/CatalogueMedia';
 
 import { useOperationalData } from '../../../blockchain/useOperationalData';
 import {
-  createProductQrPayload,
+  createConfiguredProductQrPayload,
   ProductQrDisplay,
   resolveProductTraceability,
   type ProductTraceabilityResponse,
@@ -87,7 +87,9 @@ export function ProductBatchDetail({
     setTraceability(undefined);
     if (!productBatchId) return () => undefined;
     void Promise.resolve()
-      .then(() => resolveProductTraceability(createProductQrPayload(productBatchId)))
+      .then(async () =>
+        resolveProductTraceability(await createConfiguredProductQrPayload(productBatchId)),
+      )
       .then((result) => {
         if (active) setTraceability(result);
       })

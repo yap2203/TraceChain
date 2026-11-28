@@ -2,6 +2,10 @@ import { CompanyRole, encodeProductQrPayload } from '@tracechain/shared';
 import type { AuthService } from '../auth/auth.service.js';
 import type { StakeholderDirectory } from '../stakeholder-directory/stakeholder-directory.service.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import express from 'express';
+import request from 'supertest';
+import { ProductTraceabilityController } from './product-traceability.controller.js';
+import { createProductTraceabilityRouter } from './product-traceability.routes.js';
 
 import type { ProductTraceabilityGateway } from './product-traceability.gateway.js';
 import { ProductTraceabilityService } from './product-traceability.service.js';
@@ -112,6 +116,7 @@ describe('product traceability service', () => {
         chainId: 31_337,
         productRegistryAddress: REGISTRY,
         publicAppUrl: 'https://tracechain.example',
+        privateValue: 'not-public-test-sentinel',
       }),
       gateway,
       metadata: {
@@ -120,6 +125,40 @@ describe('product traceability service', () => {
       },
       stakeholderDirectory: directory(),
     });
+  });
+
+  it('publishes only the authoritative public QR configuration without authentication or RPC reads', async () => {
+    const app = express().use(
+      '/api/product-traceability',
+      createProductTraceabilityRouter(new ProductTraceabilityController(service, 'session')),
+    );
+    const response = await request(app).get('/api/product-traceability/configuration').expect(200);
+    expect(response.body).toEqual({
+      chainId: 31_337,
+      productRegistryAddress: REGISTRY,
+      publicAppUrl: 'https://tracechain.example',
+    });
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(JSON.stringify(response.body)).not.toContain('not-public-test-sentinel');
+    expect(gateway.getProduct).not.toHaveBeenCalled();
+    expect(gateway.listTransfers).not.toHaveBeenCalled();
+    const payload = encodeProductQrPayload({ ...response.body, batchId: PRODUCT, version: 1 });
+    expect(await service.resolve(undefined, { qrPayload: payload })).toMatchObject({
+      accessLevel: 'PUBLIC',
+    });
+  });
+
+  it('returns a safe configuration error without exposing backend exception details', async () => {
+    vi.spyOn(service, 'getConfiguration').mockImplementation(() => {
+      throw new Error('not-public-test-sentinel');
+    });
+    const app = express().use(
+      '/api/product-traceability',
+      createProductTraceabilityRouter(new ProductTraceabilityController(service, 'session')),
+    );
+    const response = await request(app).get('/api/product-traceability/configuration').expect(503);
+    expect(response.body.error.code).toBe('PRODUCT_QR_CONFIGURATION_UNAVAILABLE');
+    expect(JSON.stringify(response.body)).not.toContain('not-public-test-sentinel');
   });
 
   it('resolves a public product, ingredients, names, chronology, and current custodian safely', async () => {

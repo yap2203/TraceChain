@@ -14,7 +14,7 @@ import {
   ProductTraceabilityApiError,
   resolveProductTraceability,
 } from './product-traceability.api';
-import { createProductQrPayload } from './product-qr';
+import { createConfiguredProductQrPayload } from './product-qr';
 import type { ProductTraceabilityResponse } from './product-traceability.types';
 import './product-traceability.css';
 
@@ -67,20 +67,29 @@ export function ProductTraceabilityPage({
   );
 
   useEffect(() => {
-    let initial: string | undefined;
-    try {
-      if (initialBatchId) initial = createProductQrPayload(initialBatchId);
-      else if (window.location.pathname === '/trace/product' && window.location.search)
-        initial = window.location.href;
-    } catch (cause) {
-      setError(reportError(cause, 'The product reference is invalid.'));
-      setState('error');
-    }
-    if (initial) {
-      setPayload(initial);
-      void resolve(initial);
-    }
-    return stopCamera;
+    let active = true;
+    void (async () => {
+      try {
+        const initial = initialBatchId
+          ? await createConfiguredProductQrPayload(initialBatchId)
+          : window.location.pathname === '/trace/product' && window.location.search
+            ? window.location.href
+            : undefined;
+        if (active && initial) {
+          setPayload(initial);
+          await resolve(initial);
+        }
+      } catch (cause) {
+        if (active) {
+          setError(reportError(cause, 'The product reference is invalid.'));
+          setState('error');
+        }
+      }
+    })();
+    return () => {
+      active = false;
+      stopCamera();
+    };
   }, [initialBatchId, resolve, stopCamera]);
 
   const startCamera = async () => {

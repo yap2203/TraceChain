@@ -58,10 +58,15 @@ vi.mock('../../../orders/orders.api', () => ({
 vi.mock('../../../product-traceability/product-traceability.api', async (original) => ({
   ...(await original<typeof import('../../../product-traceability/product-traceability.api')>()),
   resolveProductTraceability: mocks.resolve,
+  getProductQrConfiguration: vi.fn().mockResolvedValue({
+    chainId: 11155111,
+    productRegistryAddress: '0x1000000000000000000000000000000000000001',
+    publicAppUrl: 'https://tracechain.example',
+  }),
 }));
 vi.mock('../../../product-traceability/product-qr', async (original) => ({
   ...(await original<typeof import('../../../product-traceability/product-qr')>()),
-  createProductQrPayload: mocks.payload,
+  createConfiguredProductQrPayload: mocks.payload,
   createProductQrModel: mocks.model,
 }));
 import { ProductBatchDetail } from './ProductBatchDetail';
@@ -127,7 +132,7 @@ describe('Manufacturer product detail QR resilience', () => {
     mount();
     await waitFor(() => expect(mocks.resolve).toHaveBeenCalled());
     expect(screen.getByText('123 each')).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Product Traceability QR' })).toBeTruthy();
+    expect(await screen.findByRole('region', { name: 'Product Traceability QR' })).toBeTruthy();
   });
   it('shows the resolved product and QR when configuration is valid', async () => {
     mount();

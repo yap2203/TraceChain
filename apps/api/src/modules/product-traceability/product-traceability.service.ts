@@ -36,6 +36,16 @@ export class ProductTraceabilityService {
     this.clock = dependencies.clock ?? (() => new Date());
   }
 
+  getConfiguration(): ProductTraceabilityConfiguration {
+    const configuration = this.dependencies.configuration();
+    // Public deployment values only; never expose the complete backend environment.
+    return {
+      chainId: configuration.chainId,
+      productRegistryAddress: getAddress(configuration.productRegistryAddress),
+      publicAppUrl: configuration.publicAppUrl,
+    };
+  }
+
   async resolve(sessionId: string | undefined, body: unknown) {
     if (
       !body ||

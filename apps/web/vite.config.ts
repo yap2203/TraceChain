@@ -16,9 +16,6 @@ export default defineConfig(({ mode }) => {
       'import.meta.env.VITE_CUSTODY_TRANSFER_ADDRESS': JSON.stringify(
         publicEnvironment.CUSTODY_TRANSFER_ADDRESS,
       ),
-      'import.meta.env.VITE_PRODUCT_REGISTRY_ADDRESS': JSON.stringify(
-        publicEnvironment.PRODUCT_REGISTRY_ADDRESS,
-      ),
       'import.meta.env.VITE_PUBLIC_APP_URL': JSON.stringify(publicEnvironment.VITE_PUBLIC_APP_URL),
     },
     envDir: '../..',
@@ -41,6 +38,5 @@ const TEST_ENVIRONMENT = {
   CHAIN_NAME: 'TraceChain Local',
   CHAIN_RPC_URL: 'http://127.0.0.1:8545',
   CUSTODY_TRANSFER_ADDRESS: '0x4000000000000000000000000000000000000004',
-  PRODUCT_REGISTRY_ADDRESS: '0x1000000000000000000000000000000000000001',
   VITE_PUBLIC_APP_URL: 'http://localhost:5173',
 } as const;

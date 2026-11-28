@@ -8,6 +8,7 @@ export function createProductTraceabilityRouter(controller: ProductTraceabilityC
     response.setHeader('Cache-Control', 'no-store');
     next();
   });
+  router.get('/configuration', controller.configuration);
   router.post('/resolve', controller.resolve);
   return router;
 }

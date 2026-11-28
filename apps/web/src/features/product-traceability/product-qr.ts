@@ -1,8 +1,8 @@
 import { encodeProductQrPayload } from '@tracechain/shared';
-import { getAddress, isHexString } from 'ethers';
+import { isHexString } from 'ethers';
 import qrcode from 'qrcode-generator';
 
-import { chainConfig } from '../../config/chain';
+import { getProductQrConfiguration } from './product-traceability.api';
 
 export interface ProductQrConfiguration {
   chainId: number;
@@ -15,24 +15,11 @@ export interface ProductQrModel {
   payload: string;
 }
 
-export function loadProductQrConfiguration(): ProductQrConfiguration {
-  const productRegistryAddress = import.meta.env.VITE_PRODUCT_REGISTRY_ADDRESS;
-  const publicAppUrl = import.meta.env.VITE_PUBLIC_APP_URL;
-  if (!productRegistryAddress)
-    throw new Error('PRODUCT_REGISTRY_ADDRESS is not configured for product QR generation.');
-  if (!publicAppUrl)
-    throw new Error('VITE_PUBLIC_APP_URL is not configured for product QR generation.');
-  return {
-    chainId: chainConfig.chainId,
-    productRegistryAddress: getAddress(productRegistryAddress),
-    publicAppUrl,
-  };
+export async function createConfiguredProductQrPayload(batchId: string) {
+  return createProductQrPayload(batchId, await getProductQrConfiguration());
 }
 
-export function createProductQrPayload(
-  batchId: string,
-  configuration: ProductQrConfiguration = loadProductQrConfiguration(),
-) {
+export function createProductQrPayload(batchId: string, configuration: ProductQrConfiguration) {
   if (!isHexString(batchId, 32))
     throw new Error('A real on-chain bytes32 product batch ID is required.');
   return encodeProductQrPayload({
@@ -46,7 +33,7 @@ export function createProductQrPayload(
 
 export function createProductQrModel(
   batchId: string,
-  configuration: ProductQrConfiguration = loadProductQrConfiguration(),
+  configuration: ProductQrConfiguration,
 ): ProductQrModel {
   const payload = createProductQrPayload(batchId, configuration);
   return createQrModel(payload);

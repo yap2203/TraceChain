@@ -1,6 +1,7 @@
 import { reportError } from '../../components/ui/feedback';
 import { Check, Clipboard, Download, Printer, QrCode } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { getProductQrConfiguration } from './product-traceability.api';
 
 import {
   createProductQrModel,
@@ -30,19 +31,52 @@ export function ProductQrDisplay({
   instruction?: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const [loaded, setLoaded] = useState<{
+    batchId: string;
+    configuration?: ProductQrConfiguration;
+    error?: unknown;
+  }>();
+  useEffect(() => {
+    if (configuration || encodedPayload) return;
+    let active = true;
+    setLoaded({ batchId });
+    void getProductQrConfiguration().then(
+      (value) => {
+        if (active) setLoaded({ batchId, configuration: value });
+      },
+      (error) => {
+        if (active) setLoaded({ batchId, error });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [batchId, configuration, encodedPayload]);
   const result = useMemo(() => {
     try {
+      const resolved =
+        configuration ?? (loaded?.batchId === batchId ? loaded.configuration : undefined);
+      if (!encodedPayload && !resolved) {
+        if (loaded?.batchId === batchId && loaded.error) throw loaded.error;
+        return { loading: true };
+      }
       return {
         model: encodedPayload
           ? createQrModel(encodedPayload)
-          : createProductQrModel(batchId, configuration),
+          : createProductQrModel(batchId, resolved!),
       };
     } catch (error) {
       return {
         error: reportError(error, 'The product QR could not be created.'),
       };
     }
-  }, [batchId, configuration, encodedPayload]);
+  }, [batchId, configuration, encodedPayload, loaded]);
+  if (result.loading)
+    return (
+      <div className="product-qr-label" role="status">
+        Loading product QR…
+      </div>
+    );
   if (!result.model)
     return (
       <div className="product-trace-error" role="alert">

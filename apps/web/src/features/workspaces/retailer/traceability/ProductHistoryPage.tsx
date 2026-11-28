@@ -6,7 +6,7 @@ import { ArrowRight, PackageCheck, Search } from 'lucide-react';
 
 import { useOperationalData } from '../../../blockchain/useOperationalData';
 import {
-  createProductQrPayload,
+  createConfiguredProductQrPayload,
   resolveProductTraceability,
   type ProductTraceabilityResponse,
 } from '../../../product-traceability';
@@ -64,7 +64,7 @@ export function ProductHistory({ onView }: { onView: (batch: string) => void }) 
       Promise.all(
         batchIds.map(async (batchId) => ({
           batchId,
-          trace: await resolveProductTraceability(createProductQrPayload(batchId)),
+          trace: await resolveProductTraceability(await createConfiguredProductQrPayload(batchId)),
         })),
       ),
     ])

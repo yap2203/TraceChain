@@ -11,6 +11,20 @@ export class ProductTraceabilityController {
     private readonly sessionCookieName: string,
   ) {}
 
+  configuration = (_request: Request, response: Response) => {
+    try {
+      response.json(this.service.getConfiguration());
+    } catch {
+      response.status(503).json({
+        error: {
+          code: 'PRODUCT_QR_CONFIGURATION_UNAVAILABLE',
+          message:
+            'Product QR configuration is unavailable. Check the API deployment configuration.',
+        },
+      });
+    }
+  };
+
   resolve = async (request: Request, response: Response, next: NextFunction) => {
     try {
       response.json(

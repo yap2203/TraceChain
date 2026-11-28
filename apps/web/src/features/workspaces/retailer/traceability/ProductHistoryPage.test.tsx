@@ -30,7 +30,7 @@ vi.mock('../../../blockchain/useOperationalData', () => ({
 }));
 
 vi.mock('../../../product-traceability', () => ({
-  createProductQrPayload: (batchId: string) => batchId,
+  createConfiguredProductQrPayload: async (batchId: string) => batchId,
   resolveProductTraceability: mocks.trace,
 }));
 
