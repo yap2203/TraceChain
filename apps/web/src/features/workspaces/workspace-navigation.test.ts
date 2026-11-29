@@ -1,5 +1,26 @@
 import { expect, it } from 'vitest';
-import { workspaceNavigationGroups, workspaceSection } from './workspace-navigation';
+import {
+  workspaceNavigationGroups,
+  workspaceSection,
+  workspaceNavigationPage,
+} from './workspace-navigation';
+
+it('defines Evidence Exchange directions once for all stakeholder sidebar and page switches', () => {
+  for (const role of ['supplier', 'manufacturer', 'distributor', 'retailer'] as const) {
+    expect(workspaceSection(role, 'requests')?.pages).toEqual([
+      ['requests', 'Received requests'],
+      ['sent-requests', 'Sent requests'],
+    ]);
+    expect(workspaceSection(role, 'sent-requests')).toBe(workspaceSection(role, 'requests'));
+    expect(
+      workspaceNavigationGroups(role).flatMap((group) => group.items.map(([id]) => id)),
+    ).not.toContain('sent-requests');
+  }
+  expect(workspaceNavigationPage('requests', '?direction=sent&referenceId=existing')).toBe(
+    'sent-requests',
+  );
+  expect(workspaceNavigationPage('requests', '?direction=received')).toBe('requests');
+});
 
 it('shows Distributor warehouse arrivals as the first tab of Deliveries', () => {
   const deliveries = workspaceSection('distributor', 'arrivals');

@@ -21,6 +21,20 @@ const actor = '0x1000000000000000000000000000000000000001';
 const other = '0x2000000000000000000000000000000000000002';
 const future = () => Date.now() / 1000 + 3600;
 
+it('deduplicates aggregate section badges while preserving honest child loading and unavailable states', () => {
+  const pages = {
+    arrivals: ['shipment:shared'],
+    shipments: ['shipment:shared', 'shipment:two'],
+    'product-shipments': [],
+  };
+  const destinations = Object.keys(pages);
+  expect(navigationActionCount(pages, destinations)).toBe(2);
+  expect(navigationActionCount(pages, ['arrivals'])).toBe(1);
+  expect(navigationActionCount(pages, ['product-shipments'])).toBe(0);
+  expect(navigationActionCount({ ...pages, arrivals: 'loading' }, destinations)).toBe('loading');
+  expect(navigationActionCount({ ...pages, arrivals: null }, destinations)).toBeNull();
+});
+
 it('isolates roles/wallets, deduplicates actions, and performs no extra requests', () => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);

@@ -94,9 +94,23 @@ export const workspaceNavigation = {
 } as const satisfies Record<WorkspaceRole, readonly (readonly [string, string, LucideIcon])[]>;
 
 /** Pages shown as tabs of one sidebar entry. The first page is the entry's link. */
-export type WorkspaceSection = { label: string; pages: readonly (readonly [string, string])[] };
+export type WorkspaceSection = {
+  label: string;
+  pages: readonly (readonly [string, string])[];
+  /** Evidence renders its existing direction switch alongside its category controls. */
+  pageOwnsTabs?: boolean;
+};
+const evidenceSection: WorkspaceSection = {
+  label: 'Evidence Exchange',
+  pages: [
+    ['requests', 'Received requests'],
+    ['sent-requests', 'Sent requests'],
+  ],
+  pageOwnsTabs: true,
+};
 const workspaceSections: Partial<Record<WorkspaceRole, readonly WorkspaceSection[]>> = {
   supplier: [
+    evidenceSection,
     {
       label: 'Custody',
       pages: [
@@ -106,6 +120,7 @@ const workspaceSections: Partial<Record<WorkspaceRole, readonly WorkspaceSection
     },
   ],
   manufacturer: [
+    evidenceSection,
     {
       label: 'Orders',
       pages: [
@@ -129,6 +144,7 @@ const workspaceSections: Partial<Record<WorkspaceRole, readonly WorkspaceSection
     },
   ],
   distributor: [
+    evidenceSection,
     {
       label: 'Deliveries',
       pages: [
@@ -146,6 +162,7 @@ const workspaceSections: Partial<Record<WorkspaceRole, readonly WorkspaceSection
     },
   ],
   retailer: [
+    evidenceSection,
     {
       label: 'Deliveries',
       pages: [
@@ -164,6 +181,13 @@ const workspaceSections: Partial<Record<WorkspaceRole, readonly WorkspaceSection
 };
 export function workspaceSection(role: WorkspaceRole, page: string) {
   return workspaceSections[role]?.find((section) => section.pages.some(([id]) => id === page));
+}
+
+/** Keep legacy evidence query links aligned with the canonical sent-request page. */
+export function workspaceNavigationPage(page: string, search: string) {
+  return page === 'requests' && new URLSearchParams(search).get('direction') === 'sent'
+    ? 'sent-requests'
+    : page;
 }
 
 export function isWorkspaceRole(value: string | undefined): value is WorkspaceRole {

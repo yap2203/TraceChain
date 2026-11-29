@@ -772,6 +772,8 @@ export function CustodyOffersWorkspace({
               <div className="workspace-offer-form">
                 <EntityPicker
                   label="Your stock"
+                  loading={loading || busy === 'refresh'}
+                  loadingLabel="Loading stock…"
                   required
                   value={batch}
                   onChange={(id) => {
@@ -833,6 +835,8 @@ export function CustodyOffersWorkspace({
                 </div>
                 <EntityPicker
                   label="Distributor warehouse"
+                  loading={loading || busy === 'refresh'}
+                  loadingLabel="Loading warehouses…"
                   required
                   value={warehouse}
                   onChange={setWarehouse}

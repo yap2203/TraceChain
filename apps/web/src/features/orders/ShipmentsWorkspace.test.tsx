@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 // @vitest-environment jsdom
 import * as progress from '../blockchain/transaction-progress';
 vi.mock('../blockchain/transaction-progress', () => ({
+  beginWorkflowProgress: vi.fn(() => ({ finish: vi.fn() })),
   continueWorkflow: vi.fn().mockResolvedValue(true),
 }));
 import {

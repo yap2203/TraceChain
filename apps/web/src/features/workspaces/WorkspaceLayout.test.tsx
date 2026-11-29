@@ -2,7 +2,8 @@ import { authRequestScope, resetAuthRequestScope } from '../auth/auth-request-sc
 import { beginNavigationData, observeNavigationData } from './action-counts';
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
+import { useListState } from '../../components/ui/ListNavigation';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkspaceLayout } from './WorkspaceLayout';
 import { WorkspacePageHeading } from './shared/WorkspacePageHeading';
@@ -10,17 +11,60 @@ import { WorkspaceGuide } from './WorkspaceGuide';
 import {
   workspaceNavigation,
   workspaceNavigationGroups,
+  workspaceSection,
   type WorkspaceRole,
 } from './workspace-navigation';
-import { workspacePath } from './workspace-paths';
+import { workspacePath, workspacePage } from './workspace-paths';
 
 afterEach(() => {
   cleanup();
   resetAuthRequestScope();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   Reflect.deleteProperty(navigator, 'clipboard');
 });
 const wallet = '0x1000000000000000000000000000000000000001';
+function StatefulList() {
+  const [search, setSearch] = useListState('test.search', '');
+  const [page, setPage] = useListState('test.page', 1);
+  return (
+    <>
+      <input
+        aria-label="List search"
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+      />
+      <button onClick={() => setPage(3)}>Third page</button>
+      <output aria-label="List page">{page}</output>
+    </>
+  );
+}
+function RoutedWorkspace({ role = 'manufacturer' }: { role?: WorkspaceRole }) {
+  const location = useLocation(),
+    navigate = useNavigate();
+  const page = workspacePage(role, location.pathname.replace(`/${role}/`, ''));
+  return (
+    <>
+      <output aria-label="Route">{location.pathname + location.search}</output>
+      <button onClick={() => navigate(-1)}>Browser Back</button>
+      <button onClick={() => navigate(1)}>Browser Forward</button>
+      <WorkspaceLayout
+        role={role}
+        page={page}
+        pathForPage={(id) => workspacePath(role, id)}
+        status="Authorized"
+        identity={{
+          companyName: 'Registered company',
+          credentialStatus: 'ACTIVE',
+          role,
+          walletAddress: wallet,
+        }}
+      >
+        <StatefulList />
+      </WorkspaceLayout>
+    </>
+  );
+}
 function show(page = 'overview', role: WorkspaceRole = 'supplier') {
   return render(
     <MemoryRouter initialEntries={[workspacePath(role, page)]}>
@@ -43,7 +87,123 @@ function show(page = 'overview', role: WorkspaceRole = 'supplier') {
   );
 }
 
+it('synchronizes child links and page tabs, preserving list state and browser Back/Forward without fetching', () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  render(
+    <MemoryRouter initialEntries={['/manufacturer/orders']}>
+      <RoutedWorkspace />
+    </MemoryRouter>,
+  );
+  const nav = screen.getByRole('navigation', { name: /navigation$/ });
+  fireEvent.change(screen.getByLabelText('List search'), { target: { value: 'Cocoa' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Third page' }));
+  fireEvent.click(within(nav).getByRole('link', { name: /Product requests from Retailers/ }));
+  expect(screen.getByLabelText('Route').textContent).toBe('/manufacturer/product-orders');
+  expect(
+    screen
+      .getByRole('tab', { name: /Product requests from Retailers/ })
+      .getAttribute('aria-selected'),
+  ).toBe('true');
+  fireEvent.click(screen.getByRole('tab', { name: 'Ingredient requests to Suppliers' }));
+  expect((screen.getByLabelText('List search') as HTMLInputElement).value).toBe('Cocoa');
+  expect(screen.getByLabelText('List page').textContent).toBe('3');
+  fireEvent.click(screen.getByRole('button', { name: 'Browser Back' }));
+  expect(screen.getByLabelText('Route').textContent).toBe('/manufacturer/product-orders');
+  fireEvent.click(screen.getByRole('button', { name: 'Browser Forward' }));
+  expect(screen.getByLabelText('Route').textContent).toBe('/manufacturer/orders');
+  expect(fetch).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
+});
+
+it('retains child highlighting on a direct detail link without showing parent list tabs', () => {
+  render(
+    <MemoryRouter initialEntries={['/manufacturer/product-orders?orderId=existing-order']}>
+      <RoutedWorkspace />
+    </MemoryRouter>,
+  );
+  const nav = screen.getByRole('navigation', { name: /navigation$/ });
+  expect(
+    within(nav)
+      .getByRole('link', { name: /Product requests from Retailers/ })
+      .getAttribute('aria-current'),
+  ).toBe('page');
+  expect(screen.queryByRole('tablist')).toBeNull();
+  expect(
+    screen.getByRole('button', { name: 'Collapse Orders' }).getAttribute('aria-expanded'),
+  ).toBe('true');
+});
+
+it('uses the same expandable links inside the mobile drawer and closes after choosing a child', () => {
+  render(
+    <MemoryRouter initialEntries={['/manufacturer/overview']}>
+      <RoutedWorkspace />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand Orders' }));
+  fireEvent.click(screen.getByRole('link', { name: /Product requests from Retailers/ }));
+  expect(screen.getByLabelText('Route').textContent).toBe('/manufacturer/product-orders');
+  expect(
+    screen.getByRole('button', { name: 'Open navigation' }).getAttribute('aria-expanded'),
+  ).toBe('false');
+  expect(document.body.style.overflow).toBe('');
+});
+
 describe('workspace navigation and guidance', () => {
+  it.each([
+    ['supplier', 'transfers', 'Custody'],
+    ['manufacturer', 'product-orders', 'Orders'],
+    ['manufacturer', 'product-shipments', 'Shipments'],
+    ['manufacturer', 'transfers', 'Custody'],
+    ['distributor', 'product-shipments', 'Deliveries'],
+    ['distributor', 'product-inventory', 'Warehouse stock'],
+    ['retailer', 'history', 'Deliveries'],
+    ['retailer', 'scan', 'Trace a product'],
+    ['supplier', 'sent-requests', 'Evidence Exchange'],
+    ['manufacturer', 'sent-requests', 'Evidence Exchange'],
+    ['distributor', 'sent-requests', 'Evidence Exchange'],
+    ['retailer', 'sent-requests', 'Evidence Exchange'],
+  ] as const)(
+    'expands %s %s on direct load using shared section destinations',
+    (role, page, label) => {
+      show(page, role);
+      const navigation = screen.getByRole('navigation', { name: /navigation$/ });
+      const disclosure = within(navigation).getByRole('button', { name: `Collapse ${label}` });
+      expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+      const children = document.getElementById(disclosure.getAttribute('aria-controls')!)!;
+      expect(
+        within(children)
+          .getAllByRole('link')
+          .map((link) => link.getAttribute('href')),
+      ).toEqual(workspaceSection(role, page)!.pages.map(([id]) => workspacePath(role, id)));
+      expect(
+        within(children)
+          .getAllByRole('link')
+          .find((link) => link.getAttribute('aria-current') === 'page')
+          ?.getAttribute('href'),
+      ).toBe(workspacePath(role, page));
+      fireEvent.click(disclosure);
+      expect(
+        within(navigation)
+          .getByRole('button', { name: `Expand ${label}` })
+          .getAttribute('aria-expanded'),
+      ).toBe('false');
+      expect(within(children).queryByRole('link')).toBeNull();
+    },
+  );
+  it('keeps single-view Supplier Orders and Shipments as ordinary links', () => {
+    show('orders');
+    const nav = screen.getByRole('navigation', { name: /navigation$/ });
+    expect(
+      within(nav).queryByRole('button', { name: /(?:Expand|Collapse) (?:Orders|Shipments)/ }),
+    ).toBeNull();
+    expect(
+      within(nav)
+        .getByRole('link', { name: /Ingredient requests from Manufacturers/ })
+        .getAttribute('href'),
+    ).toBe('/supplier/orders');
+  });
   it.each(['manufacturer', 'distributor', 'retailer'] as const)(
     'places an opted-in %s shipment heading before unchanged navigation tabs',
     (role) => {
@@ -96,10 +256,12 @@ describe('workspace navigation and guidance', () => {
       name: 'Orders, action count unavailable',
     });
     expect(orders.getAttribute('href')).toBe(workspacePath('manufacturer', 'orders'));
-    expect(orders.getAttribute('aria-current')).toBe('page');
+    expect(orders.getAttribute('aria-current')).toBe('location');
     expect(
-      within(navigation).queryByRole('link', { name: 'Product requests from Retailers' }),
-    ).toBeNull();
+      within(navigation)
+        .getByRole('link', { name: 'Product requests from Retailers, action count unavailable' })
+        .getAttribute('aria-current'),
+    ).toBe('page');
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Orders');
     expect(
       screen

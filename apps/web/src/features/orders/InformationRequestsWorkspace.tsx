@@ -13,7 +13,7 @@ import {
 import { reportError } from '../../components/ui/feedback';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { BadgeCheck, Inbox, Layers, RefreshCw, Search } from 'lucide-react';
 import { ListPageHeader, ListToolbar, ListResultCount } from '../workspaces/shared/ui/ListPage';
 import { ReadModelStatus } from './ReadModelStatus';
@@ -40,7 +40,7 @@ import {
   verifyCompanyIdentityProof,
   type CompanyIdentityProofStatus,
 } from '../production-flow/production-flow.api';
-import type { WorkspaceRole } from '../workspaces/workspace-navigation';
+import { workspaceSection, type WorkspaceRole } from '../workspaces/workspace-navigation';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { Building2, ClipboardList } from 'lucide-react';
 import { EvidenceSummaryCard, RequestSummary, evidenceDateFields } from './EvidenceIdentity';
@@ -81,6 +81,8 @@ export function InformationRequestsWorkspace({
   initialDirection?: 'received' | 'sent';
 }) {
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [rows, setRows] = useState<CompanyProofRequestRow[]>([]),
     [data, setData] = useState<OrdersState>(),
     [error, setError] = useState(''),
@@ -89,11 +91,15 @@ export function InformationRequestsWorkspace({
     [status, setStatus] = useListState<EvidenceStatusFilter>(
       'InformationRequestsWorkspace.status',
       'all',
-    ),
-    [selectedDirection, setDirection] = useState<'received' | 'sent'>(
-      params.get('direction') === 'sent' ? 'sent' : 'received',
     );
-  const direction = initialDirection ?? selectedDirection;
+  const direction =
+    location.pathname === workspacePath(role, 'sent-requests')
+      ? 'sent'
+      : location.pathname === workspacePath(role, 'requests')
+        ? params.get('direction') === 'sent'
+          ? 'sent'
+          : 'received'
+        : (initialDirection ?? (params.get('direction') === 'sent' ? 'sent' : 'received'));
   const reference = params.get('referenceId') ?? params.get('orderId') ?? '',
     context = params.get('context') ?? 'order';
   const load = useCallback(async () => {
@@ -308,7 +314,10 @@ export function InformationRequestsWorkspace({
             value={showEvidence ? 'ingredient' : 'company'}
             onChange={(value) => {
               setIngredientMount((count) => count + 1);
-              setParams(value === 'ingredient' ? { tab: 'evidence' } : {});
+              setParams({
+                ...(direction === 'sent' ? { direction: 'sent' } : {}),
+                ...(value === 'ingredient' ? { tab: 'evidence' } : {}),
+              });
             }}
             variant="tabs"
             tabs={[
@@ -358,24 +367,24 @@ export function InformationRequestsWorkspace({
             />
           }
           extra={
-            !initialDirection ? (
-              <div className="evidence-segmented" role="group" aria-label="Request direction">
-                {(['received', 'sent'] as const).map((value) => (
+            <div className="evidence-segmented" role="group" aria-label="Request direction">
+              {workspaceSection(role, 'requests')!.pages.map(([id, label]) => {
+                const value = id === 'sent-requests' ? 'sent' : 'received';
+                return (
                   <button
-                    key={value}
+                    key={id}
                     type="button"
                     aria-pressed={direction === value}
                     onClick={() => {
-                      setDirection(value);
-                      setParams({ direction: value });
+                      navigate(workspacePath(role, id));
                     }}
                   >
-                    {value === 'received' ? 'Received' : 'Sent'}
+                    {label}
                     <strong>{rows.filter((row) => row.direction === value).length}</strong>
                   </button>
-                ))}
-              </div>
-            ) : undefined
+                );
+              })}
+            </div>
           }
           clear={!!search || status !== 'all'}
           onClear={() => {

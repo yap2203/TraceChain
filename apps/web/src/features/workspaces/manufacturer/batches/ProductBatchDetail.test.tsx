@@ -39,6 +39,10 @@ vi.mock('../../../blockchain/useOperationalData', () => ({
   }),
 }));
 vi.mock('../../../orders/orders.api', () => ({
+  imageFilePayload: vi
+    .fn()
+    .mockResolvedValue({ data: 'fixture', fileName: 'product.png', mimeType: 'image/png' }),
+  uploadProductCatalogueImage: vi.fn().mockResolvedValue({ state: 'COMPLETE' }),
   saveProductPresentation: vi.fn().mockResolvedValue(undefined),
   getOrders: vi.fn().mockResolvedValue({
     catalogue: [
@@ -71,7 +75,11 @@ vi.mock('../../../product-traceability/product-qr', async (original) => ({
   createProductQrModel: mocks.model,
 }));
 import { ProductBatchDetail } from './ProductBatchDetail';
-import { getOrders, saveProductPresentation } from '../../../orders/orders.api';
+import {
+  getOrders,
+  saveProductPresentation,
+  uploadProductCatalogueImage,
+} from '../../../orders/orders.api';
 
 const mount = () =>
   render(
@@ -94,6 +102,23 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
+
+it('resumes a deferred image attachment on the existing product without recreating it', async () => {
+  mount();
+  const input = await screen.findByLabelText('Product image attachment');
+  fireEvent.change(input, {
+    target: { files: [new File(['photo'], 'product.png', { type: 'image/png' })] },
+  });
+  expect(uploadProductCatalogueImage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Attach image' }));
+  await waitFor(() =>
+    expect(uploadProductCatalogueImage).toHaveBeenCalledExactlyOnceWith(
+      batchId,
+      expect.objectContaining({ fileName: 'product.png' }),
+    ),
+  );
+  expect(saveProductPresentation).not.toHaveBeenCalled();
+});
 
 it('lets the owner edit description and price without changing immutable fields or the photo', async () => {
   mount();

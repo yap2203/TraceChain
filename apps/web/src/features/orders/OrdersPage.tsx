@@ -864,6 +864,13 @@ export function OrdersPage({
                           <>
                             <SelectField
                               label="Receiving / production location"
+                              loading={loading}
+                              loadError={
+                                refreshFailed ? 'Locations could not be refreshed.' : undefined
+                              }
+                              loadingLabel="Loading locations…"
+                              emptyLabel="No registered locations"
+                              onRetry={() => void load().catch((cause) => setError(cause.message))}
                               value={form.receiptLocation ?? ''}
                               onChange={change('receiptLocation')}
                               required

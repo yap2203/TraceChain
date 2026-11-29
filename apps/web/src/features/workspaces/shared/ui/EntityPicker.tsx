@@ -5,6 +5,7 @@ import { RequiredLabel } from '../../../../components/ui/RequiredLabel';
 import { Btn } from './Button';
 import { Modal } from './Modal';
 import './entity-picker.css';
+import { AsyncFieldStatus, type AsyncFieldProps } from '../../../../components/ui/AsyncFieldStatus';
 
 export interface EntityOption {
   id: string;
@@ -41,6 +42,10 @@ export function EntityPicker({
   emptyText,
   disabled,
   error,
+  loading,
+  loadError,
+  onRetry,
+  loadingLabel = 'Loading options…',
 }: {
   label: string;
   required?: boolean;
@@ -57,7 +62,7 @@ export function EntityPicker({
   emptyText: string;
   disabled?: boolean;
   error?: string;
-}) {
+} & AsyncFieldProps) {
   const labelId = useId();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(value);
@@ -110,7 +115,7 @@ export function EntityPicker({
           <Btn
             size="sm"
             variant="outline"
-            disabled={disabled}
+            disabled={disabled || loading || !!loadError}
             onClick={() => {
               setPending(value);
               setOpen(true);
@@ -123,16 +128,30 @@ export function EntityPicker({
         <button
           type="button"
           className="entity-picker__empty"
-          disabled={disabled}
+          disabled={disabled || loading || !!loadError || !options.length}
+          aria-busy={loading}
           aria-invalid={error ? true : undefined}
           onClick={() => {
             setPending('');
             setOpen(true);
           }}
         >
-          <Search size={16} aria-hidden="true" /> {chooseLabel}
+          <Search size={16} aria-hidden="true" />{' '}
+          {loading
+            ? loadingLabel
+            : loadError
+              ? 'Options unavailable'
+              : !options.length
+                ? emptyText
+                : chooseLabel}
         </button>
       )}
+      <AsyncFieldStatus
+        loading={loading}
+        loadError={loadError}
+        onRetry={onRetry}
+        loadingLabel={loadingLabel}
+      />
       {error && (
         <p role="alert" className="entity-picker__error">
           {error}
@@ -148,7 +167,15 @@ export function EntityPicker({
               <Btn variant="outline" onClick={close}>
                 Cancel
               </Btn>
-              <Btn disabled={!pending} onClick={confirm}>
+              <Btn
+                disabled={
+                  !pending ||
+                  loading ||
+                  !!loadError ||
+                  !options.some((option) => option.id === pending && !option.disabledReason)
+                }
+                onClick={confirm}
+              >
                 {confirmLabel}
               </Btn>
             </div>

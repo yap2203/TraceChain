@@ -1,4 +1,5 @@
 import { RequiredLabel } from '../../../../components/ui/RequiredLabel';
+import { AsyncFieldStatus, type AsyncFieldProps } from '../../../../components/ui/AsyncFieldStatus';
 import { openDatePicker } from '../../../../components/ui/date-picker';
 import { useId, useState, type InputHTMLAttributes, type ReactNode } from 'react';
 
@@ -252,6 +253,12 @@ export function SelectField({
   options,
   required,
   disabled,
+  loading,
+  loadError,
+  onRetry,
+  loadingLabel = 'Loading options…',
+  emptyLabel,
+  ariaLabel,
 }: {
   label: string;
   value: string;
@@ -259,30 +266,61 @@ export function SelectField({
   options: { value: string; label: string }[];
   required?: boolean;
   disabled?: boolean;
-}) {
+  ariaLabel?: string;
+} & AsyncFieldProps) {
   const descriptionId = useId();
   const [message, setMessage] = useState('');
+  const empty =
+    !options.some((option) => option.value) &&
+    (emptyLabel !== undefined ||
+      loading !== undefined ||
+      loadError !== undefined ||
+      !!onRetry ||
+      !options.length);
   return (
-    <FormField label={label} required={required} error={message} descriptionId={descriptionId}>
-      <select
-        disabled={disabled}
+    <div className="min-w-0">
+      <FormField
+        label={label}
         required={required}
-        value={value}
-        aria-invalid={!!message}
-        aria-describedby={message ? descriptionId : undefined}
-        onChange={(e) => {
-          setMessage('');
-          onChange(e.target.value);
-        }}
-        onBlur={(e) => setMessage(e.currentTarget.validationMessage)}
-        className={`${inputClasses} font-ui cursor-pointer`}
+        error={loading || loadError ? undefined : message}
+        descriptionId={descriptionId}
       >
-        {options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-    </FormField>
+        <select
+          disabled={disabled || loading || !!loadError}
+          aria-label={ariaLabel}
+          aria-busy={loading}
+          required={required}
+          value={value}
+          aria-invalid={!!(message || loadError)}
+          aria-describedby={message ? descriptionId : undefined}
+          onChange={(e) => {
+            setMessage('');
+            onChange(e.target.value);
+          }}
+          onBlur={(e) => setMessage(e.currentTarget.validationMessage)}
+          className={`${inputClasses} font-ui cursor-pointer`}
+        >
+          {loading && !value ? (
+            <option value="">{loadingLabel}</option>
+          ) : loadError && !value ? (
+            <option value="">Options unavailable</option>
+          ) : empty ? (
+            <option value="">{emptyLabel ?? 'No options available'}</option>
+          ) : (
+            options.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))
+          )}
+        </select>
+      </FormField>
+      <AsyncFieldStatus
+        loading={loading}
+        loadError={loadError}
+        onRetry={onRetry}
+        loadingLabel={loadingLabel}
+      />
+    </div>
   );
 }

@@ -1,9 +1,9 @@
 import { navigationActionCount, useNavigationActions } from './action-counts';
 import { ActionCountBadge, actionCountLabel } from './shared/ui/ActionCountBadge';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { notify } from '../../components/ui/feedback';
-import { Menu, Moon, Sun, X } from 'lucide-react';
+import { ChevronDown, Menu, Moon, Sun, X, type LucideIcon } from 'lucide-react';
 import type { CompanyRole } from '@tracechain/shared';
 
 import { Brand } from '../../components/brand/Brand';
@@ -12,6 +12,7 @@ import {
   workspaceNavigation,
   workspaceNavigationGroups,
   workspaceSection,
+  workspaceNavigationPage,
   type WorkspaceRole,
 } from './workspace-navigation';
 import { StatusTabs } from './shared/ui';
@@ -24,6 +25,91 @@ import {
   PendingRecordBack,
 } from '../../components/ui/ListNavigation';
 import { chainConfig } from '../../config/network';
+
+function WorkspaceNavigationItem({
+  label,
+  Icon,
+  active,
+  page,
+  pathname,
+  pages,
+  parentPath,
+  pathForPage,
+  count,
+  childCount,
+  onNavigate,
+}: {
+  label: string;
+  Icon: LucideIcon;
+  active: boolean;
+  page: string;
+  pathname: string;
+  pages?: readonly (readonly [string, string])[];
+  parentPath: string;
+  pathForPage: (id: string) => string;
+  count: ReturnType<typeof navigationActionCount>;
+  childCount: (id: string) => ReturnType<typeof navigationActionCount>;
+  onNavigate: () => void;
+}) {
+  const expandable = !!pages && pages.length > 1;
+  const [expanded, setExpanded] = useState(active);
+  const childrenId = useId();
+  useEffect(() => {
+    if (active) setExpanded(true);
+  }, [active, page, pathname]);
+  return (
+    <div className="workspace-nav-item">
+      <div className="workspace-nav-item__row">
+        <Link
+          to={parentPath}
+          className={active ? 'active' : ''}
+          aria-current={active ? (expandable ? 'location' : 'page') : undefined}
+          aria-label={actionCountLabel(count, label)}
+          title={
+            count === null
+              ? 'Action count unavailable until records refresh successfully'
+              : undefined
+          }
+          onClick={onNavigate}
+        >
+          <Icon aria-hidden="true" size={18} strokeWidth={1.8} style={{ flexShrink: 0 }} />
+          <span>{label}</span>
+          <ActionCountBadge count={count} label={label} reserveSpace />
+        </Link>
+        {expandable && (
+          <button
+            type="button"
+            className="workspace-nav-disclosure"
+            aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}
+            aria-controls={childrenId}
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <ChevronDown aria-hidden="true" size={16} className={expanded ? 'is-expanded' : ''} />
+          </button>
+        )}
+      </div>
+      {expandable && (
+        <ul className="workspace-nav-children" id={childrenId} hidden={!expanded}>
+          {pages.map(([id, childLabel]) => (
+            <li key={id}>
+              <Link
+                to={pathForPage(id)}
+                onClick={onNavigate}
+                className={page === id ? 'active' : ''}
+                aria-current={page === id ? 'page' : undefined}
+                aria-label={actionCountLabel(childCount(id), childLabel)}
+              >
+                <span>{childLabel}</span>
+                <ActionCountBadge count={childCount(id)} label={childLabel} reserveSpace />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 interface WorkspaceLayoutProps {
   role: WorkspaceRole;
@@ -51,11 +137,11 @@ export function WorkspaceLayout({
   accountAction,
   identity,
 }: WorkspaceLayoutProps) {
+  const location = useLocation();
+  const navigationPage = workspaceNavigationPage(page, location.search);
   const actions = useNavigationActions(identity?.walletAddress, role);
   const destinations = (id: string) =>
-    id === 'requests'
-      ? ['requests', 'sent-requests']
-      : (workspaceSection(role, id)?.pages.map(([page]) => page) ?? [id]);
+    workspaceSection(role, id)?.pages.map(([page]) => page) ?? [id];
   const countFor = (id: string) => navigationActionCount(actions, destinations(id));
   const [light, setLight] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -63,9 +149,9 @@ export function WorkspaceLayout({
   const menuButton = useRef<HTMLButtonElement>(null);
   const current = workspaceNavigation[role].find(([id]) => id === page);
   // Merged pages (e.g. Buying / Selling orders) share one sidebar entry and switch by tabs.
-  const section = workspaceSection(role, page);
+  const section = workspaceSection(role, navigationPage);
   const navigate = useNavigate();
-  const activeId = section?.pages[0]![0] ?? page;
+  const activeId = section?.pages[0]![0] ?? navigationPage;
   const PageIcon = workspaceNavigation[role].find(([id]) => id === activeId)?.[2] ?? current?.[2];
 
   useEffect(() => {
@@ -79,7 +165,9 @@ export function WorkspaceLayout({
       const controls = Array.from(
         sidebar.current?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), summary') ??
           [],
-      ).filter((element) => !element.matches('details:not([open]) button'));
+      ).filter(
+        (element) => !element.matches('details:not([open]) button') && !element.closest('[hidden]'),
+      );
       if (!controls?.length) return;
       const first = controls[0];
       const last = controls[controls.length - 1];
@@ -141,28 +229,20 @@ export function WorkspaceLayout({
               <section className="workspace-nav-group" key={group.label} aria-label={group.label}>
                 <h2>{group.label}</h2>
                 {group.items.map(([id, label, Icon]) => (
-                  <Link
+                  <WorkspaceNavigationItem
                     key={id}
-                    to={pathForPage(id)}
-                    className={activeId === id ? 'active' : ''}
-                    aria-label={actionCountLabel(countFor(id), label)}
-                    title={
-                      countFor(id) === null
-                        ? 'Action count unavailable until records refresh successfully'
-                        : undefined
-                    }
-                    aria-current={activeId === id ? 'page' : undefined}
-                    onClick={() => setMenuOpen(false)}
-                  >
-                    <Icon
-                      aria-hidden="true"
-                      size={18}
-                      strokeWidth={1.8}
-                      style={{ flexShrink: 0 }}
-                    />
-                    <span>{label}</span>
-                    <ActionCountBadge count={countFor(id)} label={label} reserveSpace />
-                  </Link>
+                    label={label}
+                    Icon={Icon}
+                    active={activeId === id}
+                    page={navigationPage}
+                    pathname={location.pathname}
+                    pages={workspaceSection(role, id)?.pages}
+                    parentPath={pathForPage(id)}
+                    pathForPage={pathForPage}
+                    count={countFor(id)}
+                    childCount={(child) => navigationActionCount(actions, [child])}
+                    onNavigate={() => setMenuOpen(false)}
+                  />
                 ))}
               </section>
             ))}
@@ -223,7 +303,7 @@ export function WorkspaceLayout({
             <main id="workspace-content" className="workspace-content" key={`${role}/${page}`}>
               <WorkspaceHeadingBoundary>
                 <PendingRecordBack />
-                {section && (
+                {section && !section.pageOwnsTabs && (
                   <ParentListNavigation>
                     <div className="workspace-section-tabs">
                       <StatusTabs

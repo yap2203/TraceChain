@@ -3,7 +3,7 @@ import { invalidateNavigationActions } from '../workspaces/action-counts';
 import { BrowserProvider, getAddress, Interface } from 'ethers';
 import { BlockchainTimeWaitError, waitForMinedBlockTime } from '@tracechain/shared';
 import { notify } from '../../components/ui/feedback';
-import { continueWorkflow } from '../blockchain/transaction-progress';
+import { beginWorkflowProgress, continueWorkflow } from '../blockchain/transaction-progress';
 import { authRequestScope } from '../auth/auth-request-scope';
 import { getAuthSession } from '../auth/auth.api';
 
@@ -179,29 +179,38 @@ export async function submitProductionTransaction(
           'A separate transaction makes the evidence reference discoverable by the other company. The first transaction will not be repeated.',
       });
       if (!proceed) throw new WorkflowContinuationError();
-      let session;
+      const progress = beginWorkflowProgress(
+        ['Record evidence action', 'Publish evidence reference'],
+        1,
+        'Preparing publication',
+      );
       try {
-        session = await getAuthSession();
-      } catch {
-        throw new WorkflowContinuationError(
-          'Step 1 is confirmed. Authorization could not be checked. Retry to resume publication.',
-        );
-      }
-      if (
-        !session.authenticated ||
-        !session.authorizationReady ||
-        !session.address ||
-        getAddress(session.address) !== getAddress(actorWallet)
-      )
-        throw new WorkflowContinuationError(
-          'Step 1 is confirmed. Sign in with the authorized company wallet before resuming publication.',
-        );
-      try {
-        await submitProductionTransaction(next, actorWallet);
-      } catch (error) {
-        throw new WorkflowContinuationError(
-          `Step 1 is confirmed. ${error instanceof ProductionTransactionError ? error.message : 'The publication step did not complete.'} Retry to resume publication.`,
-        );
+        let session;
+        try {
+          session = await getAuthSession();
+        } catch {
+          throw new WorkflowContinuationError(
+            'Step 1 is confirmed. Authorization could not be checked. Retry to resume publication.',
+          );
+        }
+        if (
+          !session.authenticated ||
+          !session.authorizationReady ||
+          !session.address ||
+          getAddress(session.address) !== getAddress(actorWallet)
+        )
+          throw new WorkflowContinuationError(
+            'Step 1 is confirmed. Sign in with the authorized company wallet before resuming publication.',
+          );
+        try {
+          await submitProductionTransaction(next, actorWallet);
+        } catch (error) {
+          throw new WorkflowContinuationError(
+            `Step 1 is confirmed. ${error instanceof ProductionTransactionError ? error.message : 'The publication step did not complete.'} Retry to resume publication.`,
+          );
+        }
+      } finally {
+        progress.finish();
       }
     }
   } catch (error) {

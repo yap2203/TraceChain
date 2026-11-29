@@ -1,5 +1,5 @@
 import { useRecordId } from '../../components/ui/ListNavigation';
-import { continueWorkflow } from '../blockchain/transaction-progress';
+import { beginWorkflowProgress, continueWorkflow } from '../blockchain/transaction-progress';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { confirmedOrderShipment } from './delivery-state';
 import { shipmentStatusVariant } from '../workspaces/shared/shipment-status';
@@ -1029,14 +1029,31 @@ export function ShipmentsWorkspace({
                   return;
                 }
               }
-              await submit({
-                action: returning ? 'shipment-return' : 'shipment-receive',
-                shipmentId: shipment.shipmentId,
-                ...(!returning ? { kind: shipment.kind, quantity } : {}),
-                occurredAt: at,
-                qrPayload: checked,
-                ...(!returning && receiveVehicle.trim() ? { vehicle: receiveVehicle.trim() } : {}),
-              });
+              const progress =
+                intake &&
+                linkedCustodyOffer &&
+                !returning &&
+                Number(shipment.custodyDecision ?? 0) === 0
+                  ? beginWorkflowProgress(
+                      ['Accept custody', 'Confirm receipt'],
+                      1,
+                      'Preparing receipt',
+                    )
+                  : undefined;
+              try {
+                await submit({
+                  action: returning ? 'shipment-return' : 'shipment-receive',
+                  shipmentId: shipment.shipmentId,
+                  ...(!returning ? { kind: shipment.kind, quantity } : {}),
+                  occurredAt: at,
+                  qrPayload: checked,
+                  ...(!returning && receiveVehicle.trim()
+                    ? { vehicle: receiveVehicle.trim() }
+                    : {}),
+                });
+              } finally {
+                progress?.finish();
+              }
               setReceiveVehicle('');
               setConfirmed(false);
               setQuantity('');
@@ -1476,6 +1493,11 @@ export function ShipmentsWorkspace({
           <h3>1. Select stock or an approved order</h3>
           <SelectField
             label={kind === 'ingredient' ? 'Ingredient batch' : 'Product batch'}
+            loading={refreshing}
+            loadingLabel="Loading stock…"
+            loadError={refreshFailed ? 'Stock could not be refreshed.' : undefined}
+            onRetry={() => void run(load)}
+            emptyLabel="No available stock"
             value={batchId}
             onChange={setBatchId}
             required
@@ -1541,6 +1563,11 @@ export function ShipmentsWorkspace({
             {role === 'supplier' && kind === 'ingredient' && (
               <SelectField
                 label="On-chain Distributor"
+                loading={refreshing}
+                loadingLabel="Loading Distributors…"
+                emptyLabel="No authorized Distributors"
+                loadError={refreshFailed ? 'Distributors could not be refreshed.' : undefined}
+                onRetry={() => void run(load)}
                 value={distributor}
                 onChange={(value) => {
                   setDistributor(value);
@@ -1558,6 +1585,11 @@ export function ShipmentsWorkspace({
             {kind === 'product' && (
               <SelectField
                 label="Receiving company"
+                loading={refreshing}
+                loadingLabel="Loading companies…"
+                emptyLabel="No authorized receiving companies"
+                loadError={refreshFailed ? 'Companies could not be refreshed.' : undefined}
+                onRetry={() => void run(load)}
                 value={recipient}
                 onChange={(value) => {
                   setRecipient(value);
@@ -1577,6 +1609,11 @@ export function ShipmentsWorkspace({
             {!(role === 'supplier' && kind === 'ingredient') && (
               <SelectField
                 label="Receiving location"
+                loading={refreshing}
+                loadingLabel="Loading locations…"
+                emptyLabel="No registered locations"
+                loadError={refreshFailed ? 'Locations could not be refreshed.' : undefined}
+                onRetry={() => void run(load)}
                 value={to}
                 onChange={setTo}
                 options={[

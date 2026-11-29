@@ -115,6 +115,17 @@ no contract change or redeployment is needed.
 
 **Separate wallet steps:** Credential/batch registration, custody acceptance/physical receipt and
 evidence action/shared-reference publication pause between confirmed transactions with **Continue**.
+The shared compact progress dialog lists the workflow steps and distinguishes preparation, wallet
+approval and mined confirmation. Product creation shows **Product created** before **Continue to
+attach image**; **Do this later** leaves the created batch intact. Confirmed product IDs are retained
+in the creation URL (`createdBatchId`) so reload opens recovery controls rather than a new submission.
+Open **View product**, reselect the local file and use the owner-only **Attach image** action; local
+Files/form drafts are not persisted. If MetaMask still shows a pending attachment, wait for its outcome
+before retrying. Closing/remounting the progress UI does not cancel an active transaction.
+Async locations, warehouses, companies and stock controls reuse current queries and show distinct
+loading, empty, ready and retryable failure states. Product wizard forward navigation waits for
+required location/stock data; in-page retries retain draft fields and valid selections. Existing
+page-level loading guards remain in place for forms that are mounted only after their data loads.
 Optional batch/product photo attachment is a separate confirmed action. Cancellation preserves the
 confirmed step, and resumption rechecks the session/record before the remaining transaction. A wallet
 proof signature is labelled separately from publication. Evidence pages retain consent, verification
@@ -1206,6 +1217,21 @@ The role sidebars separate incoming/outgoing orders, custody offers, warehouse a
 deliveries. Retailer shipments contain products only. Administrator navigation contains company
 administration, permissions, discrepancies and audit rather than operational ordering.
 Evidence requests share one Evidence Exchange destination with separate incoming and outgoing tabs.
+Multi-view sidebar entries have a separate expand/collapse chevron and compact child links; clicking
+the parent label still opens its existing default page. Shared navigation definitions drive both
+sidebar children and the existing page switches. The current section expands on direct load/reload,
+the exact child remains highlighted on detail pages, and parent list tabs remain hidden on details.
+The mobile drawer uses the same links and closes after navigation. Existing per-view list state and
+browser Back/Forward behavior are retained; no additional badge queries or polling are introduced.
+Children show existing needs-action counts and parents deduplicate their combined records; unavailable
+and loading counts retain their accessible states rather than becoming zero.
+
+Expandable sections are Supplier Custody/Evidence Exchange; Manufacturer Orders/Shipments/Custody/
+Evidence Exchange; Distributor Deliveries/Warehouse stock/Evidence Exchange; and Retailer Deliveries/
+Trace a product/Evidence Exchange. Evidence's Received/Sent company-request switches use the same
+definitions as its sidebar children, while its existing company/ingredient category controls remain
+page-owned. Single-view sections, including Supplier Orders/Shipments and Distributor Custody offers,
+remain ordinary links. Status filters, wizard steps and record-internal tabs are not sidebar children.
 The outgoing evidence list contains only requests created by the current company and their responses; incoming
 company-proof response controls are managed in Evidence Exchange rather than embedded in order pages.
 
@@ -1307,7 +1333,7 @@ Product receipt history, legacy receiving tables, direct-collection order notice
 and shipment detail workflows keep their distinct presentation.
 
 Success notifications disappear after 4 seconds; error notifications after 7 seconds. Only the exact
-current sidebar page is highlighted, including the single Evidence Exchange destination.
+current sidebar child is highlighted; its parent section keeps its contextual active styling.
 Workspace modals dismiss on backdrop clicks or Escape. Confirmed registration and logout return to
 Login. Supplier traceability is forward-only; Retailer traceability is backward-only.
 Traceability has one stage flow per role, without direction-switch buttons. Manufacturer and

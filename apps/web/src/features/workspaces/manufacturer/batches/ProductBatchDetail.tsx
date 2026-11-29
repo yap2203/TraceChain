@@ -1,7 +1,14 @@
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
-import { useEffect, useState } from 'react';
-import { getOrders, saveProductPresentation, type OrderRecord } from '../../../orders/orders.api';
+import { useEffect, useRef, useState } from 'react';
+import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
+import {
+  getOrders,
+  saveProductPresentation,
+  imageFilePayload,
+  uploadProductCatalogueImage,
+  type OrderRecord,
+} from '../../../orders/orders.api';
 import { reportError } from '../../../../components/ui/feedback';
 import { CatalogueImage, CompanyAvatar } from '../../../orders/CatalogueMedia';
 
@@ -70,6 +77,10 @@ export function ProductBatchDetail({
   }>();
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState('');
+  const [photo, setPhoto] = useState<File>();
+  const [photoError, setPhotoError] = useState('');
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const photoLock = useRef(false);
   useEffect(() => {
     let active = true;
     setListingLoading(true);
@@ -177,6 +188,73 @@ export function ProductBatchDetail({
             </Btn>
           )}
       </div>
+      {!listingLoading && !listingError && (
+        <div className="action-row">
+          <label className="ui-button ui-button--secondary ui-button--medium">
+            {catalogueItem?.imagePath ? 'Replace image' : 'Add image'}
+            <input
+              className="sr-only"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              aria-label="Product image attachment"
+              disabled={photoBusy}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (!file) return;
+                if (
+                  !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ||
+                  file.size > 2 * 1024 * 1024
+                ) {
+                  setPhotoError('Choose a PNG, JPEG or WebP image up to 2 MB.');
+                  return;
+                }
+                setPhoto(file);
+                setPhotoError('');
+              }}
+            />
+          </label>
+          {photo && (
+            <>
+              <span className="min-w-0 break-all">{photo.name}</span>
+              <Btn
+                disabled={photoBusy}
+                onClick={async () => {
+                  if (photoLock.current) return;
+                  photoLock.current = true;
+                  setPhotoBusy(true);
+                  setPhotoError('');
+                  const progress = beginWorkflowProgress(
+                    ['Create product', 'Attach image'],
+                    1,
+                    'Preparing image',
+                  );
+                  try {
+                    await uploadProductCatalogueImage(batchId, await imageFilePayload(photo));
+                    setPhoto(undefined);
+                    setListingRevision((value) => value + 1);
+                  } catch (cause) {
+                    setPhotoError(
+                      'Product already created. ' +
+                        reportError(
+                          cause,
+                          'Image attachment did not complete. Retry only this step.',
+                        ),
+                    );
+                  } finally {
+                    progress.finish();
+                    photoLock.current = false;
+                    setPhotoBusy(false);
+                  }
+                }}
+              >
+                Attach image
+              </Btn>
+            </>
+          )}
+          {photoError && <Alert type="error" message={photoError} />}
+        </div>
+      )}
       {editing && (
         <Modal
           title="Edit product presentation"
@@ -250,6 +328,7 @@ export function ProductBatchDetail({
         <h3>Product batch summary</h3>
         <div className="ingredient-detail__hero mb-[16px]">
           <CatalogueImage
+            key={listingRevision}
             path={catalogueItem?.imagePath}
             category={catalogueItem?.category ?? 'Product'}
             alt={`${productName} product image`}

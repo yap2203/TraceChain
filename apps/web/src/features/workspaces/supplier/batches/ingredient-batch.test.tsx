@@ -10,6 +10,7 @@ import * as batchApi from './ingredient-batch.api';
 import * as progress from '../../../blockchain/transaction-progress';
 vi.mock('../../../blockchain/transaction-progress', () => ({
   continueWorkflow: vi.fn().mockResolvedValue(true),
+  beginWorkflowProgress: vi.fn(() => ({ finish: vi.fn() })),
 }));
 import type { IngredientBatchWorkflow, IngredientDocumentExtraction } from './ingredient-batch.api';
 

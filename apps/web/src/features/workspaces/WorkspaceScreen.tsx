@@ -205,6 +205,21 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
       if (subView === 'products-new')
         return (
           <CreateProductBatch
+            resumeBatchId={
+              /^0x[\da-f]{64}$/i.test(params.get('createdBatchId') ?? '')
+                ? params.get('createdBatchId')!
+                : undefined
+            }
+            onCreated={(batchId) =>
+              setSearchParams(
+                (current) => {
+                  const next = new URLSearchParams(current);
+                  next.set('createdBatchId', batchId);
+                  return next;
+                },
+                { replace: true },
+              )
+            }
             onBack={() => setSearchParams({})}
             onViewProduct={(id) => goTo('product-detail', id)}
           />

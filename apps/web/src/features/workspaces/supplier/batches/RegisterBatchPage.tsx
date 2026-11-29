@@ -1,5 +1,5 @@
 import './ingredient-creation.css';
-import { continueWorkflow } from '../../../blockchain/transaction-progress';
+import { beginWorkflowProgress, continueWorkflow } from '../../../blockchain/transaction-progress';
 import { useEffect, useRef, useState } from 'react';
 import { type Country } from 'react-phone-number-input';
 import flags from 'react-phone-number-input/flags';
@@ -336,6 +336,7 @@ export function RegisterBatch({
     setStarted(true);
     setError('');
     let confirmationPending = false;
+    let progress: ReturnType<typeof beginWorkflowProgress> | undefined;
     let sent = false;
     try {
       setStatus('Preparing registration…');
@@ -384,16 +385,24 @@ export function RegisterBatch({
             setStatus('Credential confirmed. Resume registration to create the batch.');
             return;
           }
+          progress = beginWorkflowProgress(
+            ['Register credential', 'Register ingredient batch'],
+            1,
+            'Preparing ingredient batch',
+          );
           workflow = await prepareWorkflow(frozen.current);
         }
       }
       setComplete(true);
+      progress?.finish();
       let imageFailed = false;
       if (image) {
         try {
           const proceed = await continueWorkflow({
             completed: 'Ingredient batch registered',
             next: 'Attach listing photo',
+            continueLabel: 'Continue to attach image',
+            deferLabel: 'Do this later',
             reason:
               'Attaching the photo records a separate encrypted media reference. You can add it later from My ingredients.',
           });
@@ -403,6 +412,11 @@ export function RegisterBatch({
             return;
           }
           setStatus('Saving the listing image…');
+          progress = beginWorkflowProgress(
+            ['Register ingredient batch', 'Attach image'],
+            1,
+            'Preparing image',
+          );
           await uploadIngredientCatalogueImage(workflow.batchId, await imageFilePayload(image));
           setImageNotice('Optional listing image saved.');
         } catch (cause) {
@@ -443,6 +457,7 @@ export function RegisterBatch({
           : '',
       );
     } finally {
+      progress?.finish();
       lock.current = false;
       setBusy(false);
     }

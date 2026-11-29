@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 vi.mock('../../../blockchain/transaction-progress', () => ({
   continueWorkflow: vi.fn().mockResolvedValue(true),
+  beginWorkflowProgress: vi.fn(() => ({ finish: vi.fn() })),
 }));
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { continueWorkflow } from '../../../blockchain/transaction-progress';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   ingredients: vi.fn(),
@@ -80,6 +82,51 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe('multi-ingredient production', () => {
+  it('shows loading and failed locations, retries without losing product fields and never advances unresolved data', async () => {
+    let fail!: (cause: Error) => void;
+    mocks.orders.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    render(<CreateProductBatch onBack={mocks.back} onViewProduct={mocks.view} />);
+    for (const [label, value] of [
+      ['Product name', 'Keep chocolate'],
+      ['Product batch reference', 'KEEP-1'],
+      ['Quantity produced', '4'],
+      ['Production date', '2026-01-01'],
+      ['Expiry date', '2099-01-01'],
+    ])
+      fireEvent.change(screen.getByLabelText(new RegExp('^' + label)), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect((screen.getByLabelText('Production stock location') as HTMLSelectElement).disabled).toBe(
+      true,
+    );
+    expect(screen.queryByText('No registered locations')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => fail(new Error('fixture failure')));
+    expect(screen.getByText('Locations could not be loaded.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByRole('option', { name: 'Factory' });
+    expect((screen.getByLabelText(/^Product name/) as HTMLInputElement).value).toBe(
+      'Keep chocolate',
+    );
+    expect(screen.getByRole('option', { name: 'Select production location' })).toBeTruthy();
+    expect(mocks.complete).not.toHaveBeenCalled();
+  });
+
+  it('offers a reload-safe route to the created product and never submits it again', () => {
+    const batchId = '0x' + 'a'.repeat(64);
+    render(
+      <CreateProductBatch resumeBatchId={batchId} onBack={mocks.back} onViewProduct={mocks.view} />,
+    );
+    expect(screen.getByText('Product already created')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'View product' }));
+    expect(mocks.view).toHaveBeenCalledWith(batchId);
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.orders).not.toHaveBeenCalled();
+  });
   it('shows only the current step and validates a forward header jump with focus', async () => {
     render(<CreateProductBatch onBack={mocks.back} onViewProduct={mocks.view} />);
     expect(screen.getByRole('heading', { name: '1. Product details' })).toBeTruthy();
@@ -121,6 +168,37 @@ describe('multi-ingredient production', () => {
       target: { value: '1.25' },
     });
   };
+  it('defers the optional image and retries only that step after product creation', async () => {
+    await setup();
+    fireEvent.click(screen.getByRole('button', { name: /Product presentation/ }));
+    const file = new File(['image'], 'product.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText('Product image'), { target: { files: [file] } });
+    vi.mocked(continueWorkflow).mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: /Review and create/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create product batch' }));
+    await screen.findByText('Product created. Add the image later from product details.');
+    expect(mocks.uploadImage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Resume photo attachment' }));
+    await waitFor(() => expect(mocks.uploadImage).toHaveBeenCalledOnce());
+    expect(mocks.complete).toHaveBeenCalledOnce();
+    expect(mocks.prepare).toHaveBeenCalledOnce();
+    expect(mocks.imagePayload).toHaveBeenCalledWith(file);
+  });
+  it('retains product success after image-wallet rejection and resumes only the attachment', async () => {
+    await setup();
+    fireEvent.click(screen.getByRole('button', { name: /Product presentation/ }));
+    fireEvent.change(screen.getByLabelText('Product image'), {
+      target: { files: [new File(['image'], 'product.png', { type: 'image/png' })] },
+    });
+    mocks.uploadImage.mockRejectedValueOnce(new Error('Wallet request rejected'));
+    fireEvent.click(screen.getByRole('button', { name: /Review and create/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create product batch' }));
+    await screen.findByText('Product already created. Wallet request rejected');
+    expect(screen.getByRole('heading', { name: 'Product batch created' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Resume photo attachment' }));
+    await waitFor(() => expect(mocks.uploadImage).toHaveBeenCalledTimes(2));
+    expect(mocks.complete).toHaveBeenCalledOnce();
+  });
   it('previews independent remaining balances and submits multiple exact quantities in registered units', async () => {
     await setup();
     expect(screen.getByText('Remaining after production: 3750 g')).toBeTruthy();

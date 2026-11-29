@@ -1,9 +1,10 @@
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
-import { continueWorkflow } from '../../../blockchain/transaction-progress';
+import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
+import { AsyncFieldStatus } from '../../../../components/ui/AsyncFieldStatus';
+import { beginWorkflowProgress, continueWorkflow } from '../../../blockchain/transaction-progress';
 import { formatLocationLabel } from '../../../orders/location-format';
 import { RequiredMarker } from '../../../../components/ui/RequiredLabel';
 import { reportError } from '../../../../components/ui/feedback';
-import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { useEffect, useRef, useState } from 'react';
 
 import {
@@ -57,11 +58,21 @@ type SubmittedProduct = {
 export function CreateProductBatch({
   onBack,
   onViewProduct,
+  onCreated,
+  resumeBatchId,
 }: {
   onBack: () => void;
   onViewProduct: (batchId: string) => void;
+  onCreated?: (batchId: string) => void;
+  resumeBatchId?: string;
 }) {
   const [step, setStep] = useState(0);
+  const [recoveredBatchId] = useState(resumeBatchId);
+  const submissionLock = useRef(false);
+  const [locationsLoading, setLocationsLoading] = useState(true);
+  const [locationsError, setLocationsError] = useState('');
+  const [locationAttempt, retryLocations] = useState(0);
+  const [stockAttempt, retryStock] = useState(0);
   const [focusField, setFocusField] = useState('');
   const [focusRequest, setFocusRequest] = useState(0);
   const wizardRef = useRef<HTMLDivElement>(null);
@@ -134,8 +145,13 @@ export function CreateProductBatch({
   }, [imageFile]);
 
   useEffect(() => {
+    if (recoveredBatchId) return;
+    let active = true;
+    setLocationsLoading(true);
+    setLocationsError('');
     void getOrders()
       .then((result) => {
+        if (!active) return;
         setNames(
           Object.fromEntries(
             result.catalogue.flatMap((item) =>
@@ -153,18 +169,21 @@ export function CreateProductBatch({
             })),
         );
       })
-      .catch(() =>
-        setError('Receiving locations and readable ingredient names could not be loaded.'),
-      );
-  }, []);
+      .catch(() => {
+        if (active) setLocationsError('Locations could not be loaded.');
+      })
+      .finally(() => {
+        if (active) setLocationsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [locationAttempt]);
   useEffect(() => {
+    if (recoveredBatchId) return;
     let active = true;
     setStockLoading(true);
     setStockError('');
-    setIngredients([]);
-    setSelected({});
-    setAmounts({});
-    setIngredientUnits({});
     void listProductionIngredients(productionLocation || undefined, 'production')
       .then((result) => {
         if (active)
@@ -179,7 +198,7 @@ export function CreateProductBatch({
     return () => {
       active = false;
     };
-  }, [productionLocation]);
+  }, [productionLocation, stockAttempt]);
 
   const selections = ingredients
     .filter((ingredient) => selected[ingredient.batchId])
@@ -233,9 +252,13 @@ export function CreateProductBatch({
           ? [
               [
                 'Production stock location',
-                !productionLocation
-                  ? 'Select the receiving / production location holding your ingredients.'
-                  : '',
+                locationsLoading
+                  ? 'Wait for locations to finish loading.'
+                  : locationsError ||
+                    (!productionLocation ||
+                    !locations.some((location) => location.location === productionLocation)
+                      ? 'Select the receiving / production location holding your ingredients.'
+                      : ''),
               ],
               ['Product category', category ? textError(category, 'Category', 100) : ''],
               [
@@ -304,49 +327,60 @@ export function CreateProductBatch({
   ) => {
     if (!result.batchId)
       throw new Error('The confirmed product did not include its on-chain batch ID.');
-    if (submitted.imageFile) {
-      try {
-        const proceed = await continueWorkflow({
-          completed: 'Product batch created',
-          next: 'Attach product photo',
-          reason:
-            'This separate transaction records the photo reference. Cancelling keeps the product batch and its presentation fields.',
-        });
-        if (!proceed)
-          throw new Error(
-            'Product created. Photo attachment was deferred; do not create the batch again.',
+    onCreated?.(result.batchId);
+    const flow = submitted.imageFile
+      ? beginWorkflowProgress(['Create product', 'Attach image'], 1, 'Preparing image')
+      : undefined;
+    try {
+      if (submitted.imageFile) {
+        try {
+          const proceed = await continueWorkflow({
+            completed: 'Product created',
+            next: 'Attach image',
+            continueLabel: 'Continue to attach image',
+            deferLabel: 'Do this later',
+            reason:
+              'Image attachment is a separate transaction. You can also add it later from product details.',
+          });
+          if (proceed) {
+            await uploadProductCatalogueImage(
+              result.batchId,
+              await imageFilePayload(submitted.imageFile),
+            );
+            setPresentationWarning('');
+          } else
+            setPresentationWarning('Product created. Add the image later from product details.');
+        } catch (cause) {
+          setPresentationWarning(
+            'Product already created. ' +
+              reportError(
+                cause,
+                'Image attachment did not complete; retry the image step or add it from product details.',
+              ),
           );
-        await uploadProductCatalogueImage(
-          result.batchId,
-          await imageFilePayload(submitted.imageFile),
-        );
-        setPresentationWarning('');
-      } catch (cause) {
-        setPresentationWarning(
-          reportError(
-            cause,
-            'The product was created, but its optional image could not be saved. The on-chain product record is unchanged.',
-          ),
-        );
+        }
       }
+      flow?.finish();
+      setCreatedProduct({
+        production: result.production,
+        producedAt: submitted.producedAt,
+        batchId: result.batchId,
+        batchReference: submitted.batchReference,
+        ingredientBalances: submitted.ingredientBalances,
+        locationName:
+          locations.find((entry) => entry.location === submitted.request.productionLocation)
+            ?.label ?? 'Recorded production location',
+        output: `${submitted.request.quantity} ${submitted.request.unit}`,
+        productName: submitted.productName,
+      });
+      setRefreshPending(undefined);
+      await refreshStock(submitted.request.productionLocation ?? '');
+    } finally {
+      flow?.finish();
     }
-    setCreatedProduct({
-      production: result.production,
-      producedAt: submitted.producedAt,
-      batchId: result.batchId,
-      batchReference: submitted.batchReference,
-      ingredientBalances: submitted.ingredientBalances,
-      locationName:
-        locations.find((entry) => entry.location === submitted.request.productionLocation)?.label ??
-        'Recorded production location',
-      output: `${submitted.request.quantity} ${submitted.request.unit}`,
-      productName: submitted.productName,
-    });
-    setRefreshPending(undefined);
-    await refreshStock(submitted.request.productionLocation ?? '');
   };
   const submit = async () => {
-    if (busy || step !== 3) return;
+    if (busy || submissionLock.current || step !== 3) return;
     for (let page = 0; page < 3; page++) {
       const issue = stepIssue(page);
       if (issue) {
@@ -391,17 +425,24 @@ export function CreateProductBatch({
       productName: submittedProductName,
       request,
     };
+    submissionLock.current = true;
     setBusy(true);
     setError('');
+    const progress = submitted.imageFile
+      ? beginWorkflowProgress(['Create product', 'Attach image'], 0, 'Preparing product')
+      : undefined;
     try {
       const result = await completePreparedWorkflow(() => prepareProduct(request));
       await showCreatedProduct(result, submitted);
     } catch (cause) {
       if (cause instanceof WorkflowRefreshPendingError) {
         const prepared = cause.prepared as { batchId?: string } | undefined;
+        if (prepared?.batchId) onCreated?.(prepared.batchId);
         setRefreshPending({ ...submitted, batchId: prepared?.batchId });
       } else setError(reportError(cause, 'Product creation failed.'));
     } finally {
+      progress?.finish();
+      submissionLock.current = false;
       setBusy(false);
     }
   };
@@ -428,6 +469,17 @@ export function CreateProductBatch({
     }
   };
 
+  if (recoveredBatchId)
+    return (
+      <Card>
+        <h2>Product already created</h2>
+        <p>Open product details to add or replace its image. Do not create the batch again.</p>
+        <Btn onClick={() => onViewProduct(recoveredBatchId)}>View product</Btn>
+        <Btn variant="outline" onClick={onBack}>
+          Back to products
+        </Btn>
+      </Card>
+    );
   if (createdProduct) {
     return (
       <div className="workspace-editor product-success">
@@ -443,7 +495,14 @@ export function CreateProductBatch({
               <Btn
                 disabled={busy}
                 onClick={() => {
+                  if (submissionLock.current) return;
+                  submissionLock.current = true;
                   setBusy(true);
+                  const progress = beginWorkflowProgress(
+                    ['Create product', 'Attach image'],
+                    1,
+                    'Preparing image',
+                  );
                   void imageFilePayload(imageFile)
                     .then((image) => uploadProductCatalogueImage(createdProduct.batchId, image))
                     .then(() => setPresentationWarning(''))
@@ -455,7 +514,11 @@ export function CreateProductBatch({
                         ),
                       ),
                     )
-                    .finally(() => setBusy(false));
+                    .finally(() => {
+                      progress.finish();
+                      submissionLock.current = false;
+                      setBusy(false);
+                    });
                 }}
               >
                 Resume photo attachment
@@ -708,21 +771,31 @@ export function CreateProductBatch({
             These catalogue details are encrypted off chain and remain separate from the signed and
             on-chain product identity.
           </p>
-          <label style={{ display: 'grid', gap: 6 }}>
-            Production location <RequiredMarker />
-            <select
-              aria-label="Production stock location"
-              value={productionLocation}
-              onChange={(event) => setProductionLocation(event.target.value)}
-            >
-              <option value="">Select your registered receiving / production location</option>
-              {locations.map((location) => (
-                <option key={location.location} value={location.location}>
-                  {formatLocationLabel(location, location.location)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SelectField
+            label="Production location"
+            ariaLabel="Production stock location"
+            required
+            value={productionLocation}
+            loading={locationsLoading}
+            loadError={locationsError}
+            loadingLabel="Loading locations…"
+            emptyLabel="No registered locations"
+            onRetry={() => retryLocations((attempt) => attempt + 1)}
+            disabled={busy}
+            onChange={(value) => {
+              setProductionLocation(value);
+              setSelected({});
+              setAmounts({});
+              setIngredientUnits({});
+            }}
+            options={[
+              { value: '', label: 'Select production location' },
+              ...locations.map((location) => ({
+                value: location.location,
+                label: formatLocationLabel(location, location.location),
+              })),
+            ]}
+          />
           <div className="product-wizard__fields" style={{ marginTop: 14 }}>
             <Input
               label="Product category (optional)"
@@ -838,8 +911,11 @@ export function CreateProductBatch({
           {stockLoading && (
             <LoadingIndicator page layout="table" label="Reading ingredient stock…" />
           )}
-          {stockError && <Alert type="error" message={stockError} />}
-          {!stockLoading && ingredients.length === 0 ? (
+          <AsyncFieldStatus
+            loadError={stockError}
+            onRetry={() => retryStock((attempt) => attempt + 1)}
+          />
+          {!stockLoading && !stockError && ingredients.length === 0 ? (
             <Alert
               type="warning"
               message="No received ingredient stock is available here. Confirm receipt of a Supplier-approved request at this location first. Ingredient evidence is optional."
@@ -1045,7 +1121,11 @@ export function CreateProductBatch({
         )}
         {step < 3 && (
           <Btn
-            disabled={busy}
+            disabled={
+              busy ||
+              (step === 1 && (locationsLoading || !!locationsError)) ||
+              (step === 2 && (stockLoading || !!stockError))
+            }
             style={{ marginLeft: 'auto' }}
             onClick={() => navigateStep(step + 1)}
           >
