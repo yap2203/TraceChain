@@ -63,6 +63,8 @@ it('retains the toolbar for an empty list without inventing shipment records', (
   expect(screen.getByText('0 shipments')).toBeTruthy();
   expect(screen.getByText('No shipments yet')).toBeTruthy();
   expect(document.querySelector('.shipment-card')).toBeNull();
+  expect(screen.getByText('0–0 of 0')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Next page' })).toHaveProperty('disabled', true);
 });
 
 it('pages long shipment lists and opens a shipment by clicking its card', () => {
@@ -88,6 +90,21 @@ it('pages long shipment lists and opens a shipment by clicking its card', () => 
   expect(journey.textContent).toContain('Warehouse A');
   fireEvent.click(within(cards[0] as HTMLElement).getByText('Supplier site'));
   expect(onOpen).toHaveBeenCalledWith(shipment(12).shipmentId);
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  expect(document.querySelectorAll('.shipment-card')).toHaveLength(2);
+  expect(screen.getByText('11–12 of 12')).toBeTruthy();
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search shipments' }), {
+    target: { value: 'Item 12' },
+  });
+  expect(screen.getByText('1–1 of 1')).toBeTruthy();
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search shipments' }), {
+    target: { value: '' },
+  });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Records per page' }), {
+    target: { value: '25' },
+  });
+  expect(document.querySelectorAll('.shipment-card')).toHaveLength(12);
+  expect(screen.getByText('1–12 of 12')).toBeTruthy();
 });
 
 it('counts a received custody shipment as completed', () => {

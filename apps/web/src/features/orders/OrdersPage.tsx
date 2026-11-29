@@ -1,3 +1,4 @@
+import { useListState, useRecordId } from '../../components/ui/ListNavigation';
 import { signCompanyPresentation } from '../production-flow/company-presentation';
 import {
   CompanyRequestFields,
@@ -98,9 +99,24 @@ export function OrdersPage({
   const [tab, setTab] = useState(
     role === 'supplier' || evidenceOnly || mode === 'manage' ? 'orders' : 'catalogue',
   );
-  const [direction, setDirection] = useState<'sent' | 'received'>(fixedDirection ?? 'sent');
-  const [selected, setSelected] = useState(initialOrderId);
-  const [listOptions, setListOptions] = useState<OrderListOptions>({ page: 1, pageSize: 20 });
+  const [direction, setDirection] = useListState<'sent' | 'received'>(
+    'orders.direction',
+    fixedDirection ?? 'sent',
+  );
+  const [selected, setSelected] = useRecordId('orderId', initialOrderId);
+  const [listOptionsByDirection, setListOptionsByDirection] = useListState<
+    Record<'sent' | 'received', OrderListOptions>
+  >('orders.queries', {
+    sent: { page: 1, pageSize: 10 },
+    received: { page: 1, pageSize: 10 },
+  });
+  const listOptions = listOptionsByDirection[direction];
+  const setListOptions = (update: (current: OrderListOptions) => OrderListOptions) => {
+    setListOptionsByDirection((current) => ({
+      ...current,
+      [direction]: update(current[direction]),
+    }));
+  };
   const summaryList = !selected && !evidenceOnly && tab === 'orders' && role !== 'distributor';
   const loadGeneration = useRef(0);
   const listLoadStart = useRef<number | undefined>(undefined);
@@ -333,6 +349,7 @@ export function OrdersPage({
     <div className="orders-page workspace-page">
       {mode === 'browse' && !evidenceOnly && !data && !initialBatchId && catalogueHeader}
       {(mode !== 'browse' || evidenceOnly) &&
+        !selected &&
         !manufacturerIngredientDetail &&
         (!selected &&
         !evidenceOnly &&
@@ -425,7 +442,7 @@ export function OrdersPage({
             </div>
           </header>
         ))}
-      {role !== 'supplier' && mode === 'combined' && !evidenceOnly && (
+      {!selected && role !== 'supplier' && mode === 'combined' && !evidenceOnly && (
         <nav aria-label="Browse and requests" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <Btn
             variant={tab === 'catalogue' ? 'primary' : 'outline'}
@@ -528,6 +545,16 @@ export function OrdersPage({
           }
         />
       )}
+      {data && selected && !order && (
+        <section>
+          <BackNavigation onClick={() => setSelected('')}>Back to orders</BackNavigation>
+          <h2>Order unavailable</h2>
+          <Alert
+            type="warning"
+            message="This order was not found or is not available to your company."
+          />
+        </section>
+      )}
       {data && tab === 'orders' && (
         <>
           {mode === 'manage' &&
@@ -552,14 +579,14 @@ export function OrdersPage({
                 </nav>
               </>
             )}
-          {order && role !== 'supplier' && !evidenceOnly && !manufacturerIngredientDetail && (
+          {order && !evidenceOnly && !manufacturerIngredientDetail && (
             <div className="workspace-process-page-heading">
-              <BackNavigation onClick={() => setSelected('')}>Back to requests</BackNavigation>
+              <BackNavigation onClick={() => setSelected('')}>Back to orders</BackNavigation>
               <h3>Order request</h3>
               <p>Review the request, its current stage and the next required action.</p>
             </div>
           )}
-          {!order && !evidenceOnly && (
+          {!selected && !order && !evidenceOnly && (
             <RequestsOverview
               actor={data.actor}
               direction={direction}
@@ -578,12 +605,7 @@ export function OrdersPage({
             />
           )}
           {order && (
-            <OrderDetailSurface
-              modal={role === 'supplier' && !evidenceOnly}
-              plain={manufacturerIngredientDetail}
-              title={`Review request — ${item?.name ?? 'Requested item'}`}
-              onClose={() => setSelected('')}
-            >
+            <OrderDetailSurface plain={manufacturerIngredientDetail}>
               <div className={manufacturerIngredientDetail ? '' : 'request-detail-modal'}>
                 {manufacturerIngredientDetail && (
                   <ManufacturerIngredientOrderDetail
@@ -1393,26 +1415,12 @@ export function OrdersPage({
   );
 }
 
-function OrderDetailSurface({
-  modal,
-  plain = false,
-  title,
-  onClose,
-  children,
-}: {
-  modal: boolean;
-  plain?: boolean;
-  title: string;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  return modal ? (
-    <Modal title={title} width={1080} onClose={onClose}>
-      {children}
-    </Modal>
-  ) : plain ? (
+function OrderDetailSurface({ plain = false, children }: { plain?: boolean; children: ReactNode }) {
+  return plain ? (
     <>{children}</>
   ) : (
-    <Card>{children}</Card>
+    <section aria-label="Order details">
+      <Card>{children}</Card>
+    </section>
   );
 }

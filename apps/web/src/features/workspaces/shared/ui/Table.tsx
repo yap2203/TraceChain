@@ -5,13 +5,15 @@ export function Table({
   headers,
   children,
   paginate = true,
+  resetKey,
 }: {
   headers: string[];
   children: ReactNode;
   paginate?: boolean;
+  resetKey?: unknown;
 }) {
   return (
-    <PaginatedTable paginate={paginate}>
+    <PaginatedTable paginate={paginate} resetKey={resetKey}>
       <table className="w-full border-collapse">
         <thead>
           <tr className="bg-ws-surface2">

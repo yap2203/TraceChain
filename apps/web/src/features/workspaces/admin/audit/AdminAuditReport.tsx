@@ -1,3 +1,4 @@
+import { PaginatedRecords } from '../../../../components/ui/PaginatedTable';
 import { reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { FileCheck2, FileClock, FileSearch, Search, ShieldCheck } from 'lucide-react';
@@ -217,57 +218,69 @@ export default function AdminAuditReport() {
         />
       </div>
       <div className="admin-audit-records">
-        {!loading && rows.length === 0 ? (
-          <EmptyState
-            icon={<FileSearch size={44} />}
-            title="No auditable registry records"
-            sub="Applications and issued credentials will appear here."
-          />
-        ) : !visibleRows.length ? (
-          <EmptyState
-            icon={<Search size={40} />}
-            title="No registry records match these filters"
-            sub="Change the record type or search text."
-            action={
-              <Btn
-                onClick={() => {
-                  setCategory('all');
-                  setSearch('');
-                }}
-              >
-                Clear filters
-              </Btn>
-            }
-          />
-        ) : (
-          visibleRows.map((row, index) => (
-            <article className="admin-audit-record" key={`${row.category}-${row.id}-${index}`}>
-              <div className="admin-audit-record__heading">
-                <div>
-                  <span>{row.category}</span>
-                  <h3>{row.name}</h3>
-                </div>
-                <Badge
-                  label={row.status}
-                  variant={
-                    row.status === 'active' || row.status === 'approved'
-                      ? 'verified'
-                      : row.status === 'suspended' || row.status === 'pending'
-                        ? 'pending'
-                        : 'rejected'
-                  }
-                />
-              </div>
-              <p>Last updated {new Date(row.timestamp * 1_000).toLocaleString()}</p>
-              <TechnicalDetails
-                fields={[
-                  { label: 'Record ID', value: row.id },
-                  { label: 'Wallet / subject', value: row.subject },
-                  { label: 'Integrity reference', value: row.reference },
-                ]}
-              />
-            </article>
-          ))
+        {(!error || rows.length > 0) && (
+          <PaginatedRecords records={visibleRows} resetKey={[category, search]}>
+            {(page) => (
+              <>
+                {' '}
+                {!loading && rows.length === 0 ? (
+                  <EmptyState
+                    icon={<FileSearch size={44} />}
+                    title="No auditable registry records"
+                    sub="Applications and issued credentials will appear here."
+                  />
+                ) : !visibleRows.length ? (
+                  <EmptyState
+                    icon={<Search size={40} />}
+                    title="No registry records match these filters"
+                    sub="Change the record type or search text."
+                    action={
+                      <Btn
+                        onClick={() => {
+                          setCategory('all');
+                          setSearch('');
+                        }}
+                      >
+                        Clear filters
+                      </Btn>
+                    }
+                  />
+                ) : (
+                  page.map((row, index) => (
+                    <article
+                      className="admin-audit-record"
+                      key={`${row.category}-${row.id}-${index}`}
+                    >
+                      <div className="admin-audit-record__heading">
+                        <div>
+                          <span>{row.category}</span>
+                          <h3>{row.name}</h3>
+                        </div>
+                        <Badge
+                          label={row.status}
+                          variant={
+                            row.status === 'active' || row.status === 'approved'
+                              ? 'verified'
+                              : row.status === 'suspended' || row.status === 'pending'
+                                ? 'pending'
+                                : 'rejected'
+                          }
+                        />
+                      </div>
+                      <p>Last updated {new Date(row.timestamp * 1_000).toLocaleString()}</p>
+                      <TechnicalDetails
+                        fields={[
+                          { label: 'Record ID', value: row.id },
+                          { label: 'Wallet / subject', value: row.subject },
+                          { label: 'Integrity reference', value: row.reference },
+                        ]}
+                      />
+                    </article>
+                  ))
+                )}
+              </>
+            )}
+          </PaginatedRecords>
         )}
       </div>
     </div>

@@ -95,7 +95,7 @@ describe('browse and request-only UI', () => {
         },
       ],
       catalogue: [{ itemId: 'product', name: 'Chocolate bars', unit: 'each', kind: 2 }],
-      pagination: { page: 1, pageSize: 20, total: 1, counts: { all: 1, attention: 1 } },
+      pagination: { page: 1, pageSize: 10, total: 1, counts: { all: 1, attention: 1 } },
       readModel: {
         updatedAt: new Date().toISOString(),
         stale: false,
@@ -141,7 +141,7 @@ describe('browse and request-only UI', () => {
       catalogue: [{ itemId: 'item', name: 'Listed ingredient', unit: 'kg' }],
       pagination: {
         page: 1,
-        pageSize: 20,
+        pageSize: 10,
         total: 41,
         counts: { all: 41, attention: 41, evidence: 0, approved: 0, closed: 0 },
       },
@@ -164,11 +164,11 @@ describe('browse and request-only UI', () => {
         <OrdersPage role="supplier" />
       </MemoryRouter>,
     );
-    await screen.findByText(/Page 1 of 3/);
+    await screen.findByText(/Page 1 of 5/);
     expect(api.getOrders.mock.calls[0][0]).toBe('order-list');
     expect(screen.queryByText('Authorized private detail')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    await screen.findByText(/Page 2 of 3/);
+    await screen.findByText(/Page 2 of 5/);
     expect(api.getOrders.mock.calls.at(-1)![1]).toMatchObject({ page: 2, direction: 'received' });
     fireEvent.click(screen.getByRole('button', { name: 'View details' }));
     await screen.findByText('Private note: Authorized private detail');
@@ -762,7 +762,7 @@ describe('browse and request-only UI', () => {
     expect(await screen.findByRole('heading', { name: 'Unsweetened Cocoa Powder' })).toBeTruthy();
     expect(screen.getAllByRole('heading', { name: 'Unsweetened Cocoa Powder' })).toHaveLength(1);
     expect(screen.queryByRole('heading', { name: 'Order request' })).toBeNull();
-    expect(screen.getByRole('button', { name: /Ingredient requests to Suppliers/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Back to orders/ })).toBeTruthy();
     expect(screen.getByText('Order and delivery details')).toBeTruthy();
 
     const progress = screen.getByRole('list', { name: 'Order progress' });

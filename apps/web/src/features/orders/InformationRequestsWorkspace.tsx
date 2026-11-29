@@ -1,3 +1,4 @@
+import { useListState, ParentListNavigation } from '../../components/ui/ListNavigation';
 import {
   companyEvidenceNeedsAction,
   ingredientEvidenceActionGroup,
@@ -66,7 +67,7 @@ import {
   matchesStatusFilter,
   type EvidenceStatusFilter,
 } from './EvidenceParts';
-import { PaginatedTable } from '../../components/ui/PaginatedTable';
+import { PaginatedTable, PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
 
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
@@ -84,8 +85,11 @@ export function InformationRequestsWorkspace({
     [data, setData] = useState<OrdersState>(),
     [error, setError] = useState(''),
     [loading, setLoading] = useState(true),
-    [search, setSearch] = useState(''),
-    [status, setStatus] = useState<EvidenceStatusFilter>('all'),
+    [search, setSearch] = useListState('InformationRequestsWorkspace.search', ''),
+    [status, setStatus] = useListState<EvidenceStatusFilter>(
+      'InformationRequestsWorkspace.status',
+      'all',
+    ),
     [selectedDirection, setDirection] = useState<'received' | 'sent'>(
       params.get('direction') === 'sent' ? 'sent' : 'received',
     );
@@ -188,6 +192,12 @@ export function InformationRequestsWorkspace({
         .sort((a, b) => b.expiresAt - a.expiresAt)
     );
   }, [direction, directionRows, search, status]);
+  const pagination = usePagination(
+    visibleRows.map((row) => row.requestId),
+    [search, status],
+    direction,
+    'company-evidence-pagination',
+  );
   const actionCount = directionRows.filter(
     (row) => requestGroup(row, direction) === 'action',
   ).length;
@@ -195,7 +205,7 @@ export function InformationRequestsWorkspace({
   if (requestDetail)
     return (
       <div className="information-requests-page is-detail">
-        <BackNavigation to={listPath}>Evidence Exchange</BackNavigation>
+        <BackNavigation to={listPath}>Back to evidence requests</BackNavigation>
         {error && <Alert type="error" message={error} />}
         <EvidenceDetailLayout
           asideTitle="Request summary"
@@ -292,38 +302,40 @@ export function InformationRequestsWorkspace({
         onRefresh={() => void load()}
       />
       {children && (
-        <StatusTabs
-          label="Information request category"
-          value={showEvidence ? 'ingredient' : 'company'}
-          onChange={(value) => {
-            setIngredientMount((count) => count + 1);
-            setParams(value === 'ingredient' ? { tab: 'evidence' } : {});
-          }}
-          variant="tabs"
-          tabs={[
-            {
-              value: 'company',
-              label: 'Company evidence',
-              icon: <BadgeCheck size={16} />,
-              actionCount: error ? null : loading && !data ? 'loading' : actionCount,
-            },
-            {
-              value: 'ingredient',
-              label: 'Ingredient evidence',
-              icon: <Layers size={16} />,
-              actionCount: ingredientLoading
-                ? 'loading'
-                : !ingredientRows || !data
-                  ? null
-                  : ingredientRows.filter((row) =>
-                      same(row.supplier, data.actor)
-                        ? ingredientEvidenceActionGroup(row, 'received') === 'action'
-                        : same(row.requester, data.actor) &&
-                          ingredientEvidenceActionGroup(row, 'sent') === 'action',
-                    ).length,
-            },
-          ]}
-        />
+        <ParentListNavigation>
+          <StatusTabs
+            label="Information request category"
+            value={showEvidence ? 'ingredient' : 'company'}
+            onChange={(value) => {
+              setIngredientMount((count) => count + 1);
+              setParams(value === 'ingredient' ? { tab: 'evidence' } : {});
+            }}
+            variant="tabs"
+            tabs={[
+              {
+                value: 'company',
+                label: 'Company evidence',
+                icon: <BadgeCheck size={16} />,
+                actionCount: error ? null : loading && !data ? 'loading' : actionCount,
+              },
+              {
+                value: 'ingredient',
+                label: 'Ingredient evidence',
+                icon: <Layers size={16} />,
+                actionCount: ingredientLoading
+                  ? 'loading'
+                  : !ingredientRows || !data
+                    ? null
+                    : ingredientRows.filter((row) =>
+                        same(row.supplier, data.actor)
+                          ? ingredientEvidenceActionGroup(row, 'received') === 'action'
+                          : same(row.requester, data.actor) &&
+                            ingredientEvidenceActionGroup(row, 'sent') === 'action',
+                      ).length,
+              },
+            ]}
+          />
+        </ParentListNavigation>
       )}
       {!showEvidence && (
         <ListToolbar
@@ -386,7 +398,7 @@ export function InformationRequestsWorkspace({
         <LoadingIndicator page layout="table" label="Loading evidence requests…" />
       ) : error && !data ? null : visibleRows.length ? (
         <div className="evidence-table-card">
-          <PaginatedTable>
+          <PaginatedTable paginate={false}>
             <table className="evidence-table" aria-label="Evidence requests">
               <thead>
                 <tr>
@@ -403,7 +415,7 @@ export function InformationRequestsWorkspace({
                 </tr>
               </thead>
               <tbody>
-                {visibleRows.map((row) => (
+                {visibleRows.slice(pagination.start, pagination.end).map((row) => (
                   <EvidenceRequestRow
                     key={row.requestId}
                     row={row}
@@ -435,6 +447,7 @@ export function InformationRequestsWorkspace({
           }
         />
       )}
+      {!showEvidence && data && <PaginationBar pagination={pagination} label="Evidence pages" />}
     </div>
   );
 }

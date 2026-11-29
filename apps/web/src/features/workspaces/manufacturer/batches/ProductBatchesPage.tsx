@@ -1,3 +1,5 @@
+import { useListState } from '../../../../components/ui/ListNavigation';
+import { PaginationBar, usePagination } from '../../../../components/ui/PaginatedTable';
 import { ListPageHeader, ListToolbar, ListToolbarLoading } from '../../shared/ui/ListPage';
 import { ReadModelStatus } from '../../../orders/ReadModelStatus';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
@@ -71,12 +73,21 @@ function OwnedProducts({
   const [orders, setOrders] = useState<OrdersState>();
   const [metadataError, setMetadataError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<'all' | ProductStatus>('all');
-  const [expiry, setExpiry] = useState<'all' | 'expired' | '30-days' | '90-days'>('all');
-  const [sort, setSort] = useState<'newest' | 'name' | 'expiry' | 'quantity'>('newest');
-  const [showArchived, setShowArchived] = useState(false);
-  const [view, setView] = useState<InventoryView>(readProductView);
+  const [search, setSearch] = useListState('ProductBatchesPage.search', '');
+  const [status, setStatus] = useListState<'all' | ProductStatus>(
+    'ProductBatchesPage.status',
+    'all',
+  );
+  const [expiry, setExpiry] = useListState<'all' | 'expired' | '30-days' | '90-days'>(
+    'ProductBatchesPage.expiry',
+    'all',
+  );
+  const [sort, setSort] = useListState<'newest' | 'name' | 'expiry' | 'quantity'>(
+    'ProductBatchesPage.sort',
+    'newest',
+  );
+  const [showArchived, setShowArchived] = useListState('ProductBatchesPage.showArchived', false);
+  const [view, setView] = useListState<InventoryView>('ProductBatchesPage.view', readProductView);
 
   const loadMetadata = useCallback(async () => {
     setMetadataError('');
@@ -151,6 +162,12 @@ function OwnedProducts({
       .sort((left, right) => compareProducts(left, right, sort));
   }, [expiry, items, search, showArchived, sort, status]);
 
+  const pagination = usePagination(
+    shown.map((item) => item.product.batchId),
+    [search, status, expiry, sort, showArchived],
+    undefined,
+    'products-pagination',
+  );
   const summary = productSummary(items);
   const filtersActive =
     !!search.trim() || status !== 'all' || expiry !== 'all' || sort !== 'newest' || showArchived;
@@ -323,7 +340,7 @@ function OwnedProducts({
             />
           ) : (
             <div className={`ingredient-grid ingredient-grid--${view} manufacturer-product-grid`}>
-              {shown.map((item) => (
+              {shown.slice(pagination.start, pagination.end).map((item) => (
                 <ProductCard
                   key={item.product.batchId}
                   item={item}
@@ -335,6 +352,9 @@ function OwnedProducts({
             </div>
           )}
         </>
+      )}
+      {(!loading || items.length > 0) && (!error || items.length > 0) && (
+        <PaginationBar pagination={pagination} label="Product pages" />
       )}
     </section>
   );

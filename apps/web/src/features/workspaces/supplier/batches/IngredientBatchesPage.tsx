@@ -1,3 +1,4 @@
+import { useListState, useRecordId } from '../../../../components/ui/ListNavigation';
 import { ListPageHeader, ListToolbar, ListToolbarLoading } from '../../shared/ui/ListPage';
 import { ReadModelStatus } from '../../../orders/ReadModelStatus';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
@@ -71,19 +72,25 @@ export function IngredientBatches({
   openBatchId?: string;
   onOpened?: () => void;
 }) {
-  const [view, setView] = useState<IngredientView>(readIngredientView);
+  const [view, setView] = useListState<IngredientView>(
+    'IngredientBatchesPage.view',
+    readIngredientView,
+  );
   const [data, setData] = useState<OrdersState>();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [imageError, setImageError] = useState('');
-  const [search, setSearch] = useState('');
-  const [category, setCategory] = useState('all');
-  const [status, setStatus] = useState<'all' | BatchStatus>('all');
-  const [sort, setSort] = useState('newest');
-  const [selectedId, setSelectedId] = useState<string>();
-  const setSelected = (item?: InventoryItem) => setSelectedId(item?.batchId);
+  const [search, setSearch] = useListState('IngredientBatchesPage.search', '');
+  const [category, setCategory] = useListState('IngredientBatchesPage.category', 'all');
+  const [status, setStatus] = useListState<'all' | BatchStatus>(
+    'IngredientBatchesPage.status',
+    'all',
+  );
+  const [sort, setSort] = useListState('IngredientBatchesPage.sort', 'newest');
+  const [selectedId, setSelectedId] = useRecordId('batchId');
+  const setSelected = (item?: InventoryItem) => setSelectedId(item?.batchId ?? '');
   const [editing, setEditing] = useState<InventoryItem>();
   const [archiving, setArchiving] = useState<InventoryItem>();
   const [imageFile, setImageFile] = useState<File>();
@@ -176,7 +183,12 @@ export function IngredientBatches({
       })
       .sort((left, right) => compareItems(left, right, sort));
   }, [category, items, search, sort, status]);
-  const pagination = usePagination(shown.map((item) => item.itemId));
+  const pagination = usePagination(
+    shown.map((item) => item.itemId),
+    [search, category, status, sort],
+    undefined,
+    'ingredients-pagination',
+  );
 
   const summary = useMemo(() => inventorySummary(items), [items]);
   const filtersActive =
@@ -275,6 +287,21 @@ export function IngredientBatches({
     }
   };
 
+  if (selectedId && !selected)
+    return (
+      <section>
+        <BackNavigation onClick={() => setSelected(undefined)}>Back to ingredients</BackNavigation>
+        <h2>Ingredient details</h2>
+        {loading ? (
+          <LoadingIndicator embedded layout="detail" label="Loading ingredient" />
+        ) : (
+          <Alert
+            type="warning"
+            message={error || 'This ingredient was not found or is not available to your company.'}
+          />
+        )}
+      </section>
+    );
   return (
     <section className="ingredient-inventory" aria-label="Ingredient batches">
       {!selected && (
@@ -432,10 +459,10 @@ export function IngredientBatches({
               />
             ))}
           </div>
-          <PaginationBar pagination={pagination} label="Ingredient pages" />
         </>
       )}
 
+      {!selected && data && <PaginationBar pagination={pagination} label="Ingredient pages" />}
       {selected && (
         <IngredientDetailPage
           item={selected}
@@ -716,7 +743,7 @@ function IngredientDetailPage({
   const picker = useRef<HTMLInputElement>(null);
   return (
     <section className="ingredient-detail-page" aria-label={item.name}>
-      <BackNavigation onClick={onClose}>My ingredients</BackNavigation>
+      <BackNavigation onClick={onClose}>Back to ingredients</BackNavigation>
       <div className="ingredient-detail">
         <div className="ingredient-detail__hero">
           <CatalogueImage

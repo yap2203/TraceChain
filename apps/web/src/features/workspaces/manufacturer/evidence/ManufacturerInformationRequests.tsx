@@ -234,7 +234,10 @@ export function ManufacturerInformationRequests({
         <LoadingIndicator page layout="table" label="Loading information requests…" />
       ) : (
         <Card padding="0">
-          <Table headers={['Company', 'Request type', 'Reference', 'Deadline', 'Status', '']}>
+          <Table
+            resetKey={[direction, search]}
+            headers={['Company', 'Request type', 'Reference', 'Deadline', 'Status', '']}
+          >
             {shown.map((row) => (
               <TR key={`${row.kind}:${row.id}`} onClick={() => setSelected(row)}>
                 <TD bold>{row.company}</TD>

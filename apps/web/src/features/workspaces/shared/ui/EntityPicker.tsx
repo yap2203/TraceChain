@@ -89,7 +89,10 @@ export function EntityPicker({
     );
     return compare ? [...list].sort(compare) : list;
   }, [group, options, query, sort, sorts]);
-  const pagination = usePagination(shown.map((option) => option.id));
+  const pagination = usePagination(
+    shown.map((option) => option.id),
+    [query, group, sort],
+  );
   const close = () => setOpen(false);
   const confirm = () => {
     if (pending) onChange(pending);

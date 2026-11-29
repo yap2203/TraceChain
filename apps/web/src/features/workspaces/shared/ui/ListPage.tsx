@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { WorkspacePageHeading } from '../WorkspacePageHeading';
 import { Btn } from './Button';
+import { useListNavigation } from '../../../../components/ui/ListNavigation';
 
 /** Shared list chrome, using the shipment list's existing theme and responsive rules. */
 export function ListPageHeader({
@@ -25,6 +26,8 @@ export function ListPageHeader({
   actions?: ReactNode;
   beforeTabs?: boolean;
 }) {
+  const navigation = useListNavigation();
+  if (navigation?.detail) return null;
   const heading = (
     <header className="shipment-list-heading">
       <div className="shipment-list-heading__identity">

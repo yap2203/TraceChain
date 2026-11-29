@@ -18,6 +18,12 @@ import { StatusTabs } from './shared/ui';
 import './workspace.css';
 import { CompanyAvatar } from '../orders/CatalogueMedia';
 import { WorkspaceHeadingBoundary } from './shared/WorkspacePageHeading';
+import {
+  ListNavigationBoundary,
+  ParentListNavigation,
+  PendingRecordBack,
+} from '../../components/ui/ListNavigation';
+import { chainConfig } from '../../config/network';
 
 interface WorkspaceLayoutProps {
   role: WorkspaceRole;
@@ -210,26 +216,34 @@ export function WorkspaceLayout({
               {light ? <Moon aria-hidden="true" size={18} /> : <Sun aria-hidden="true" size={18} />}
             </button>
           </header>
-          <main id="workspace-content" className="workspace-content" key={`${role}/${page}`}>
-            <WorkspaceHeadingBoundary>
-              {section && (
-                <div className="workspace-section-tabs">
-                  <StatusTabs
-                    variant="tabs"
-                    label={section.label}
-                    value={page}
-                    onChange={(id) => navigate(pathForPage(id))}
-                    tabs={section.pages.map(([value, label]) => ({
-                      value,
-                      label,
-                      actionCount: navigationActionCount(actions, [value]),
-                    }))}
-                  />
-                </div>
-              )}
-              {children}
-            </WorkspaceHeadingBoundary>
-          </main>
+          <ListNavigationBoundary
+            key={`${role}:${identity?.walletAddress ?? 'pending'}:${chainConfig.chainId}`}
+            role={role}
+          >
+            <main id="workspace-content" className="workspace-content" key={`${role}/${page}`}>
+              <WorkspaceHeadingBoundary>
+                <PendingRecordBack />
+                {section && (
+                  <ParentListNavigation>
+                    <div className="workspace-section-tabs">
+                      <StatusTabs
+                        variant="tabs"
+                        label={section.label}
+                        value={page}
+                        onChange={(id) => navigate(pathForPage(id))}
+                        tabs={section.pages.map(([value, label]) => ({
+                          value,
+                          label,
+                          actionCount: navigationActionCount(actions, [value]),
+                        }))}
+                      />
+                    </div>
+                  </ParentListNavigation>
+                )}
+                {children}
+              </WorkspaceHeadingBoundary>
+            </main>
+          </ListNavigationBoundary>
         </div>
       </div>
     </div>

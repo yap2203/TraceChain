@@ -5,6 +5,31 @@ import { requestStatus, RequestsLoading, RequestsOverview, nextAction } from './
 
 afterEach(cleanup);
 
+it('uses authoritative server totals and requests a new page size without slicing the server page', () => {
+  const onQueryChange = vi.fn();
+  const rows = Array.from({ length: 12 }, (_, index) => ({
+    ...request,
+    orderId: `server-${index}`,
+  }));
+  render(
+    <RequestsOverview
+      actor={actor}
+      role="manufacturer"
+      catalogue={catalogue}
+      orders={rows}
+      pagination={{ page: 2, pageSize: 25, total: 37, counts: { all: 37 } }}
+      onQueryChange={onQueryChange}
+      onView={vi.fn()}
+    />,
+  );
+  expect(screen.getByText('26–37 of 37')).toBeTruthy();
+  expect(screen.getAllByRole('row')).toHaveLength(13);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Records per page' }), {
+    target: { value: '50' },
+  });
+  expect(onQueryChange).toHaveBeenLastCalledWith({ pageSize: 50, page: 1 });
+});
+
 const actor = '0x2000000000000000000000000000000000000002';
 const buyer = '0x3000000000000000000000000000000000000003';
 const batchId = `0x${'11'.repeat(32)}`;
@@ -211,7 +236,7 @@ it('shows the actual Supplier and a waiting status for Manufacturer requests, wi
   expect(screen.getByRole('button', { name: /Awaiting response/ })).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Needs action/ })).toBeNull();
   expect(screen.getAllByRole('navigation', { name: 'Order pages' })).toHaveLength(1);
-  expect(screen.queryByLabelText('Table pagination')).toBeNull();
+  expect(screen.getAllByLabelText('Table pagination')).toHaveLength(1);
   fireEvent.click(screen.getAllByRole('button', { name: 'View details' })[0]);
   expect(onView).toHaveBeenCalledWith(request.orderId);
   expect(requestStatus(request, buyer).needsAction).toBe(false);
@@ -258,7 +283,7 @@ it.each([
   ['sent', buyer, 'Search orders…'],
   ['received', actor, 'Search orders…'],
 ] as const)(
-  'uses contextual search and singular results for %s requests without a disabled server pager',
+  'uses contextual search and singular results for %s requests with the shared single-page footer',
   (direction, wallet, placeholder) => {
     render(
       <RequestsOverview
@@ -277,7 +302,8 @@ it.each([
     expect(screen.getByLabelText('Sort')).toBeTruthy();
     expect(document.querySelector('.requests-overview__filters > strong')).toBeNull();
     expect(screen.queryByText('1 results')).toBeNull();
-    expect(screen.queryByRole('navigation', { name: 'Order pages' })).toBeNull();
+    expect(screen.getByRole('navigation', { name: 'Order pages' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Next page' })).toHaveProperty('disabled', true);
   },
 );
 

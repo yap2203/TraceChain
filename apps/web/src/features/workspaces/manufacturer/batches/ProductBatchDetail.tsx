@@ -131,7 +131,7 @@ export function ProductBatchDetail({
   const authoritativeStorage = storage.filter((entry) => entry.available !== undefined);
   return (
     <div className="workspace-flow-page">
-      <BackNavigation onClick={onBack}>Back</BackNavigation>
+      <BackNavigation onClick={onBack}>Back to products</BackNavigation>
       {listingError && <Alert type="warning" message={listingError} />}
       <div className="workspace-record-heading">
         <div className="workspace-record-heading__identity">
@@ -235,7 +235,7 @@ export function ProductBatchDetail({
       </Card>
       <Card>
         <b>Linked ingredients</b>
-        <Table headers={['Ingredient', 'Supplier', 'Quantity', '']}>
+        <Table paginate={false} headers={['Ingredient', 'Supplier', 'Quantity', '']}>
           {p.ingredients.map((i) => (
             <TR key={i.batchId}>
               <TD>

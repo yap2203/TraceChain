@@ -124,9 +124,9 @@ describe('shared custody inventory presentation', () => {
     expect(api.get).toHaveBeenCalledWith('custody-inventory', { refresh: false });
     expect(screen.queryByText('Foreign flour')).toBeNull();
     expect(screen.queryByText('Private foreign warehouse')).toBeNull();
-    expect(screen.getByRole('button', { name: 'List view' }).getAttribute('aria-pressed')).toBe(
-      'true',
-    );
+    expect(
+      (await screen.findByRole('button', { name: 'List view' })).getAttribute('aria-pressed'),
+    ).toBe('true');
     expect(screen.getByLabelText('Ingredient stock summary')).toBeTruthy();
     expect(screen.getByRole('img', { name: 'Flour image placeholder' })).toBeTruthy();
     expect(screen.getByLabelText('Supplier One initials')).toBeTruthy();

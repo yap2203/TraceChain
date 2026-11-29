@@ -1,3 +1,5 @@
+import { useListState } from '../../components/ui/ListNavigation';
+import { PaginatedRecords } from '../../components/ui/PaginatedTable';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { useCallback, useEffect, useState } from 'react';
 import { Boxes, Layers, MapPin, RefreshCw, Search, Warehouse } from 'lucide-react';
@@ -54,11 +56,19 @@ export function CustodyInventoryPage({
         : (initialKind ?? 'ingredient');
   const [data, setData] = useState<OrdersState>();
   const [error, setError] = useState('');
-  const [search, setSearch] = useState('');
-  const [locationFilter, setLocationFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | StockStatus>('all');
-  const [sort, setSort] = useState('name');
-  const [view, setView] = useState<InventoryView>(() => readInventoryView(role, kind));
+  const [search, setSearch] = useListState('CustodyInventoryPage.search', '');
+  const [locationFilter, setLocationFilter] = useListState(
+    'CustodyInventoryPage.locationFilter',
+    '',
+  );
+  const [statusFilter, setStatusFilter] = useListState<'all' | StockStatus>(
+    'CustodyInventoryPage.statusFilter',
+    'all',
+  );
+  const [sort, setSort] = useListState('CustodyInventoryPage.sort', 'name');
+  const [view, setView] = useListState<InventoryView>('CustodyInventoryPage.view', () =>
+    readInventoryView(role, kind),
+  );
   const [params, setParams] = useSearchParams();
 
   const [refreshing, setRefreshing] = useState(false);
@@ -339,31 +349,44 @@ export function CustodyInventoryPage({
             />
           </div>
 
-          {kindRows.length && matchingRows.length ? (
-            <div className={`ingredient-grid ingredient-grid--${view} custody-inventory-grid`}>
-              {matchingRows.map((entry) => (
-                <CustodyInventoryCard
-                  key={entry.id}
-                  data={data}
-                  entry={entry}
-                  view={view}
-                  onDetails={() => setParams({ id: entry.id })}
-                />
-              ))}
-            </div>
-          ) : kindRows.length ? (
-            <EmptyState
-              icon={<Search size={36} />}
-              title="No matching inventory"
-              sub="Try another search, location, stock status or sort order."
-            />
-          ) : (
-            <EmptyState
-              icon={<Warehouse size={36} />}
-              title={`No ${kind} custody inventory`}
-              sub="Only authorized custody records appear after physical receipt."
-            />
-          )}
+          <PaginatedRecords
+            records={matchingRows}
+            scopeKey={kind}
+            resetKey={[search, locationFilter, statusFilter, sort]}
+            label="Inventory pages"
+          >
+            {(page) => (
+              <>
+                {kindRows.length && matchingRows.length ? (
+                  <div
+                    className={`ingredient-grid ingredient-grid--${view} custody-inventory-grid`}
+                  >
+                    {page.map((entry) => (
+                      <CustodyInventoryCard
+                        key={entry.id}
+                        data={data}
+                        entry={entry}
+                        view={view}
+                        onDetails={() => setParams({ id: entry.id })}
+                      />
+                    ))}
+                  </div>
+                ) : kindRows.length ? (
+                  <EmptyState
+                    icon={<Search size={36} />}
+                    title="No matching inventory"
+                    sub="Try another search, location, stock status or sort order."
+                  />
+                ) : (
+                  <EmptyState
+                    icon={<Warehouse size={36} />}
+                    title={`No ${kind} custody inventory`}
+                    sub="Only authorized custody records appear after physical receipt."
+                  />
+                )}
+              </>
+            )}
+          </PaginatedRecords>
         </>
       )}
     </section>
@@ -500,7 +523,7 @@ function CustodyInventoryDetail({
 
   return (
     <Card>
-      <BackNavigation onClick={onBack}>Custody inventory</BackNavigation>
+      <BackNavigation onClick={onBack}>Back to custody inventory</BackNavigation>
       <div className="custody-inventory-detail__hero">
         <CatalogueImage
           path={item.imagePath}

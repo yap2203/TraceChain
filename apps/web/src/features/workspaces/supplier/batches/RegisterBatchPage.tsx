@@ -455,7 +455,7 @@ export function RegisterBatch({
   );
   return (
     <div className="ingredient-create" ref={form}>
-      <BackNavigation onClick={onBack} disabled={busy}>
+      <BackNavigation record={false} onClick={onBack} disabled={busy}>
         My ingredients
       </BackNavigation>
       <header className="ingredient-create-header">

@@ -42,9 +42,11 @@ import { ShipmentsWorkspace } from '../orders/ShipmentsWorkspace';
 import { CustodyInventoryPage } from '../orders/CustodyInventoryPage';
 import { InformationRequestsWorkspace } from '../orders/InformationRequestsWorkspace';
 import { CustodyOffersWorkspace } from '../orders/CustodyOffersWorkspace';
+import { useListNavigation } from '../../components/ui/ListNavigation';
 
 export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page: string }) {
   const navigate = useNavigate();
+  const listNavigation = useListNavigation();
   const [params, setSearchParams] = useSearchParams();
   const subView = params.get('view') ?? '';
   const activeId = params.get('id') ?? '';
@@ -57,6 +59,10 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
     navigate(`${workspacePath(role, page)}${newView ? '?view=' + tab : ''}`);
   };
   const goTo = (view: string, id = '') => setSearchParams({ view, ...(id ? { id } : {}) });
+  const backToList = () => {
+    if (listNavigation?.returnTo) listNavigation.goToList(listNavigation.returnTo);
+    else setSearchParams({});
+  };
   if (tab === 'transfers' && (role === 'supplier' || role === 'manufacturer'))
     return <CustodyOffersWorkspace role={role} />;
   if (tab === 'intake' && role === 'distributor')
@@ -92,7 +98,8 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
             <InformationRequests
               onRespond={(request) => {
                 setDiscReq(request);
-                setSearchParams({ tab: 'evidence', requestId: request.requestId });
+                if (params.get('requestId') !== request.requestId)
+                  setSearchParams({ tab: 'evidence', requestId: request.requestId });
               }}
               initialDirection="received"
               hideDirection
@@ -174,12 +181,17 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
           />
         );
       if (subView === 'batch-detail')
-        return <IngredientBatchDetail batchId={activeId} onBack={() => setSearchParams({})} />;
+        return <IngredientBatchDetail batchId={activeId} onBack={backToList} />;
       return (
         <IngredientBatches
           onNew={() => goTo('batches-new')}
           openBatchId={params.get('opened') ?? undefined}
-          onOpened={() => setSearchParams({}, { replace: true })}
+          onOpened={() =>
+            setSearchParams(
+              { batchId: params.get('opened') ?? params.get('batchId') ?? '' },
+              { replace: true },
+            )
+          }
         />
       );
     }
@@ -201,7 +213,7 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
         return (
           <ProductBatchDetail
             batchId={activeId}
-            onBack={() => setSearchParams({})}
+            onBack={backToList}
             onTransfer={() => nav('transfers')}
             onIngredientDetail={(batchId) =>
               navigate(
@@ -240,7 +252,7 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
         return (
           <ReceiveProduct
             shipmentId={activeId}
-            onBack={() => setSearchParams({})}
+            onBack={backToList}
             onViewHistory={(batch) =>
               navigate(
                 `${workspacePath('retailer', 'history')}?view=history-detail&id=${encodeURIComponent(batch)}`,
@@ -270,7 +282,7 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
       return <QRVerification initialBatch={activeId || undefined} onBack={() => nav('overview')} />;
     if (tab === 'history') {
       if (subView === 'history-detail')
-        return <QRVerification initialBatch={activeId} onBack={() => setSearchParams({})} />;
+        return <QRVerification initialBatch={activeId} onBack={backToList} />;
       return (
         <ProductHistory
           onView={(batch) =>

@@ -623,7 +623,7 @@ confirmation. Screen interaction resumes when confirmation finishes or the trans
 | Nonce and session storage                | Implemented in process memory for development                                                |
 | Stakeholder workspace UI                 | Admin, custody receipt, and Supplier batch registration use authenticated services           |
 | Responsive UI                            | Implemented for mobile, tablet, and desktop layouts                                          |
-| Loading and table pagination             | Implemented; tables support 5, 10, 25, 50, or 100 rows per page                              |
+| Loading and record pagination            | Shared table/list/grid footer; 10, 25 or 50 records per page, default 10                     |
 | Company Role Credential presentation     | Separate diagnostic API retained; no VC upload is required during normal login               |
 | Company Role Credential verification     | JWT signature, issuer, wallet binding, role, dates, and local status implemented             |
 | Credential-based RBAC                    | Local/API verification checks wallet role, lifecycle, credential hash and status             |
@@ -1124,7 +1124,12 @@ Suppliers, product requests from Retailers, ingredients arriving and products le
 warehouses or Retailers). Distributor delivery tabs identify Manufacturers or Retailers; existing URLs
 are unchanged. Inventory cards use one View details entry; secondary facts remain in the existing
 detail view, alongside independent Technical details/help disclosures. Server-paginated request
-tables have one server pager. Request labels and needs-action badges use the viewer's role in the
+tables use the same footer as card/grid lists while retaining server paging and authoritative totals.
+Record-list footers stay below the results, including empty and single-page lists, with Records per
+page (10/25/50), filtered range/total and Previous/Page/Next controls. Search/filter/page-size changes
+reset the page, refreshes clamp a shrinking result set, and view switches preserve the page. Tab scopes
+keep separate selection state; no additional data scans or polling are introduced. Dashboard widgets,
+forms and individual details do not acquire a list footer. Request labels and needs-action badges use the viewer's role in the
 record: waiting for a Supplier response is not a Manufacturer review action. Operational and overview
 refreshes retain validated content, show refreshing feedback and keep failures distinct from empty data.
 Order decisions use the shared reason/confirmation dialog; opening or cancelling it never requests a
@@ -1132,6 +1137,17 @@ transaction. Confirmed decisions remain protected during refresh recovery. Produ
 separate detail and list destinations using the existing query URLs. Shipment status is selected once
 via tabs; additional ingredient-delivery filters cover companies and warehouses. Refresh metadata is
 compact and relative beside Refresh, with explicit stale/failed states; its local clock never polls RPC.
+Individual records use one shared Back control above their heading; parent list tabs, filters, counts
+and pagination are absent, while tabs within a record remain. Orders, shipments, custody, inventory,
+catalogue, evidence and Admin records share this navigation pattern. List controls and pagination
+are retained in bounded workspace memory, scoped to the wallet, role, configured network and list
+route; no business records or credentials are stored in that UI cache. In-app returns restore list
+settings and make a bounded attempt to restore scroll after rows load. A full reload starts a fresh
+UI cache. URL-backed selections support deep links and browser Back/Forward; direct/reloaded/QR
+records retain a role-appropriate parent fallback. Return URLs are limited to allowed list routes
+within the current role. History is used only when its preceding internal list is known; otherwise
+navigation uses the validated parent destination. Registration/production wizards keep their own
+navigation, and global sidebar/top-bar presentation is unchanged.
 Shared shipment lists use compact tracking cards, 96px thumbnails and one grouped status/search/sort/
 clear toolbar. Supplier, Manufacturer, Distributor and Retailer journeys share Pickup, In transit and
 Received progress from recorded shipment/workflow state. Planned pickup, actual dispatch, expected

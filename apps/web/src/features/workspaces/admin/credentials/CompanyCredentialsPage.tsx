@@ -1,3 +1,5 @@
+import { useListState } from '../../../../components/ui/ListNavigation';
+import { PaginatedRecords } from '../../../../components/ui/PaginatedTable';
 import { reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { BadgeCheck, RefreshCw, Search } from 'lucide-react';
@@ -15,9 +17,12 @@ import { Alert } from '../../shared/ui';
 
 export function CompanyCredentials() {
   const [credentials, setCredentials] = useState<ChainCredential[]>([]);
-  const [roleFilter, setRoleFilter] = useState('all');
-  const [accessFilter, setAccessFilter] = useState('all');
-  const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useListState('CompanyCredentialsPage.roleFilter', 'all');
+  const [accessFilter, setAccessFilter] = useListState(
+    'CompanyCredentialsPage.accessFilter',
+    'all',
+  );
+  const [search, setSearch] = useListState('CompanyCredentialsPage.search', '');
   const [params, setParams] = useSearchParams();
   const selectedId = params.get('credentialId');
   const selected = selectedId
@@ -235,69 +240,79 @@ export function CompanyCredentials() {
         </div>
       )}
       <Card padding="0">
-        {!loading && filtered.length === 0 ? (
-          <EmptyState
-            icon={<BadgeCheck size={44} />}
-            title={credentials.length ? 'No matching companies' : 'No issued credentials'}
-            sub={
-              credentials.length
-                ? 'Change the role, access status or search to find a company.'
-                : 'Approve a company application and register its credential first.'
-            }
-          />
-        ) : (
-          <Table
-            headers={[
-              'Company',
-              'Registration',
-              'Role',
-              'Credential ID',
-              'Issued',
-              'Expiry',
-              'Credential status',
-              'Company access',
-              '',
-            ]}
-          >
-            {filtered.map((credential) => (
-              <TR
-                key={credential.credentialId}
-                onClick={() => selectCredential(credential.credentialId)}
-              >
-                <TD bold>{credential.companyName || 'Company name unavailable'}</TD>
-                <TD mono muted>
-                  {credential.companyRegistrationNumber}
-                </TD>
-                <TD>{displayRole(credential.role)}</TD>
-                <TD mono muted>
-                  {short(credential.credentialId)}
-                </TD>
-                <TD muted>{date(credential.issuedAt)}</TD>
-                <TD muted>{date(credential.expiresAt)}</TD>
-                <TD>
-                  <Badge label={credential.status} variant={badge(credential.status)} />
-                </TD>
-                <TD>
-                  <Badge
-                    label={credential.stakeholderStatus}
-                    variant={badge(credential.stakeholderStatus)}
+        {(!error || credentials.length > 0) && (
+          <PaginatedRecords records={filtered} resetKey={[search, roleFilter, accessFilter]}>
+            {(page) => (
+              <>
+                {' '}
+                {!loading && filtered.length === 0 ? (
+                  <EmptyState
+                    icon={<BadgeCheck size={44} />}
+                    title={credentials.length ? 'No matching companies' : 'No issued credentials'}
+                    sub={
+                      credentials.length
+                        ? 'Change the role, access status or search to find a company.'
+                        : 'Approve a company application and register its credential first.'
+                    }
                   />
-                </TD>
-                <TD>
-                  <Btn
-                    size="xs"
-                    variant="outline"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      selectCredential(credential.credentialId);
-                    }}
+                ) : (
+                  <Table
+                    paginate={false}
+                    headers={[
+                      'Company',
+                      'Registration',
+                      'Role',
+                      'Credential ID',
+                      'Issued',
+                      'Expiry',
+                      'Credential status',
+                      'Company access',
+                      '',
+                    ]}
                   >
-                    Manage
-                  </Btn>
-                </TD>
-              </TR>
-            ))}
-          </Table>
+                    {page.map((credential) => (
+                      <TR
+                        key={credential.credentialId}
+                        onClick={() => selectCredential(credential.credentialId)}
+                      >
+                        <TD bold>{credential.companyName || 'Company name unavailable'}</TD>
+                        <TD mono muted>
+                          {credential.companyRegistrationNumber}
+                        </TD>
+                        <TD>{displayRole(credential.role)}</TD>
+                        <TD mono muted>
+                          {short(credential.credentialId)}
+                        </TD>
+                        <TD muted>{date(credential.issuedAt)}</TD>
+                        <TD muted>{date(credential.expiresAt)}</TD>
+                        <TD>
+                          <Badge label={credential.status} variant={badge(credential.status)} />
+                        </TD>
+                        <TD>
+                          <Badge
+                            label={credential.stakeholderStatus}
+                            variant={badge(credential.stakeholderStatus)}
+                          />
+                        </TD>
+                        <TD>
+                          <Btn
+                            size="xs"
+                            variant="outline"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              selectCredential(credential.credentialId);
+                            }}
+                          >
+                            Manage
+                          </Btn>
+                        </TD>
+                      </TR>
+                    ))}
+                  </Table>
+                )}
+              </>
+            )}
+          </PaginatedRecords>
         )}
       </Card>
     </div>

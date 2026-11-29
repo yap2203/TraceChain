@@ -236,7 +236,7 @@ describe('Supplier ingredient and request management', () => {
     expect(document.querySelector('.supplier-request-row.supplier-request-card')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Browse items' })).toBeNull();
     fireEvent.click(screen.getAllByRole('button', { name: 'View details' })[0]);
-    const dialog = await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('region', { name: 'Order details' });
     expect(dialog).toBeTruthy();
     expect(screen.getByText(/For our next production run/)).toBeTruthy();
     const technical = within(dialog).getByText('Technical details').closest('details');

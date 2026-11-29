@@ -1,3 +1,4 @@
+import { useListState } from '../../components/ui/ListNavigation';
 import { shipmentProgress } from '../workspaces/shared/shipment-status';
 import { useMemo, useState, type ReactNode } from 'react';
 import {
@@ -76,13 +77,19 @@ export function DistributorIngredientDeliveries({
   onRecordOrder: (orderId: string) => void;
   onReviewShipment: (shipmentId: string) => void;
 }) {
-  const [tab, setTab] = useState<DeliveryTab>('all');
-  const [search, setSearch] = useState('');
-  const [warehouse, setWarehouse] = useState('');
-  const [supplier, setSupplier] = useState('');
-  const [manufacturer, setManufacturer] = useState('');
-  const [sort, setSort] = useState('newest');
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [tab, setTab] = useListState<DeliveryTab>('DistributorIngredientDeliveries.tab', 'all');
+  const [search, setSearch] = useListState('DistributorIngredientDeliveries.search', '');
+  const [warehouse, setWarehouse] = useListState('DistributorIngredientDeliveries.warehouse', '');
+  const [supplier, setSupplier] = useListState('DistributorIngredientDeliveries.supplier', '');
+  const [manufacturer, setManufacturer] = useListState(
+    'DistributorIngredientDeliveries.manufacturer',
+    '',
+  );
+  const [sort, setSort] = useListState('DistributorIngredientDeliveries.sort', 'newest');
+  const [filtersOpen, setFiltersOpen] = useListState(
+    'DistributorIngredientDeliveries.filtersOpen',
+    false,
+  );
   const records = useMemo(
     () => buildDeliveryRecords(data, readyOrders, shipments, locationName),
     [data, locationName, readyOrders, shipments],
@@ -122,7 +129,12 @@ export function DistributorIngredientDeliveries({
         );
       return right.sortTime - left.sortTime;
     });
-  const pagination = usePagination(shown.map((record) => `${record.kind}:${record.id}`));
+  const pagination = usePagination(
+    shown.map((record) => `${record.kind}:${record.id}`),
+    [search, tab, warehouse, supplier, manufacturer, sort],
+    undefined,
+    'deliveries-pagination',
+  );
   const page = shown.slice(pagination.start, pagination.end);
   const summary = {
     awaitingDispatch: records.filter((record) => record.status === 'awaiting-dispatch').length,
@@ -334,7 +346,6 @@ export function DistributorIngredientDeliveries({
                 ))}
             </DeliveryGroup>
           )}
-          {shown.length > 10 && <PaginationBar pagination={pagination} label="Delivery pages" />}
         </div>
       ) : records.length ? (
         <EmptyState
@@ -356,6 +367,7 @@ export function DistributorIngredientDeliveries({
           sub="Approved and arranged Supplier orders will appear here."
         />
       )}
+      <PaginationBar pagination={pagination} label="Delivery pages" />
     </section>
   );
 }

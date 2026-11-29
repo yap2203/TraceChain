@@ -124,7 +124,7 @@ export function StakeholderOverviewLayout({
               and orders that need you will appear here.
             </p>
           ) : (
-            <PaginatedTable>
+            <PaginatedTable paginate={false}>
               <table className="overview-table">
                 <thead>
                   <tr>

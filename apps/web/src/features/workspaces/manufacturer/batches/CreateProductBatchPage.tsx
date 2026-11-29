@@ -550,7 +550,9 @@ export function CreateProductBatch({
   if (refreshPending) {
     return (
       <div className="workspace-editor">
-        <BackNavigation onClick={onBack}>Return to products</BackNavigation>
+        <BackNavigation record={false} onClick={onBack}>
+          Return to products
+        </BackNavigation>
         <Alert
           type="success"
           message="The product transaction was confirmed. TraceChain is waiting to refresh the authoritative product record. Do not submit the transaction again."
@@ -576,7 +578,9 @@ export function CreateProductBatch({
 
   return (
     <div className="workspace-editor product-wizard" ref={wizardRef}>
-      <BackNavigation onClick={onBack}>Back to products</BackNavigation>
+      <BackNavigation record={false} onClick={onBack}>
+        Back to products
+      </BackNavigation>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
         <h2 style={{ margin: 0, color: T.navy }}>Create Product Batch</h2>
       </div>

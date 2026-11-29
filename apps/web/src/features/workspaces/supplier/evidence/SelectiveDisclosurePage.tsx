@@ -326,7 +326,7 @@ export function SelectiveDisclosure({
         };
   return (
     <div className="information-requests-page is-detail">
-      <BackNavigation onClick={onBack}>Ingredient evidence</BackNavigation>
+      <BackNavigation onClick={onBack}>Back to evidence requests</BackNavigation>
       {error && <Alert type="error" message={error} />}
 
       <EvidenceDetailLayout

@@ -1,4 +1,5 @@
-import { useLocation, useSearchParams } from 'react-router-dom';
+import { useRecordId } from '../../components/ui/ListNavigation';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { confirmedOrderShipment } from './delivery-state';
 import { shipmentStatusVariant } from '../workspaces/shared/shipment-status';
 import { BackNavigation } from '../../components/ui/BackNavigation';
@@ -107,17 +108,32 @@ export function ShipmentsWorkspace({
   initialQr?: string;
 }) {
   const routeLocation = useLocation();
+  const navigate = useNavigate();
   const [routeParams, setRouteParams] = useSearchParams();
   const firstRoute = useRef(true);
   const navigateShipment = (shipmentId: string, replace = false) => {
+    if (!shipmentId && routeLocation.pathname === '/receive/shipment') {
+      const parent =
+        role === 'distributor' && section === 'intake'
+          ? 'arrivals'
+          : kind === 'product' && (role === 'manufacturer' || role === 'distributor')
+            ? 'product-shipments'
+            : 'shipments';
+      navigate(workspacePath(role, parent));
+      return;
+    }
     setSelected(shipmentId);
     setSelectedDeliveryOrder('');
     setReviewDeliveryOrderId('');
     const next = new URLSearchParams(routeParams);
     next.delete('orderId');
     next.delete('offerId');
+    next.delete('reviewOrderId');
     if (shipmentId) next.set('shipmentId', shipmentId);
-    else next.delete('shipmentId');
+    else {
+      next.delete('shipmentId');
+      next.delete('qr');
+    }
     setRouteParams(next, { replace });
   };
   const navigateOrder = (orderId: string) => {
@@ -175,7 +191,7 @@ export function ShipmentsWorkspace({
     );
   const [selected, setSelected] = useState(initialShipmentId),
     [selectedDeliveryOrder, setSelectedDeliveryOrder] = useState(initialOrderId),
-    [reviewDeliveryOrderId, setReviewDeliveryOrderId] = useState(''),
+    [reviewDeliveryOrderId, setReviewDeliveryOrderId] = useRecordId('reviewOrderId'),
     [orderId, setOrderId] = useState(initialOrderId),
     [batchId, setBatchId] = useState(initialBatchId);
   const [from, setFrom] = useState(''),
@@ -1168,7 +1184,14 @@ export function ShipmentsWorkspace({
       )}
       {view === 'shipments' && !selected && pickupOffer && (
         <div className="grid min-w-0 gap-[12px]">
-          <BackNavigation onClick={() => setPickupOfferId('')}>Back to shipments</BackNavigation>
+          <BackNavigation
+            onClick={() => {
+              setPickupOfferId('');
+              navigateShipment('');
+            }}
+          >
+            Back to shipments
+          </BackNavigation>
           {pickupOffer.status === 'SCHEDULED' ? (
             <CustodyPickupPanel
               offer={pickupOffer}
@@ -1674,7 +1697,7 @@ export function ShipmentsWorkspace({
                 ? 'Receipt Confirmation'
                 : 'Next Action'
           }
-          backLabel={distributorIngredientDelivery ? 'Ingredient deliveries' : 'Back to shipments'}
+          backLabel="Back to shipments"
           onBack={
             embedded
               ? undefined

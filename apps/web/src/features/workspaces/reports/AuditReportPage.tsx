@@ -1,3 +1,4 @@
+import { PaginatedRecords } from '../../../components/ui/PaginatedTable';
 import { LoadingIndicator } from '../../../components/ui/LoadingIndicator';
 import { FileSearch, RefreshCw, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -181,53 +182,62 @@ export default function AuditReport() {
               ]}
             />
           </div>
-          {!filteredRows.length ? (
-            <EmptyState
-              icon={<Search size={36} />}
-              title="No audit records match these filters"
-              sub="Change the record type, status or search text."
-              action={
-                <Btn
-                  onClick={() => {
-                    setCategory('All');
-                    setSearch('');
-                    setStatus('all');
-                  }}
-                >
-                  Clear filters
-                </Btn>
-              }
-            />
-          ) : (
-            <div className="audit-record-list">
-              {filteredRows.map((row) => (
-                <article className="audit-record-card" key={`${row.category}-${row.id}`}>
-                  <div className="audit-record-card__heading">
-                    <div>
-                      <span>{row.category}</span>
-                      <h3>{row.party}</h3>
+          {(!error || rows.length > 0) && (
+            <PaginatedRecords records={filteredRows} resetKey={[category, search, status]}>
+              {(page) => (
+                <>
+                  {' '}
+                  {!filteredRows.length ? (
+                    <EmptyState
+                      icon={<Search size={36} />}
+                      title="No audit records match these filters"
+                      sub="Change the record type, status or search text."
+                      action={
+                        <Btn
+                          onClick={() => {
+                            setCategory('All');
+                            setSearch('');
+                            setStatus('all');
+                          }}
+                        >
+                          Clear filters
+                        </Btn>
+                      }
+                    />
+                  ) : (
+                    <div className="audit-record-list">
+                      {page.map((row) => (
+                        <article className="audit-record-card" key={`${row.category}-${row.id}`}>
+                          <div className="audit-record-card__heading">
+                            <div>
+                              <span>{row.category}</span>
+                              <h3>{row.party}</h3>
+                            </div>
+                            <Status value={row.status} />
+                          </div>
+                          <dl>
+                            <div>
+                              <dt>Quantity</dt>
+                              <dd>{row.quantity || 'Not applicable'}</dd>
+                            </div>
+                            <div>
+                              <dt>Current state</dt>
+                              <dd>{row.status}</dd>
+                            </div>
+                          </dl>
+                          <TechnicalDetails
+                            fields={[
+                              { label: 'Record ID', value: row.id },
+                              { label: 'Integrity reference', value: row.reference },
+                            ]}
+                          />
+                        </article>
+                      ))}
                     </div>
-                    <Status value={row.status} />
-                  </div>
-                  <dl>
-                    <div>
-                      <dt>Quantity</dt>
-                      <dd>{row.quantity || 'Not applicable'}</dd>
-                    </div>
-                    <div>
-                      <dt>Current state</dt>
-                      <dd>{row.status}</dd>
-                    </div>
-                  </dl>
-                  <TechnicalDetails
-                    fields={[
-                      { label: 'Record ID', value: row.id },
-                      { label: 'Integrity reference', value: row.reference },
-                    ]}
-                  />
-                </article>
-              ))}
-            </div>
+                  )}
+                </>
+              )}
+            </PaginatedRecords>
           )}
         </div>
       )}

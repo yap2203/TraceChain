@@ -14,6 +14,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeShipmentQr } from '@tracechain/shared';
 const render = (element: ReactElement) =>
   baseRender(element.type === MemoryRouter ? element : <MemoryRouter>{element}</MemoryRouter>);
+
+it('returns from a direct receipt QR to the role-appropriate shipment list without damaging the QR or signing', async () => {
+  function ReceiptDestination() {
+    return <output aria-label="Receipt destination">{useLocation().pathname}</output>;
+  }
+  render(
+    <MemoryRouter initialEntries={['/receive/shipment?v=1&chainId=31337&shipmentId=' + shipmentId]}>
+      <ShipmentsWorkspace role="distributor" section="intake" initialShipmentId={shipmentId} />
+      <ReceiptDestination />
+    </MemoryRouter>,
+  );
+  await screen.findByRole('heading', { name: 'Custody Intake' });
+  fireEvent.click(screen.getByRole('button', { name: 'Back to shipments' }));
+  await waitFor(() =>
+    expect(screen.getByLabelText('Receipt destination').textContent).toBe('/distributor/arrivals'),
+  );
+  expect(mocks.prepare).not.toHaveBeenCalled();
+  expect(mocks.sign).not.toHaveBeenCalled();
+});
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   prepare: vi.fn(),

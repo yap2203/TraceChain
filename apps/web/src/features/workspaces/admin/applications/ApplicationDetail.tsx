@@ -150,7 +150,7 @@ export function AppDetail({
 
   return (
     <div>
-      <BackNavigation onClick={onBack}>Back</BackNavigation>
+      <BackNavigation onClick={onBack}>Back to applications</BackNavigation>
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 24 }}>
         <h2 style={{ fontSize: 18, fontWeight: 700, color: T.navy, margin: 0 }}>
           On-chain application

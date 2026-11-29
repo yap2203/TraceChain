@@ -157,7 +157,9 @@ export function ShipmentWorkflowDetail({
           : 'Custody intake shipment detail'
       }
     >
-      {onBack && <BackNavigation onClick={onBack}>{backLabel ?? 'Shipments'}</BackNavigation>}
+      {onBack && (
+        <BackNavigation onClick={onBack}>{backLabel ?? 'Back to shipments'}</BackNavigation>
+      )}
       <header className="workspace-arrival-detail__header">
         <span className="workspace-arrival-detail__header-icon" aria-hidden="true">
           <Box size={31} />

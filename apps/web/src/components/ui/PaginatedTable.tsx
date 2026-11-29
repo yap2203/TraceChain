@@ -1,10 +1,10 @@
+import { useListState } from './ListNavigation';
 import {
   Children,
   Fragment,
   cloneElement,
   isValidElement,
   useId,
-  useState,
   type ReactElement,
   type ReactNode,
 } from 'react';
@@ -22,15 +22,34 @@ function flattenRows(children: ReactNode): ReactNode[] {
 }
 
 /** Page state for any list. `keys` identify the current rows, in order. */
-export function usePagination(keys: readonly unknown[]) {
-  const signature = JSON.stringify(keys);
-  const [pageSize, setPageSize] = useState(10);
-  const [selection, setSelection] = useState({ signature, page: 1 });
-  // Filtering or sorting starts at the first page, even when the record count is unchanged.
-  if (selection.signature !== signature) setSelection({ signature, page: 1 });
+export interface PaginationState {
+  page: number;
+  pageSize: number;
+  total: number;
+  setPage: (page: number) => void;
+  setPageSize: (size: number) => void;
+}
+
+export function usePagination(
+  keys: readonly unknown[],
+  resetKey?: unknown,
+  scopeKey: unknown = 'default',
+  stateKey?: string,
+) {
+  const signature = JSON.stringify(resetKey);
+  const scope = JSON.stringify(scopeKey);
+  const [selections, setSelections] = useListState<
+    Record<string, { signature: string | undefined; page: number; pageSize: number }>
+  >(stateKey, {});
+  const selection = selections[scope] ?? { signature, page: 1, pageSize: 10 };
+  const pageSize = selection.pageSize;
   const total = keys.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const page = selection.signature === signature ? Math.min(selection.page, totalPages) : 1;
+  const page =
+    selection.signature === signature ? Math.max(1, Math.min(selection.page, totalPages)) : 1;
+  if (selection.signature !== signature || selection.page !== page) {
+    setSelections((current) => ({ ...current, [scope]: { signature, page, pageSize } }));
+  }
   const start = (page - 1) * pageSize;
   return {
     page,
@@ -39,11 +58,13 @@ export function usePagination(keys: readonly unknown[]) {
     end: start + pageSize,
     total,
     totalPages,
-    setPage: (next: number) => setSelection({ signature, page: next }),
-    setPageSize: (size: number) => {
-      setPageSize(size);
-      setSelection({ signature, page: 1 });
-    },
+    setPage: (next: number) =>
+      setSelections((current) => ({
+        ...current,
+        [scope]: { signature, page: Math.max(1, Math.min(next, totalPages)), pageSize },
+      })),
+    setPageSize: (size: number) =>
+      setSelections((current) => ({ ...current, [scope]: { signature, page: 1, pageSize: size } })),
   };
 }
 
@@ -51,12 +72,17 @@ export function usePagination(keys: readonly unknown[]) {
 export function PaginationBar({
   pagination,
   label = 'Table pages',
+  disabled = false,
 }: {
-  pagination: ReturnType<typeof usePagination>;
+  pagination: PaginationState;
   label?: string;
+  disabled?: boolean;
 }) {
   const id = useId();
-  const { page, pageSize, start, total, totalPages, setPage, setPageSize } = pagination;
+  const { pageSize, total, setPage, setPageSize } = pagination;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.max(1, Math.min(pagination.page, totalPages));
+  const start = (page - 1) * pageSize;
   return (
     <div className="table-pagination" aria-label="Table pagination">
       <label htmlFor={id}>
@@ -64,9 +90,10 @@ export function PaginationBar({
         <select
           id={id}
           value={pageSize}
+          disabled={disabled}
           onChange={(event) => setPageSize(Number(event.target.value))}
         >
-          {[5, 10, 25, 50, 100].map((size) => (
+          {[10, 25, 50].map((size) => (
             <option key={size} value={size}>
               {size}
             </option>
@@ -80,7 +107,7 @@ export function PaginationBar({
         <button
           type="button"
           aria-label="Previous page"
-          disabled={page <= 1}
+          disabled={disabled || page <= 1}
           onClick={() => setPage(page - 1)}
         >
           <ChevronLeft size={18} aria-hidden="true" />
@@ -91,7 +118,7 @@ export function PaginationBar({
         <button
           type="button"
           aria-label="Next page"
-          disabled={page >= totalPages}
+          disabled={disabled || page >= totalPages}
           onClick={() => setPage(page + 1)}
         >
           <ChevronRight size={18} aria-hidden="true" />
@@ -101,13 +128,38 @@ export function PaginationBar({
   );
 }
 
+/** Pages already-loaded records; never use this for a partial server response. */
+export function PaginatedRecords<T>({
+  records,
+  resetKey,
+  scopeKey,
+  label,
+  children,
+}: {
+  records: readonly T[];
+  resetKey?: unknown;
+  scopeKey?: unknown;
+  label?: string;
+  children: (page: readonly T[]) => ReactNode;
+}) {
+  const pagination = usePagination(records, resetKey, scopeKey, label ?? 'record-pagination');
+  return (
+    <>
+      {children(records.slice(pagination.start, pagination.end))}
+      <PaginationBar pagination={pagination} label={label} />
+    </>
+  );
+}
+
 /** Paginates the direct tbody rows while preserving each table's cells and handlers. */
 export function PaginatedTable({
   children,
   paginate = true,
+  resetKey,
 }: {
   children: ElementWithChildren;
   paginate?: boolean;
+  resetKey?: unknown;
 }) {
   const sections = Children.toArray(children.props.children);
   const body = sections.find(
@@ -115,7 +167,12 @@ export function PaginatedTable({
       isValidElement(section) && section.type === 'tbody',
   );
   const rows = flattenRows(body?.props.children);
-  const pagination = usePagination(rows.map((row) => (isValidElement(row) ? row.key : null)));
+  const pagination = usePagination(
+    rows.map((row) => (isValidElement(row) ? row.key : null)),
+    resetKey,
+    undefined,
+    paginate ? 'table-pagination' : undefined,
+  );
   const table = cloneElement(
     children,
     undefined,

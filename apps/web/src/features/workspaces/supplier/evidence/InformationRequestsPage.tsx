@@ -1,3 +1,5 @@
+import { useListState, useRecordId } from '../../../../components/ui/ListNavigation';
+import { PaginatedRecords } from '../../../../components/ui/PaginatedTable';
 import { ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { reportError } from '../../../../components/ui/feedback';
@@ -78,14 +80,18 @@ export function InformationRequests({
   const [requests, setRequests] = useState<ProductionEvidenceRequest[]>([]);
   const [sent, setSent] = useState<Sent[]>([]),
     [selectedOrder, setSelectedOrder] = useState(initialOrderId);
-  const [direction, setDirection] = useState<'received' | 'sent'>(
+  const [direction, setDirection] = useListState<'received' | 'sent'>(
+    'InformationRequestsPage.direction',
     initialOrderId ? 'sent' : initialDirection,
   );
   const [loading, setLoading] = useState(true),
     [error, setError] = useState(''),
     [sentError, setSentError] = useState(''),
-    [search, setSearch] = useState(''),
-    [status, setStatus] = useState<EvidenceStatusFilter>('all');
+    [search, setSearch] = useListState('InformationRequestsPage.search', ''),
+    [status, setStatus] = useListState<EvidenceStatusFilter>(
+      'InformationRequestsPage.status',
+      'all',
+    );
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -172,6 +178,11 @@ export function InformationRequests({
       setDirection('sent');
     }
   }, [initialOrderId]);
+  const [openedRequestId, setOpenedRequestId] = useRecordId('requestId');
+  useEffect(() => {
+    const request = requests.find((entry) => entry.requestId === openedRequestId);
+    if (request) onRespond(request);
+  }, [openedRequestId, requests]);
   if (selectedOrder)
     return (
       <div style={{ display: 'grid', gap: 16 }}>
@@ -209,6 +220,23 @@ export function InformationRequests({
   const sentShown = sent.filter((request) =>
     (request.recipient + request.purpose + request.id).toLowerCase().includes(search.toLowerCase()),
   );
+  if (openedRequestId && hideDirection)
+    return (
+      <section>
+        <BackNavigation onClick={() => setOpenedRequestId('')}>
+          Back to evidence requests
+        </BackNavigation>
+        <h2>Ingredient evidence</h2>
+        {loading || requests.some((request) => request.requestId === openedRequestId) ? (
+          <LoadingIndicator embedded layout="detail" label="Opening evidence request" />
+        ) : (
+          <Alert
+            type="warning"
+            message={error || 'This request was not found or is not available to your company.'}
+          />
+        )}
+      </section>
+    );
   // Inside Evidence Exchange: the page already has a title and refresh, so show a compact table.
   if (hideDirection && direction === 'received')
     return (
@@ -252,95 +280,106 @@ export function InformationRequests({
         {error && <Alert type="error" message={error} />}
         {loading ? (
           <LoadingIndicator page layout="table" label="Loading ingredient evidence requests…" />
-        ) : !receivedShown.length ? (
-          <EmptyState
-            icon={<Inbox size={30} />}
-            title={
-              requests.length
-                ? 'No requests match these filters'
-                : 'No ingredient evidence requests'
-            }
-            sub="When a Manufacturer or Retailer asks about one of your ingredient batches, it appears here."
-          />
-        ) : (
-          <div className="evidence-table-card">
-            <PaginatedTable>
-              <table className="evidence-table" aria-label="Ingredient evidence requests">
-                <thead>
-                  <tr>
-                    <th scope="col">Requested by</th>
-                    <th scope="col">Ingredient</th>
-                    <th scope="col">Deadline</th>
-                    <th scope="col">Status</th>
-                    <th scope="col">
-                      <span className="sr-only">Action</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...receivedShown]
-                    .sort((a, b) => b.updatedAt - a.updatedAt || b.dueAt - a.dueAt)
-                    .map((request) => {
-                      const batch = batchFor(request.ingredientBatchId);
-                      const status = ingredientEvidenceStatus(request.status, request.dueAt);
-                      const company =
-                        request.requesterName ??
-                        request.manufacturerName ??
-                        short(request.requester);
-                      const respond = canRespond(request);
-                      return (
-                        <tr
-                          key={request.requestId}
-                          className={respond ? 'is-actionable' : undefined}
-                          onClick={() => onRespond(request)}
-                        >
-                          <td>
-                            <span className="evidence-table__stack">
-                              <strong>{company}</strong>
-                              <small>
-                                {[roleLabel(request.requesterRole), short(request.requester)]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </small>
-                            </span>
-                          </td>
-                          <td>
-                            <span className="evidence-table__stack">
-                              <strong>{batch?.ingredientName ?? 'Ingredient batch'}</strong>
-                              <small>
-                                {batch
-                                  ? `Batch ${batch.batchReference}`
-                                  : short(request.ingredientBatchId)}
-                              </small>
-                            </span>
-                          </td>
-                          <DeadlineCell
-                            dueAt={request.dueAt}
-                            closed={ingredientRequestGroup(request, 'received') === 'closed'}
-                          />
-                          <td>
-                            <Badge label={status.label} variant={status.variant} />
-                          </td>
-                          <td className="evidence-table__action">
-                            <Btn
-                              size="xs"
-                              variant={respond ? 'primary' : 'outline'}
-                              aria-label={`${respond ? 'Respond to' : 'View'} request from ${company}`}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                onRespond(request);
-                              }}
-                            >
-                              {respond ? 'Respond' : 'View'}
-                            </Btn>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                </tbody>
-              </table>
-            </PaginatedTable>
-          </div>
+        ) : error && !requests.length ? null : (
+          <PaginatedRecords
+            records={[...receivedShown].sort(
+              (a, b) => b.updatedAt - a.updatedAt || b.dueAt - a.dueAt,
+            )}
+            resetKey={[search, status]}
+          >
+            {(page) => (
+              <>
+                {!receivedShown.length ? (
+                  <EmptyState
+                    icon={<Inbox size={30} />}
+                    title={
+                      requests.length
+                        ? 'No requests match these filters'
+                        : 'No ingredient evidence requests'
+                    }
+                    sub="When a Manufacturer or Retailer asks about one of your ingredient batches, it appears here."
+                  />
+                ) : (
+                  <div className="evidence-table-card">
+                    <PaginatedTable paginate={false}>
+                      <table className="evidence-table" aria-label="Ingredient evidence requests">
+                        <thead>
+                          <tr>
+                            <th scope="col">Requested by</th>
+                            <th scope="col">Ingredient</th>
+                            <th scope="col">Deadline</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">
+                              <span className="sr-only">Action</span>
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {page.map((request) => {
+                            const batch = batchFor(request.ingredientBatchId);
+                            const status = ingredientEvidenceStatus(request.status, request.dueAt);
+                            const company =
+                              request.requesterName ??
+                              request.manufacturerName ??
+                              short(request.requester);
+                            const respond = canRespond(request);
+                            return (
+                              <tr
+                                key={request.requestId}
+                                className={respond ? 'is-actionable' : undefined}
+                                onClick={() => onRespond(request)}
+                              >
+                                <td>
+                                  <span className="evidence-table__stack">
+                                    <strong>{company}</strong>
+                                    <small>
+                                      {[roleLabel(request.requesterRole), short(request.requester)]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </small>
+                                  </span>
+                                </td>
+                                <td>
+                                  <span className="evidence-table__stack">
+                                    <strong>{batch?.ingredientName ?? 'Ingredient batch'}</strong>
+                                    <small>
+                                      {batch
+                                        ? `Batch ${batch.batchReference}`
+                                        : short(request.ingredientBatchId)}
+                                    </small>
+                                  </span>
+                                </td>
+                                <DeadlineCell
+                                  dueAt={request.dueAt}
+                                  closed={ingredientRequestGroup(request, 'received') === 'closed'}
+                                />
+                                <td>
+                                  <Badge label={status.label} variant={status.variant} />
+                                </td>
+                                <td className="evidence-table__action">
+                                  <Btn
+                                    size="xs"
+                                    variant={respond ? 'primary' : 'outline'}
+                                    aria-label={`${respond ? 'Respond to' : 'View'} request from ${company}`}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      onRespond(request);
+                                    }}
+                                  >
+                                    {respond ? 'Respond' : 'View'}
+                                  </Btn>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </PaginatedTable>
+                  </div>
+                )}
+              </>
+            )}
+          </PaginatedRecords>
         )}
       </div>
     );

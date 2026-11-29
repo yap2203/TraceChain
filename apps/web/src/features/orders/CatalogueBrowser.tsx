@@ -1,3 +1,5 @@
+import { useListState, useRecordId } from '../../components/ui/ListNavigation';
+import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
 import { ListToolbar } from '../workspaces/shared/ui/ListPage';
 import { CustodyIngredientList } from './CustodyIngredientList';
 import {
@@ -98,7 +100,13 @@ export function CatalogueBrowser({
       ),
     [actor, items, role, presentation?.custodyOnly],
   );
-  const [selected, setSelected] = useState<OrderRecord>();
+  const [selectedId, setSelectedId] = useRecordId('batchId');
+  const selected = eligible.find(
+    (item) =>
+      item.itemId === selectedId || item.batches?.some((id: string) => same(id, selectedId)),
+  );
+  const setSelected = (item?: OrderRecord) =>
+    setSelectedId(item ? (item.batches?.[0] ?? item.itemId) : '');
   const openedBatch = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!initialBatchId) {
@@ -115,13 +123,13 @@ export function CatalogueBrowser({
     }
   }, [initialBatchId, eligible]);
   const [mode, setMode] = useState<'details' | 'quantity' | 'evidence'>('details');
-  const [search, setSearch] = useState('');
-  const [kind, setKind] = useState('all');
-  const [category, setCategory] = useState('all');
-  const [country, setCountry] = useState('all');
-  const [availableOnly, setAvailableOnly] = useState(false);
-  const [credential, setCredential] = useState('all');
-  const [sort, setSort] = useState('name');
+  const [search, setSearch] = useListState('CatalogueBrowser.search', '');
+  const [kind, setKind] = useListState('CatalogueBrowser.kind', 'all');
+  const [category, setCategory] = useListState('CatalogueBrowser.category', 'all');
+  const [country, setCountry] = useListState('CatalogueBrowser.country', 'all');
+  const [availableOnly, setAvailableOnly] = useListState('CatalogueBrowser.availableOnly', false);
+  const [credential, setCredential] = useListState('CatalogueBrowser.credential', 'all');
+  const [sort, setSort] = useListState('CatalogueBrowser.sort', 'name');
   const filtersChanged =
     Boolean(search.trim()) ||
     kind !== 'all' ||
@@ -172,6 +180,12 @@ export function CatalogueBrowser({
         return String(left.name).localeCompare(String(right.name));
       });
   }, [availableOnly, category, country, credential, eligible, kind, search, sort]);
+  const pagination = usePagination(
+    shown.map((item) => item.itemId),
+    [search, kind, category, country, availableOnly, credential, sort],
+    undefined,
+    'catalogue-pagination',
+  );
   const clear = () => {
     setSearch('');
     setKind('all');
@@ -187,6 +201,17 @@ export function CatalogueBrowser({
   };
   const resultNoun = presentation?.resultNoun ?? { singular: 'result', plural: 'results' };
   const resultLabel = `${shown.length} ${shown.length === 1 ? resultNoun.singular : resultNoun.plural}`;
+  if (selectedId && !selected)
+    return (
+      <section>
+        <BackNavigation onClick={() => setSelected(undefined)}>Back to catalogue</BackNavigation>
+        <h2>Item unavailable</h2>
+        <Alert
+          type="warning"
+          message="This item was not found or is not available to your company."
+        />
+      </section>
+    );
   if (selected)
     return (
       <CatalogueDetail
@@ -334,7 +359,7 @@ export function CatalogueBrowser({
         />
       ) : (
         <div className="catalogue-grid">
-          {shown.map((item) => (
+          {shown.slice(pagination.start, pagination.end).map((item) => (
             <CatalogueCard
               key={item.itemId}
               item={item}
@@ -345,6 +370,7 @@ export function CatalogueBrowser({
           ))}
         </div>
       )}
+      <PaginationBar pagination={pagination} label="Catalogue pages" />
     </section>
   );
 }

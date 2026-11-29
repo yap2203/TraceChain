@@ -1,8 +1,10 @@
+import { BackNavigation } from '../../../../components/ui/BackNavigation';
+import { useListState, useRecordId } from '../../../../components/ui/ListNavigation';
+import { PaginatedRecords } from '../../../../components/ui/PaginatedTable';
 import { ListPageHeader, ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
 import { ReadModelStatus } from '../../../orders/ReadModelStatus';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { ClipboardList } from 'lucide-react';
-import { useState } from 'react';
 import { Alert, Badge, Btn, Card, EmptyState, StatusTabs, Table, TD, TR } from '../../shared/ui';
 import { AppDetail } from './ApplicationDetail';
 import type { ApplicationStatus, ChainApplication } from './types';
@@ -11,8 +13,29 @@ import { CompanyAvatar } from '../../../orders/CatalogueMedia';
 
 export function Applications() {
   const { applications, error, loading, reload } = useChainApplications();
-  const [selected, setSelected] = useState<ChainApplication | null>(null);
-  const [filter, setFilter] = useState<'all' | ApplicationStatus>('all');
+  const [selectedId, setSelectedId] = useRecordId('applicationId');
+  const selected = applications.find((application) => application.id === selectedId);
+  const setSelected = (application: ChainApplication | null) =>
+    setSelectedId(application?.id ?? '');
+  const [filter, setFilter] = useListState<'all' | ApplicationStatus>(
+    'ApplicationsPage.filter',
+    'all',
+  );
+  if (selectedId && !selected)
+    return (
+      <section>
+        <BackNavigation onClick={() => setSelected(null)}>Back to applications</BackNavigation>
+        <h2>Application details</h2>
+        {loading ? (
+          <LoadingIndicator embedded layout="detail" label="Loading application" />
+        ) : (
+          <Alert
+            type="warning"
+            message={error || 'This application was not found or is not available.'}
+          />
+        )}
+      </section>
+    );
   if (selected)
     return (
       <AppDetail
@@ -88,63 +111,71 @@ export function Applications() {
         <LoadingIndicator page layout="table" label="Loading applications…" />
       ) : error ? null : (
         <Card padding="0">
-          {filtered.length === 0 ? (
-            <EmptyState
-              icon={<ClipboardList size={44} />}
-              title="No applications found"
-              sub={
-                filter === 'all'
-                  ? 'New company registrations will appear here.'
-                  : 'Choose another status to see other applications.'
-              }
-            />
-          ) : (
-            <Table
-              headers={[
-                'Company',
-                'Applicant wallet',
-                'Requested role',
-                'Submitted',
-                'Status',
-                'Action',
-              ]}
-            >
-              {filtered.map((application) => (
-                <TR key={application.id} onClick={() => setSelected(application)}>
-                  <TD bold>
-                    <span className="workspace-company-cell">
-                      <CompanyAvatar
-                        name={application.companyName || 'Company'}
-                        logoPath={application.pendingLogoPath}
-                        size="sm"
-                      />
-                      {application.companyName || 'Company name unavailable'}
-                    </span>
-                  </TD>
-                  <TD mono>{short(application.applicant)}</TD>
-                  <TD>{application.requestedRole}</TD>
-                  <TD muted>{new Date(application.submittedAt * 1000).toLocaleString()}</TD>
-                  <TD>
-                    <Badge
-                      label={application.status}
-                      variant={
-                        application.status === 'approved'
-                          ? 'verified'
-                          : application.status === 'rejected'
-                            ? 'rejected'
-                            : 'pending'
-                      }
-                    />
-                  </TD>
-                  <TD>
-                    <Btn variant="outline" size="sm" onClick={() => setSelected(application)}>
-                      Review application
-                    </Btn>
-                  </TD>
-                </TR>
-              ))}
-            </Table>
-          )}
+          <PaginatedRecords records={filtered} resetKey={filter}>
+            {(page) => (
+              <>
+                {' '}
+                {filtered.length === 0 ? (
+                  <EmptyState
+                    icon={<ClipboardList size={44} />}
+                    title="No applications found"
+                    sub={
+                      filter === 'all'
+                        ? 'New company registrations will appear here.'
+                        : 'Choose another status to see other applications.'
+                    }
+                  />
+                ) : (
+                  <Table
+                    paginate={false}
+                    headers={[
+                      'Company',
+                      'Applicant wallet',
+                      'Requested role',
+                      'Submitted',
+                      'Status',
+                      'Action',
+                    ]}
+                  >
+                    {page.map((application) => (
+                      <TR key={application.id} onClick={() => setSelected(application)}>
+                        <TD bold>
+                          <span className="workspace-company-cell">
+                            <CompanyAvatar
+                              name={application.companyName || 'Company'}
+                              logoPath={application.pendingLogoPath}
+                              size="sm"
+                            />
+                            {application.companyName || 'Company name unavailable'}
+                          </span>
+                        </TD>
+                        <TD mono>{short(application.applicant)}</TD>
+                        <TD>{application.requestedRole}</TD>
+                        <TD muted>{new Date(application.submittedAt * 1000).toLocaleString()}</TD>
+                        <TD>
+                          <Badge
+                            label={application.status}
+                            variant={
+                              application.status === 'approved'
+                                ? 'verified'
+                                : application.status === 'rejected'
+                                  ? 'rejected'
+                                  : 'pending'
+                            }
+                          />
+                        </TD>
+                        <TD>
+                          <Btn variant="outline" size="sm" onClick={() => setSelected(application)}>
+                            Review application
+                          </Btn>
+                        </TD>
+                      </TR>
+                    ))}
+                  </Table>
+                )}
+              </>
+            )}
+          </PaginatedRecords>
         </Card>
       )}
     </div>

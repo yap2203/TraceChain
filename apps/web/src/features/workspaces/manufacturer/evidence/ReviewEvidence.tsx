@@ -92,7 +92,7 @@ export function ReviewEvidence({
               </div>
             )}
 
-            <PaginatedTable>
+            <PaginatedTable paginate={false}>
               <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <thead>
                   <tr style={{ background: T.surface2 }}>

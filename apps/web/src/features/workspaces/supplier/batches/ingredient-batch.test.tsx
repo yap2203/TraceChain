@@ -508,7 +508,9 @@ describe('Supplier ingredient batch workflow', () => {
       expect.objectContaining({ credentials: 'include' }),
     );
     fireEvent.click(screen.getByRole('button', { name: 'View details' }));
-    expect(screen.getByRole('button', { name: 'My ingredients' }).closest('section')!).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Back to ingredients' }).closest('section')!,
+    ).toBeTruthy();
     expect(screen.queryByText('not signed credential claims', { exact: false })).toBeNull();
   });
 
@@ -595,7 +597,7 @@ describe('Supplier ingredient batch workflow', () => {
     )!;
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
     fireEvent.click(within(cocoaCard).getByRole('button', { name: 'View details' }));
-    const dialog = screen.getByRole('button', { name: 'My ingredients' }).closest('section')!;
+    const dialog = screen.getByRole('button', { name: 'Back to ingredients' }).closest('section')!;
     expect(within(dialog).getByText('Country of origin')).toBeTruthy();
     expect(within(dialog).getByText('Registered')).toBeTruthy();
     expect(within(dialog).getByText('Supplier-provided listing description')).toBeTruthy();
@@ -610,7 +612,9 @@ describe('Supplier ingredient batch workflow', () => {
     });
     render(<IngredientBatches onNew={vi.fn()} />);
     fireEvent.click(await screen.findByRole('heading', { name: 'Cocoa Powder' }));
-    expect(screen.getByRole('button', { name: 'My ingredients' }).closest('section')!).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Back to ingredients' }).closest('section')!,
+    ).toBeTruthy();
   });
 
   it('calculates real summaries without combining different quantity units', async () => {
@@ -735,9 +739,9 @@ describe('Supplier ingredient batch workflow', () => {
     const technical = screen.getByText('Technical details').closest('details');
     expect(technical?.open).toBe(false);
     expect(
-      within(screen.getByRole('button', { name: 'My ingredients' }).closest('section')!).getByText(
-        'Authenticated Supplier',
-      ),
+      within(
+        screen.getByRole('button', { name: 'Back to ingredients' }).closest('section')!,
+      ).getByText('Authenticated Supplier'),
     ).toBeTruthy();
 
     const invalid = new File(['unsafe'], 'ingredient.svg', { type: 'image/svg+xml' });
@@ -918,7 +922,7 @@ it('hides an empty optional Listing section but keeps owner editing and image co
   mockOrders({ actor: BASE_WORKFLOW.supplierWallet, catalogue: [item] });
   render(<IngredientBatches onNew={vi.fn()} />);
   fireEvent.click(await screen.findByRole('button', { name: 'View details' }));
-  const detail = screen.getByRole('button', { name: 'My ingredients' }).closest('section')!;
+  const detail = screen.getByRole('button', { name: 'Back to ingredients' }).closest('section')!;
   expect(within(detail).queryByRole('heading', { name: 'Listing' })).toBeNull();
   expect(within(detail).queryByText('No description provided')).toBeNull();
   expect(within(detail).getByRole('button', { name: 'Edit listing' })).toBeTruthy();
@@ -937,7 +941,7 @@ it('keeps a zero indicative price and explicit undisclosed text in listing detai
   mockOrders({ actor: BASE_WORKFLOW.supplierWallet, catalogue: [item] });
   render(<IngredientBatches onNew={vi.fn()} />);
   fireEvent.click(await screen.findByRole('button', { name: 'View details' }));
-  const detail = screen.getByRole('button', { name: 'My ingredients' }).closest('section')!;
+  const detail = screen.getByRole('button', { name: 'Back to ingredients' }).closest('section')!;
   expect(within(detail).getByRole('heading', { name: 'Listing' })).toBeTruthy();
   expect(within(detail).getByText('MYR 0 / kg')).toBeTruthy();
   expect(within(detail).getByText('Not shared')).toBeTruthy();

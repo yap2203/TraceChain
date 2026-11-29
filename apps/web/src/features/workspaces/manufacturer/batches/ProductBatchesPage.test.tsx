@@ -152,6 +152,31 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+it('shares one product page across List/Grid without fetching another dataset', async () => {
+  mocks.operational.mockReturnValue(
+    operational(
+      Array.from({ length: 12 }, (_, index) => ({
+        ...defaultProducts()[0],
+        batchId: `0x${(index + 1).toString(16).padStart(64, '0')}`,
+      })),
+    ),
+  );
+  const view = mount();
+  await waitFor(() => expect(mocks.getOrders).toHaveBeenCalledOnce());
+  expect(view.container.querySelectorAll('.manufacturer-product-card')).toHaveLength(10);
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  expect(view.container.querySelectorAll('.manufacturer-product-card')).toHaveLength(2);
+  expect(screen.getByText('11–12 of 12')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
+  expect(view.container.querySelector('.ingredient-grid--grid')).toBeTruthy();
+  expect(screen.getByText('Page 2 of 2')).toBeTruthy();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Records per page' }), {
+    target: { value: '25' },
+  });
+  expect(view.container.querySelectorAll('.manufacturer-product-card')).toHaveLength(12);
+  expect(mocks.getOrders).toHaveBeenCalledOnce();
+});
+
 describe('Manufacturer Products inventory', () => {
   it('uses compact list rows, readable units and prices, placeholders, and live actions', async () => {
     const view = mount();

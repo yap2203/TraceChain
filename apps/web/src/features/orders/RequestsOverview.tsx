@@ -1,9 +1,11 @@
+import { useListState } from '../../components/ui/ListNavigation';
+import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
 import { ListToolbar, ListResultCount } from '../workspaces/shared/ui/ListPage';
 import { requestDisplayStatus as requestStatus } from './delivery-state';
 export { requestDisplayStatus as requestStatus } from './delivery-state';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { Search } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import {
   Badge,
   Btn,
@@ -49,9 +51,15 @@ export function RequestsOverview({
     ? direction === 'received'
     : role === 'supplier' || orders.some((entry) => same(entry.seller, actor));
   const supplierView = role === 'supplier';
-  const [search, setSearchText] = useState(options?.search ?? '');
-  const [status, setStatusValue] = useState(options?.status ?? 'all');
-  const [sort, setSortValue] = useState<RequestSort>(options?.sort ?? 'newest');
+  const [search, setSearchText] = useListState('RequestsOverview.search', options?.search ?? '');
+  const [status, setStatusValue] = useListState(
+    'RequestsOverview.status',
+    options?.status ?? 'all',
+  );
+  const [sort, setSortValue] = useListState<RequestSort>(
+    'RequestsOverview.sort',
+    options?.sort ?? 'newest',
+  );
   const queryCallback = useRef(onQueryChange);
   queryCallback.current = onQueryChange;
   useEffect(() => {
@@ -98,27 +106,34 @@ export function RequestsOverview({
   }, [catalogue, orders, search, sort, status, supplierView, pagination, actor]);
   const total = pagination?.total ?? records.length;
   const summaryCount = (group: string, fallback: number) => pagination?.counts[group] ?? fallback;
-  const pager = pagination && total > pagination.pageSize && (
-    <nav aria-label="Order pages" className="flex flex-wrap items-center justify-end gap-3 mt-4">
-      <span>
-        Page {pagination.page} of {Math.max(1, Math.ceil(total / pagination.pageSize))}
-      </span>
-      <Btn
-        variant="outline"
-        disabled={pagination.page <= 1}
-        onClick={() => onQueryChange?.({ page: pagination.page - 1 })}
-      >
-        Previous page
-      </Btn>
-      <Btn
-        variant="outline"
-        disabled={pagination.page * pagination.pageSize >= total}
-        onClick={() => onQueryChange?.({ page: pagination.page + 1 })}
-      >
-        Next page
-      </Btn>
-    </nav>
+  const localPagination = usePagination(
+    records.map((entry) => entry.orderId),
+    [search, status, sort],
+    direction,
+    'requests-pagination',
   );
+  const displayedRecords = pagination
+    ? records
+    : records.slice(localPagination.start, localPagination.end);
+  const pager = (
+    <PaginationBar
+      label="Order pages"
+      pagination={
+        pagination
+          ? {
+              ...pagination,
+              setPage: (page) => onQueryChange?.({ page }),
+              setPageSize: (pageSize) => onQueryChange?.({ pageSize, page: 1 }),
+            }
+          : localPagination
+      }
+    />
+  );
+  useEffect(() => {
+    if (!pagination) return;
+    const lastPage = Math.max(1, Math.ceil(pagination.total / pagination.pageSize));
+    if (pagination.page > lastPage) onQueryChange?.({ page: lastPage });
+  }, [pagination?.page, pagination?.pageSize, pagination?.total, onQueryChange]);
 
   const toolbar = (
     <>
@@ -215,7 +230,7 @@ export function RequestsOverview({
           />
         ) : (
           <div className="supplier-requests-list" aria-label="Responsive request list">
-            {records.map((entry) => (
+            {displayedRecords.map((entry) => (
               <SupplierRequestCard
                 key={entry.orderId}
                 entry={entry}
@@ -246,7 +261,7 @@ export function RequestsOverview({
         <>
           <div className="requests-desktop">
             <Table
-              paginate={!pagination}
+              paginate={false}
               headers={[
                 'Item',
                 responding ? 'Retailer' : role === 'manufacturer' ? 'Supplier' : 'Manufacturer',
@@ -256,7 +271,7 @@ export function RequestsOverview({
                 '',
               ]}
             >
-              {records.map((entry) => {
+              {displayedRecords.map((entry) => {
                 const item = catalogue.find((candidate) => candidate.itemId === entry.itemId);
                 const state = requestStatus(entry, actor);
                 return (
@@ -295,7 +310,7 @@ export function RequestsOverview({
             </Table>
           </div>
           <div className="requests-mobile">
-            {records.map((entry) => {
+            {displayedRecords.map((entry) => {
               const item = catalogue.find((candidate) => candidate.itemId === entry.itemId);
               const state = requestStatus(entry, actor);
               return (

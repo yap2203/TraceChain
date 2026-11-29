@@ -183,7 +183,7 @@ export function ManufacturerIngredientOrderDetail({
 
   return (
     <section className="manufacturer-order-detail" aria-label="Ingredient order detail">
-      <BackNavigation onClick={onBack}>Ingredient requests to Suppliers</BackNavigation>
+      <BackNavigation onClick={onBack}>Back to orders</BackNavigation>
 
       <header className="manufacturer-order-detail__header">
         <div className="manufacturer-order-detail__title">

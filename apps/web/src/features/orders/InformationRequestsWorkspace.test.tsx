@@ -225,7 +225,7 @@ it('separates sent and received company proof requests and opens the correct exi
   const details = screen.getByRole('complementary', { name: 'Request summary' });
   expect(details.textContent).toContain('Requested by');
   expect(details.textContent).toContain('Confirm Supplier role');
-  fireEvent.click(screen.getByRole('link', { name: 'Evidence Exchange' }));
+  fireEvent.click(screen.getByRole('link', { name: 'Back to evidence requests' }));
   fireEvent.click(screen.getByRole('button', { name: /^Sent/ }));
   expect(await screen.findByText('Manufacturer Company')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: /Manufacturer Company/ }));
@@ -250,7 +250,7 @@ it('shows one compact row per request with readable status and the action on top
   expect(row.textContent).toContain('Awaiting response');
   expect(row.className).toContain('is-actionable');
   expect(row.textContent).not.toContain('REQUESTED');
-  expect(screen.getByRole('navigation', { name: 'Table pages' })).toBeTruthy();
+  expect(screen.getByRole('navigation', { name: 'Evidence pages' })).toBeTruthy();
   expect(screen.queryByText('Technical details')).toBeNull();
   expect(screen.getByRole('tab', { name: /Company evidence/ })).toBeTruthy();
   expect(screen.getByRole('tab', { name: /Ingredient evidence/ })).toBeTruthy();
@@ -367,9 +367,9 @@ it('shows a compact custody-offer context strip and collapsed technical details'
     </MemoryRouter>,
   );
   expect(await screen.findByRole('heading', { name: 'Request company evidence' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Evidence Exchange' }).getAttribute('href')).toContain(
-    'direction=sent',
-  );
+  expect(
+    screen.getByRole('link', { name: 'Back to evidence requests' }).getAttribute('href'),
+  ).toContain('direction=sent');
   expect(await screen.findByText('Unsweetened Cocoa Powder')).toBeTruthy();
   expect(screen.getByText(/Delivery proof manager: .* Bayu Food Logistics/)).toBeTruthy();
   expect(screen.getByText('8 kg')).toBeTruthy();

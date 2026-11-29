@@ -144,7 +144,7 @@ it('accepts only together with a pickup time, completing the offer without movin
   show();
   await screen.findByText('Actual ingredient');
   expect(screen.getByRole('heading', { name: 'Custody offer' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Custody offers' }).getAttribute('href')).toBe(
+  expect(screen.getByRole('link', { name: 'Back to custody offers' }).getAttribute('href')).toBe(
     '/distributor/intake',
   );
   const accept = await screen.findByRole('button', { name: 'Accept with pickup arrangement' });
@@ -229,7 +229,7 @@ it('presents the Supplier custody request detail as a two-step offer', async () 
   api.orders.mockResolvedValue(supplierState);
   show(false);
   await screen.findByRole('heading', { name: 'Custody offer' });
-  expect(screen.getByRole('link', { name: 'Send to custody' }).getAttribute('href')).toBe(
+  expect(screen.getByRole('link', { name: 'Back to custody offers' }).getAttribute('href')).toBe(
     '/supplier/transfers',
   );
   const timeline = screen.getByRole('list', { name: 'Custody offer progress' });

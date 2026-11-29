@@ -1,7 +1,8 @@
+import { useListState } from '../../components/ui/ListNavigation';
 import { ShipmentCard, ShipmentCardSkeleton } from './ShipmentCard';
 import { ListToolbar, ListResultCount, ListToolbarLoading } from '../workspaces/shared/ui/ListPage';
 import { shipmentNeedsAction, shipmentNextAction } from './delivery-state';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { Package, Search } from 'lucide-react';
 import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
 
@@ -47,9 +48,9 @@ export function ShipmentList({
   statusLabel: (shipment: OrderRecord) => string;
   onOpen: (shipmentId: string) => void;
 }) {
-  const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<ShipmentFilter>('all');
-  const [sort, setSort] = useState<ShipmentSort>('newest');
+  const [search, setSearch] = useListState('ShipmentList.search', '');
+  const [filter, setFilter] = useListState<ShipmentFilter>('ShipmentList.filter', 'all');
+  const [sort, setSort] = useListState<ShipmentSort>('ShipmentList.sort', 'newest');
   const counts = useMemo(
     () => ({
       attention: shipments.filter((entry) =>
@@ -102,7 +103,12 @@ export function ShipmentList({
       })
       .sort((left, right) => compareShipments(left, right, sort, catalogue));
   }, [catalogue, filter, locationName, search, shipments, sort, statusLabel, actor]);
-  const pagination = usePagination(visible.map((entry) => entry.shipmentId));
+  const pagination = usePagination(
+    visible.map((entry) => entry.shipmentId),
+    [search, filter, sort],
+    undefined,
+    'shipments-pagination',
+  );
   const page = visible.slice(pagination.start, pagination.end);
 
   return (
@@ -201,9 +207,9 @@ export function ShipmentList({
               );
             })}
           </div>
-          {visible.length > 10 && <PaginationBar pagination={pagination} label="Shipment pages" />}
         </>
       )}
+      <PaginationBar pagination={pagination} label="Shipment pages" />
     </section>
   );
 }

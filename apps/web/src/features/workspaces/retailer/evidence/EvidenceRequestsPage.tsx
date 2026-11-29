@@ -1,3 +1,5 @@
+import { useListState, useRecordId } from '../../../../components/ui/ListNavigation';
+import { PaginatedRecords } from '../../../../components/ui/PaginatedTable';
 import { ListPageHeader, ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { IngredientEvidenceReview } from '../../../production-flow/IngredientEvidenceReview';
@@ -63,7 +65,10 @@ export function RetailerEvidenceRequests({
   const [loading, setLoading] = useState(true);
   const [requests, setRequests] = useState<ProductionEvidenceRequest[]>([]);
   const [catalogue, setCatalogue] = useState<OrderRecord[]>([]);
-  const [statusFilter, setStatusFilter] = useState<EvidenceStatusFilter>('all');
+  const [statusFilter, setStatusFilter] = useListState<EvidenceStatusFilter>(
+    'EvidenceRequestsPage.statusFilter',
+    'all',
+  );
   const [selected, setSelected] = useState('');
   const [reason, setReason] = useState('Retail product ingredient traceability review');
   const [dueAt, setDueAt] = useState('');
@@ -158,17 +163,35 @@ export function RetailerEvidenceRequests({
       setBusy('');
     }
   };
+  const [reviewId, setReviewId] = useRecordId('requestId');
   const openReview = async (requestId: string) => {
-    setBusy(requestId);
-    setError('');
-    try {
-      setReview(await reviewEvidence(requestId));
-    } catch (cause) {
-      setError(message(cause));
-    } finally {
-      setBusy('');
-    }
+    setReviewId(requestId);
   };
+  useEffect(() => {
+    let active = true;
+    if (!reviewId) {
+      setReview(undefined);
+      return;
+    }
+    setBusy(reviewId);
+    setError('');
+    void reviewEvidence(reviewId)
+      .then(
+        (value) => {
+          if (active) setReview(value);
+        },
+        (cause) => {
+          if (active) setError(reportError(cause, 'Could not load received evidence.'));
+        },
+      )
+      .finally(() => {
+        if (active) setBusy('');
+      });
+    return () => {
+      active = false;
+      setBusy((current) => (current === reviewId ? '' : current));
+    };
+  }, [reviewId]);
   const verify = async () => {
     if (!review || busy) return;
     setBusy('verify');
@@ -212,12 +235,14 @@ export function RetailerEvidenceRequests({
           : 'Evidence rejected.',
       );
       setReview(undefined);
+      setReviewId('');
       await load();
     } catch (cause) {
       if (cause instanceof WorkflowRefreshPendingError) {
         setNotice(cause.message);
         setRefreshPending(true);
         setReview(undefined);
+        setReviewId('');
       } else setError(message(cause));
     } finally {
       setBusy('');
@@ -259,6 +284,25 @@ export function RetailerEvidenceRequests({
     </>
   );
 
+  if (reviewId && !review)
+    return (
+      <section>
+        <BackNavigation
+          onClick={() => {
+            setReviewId('');
+            setError('');
+          }}
+        >
+          Back to evidence requests
+        </BackNavigation>
+        <h2>Evidence details</h2>
+        {error ? (
+          <Alert type="error" message={error} />
+        ) : (
+          <LoadingIndicator embedded layout="detail" label="Loading evidence" />
+        )}
+      </section>
+    );
   if (review) {
     const source = requests.find((request) => request.requestId === review.requestId);
     const context = source ? contextFor(source) : undefined;
@@ -288,7 +332,14 @@ export function RetailerEvidenceRequests({
             };
     return (
       <div className="information-requests-page is-detail">
-        <BackNavigation onClick={() => setReview(undefined)}>Ingredient evidence</BackNavigation>
+        <BackNavigation
+          onClick={() => {
+            setReviewId('');
+            setReview(undefined);
+          }}
+        >
+          Back to evidence requests
+        </BackNavigation>
         {banners}
         <IngredientEvidenceReview
           review={review}
@@ -472,82 +523,97 @@ export function RetailerEvidenceRequests({
           title="No ingredient evidence requests yet"
           sub="Choose New evidence request to ask a Supplier about an ingredient in a product you received."
         />
-      ) : !ordered.length ? (
-        <EmptyState
-          icon={<FileCheck2 size={28} />}
-          title="No requests match this status"
-          sub="Choose another status to see your other requests."
-        />
-      ) : (
-        <div className="evidence-table-card">
-          <PaginatedTable>
-            <table className="evidence-table" aria-label="Ingredient evidence requests">
-              <thead>
-                <tr>
-                  <th scope="col">Product</th>
-                  <th scope="col">Ingredient</th>
-                  <th scope="col">Supplier</th>
-                  <th scope="col">Deadline</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">
-                    <span className="sr-only">Action</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {ordered.map((request) => {
-                  const context = contextFor(request);
-                  const product = request.productBatchId
-                    ? catalogueProduct(catalogue, request.productBatchId)
-                    : undefined;
-                  const status = retailerStatus(request.status, request.dueAt);
-                  const ready = evidenceGroup(request) === 'presented';
-                  return (
-                    <tr key={request.requestId} className={ready ? 'is-actionable' : undefined}>
-                      <td>
-                        <span className="evidence-table__stack">
-                          <strong>
-                            {context?.productName ?? product?.name ?? 'Registered product'}
-                          </strong>
-                          <small>
-                            {context?.productBatchReference ?? product?.batchReference ?? ''}
-                          </small>
-                        </span>
-                      </td>
-                      <td>{context?.ingredientName ?? shortChainId(request.ingredientBatchId)}</td>
-                      <td>{request.supplierName ?? shortChainId(request.supplier)}</td>
-                      <DeadlineCell
-                        dueAt={request.dueAt}
-                        closed={retailerGroup(request) === 'closed'}
-                      />
-                      <td>
-                        <Badge label={status.label} variant={status.variant} />
-                      </td>
-                      <td className="evidence-table__action">
-                        {request.status >= 2 ? (
-                          <Btn
-                            size="xs"
-                            variant={ready ? 'primary' : 'outline'}
-                            disabled={Boolean(busy)}
-                            onClick={() => void openReview(request.requestId)}
-                          >
-                            {busy === request.requestId
-                              ? 'Loading…'
-                              : ready
-                                ? 'Review evidence'
-                                : 'View evidence'}
-                          </Btn>
-                        ) : (
-                          <small>Waiting for Supplier</small>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </PaginatedTable>
-        </div>
+      ) : error && !requests.length ? null : (
+        <PaginatedRecords records={ordered} resetKey={statusFilter}>
+          {(page) => (
+            <>
+              {!ordered.length ? (
+                <EmptyState
+                  icon={<FileCheck2 size={28} />}
+                  title="No requests match this status"
+                  sub="Choose another status to see your other requests."
+                />
+              ) : (
+                <div className="evidence-table-card">
+                  <PaginatedTable paginate={false}>
+                    <table className="evidence-table" aria-label="Ingredient evidence requests">
+                      <thead>
+                        <tr>
+                          <th scope="col">Product</th>
+                          <th scope="col">Ingredient</th>
+                          <th scope="col">Supplier</th>
+                          <th scope="col">Deadline</th>
+                          <th scope="col">Status</th>
+                          <th scope="col">
+                            <span className="sr-only">Action</span>
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {page.map((request) => {
+                          const context = contextFor(request);
+                          const product = request.productBatchId
+                            ? catalogueProduct(catalogue, request.productBatchId)
+                            : undefined;
+                          const status = retailerStatus(request.status, request.dueAt);
+                          const ready = evidenceGroup(request) === 'presented';
+                          return (
+                            <tr
+                              key={request.requestId}
+                              className={ready ? 'is-actionable' : undefined}
+                            >
+                              <td>
+                                <span className="evidence-table__stack">
+                                  <strong>
+                                    {context?.productName ?? product?.name ?? 'Registered product'}
+                                  </strong>
+                                  <small>
+                                    {context?.productBatchReference ??
+                                      product?.batchReference ??
+                                      ''}
+                                  </small>
+                                </span>
+                              </td>
+                              <td>
+                                {context?.ingredientName ?? shortChainId(request.ingredientBatchId)}
+                              </td>
+                              <td>{request.supplierName ?? shortChainId(request.supplier)}</td>
+                              <DeadlineCell
+                                dueAt={request.dueAt}
+                                closed={retailerGroup(request) === 'closed'}
+                              />
+                              <td>
+                                <Badge label={status.label} variant={status.variant} />
+                              </td>
+                              <td className="evidence-table__action">
+                                {request.status >= 2 ? (
+                                  <Btn
+                                    size="xs"
+                                    variant={ready ? 'primary' : 'outline'}
+                                    disabled={Boolean(busy)}
+                                    onClick={() => void openReview(request.requestId)}
+                                  >
+                                    {busy === request.requestId
+                                      ? 'Loading…'
+                                      : ready
+                                        ? 'Review evidence'
+                                        : 'View evidence'}
+                                  </Btn>
+                                ) : (
+                                  <small>Waiting for Supplier</small>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </PaginatedTable>
+                </div>
+              )}
+            </>
+          )}
+        </PaginatedRecords>
       )}
     </div>
   );

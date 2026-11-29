@@ -1,5 +1,6 @@
+import { useListState } from '../../components/ui/ListNavigation';
 import { ListToolbar } from '../workspaces/shared/ui/ListPage';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { Boxes, CalendarClock, Search, Warehouse, Building2 } from 'lucide-react';
 import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
 import '../workspaces/supplier/batches/ingredients.css';
@@ -39,11 +40,11 @@ export function CustodyIngredientList({
   onDetails: (item: OrderRecord) => void;
   onRequest: (item: OrderRecord) => void;
 }) {
-  const [view, setView] = useState<View>(readView);
-  const [search, setSearch] = useState('');
-  const [category, setCategory] = useState('all');
-  const [supplier, setSupplier] = useState('all');
-  const [sort, setSort] = useState('name');
+  const [view, setView] = useListState<View>('CustodyIngredientList.view', readView);
+  const [search, setSearch] = useListState('CustodyIngredientList.search', '');
+  const [category, setCategory] = useListState('CustodyIngredientList.category', 'all');
+  const [supplier, setSupplier] = useListState('CustodyIngredientList.supplier', 'all');
+  const [sort, setSort] = useListState('CustodyIngredientList.sort', 'name');
   const rows = useMemo(
     () =>
       items.map((item) => {
@@ -83,7 +84,12 @@ export function CustodyIngredientList({
             : String(left.item.name).localeCompare(String(right.item.name)),
       );
   }, [category, custodyName, rows, search, sort, supplier]);
-  const pagination = usePagination(shown.map(({ item }) => item.itemId));
+  const pagination = usePagination(
+    shown.map(({ item }) => item.itemId),
+    [search, category, supplier, sort],
+    undefined,
+    'custody-ingredients-pagination',
+  );
   const filtersActive =
     Boolean(search.trim()) || category !== 'all' || supplier !== 'all' || sort !== 'name';
   const clear = () => {
@@ -217,9 +223,9 @@ export function CustodyIngredientList({
               />
             ))}
           </div>
-          <PaginationBar pagination={pagination} label="Ingredient pages" />
         </>
       )}
+      <PaginationBar pagination={pagination} label="Ingredient pages" />
     </section>
   );
 }

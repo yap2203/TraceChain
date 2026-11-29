@@ -1,3 +1,5 @@
+import { useListState } from '../../../../components/ui/ListNavigation';
+import { PaginationBar, usePagination } from '../../../../components/ui/PaginatedTable';
 import { ListPageHeader, ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
 import { reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
@@ -34,8 +36,11 @@ export function ProductHistory({ onView }: { onView: (batch: string) => void }) 
   const [catalogue, setCatalogue] = useState<OrderRecord[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [sort, setSort] = useState<'newest' | 'name' | 'manufacturer'>('newest');
+  const [search, setSearch] = useListState('ProductHistoryPage.search', '');
+  const [sort, setSort] = useListState<'newest' | 'name' | 'manufacturer'>(
+    'ProductHistoryPage.sort',
+    'newest',
+  );
 
   // A new array instance with unchanged records must not restart the history load.
   const transferRevision = JSON.stringify(data.transfers);
@@ -104,6 +109,12 @@ export function ProductHistory({ onView }: { onView: (batch: string) => void }) 
         return receiptTime(right.trace) - receiptTime(left.trace);
       });
   }, [records, search, sort]);
+  const pagination = usePagination(
+    filtered.map((item) => item.batchId),
+    [search, sort],
+    undefined,
+    'history-pagination',
+  );
 
   return (
     <div className="received-product-page workspace-page">
@@ -163,7 +174,7 @@ export function ProductHistory({ onView }: { onView: (batch: string) => void }) 
         />
       ) : (
         <div className="received-product-list">
-          {filtered.map(({ batchId, trace }) => {
+          {filtered.slice(pagination.start, pagination.end).map(({ batchId, trace }) => {
             const transfer = data.transfers.find(
               (entry) => entry.productBatchId === batchId && Number(entry.status) === 2,
             );
@@ -273,6 +284,9 @@ export function ProductHistory({ onView }: { onView: (batch: string) => void }) 
             );
           })}
         </div>
+      )}
+      {!loading && !error && !operationalError && (
+        <PaginationBar pagination={pagination} label="Product history pages" />
       )}
     </div>
   );
