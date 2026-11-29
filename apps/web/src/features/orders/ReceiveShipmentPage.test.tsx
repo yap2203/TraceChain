@@ -6,6 +6,7 @@ import { CompanyRole, encodeShipmentQr } from '@tracechain/shared';
 const mocks = vi.hoisted(() => ({
   state: {} as any,
   getOrders: vi.fn(),
+  getCustodyOffers: vi.fn(),
   connect: vi.fn(),
   sign: vi.fn(),
   logout: vi.fn(),
@@ -19,7 +20,10 @@ vi.mock('../auth/useWalletAuthentication', () => ({
     logout: mocks.logout,
   }),
 }));
-vi.mock('./orders.api', () => ({ getOrders: mocks.getOrders }));
+vi.mock('./orders.api', () => ({
+  getOrders: mocks.getOrders,
+  getCustodyOffers: mocks.getCustodyOffers,
+}));
 vi.mock('./ShipmentsWorkspace', () => ({
   ShipmentsWorkspace: (props: any) => (
     <div
@@ -27,6 +31,7 @@ vi.mock('./ShipmentsWorkspace', () => ({
       data-payload={props.initialQr}
       data-shipment={props.initialShipmentId}
       data-order={props.initialOrderId}
+      data-offer={props.initialOfferId}
     />
   ),
 }));
@@ -59,6 +64,7 @@ function open(url = link()) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getCustodyOffers.mockResolvedValue({ offers: [] });
   vi.stubEnv('VITE_PUBLIC_APP_URL', undefined);
   Object.assign(mocks.state, {
     phase: 'authenticated',
@@ -206,4 +212,72 @@ it('does not read or open shipment actions for an authenticated but unauthorized
   open();
   expect(mocks.getOrders).not.toHaveBeenCalled();
   expect(screen.queryByTestId('receipt-workspace')).toBeNull();
+});
+
+it('opens an existing scheduled custody label for its authorized sender without recording handoff', async () => {
+  Object.assign(mocks.state, { role: CompanyRole.MANUFACTURER });
+  mocks.getOrders.mockResolvedValue({
+    actor,
+    chainId: 31337,
+    ordersAddress: registry,
+    orders: [],
+    logistics: { shipments: [] },
+  });
+  mocks.getCustodyOffers.mockResolvedValue({
+    offers: [
+      {
+        offerId: 'authorized-offer',
+        plannedShipmentId: shipmentId,
+        sender: actor,
+        distributor: registry,
+        kind: 2,
+        status: 'SCHEDULED',
+      },
+    ],
+  });
+  open();
+  expect((await screen.findByTestId('receipt-workspace')).getAttribute('data-offer')).toBe(
+    'authorized-offer',
+  );
+  expect(mocks.sign).not.toHaveBeenCalled();
+});
+
+it('does not expose a planned custody label to an unrelated company', async () => {
+  mocks.getOrders.mockResolvedValue({
+    actor,
+    chainId: 31337,
+    ordersAddress: registry,
+    orders: [],
+    logistics: { shipments: [] },
+  });
+  mocks.getCustodyOffers.mockResolvedValue({
+    offers: [
+      {
+        offerId: 'other-offer',
+        plannedShipmentId: shipmentId,
+        sender: registry,
+        distributor: registry,
+        kind: 2,
+        status: 'SCHEDULED',
+      },
+    ],
+  });
+  open();
+  expect(await screen.findByText(/Wrong account or unavailable shipment/)).toBeTruthy();
+  expect(screen.queryByTestId('receipt-workspace')).toBeNull();
+  expect(mocks.sign).not.toHaveBeenCalled();
+});
+
+it('allows a failed read-only shipment check to be retried without signing', async () => {
+  const valid = await mocks.getOrders();
+  mocks.getOrders
+    .mockReset()
+    .mockRejectedValueOnce(new Error('Receipt service temporarily unavailable'))
+    .mockResolvedValueOnce(valid);
+  open();
+  expect(await screen.findByText('Receipt service temporarily unavailable')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry shipment check' }));
+  expect(await screen.findByTestId('receipt-workspace')).toBeTruthy();
+  expect(mocks.getOrders).toHaveBeenCalledTimes(2);
+  expect(mocks.sign).not.toHaveBeenCalled();
 });

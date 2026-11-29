@@ -131,8 +131,8 @@ export function useWalletAuthentication(
     phase: 'idle',
     reasons: [],
   });
-  const [walletProvider, setWalletProvider] = useState<TraceChainWalletProvider | undefined>(
-    undefined,
+  const [walletProvider, setWalletProvider] = useState<TraceChainWalletProvider | undefined>(() =>
+    walletConnection.getConnectedProvider?.(),
   );
   const authenticatedAddress = useRef<string | undefined>(undefined);
   const connectionAttempt = useRef(0);

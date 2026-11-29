@@ -1,3 +1,4 @@
+import { getConnectedWalletProvider } from '../auth/metamask-connection';
 import { BrowserProvider, getAddress } from 'ethers';
 
 import { sendPreparedTransaction } from '../blockchain/blockchain.api';
@@ -26,7 +27,8 @@ export async function submitReceiptConfirmation(
   transaction: PreparedReceiptConfirmation,
   transfer: ResolvedCustodyTransfer,
 ) {
-  if (!window.ethereum) {
+  const walletProvider = getConnectedWalletProvider();
+  if (!walletProvider) {
     throw new ReceiptConfirmationError(
       'METAMASK_UNAVAILABLE',
       'MetaMask is not available in this browser.',
@@ -45,7 +47,7 @@ export async function submitReceiptConfirmation(
   }
 
   try {
-    const provider = new BrowserProvider(window.ethereum);
+    const provider = new BrowserProvider(walletProvider!);
     if ((await provider.getNetwork()).chainId !== BigInt(configuration.chainId)) {
       throw new ReceiptConfirmationError(
         'WRONG_NETWORK',

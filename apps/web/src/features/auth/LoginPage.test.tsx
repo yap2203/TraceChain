@@ -2,10 +2,17 @@
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { CompanyRole, encodeShipmentQr } from '@tracechain/shared';
+import {
+  CompanyRole,
+  encodeShipmentQr,
+  encodeIngredientDeliveryQr,
+  encodeTransferQrPayload,
+} from '@tracechain/shared';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import LoginPage from './LoginPage';
+import { MobileWalletLink } from './QrSignInPanel';
+import * as walletConnection from './metamask-connection';
 
 const walletMocks = vi.hoisted(() => ({
   cancelConnection: vi.fn(),
@@ -61,6 +68,72 @@ describe('login wallet connection tabs', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it.each(['ingredient', 'transfer'] as const)(
+    'returns to the exact %s record after role resolution and reload',
+    async (kind) => {
+      vi.stubEnv('VITE_PUBLIC_APP_URL', window.location.origin);
+      const common = { publicAppUrl: window.location.origin, chainId: 31337 };
+      const id = `0x${'22'.repeat(32)}` as `0x${string}`;
+      const registry = '0x1000000000000000000000000000000000000001';
+      const link =
+        kind === 'ingredient'
+          ? encodeIngredientDeliveryQr({ ...common, orderId: id, ordersAddress: registry })
+          : encodeTransferQrPayload({
+              ...common,
+              version: 1,
+              transferId: id,
+              custodyTransferAddress: registry,
+            });
+      const target = new URL(link).pathname + new URL(link).search;
+      Object.assign(walletMocks.state, {
+        phase: 'authenticated',
+        authorizationReady: true,
+        onChainStatusChecked: true,
+        role: CompanyRole.DISTRIBUTOR,
+      });
+      const Destination = () => {
+        const location = useLocation();
+        return <p data-testid="record-destination">{location.pathname + location.search}</p>;
+      };
+      const view = () =>
+        render(
+          <MemoryRouter initialEntries={[`/login?returnTo=${encodeURIComponent(target)}`]}>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/receive/:kind" element={<Destination />} />
+            </Routes>
+          </MemoryRouter>,
+        );
+      const first = view();
+      expect((await screen.findByTestId('record-destination')).textContent).toBe(target);
+      first.unmount();
+      view();
+      expect((await screen.findByTestId('record-destination')).textContent).toBe(target);
+      expect(walletMocks.connect).not.toHaveBeenCalled();
+      expect(walletMocks.connectMobile).not.toHaveBeenCalled();
+    },
+  );
+
+  it('offers a phone browser a record-preserving MetaMask browser link without requesting a wallet', () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla Android Mobile');
+    vi.spyOn(walletConnection, 'getConnectedWalletProvider').mockReturnValue(undefined);
+    vi.stubEnv('VITE_PUBLIC_APP_URL', 'https://tracechain.example');
+    const qr = encodeShipmentQr({
+      publicAppUrl: 'https://tracechain.example',
+      chainId: 31337,
+      ordersAddress: '0x1000000000000000000000000000000000000001',
+      shipmentId: `0x${'11'.repeat(32)}`,
+      kind: 'product',
+    });
+    const path = new URL(qr).pathname + new URL(qr).search;
+    render(<MobileWalletLink destination={path} />);
+    expect(screen.getByRole('link', { name: 'Open in MetaMask' }).getAttribute('href')).toBe(
+      `https://link.metamask.io/dapp/tracechain.example${path}`,
+    );
+    expect(walletMocks.connect).not.toHaveBeenCalled();
   });
 
   it('returns an authorized login to the complete shipment link and rejects external return targets', async () => {

@@ -1,6 +1,6 @@
+import { QrSignInPanel, MobileWalletLink } from '../auth/QrSignInPanel';
 import { CompanyRole, decodeTransferQrPayload, TransferQrError } from '@tracechain/shared';
-import { AlertTriangle, ShieldCheck, Smartphone } from 'lucide-react';
-import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
+import { AlertTriangle, ShieldCheck } from 'lucide-react';
 import { useMemo } from 'react';
 
 import { Brand } from '../../components/brand/Brand';
@@ -52,12 +52,11 @@ export function ReceiveTransferPage() {
     auth.state.role === CompanyRole.DISTRIBUTOR || auth.state.role === CompanyRole.RETAILER;
   const authorized =
     auth.state.phase === 'authenticated' && auth.state.authorizationReady && allowedRole;
-  const pending = ['restoring', 'connecting', 'mobile_connecting', 'signing', 'verifying'].includes(
-    auth.state.phase,
-  );
-
+  const returnTo = validation.currentUrl
+    ? new URL(validation.currentUrl).pathname + new URL(validation.currentUrl).search
+    : '';
   return (
-    <main className="receive-transfer-page">
+    <main className="workspace-ui receive-transfer-page">
       <header className="receive-transfer-header">
         <Brand />
       </header>
@@ -67,12 +66,8 @@ export function ReceiveTransferPage() {
             <ShieldCheck size={16} /> Secure recipient action
           </span>
           <h1>Shipment receipt confirmation</h1>
-          <p>
-            Review the verified shipment and record what your company received. Scanning this link
-            never confirms a transfer.
-          </p>
+          <p>Review the shipment before confirming physical receipt.</p>
         </section>
-
         {validation.error ? (
           <section className="receive-transfer-state" role="alert">
             <AlertTriangle size={24} />
@@ -81,58 +76,27 @@ export function ReceiveTransferPage() {
               <p>{validation.error}</p>
             </div>
           </section>
-        ) : pending ? (
-          <section aria-live="polite">
-            <LoadingIndicator
-              page
-              label={
-                auth.state.phase === 'restoring' ? 'Restoring your session' : 'Continue in MetaMask'
-              }
-            />
-          </section>
-        ) : auth.state.phase !== 'authenticated' ? (
-          <section className="receive-transfer-login">
-            <Smartphone size={28} />
-            <h2>Sign in with MetaMask to continue</h2>
-            <p>
-              Only the intended receiving company can view and confirm this shipment. TraceChain
-              will verify your wallet, role credential and on-chain permission.
-            </p>
-            <button
-              className="transfer-qr-button"
-              onClick={() => void (isMobileBrowser() ? auth.connectMobile() : auth.connect())}
-              type="button"
-            >
-              {isMobileBrowser() ? 'Open MetaMask Mobile' : 'Connect MetaMask'}
-            </button>
-            {auth.state.phase === 'switch_required' && (
-              <button
-                className="transfer-qr-secondary"
-                onClick={() => void auth.switchToTargetNetwork()}
-                type="button"
-              >
-                Switch network
-              </button>
-            )}
-            {auth.state.message && auth.state.phase !== 'idle' && (
-              <p className="receive-transfer-feedback" role="alert">
-                {auth.state.message}
-              </p>
-            )}
-          </section>
-        ) : !authorized ? (
+        ) : authorized ? (
+          <>
+            <MobileWalletLink destination={returnTo} />
+            <TransferQrScanner initialPayload={validation.currentUrl} />
+          </>
+        ) : auth.state.phase === 'authenticated' &&
+          auth.state.authorizationReady &&
+          !allowedRole ? (
           <section className="receive-transfer-state" role="alert">
-            <AlertTriangle size={24} />
-            <div>
-              <h2>Recipient authorization required</h2>
-              <p>
-                This wallet does not have an active Distributor or Retailer credential and on-chain
-                authorization for receipt confirmation.
-              </p>
-            </div>
+            <h2>Recipient authorization required</h2>
+            <p>Only an authorized Distributor or Retailer can confirm this custody transfer.</p>
+            <button
+              type="button"
+              className="transfer-qr-secondary"
+              onClick={() => void auth.logout()}
+            >
+              Switch wallet
+            </button>
           </section>
         ) : (
-          <TransferQrScanner initialPayload={validation.currentUrl} />
+          <QrSignInPanel auth={auth} returnTo={returnTo} title="Custody transfer receipt" />
         )}
       </div>
     </main>

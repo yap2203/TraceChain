@@ -1437,9 +1437,44 @@ frontend and API, reachable RPC, configured deployed contracts, an onboarded rec
 a real `AwaitingReceipt` transfer; Sepolia is recommended for the final demonstration. Keep the
 session cookie HttpOnly and Secure in production; production uses SameSite=None for cross-site
 frontend/API origins.
-For local browser testing, set `VITE_PUBLIC_APP_URL=http://localhost:5173` in the root `.env` and
-restart Vite after editing it. A missing or invalid QR configuration displays an error in the QR
-section while the Manufacturer's on-chain product details remain available.
+New phone labels require an absolute, non-localhost HTTPS frontend origin. Localhost links already
+issued remain decodable for development, but the label UI now refuses to generate new localhost or
+HTTP labels. Missing/invalid public configuration displays a QR error without hiding product details.
+
+### Phone QR receipt and wallet navigation
+
+The existing `/trace/product` link stays public and read-only. `/receive/shipment`,
+`/receive/ingredient` and `/receive/transfer` require the existing SIWE session, active company
+authorization and record-specific permissions. These receipt pages share sign-in controls and retain
+the complete validated record URL through login, role resolution, reload and wallet-browser handoff.
+Opening a label only loads/verifies records; physical handoff or receipt still requires the existing
+explicit controls and wallet approval. Completed/wrong-recipient records retain existing restrictions.
+Before handoff, an existing scheduled custody label opens its authorized pickup offer; after handoff,
+the recorded shipment opens instead. Unrelated companies cannot use that planned label.
+No separate custody-offer acceptance or Admin approval QR format was introduced.
+
+On phones without an injected wallet, **Open in MetaMask** opens the same record in MetaMask's browser
+using its [official dapp link](https://docs.metamask.com/metamask-connect/evm/guides/metamask-exclusive/use-deeplinks/).
+The existing MetaMask Connect mobile connector is also retained; SIWE, transaction submission and
+presentation signing reuse its connected provider rather than requiring a desktop extension.
+Connection, network switching and signing remain user initiated. No new wallet project ID is needed.
+An external browser's session cookie is not transferred into MetaMask's browser: sign in there with
+the same intended wallet. Desktop camera scanning and PNG upload use the unchanged payload validators.
+QR **Open link**, Copy link and PNG actions use the same complete locator.
+
+Configure `VITE_PUBLIC_APP_URL` on both API and frontend to the canonical HTTPS **frontend** origin;
+configure frontend `VITE_API_BASE_URL` to the reachable HTTPS API (or the existing same-origin API path).
+Keep API `FRONTEND_URL`, `SIWE_DOMAIN` and `SIWE_URI` consistent with that frontend, and retain production
+cookie security. API `CHAIN_ID` and deployed registry addresses remain authoritative; frontend network
+and custody-transfer configuration must match. ProductRegistry configuration is obtained from the API,
+not a new frontend registry setting. Restart the API and rebuild the frontend after their respective
+configuration changes. Phone Hardhat use also needs an explicitly configured reachable RPC; a phone's
+localhost is not the development computer. No environment files were changed by this implementation.
+
+Automated tests cover exported PNG decoding, safe return URLs, mobile handoff links, existing-provider
+signing, wallet/network checks and read-only page opening. A separate-phone scan, signed-out return,
+MetaMask cancellation/network switch, explicit receipt transaction and another device's refresh must
+still be tested against the operator's deployed records; no live transaction was submitted.
 
 ## Ingredient selective disclosure
 

@@ -26,6 +26,7 @@ export interface WalletConnectionCallbacks {
 }
 
 export interface WalletConnectionAdapter {
+  getConnectedProvider?(): TraceChainWalletProvider | undefined;
   connect(
     callbacks?: WalletConnectionCallbacks,
     preference?: WalletConnectionPreference,
@@ -140,6 +141,13 @@ export class MetaMaskConnectionAdapter implements WalletConnectionAdapter {
       clients.flatMap((result) =>
         result.status === 'fulfilled' ? [result.value.disconnect()] : [],
       ),
+    );
+  }
+
+  getConnectedProvider() {
+    return (
+      this.activeProvider ??
+      (typeof window === 'undefined' ? undefined : this.getBrowser().getExtensionProvider())
     );
   }
 
@@ -286,7 +294,7 @@ export class MetaMaskConnectionAdapter implements WalletConnectionAdapter {
         ui: {
           headless: false,
           preferExtension: preference === 'automatic',
-          showInstallModal: true,
+          showInstallModal: !browser.isMobile(),
         },
       }).catch((error: unknown) => {
         this.clientPromises.delete(preference);
@@ -472,3 +480,11 @@ async function clearPersistedMetaMaskTransportPreference() {
 }
 
 export const metaMaskConnection = new MetaMaskConnectionAdapter();
+
+/** Reuses the SIWE-connected transport, including Mobile Connect; never requests access itself. */
+export function getConnectedWalletProvider(): TraceChainWalletProvider | undefined {
+  return (
+    metaMaskConnection.getConnectedProvider() ??
+    (typeof window === 'undefined' ? undefined : window.ethereum)
+  );
+}

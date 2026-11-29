@@ -15,7 +15,7 @@ import { TransferQrDisplay } from './TransferQrDisplay';
 
 const TRANSFER_ID = `0x${'11'.repeat(32)}`;
 const CONTRACT_ADDRESS = '0x4000000000000000000000000000000000000004';
-const PUBLIC_APP_URL = 'http://localhost:5173';
+const PUBLIC_APP_URL = 'https://tracechain.example';
 const QR_PAYLOAD = `${PUBLIC_APP_URL}/receive/transfer?v=1&chainId=31337&contract=${CONTRACT_ADDRESS}&transferId=${TRANSFER_ID}`;
 const TRANSFER: ResolvedCustodyTransfer = {
   damaged: '0',
@@ -93,6 +93,7 @@ describe('custody-transfer QR frontend', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(QR_PAYLOAD));
     expect(screen.getByLabelText('TraceChain Receipt Confirmation QR code')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open link' }).getAttribute('href')).toBe(QR_PAYLOAD);
   });
 
   it('submits an uploaded QR image exactly once', async () => {

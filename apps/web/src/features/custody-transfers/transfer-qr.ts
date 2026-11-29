@@ -1,3 +1,4 @@
+import { requirePhoneQrOrigin } from '../auth/qr-navigation';
 import { encodeTransferQrPayload } from '@tracechain/shared';
 import { getAddress, isHexString } from 'ethers';
 import qrcode from 'qrcode-generator';
@@ -36,6 +37,7 @@ export function createTransferQrPayload(
   }
 
   const resolvedConfiguration = configuration ?? loadTransferQrConfiguration();
+  requirePhoneQrOrigin(resolvedConfiguration.publicAppUrl);
   return encodeTransferQrPayload({
     chainId: resolvedConfiguration.chainId,
     custodyTransferAddress: resolvedConfiguration.contractAddress,

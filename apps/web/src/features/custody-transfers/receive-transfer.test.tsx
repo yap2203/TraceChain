@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 // @vitest-environment-options { "url": "http://localhost:5173/" }
 
+import { MemoryRouter } from 'react-router-dom';
+import type { ReactElement } from 'react';
 import { CompanyRole } from '@tracechain/shared';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render as baseRender, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const render = (element: ReactElement) => baseRender(<MemoryRouter>{element}</MemoryRouter>);
 
 const mocks = vi.hoisted(() => ({
   connect: vi.fn(),
@@ -59,7 +63,7 @@ afterEach(() => {
 describe('direct receipt-confirmation route', () => {
   it('shows an unauthenticated MetaMask login state without resolving shipment data', () => {
     render(<ReceiveTransferPage />);
-    expect(screen.getByText('Sign in with MetaMask to continue')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Connect MetaMask & sign in' })).toBeTruthy();
     expect(screen.queryByTestId('resolved-direct-link')).toBeNull();
   });
 

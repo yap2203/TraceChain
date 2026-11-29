@@ -1,3 +1,7 @@
+import { QrSignInPanel, MobileWalletLink } from '../auth/QrSignInPanel';
+import { safeQrReturnTo } from '../auth/qr-navigation';
+import { shipmentAppOrigin } from './shipment-receipt-link';
+import { useLocation } from 'react-router-dom';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { useCallback, useEffect, useState } from 'react';
 import { CompanyRole, decodeIngredientDeliveryQr } from '@tracechain/shared';
@@ -11,6 +15,9 @@ import '../workspaces/workspace.css';
 /** A locator may be opened publicly; all records and actions require current SIWE authorization. */
 export function ReceiveIngredientPage() {
   const auth = useWalletAuthentication();
+  const location = useLocation();
+  const qrUrl = window.location.origin + location.pathname + location.search + location.hash;
+  const returnTo = safeQrReturnTo(qrUrl);
   const [data, setData] = useState<OrdersState>(),
     [orderId, setOrderId] = useState(''),
     [error, setError] = useState('');
@@ -21,15 +28,18 @@ export function ReceiveIngredientPage() {
       auth.state.role as CompanyRole,
     );
   const load = useCallback(async () => {
+    if (!returnTo) throw new Error('This ingredient delivery link is invalid or incomplete.');
     const result = await getOrders();
+    if (result.actor.toLowerCase() !== auth.state.address?.toLowerCase())
+      throw new Error('Your wallet session changed. Sign in with the intended company wallet.');
     if (!result.ingredientDeliverySupported)
       throw new Error(
         'This deployment does not support ingredient delivery labels. Deploy the updated suite.',
       );
-    const decoded = decodeIngredientDeliveryQr(window.location.href, {
+    const decoded = decodeIngredientDeliveryQr(qrUrl, {
       chainId: result.chainId!,
       ordersAddress: result.ordersAddress!,
-      publicAppUrl: import.meta.env.VITE_PUBLIC_APP_URL,
+      publicAppUrl: shipmentAppOrigin(),
     });
     if (
       !result.orders.some(
@@ -40,14 +50,14 @@ export function ReceiveIngredientPage() {
     setData(result);
     setOrderId(decoded.orderId);
     setError('');
-  }, []);
+  }, [returnTo, auth.state.address, qrUrl]);
   useEffect(() => {
     if (!allowed) {
       setData(undefined);
       return;
     }
-    void load().catch((cause) => setError(cause.message));
-  }, [allowed, auth.state.address, load]);
+    if (returnTo) void load().catch((cause) => setError(cause.message));
+  }, [allowed, auth.state.address, load, returnTo]);
   const order = data?.orders.find((entry) => entry.orderId.toLowerCase() === orderId.toLowerCase());
   return (
     <main className="workspace-ui min-h-screen w-full p-[20px]">
@@ -61,27 +71,15 @@ export function ReceiveIngredientPage() {
             Supplier → Distributor → Manufacturer. Sign in with the company wallet responsible for
             this handoff.
           </p>
-          {!allowed && (
-            <>
-              <p>{auth.state.message}</p>
-              <Btn
-                disabled={['restoring', 'connecting', 'signing', 'verifying'].includes(
-                  auth.state.phase,
-                )}
-                onClick={() => void auth.connect()}
-              >
-                Connect MetaMask & sign in
-              </Btn>
-              <Btn variant="outline" onClick={() => void auth.connectMobile()}>
-                Use MetaMask Mobile
-              </Btn>
-              {auth.state.phase === 'switch_required' && (
-                <Btn onClick={() => void auth.switchToTargetNetwork()}>Switch network</Btn>
-              )}
-            </>
+          {!returnTo && (
+            <Alert type="error" message="This ingredient delivery link is invalid or incomplete." />
           )}
+          {!allowed && returnTo && (
+            <QrSignInPanel auth={auth} returnTo={returnTo} title="Ingredient delivery receipt" />
+          )}
+          {allowed && returnTo && <MobileWalletLink destination={returnTo} />}
           {error && <Alert type="error" message={error} />}
-          {allowed && !data && !error && (
+          {allowed && returnTo && !data && !error && (
             <LoadingIndicator
               page
               label="Checking the delivery against the configured blockchain…"
@@ -97,7 +95,7 @@ export function ReceiveIngredientPage() {
                 order={order}
                 item={data.catalogue.find((entry) => entry.itemId === order.itemId)}
                 onChanged={load}
-                initialQr={window.location.href}
+                initialQr={qrUrl}
               />
             )}
         </Card>

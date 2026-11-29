@@ -1,3 +1,4 @@
+import { requirePhoneQrOrigin } from '../auth/qr-navigation';
 import { reportError } from '../../components/ui/feedback';
 import { Check, Clipboard, Download, Printer, QrCode } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -60,6 +61,7 @@ export function ProductQrDisplay({
         if (loaded?.batchId === batchId && loaded.error) throw loaded.error;
         return { loading: true };
       }
+      if (encodedPayload) requirePhoneQrOrigin(new URL(encodedPayload).origin);
       return {
         model: encodedPayload
           ? createQrModel(encodedPayload)
@@ -97,6 +99,9 @@ export function ProductQrDisplay({
       <QrSvg model={model} delivery={!!encodedPayload} />
       <p>{instruction}</p>
       <div className="product-qr-actions">
+        <a href={model.payload} target="_blank" rel="noopener noreferrer">
+          Open link
+        </a>
         <button type="button" onClick={() => downloadPng(model, batchReference, !!encodedPayload)}>
           <Download size={15} /> Download PNG
         </button>

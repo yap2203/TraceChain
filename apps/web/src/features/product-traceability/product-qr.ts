@@ -1,3 +1,4 @@
+import { requirePhoneQrOrigin } from '../auth/qr-navigation';
 import { encodeProductQrPayload } from '@tracechain/shared';
 import { isHexString } from 'ethers';
 import qrcode from 'qrcode-generator';
@@ -22,6 +23,7 @@ export async function createConfiguredProductQrPayload(batchId: string) {
 export function createProductQrPayload(batchId: string, configuration: ProductQrConfiguration) {
   if (!isHexString(batchId, 32))
     throw new Error('A real on-chain bytes32 product batch ID is required.');
+  requirePhoneQrOrigin(configuration.publicAppUrl);
   return encodeProductQrPayload({
     batchId: batchId as `0x${string}`,
     chainId: configuration.chainId,

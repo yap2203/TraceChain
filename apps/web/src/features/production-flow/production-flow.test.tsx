@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { metaMaskConnection } from '../auth/metamask-connection';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -107,11 +108,28 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
 describe('production transaction workflow', () => {
+  it('uses the already connected Mobile provider without a desktop injected wallet', async () => {
+    Object.defineProperty(window, 'ethereum', { configurable: true, value: undefined });
+    vi.spyOn(metaMaskConnection, 'getConnectedProvider').mockReturnValue({ request: vi.fn() });
+    await submitProductionTransaction(TRANSACTION, MANUFACTURER);
+    expect(mocks.getNetwork).toHaveBeenCalled();
+    expect(mocks.sendPreparedTransaction).toHaveBeenCalledWith(expect.anything(), TRANSACTION);
+  });
+  it('still rejects a wrong Mobile account before any transaction is submitted', async () => {
+    Object.defineProperty(window, 'ethereum', { configurable: true, value: undefined });
+    vi.spyOn(metaMaskConnection, 'getConnectedProvider').mockReturnValue({ request: vi.fn() });
+    mocks.getSigner.mockResolvedValueOnce({ getAddress: vi.fn().mockResolvedValue(DISTRIBUTOR) });
+    await expect(submitProductionTransaction(TRANSACTION, MANUFACTURER)).rejects.toMatchObject({
+      code: 'WRONG_WALLET',
+    });
+    expect(mocks.sendPreparedTransaction).not.toHaveBeenCalled();
+  });
   it('does not mislabel a mined failure as cancellation after submission has started', async () => {
     const controller = new AbortController();
     mocks.sendPreparedTransaction.mockResolvedValueOnce({

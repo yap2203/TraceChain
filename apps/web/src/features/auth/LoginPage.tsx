@@ -1,7 +1,8 @@
 import { ApplicationDocumentsPanel } from '../registration/ApplicationDocumentsPanel';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { safeShipmentReturnTo } from '../orders/shipment-receipt-link';
+import { safeQrReturnTo, isPhoneBrowser } from './qr-navigation';
+import { MobileWalletLink } from './QrSignInPanel';
 import { COMPANY_ROLE_TO_WORKSPACE } from '@tracechain/shared';
 
 import { Brand } from '../../components/brand/Brand';
@@ -127,6 +128,7 @@ function LoginPage() {
     switchToTargetNetwork,
   } = useWalletAuthentication();
   const activeLearningTab = learningTabs[activeTab];
+  const scannedReturnTo = safeQrReturnTo(new URLSearchParams(location.search).get('returnTo'));
   useEffect(() => {
     if (['error', 'rejected', 'unavailable'].includes(walletState.phase))
       notify(walletState.message, 'error');
@@ -159,7 +161,7 @@ function LoginPage() {
       return;
 
     const workspace = COMPANY_ROLE_TO_WORKSPACE[walletState.role];
-    const returnTo = safeShipmentReturnTo(new URLSearchParams(location.search).get('returnTo'));
+    const returnTo = safeQrReturnTo(new URLSearchParams(location.search).get('returnTo'));
     navigate(returnTo ?? `/${workspace}/overview`, { replace: true });
   }, [
     navigate,
@@ -353,6 +355,14 @@ function LoginPage() {
                   </div>
                 </dl>
 
+                {walletState.phase !== 'authenticated' && (
+                  <MobileWalletLink
+                    destination={
+                      '/login' +
+                      (scannedReturnTo ? '?returnTo=' + encodeURIComponent(scannedReturnTo) : '')
+                    }
+                  />
+                )}
                 <div className="wallet-row">
                   <span className="wallet-mark">
                     <Icon name="wallet" />
@@ -378,7 +388,7 @@ function LoginPage() {
                         role="tab"
                         type="button"
                       >
-                        Browser extension
+                        {isPhoneBrowser() ? 'Wallet browser' : 'Browser extension'}
                       </button>
                       <button
                         aria-controls="wallet-method-panel"
@@ -392,7 +402,7 @@ function LoginPage() {
                         role="tab"
                         type="button"
                       >
-                        Mobile QR
+                        {isPhoneBrowser() ? 'MetaMask app' : 'Mobile QR'}
                       </button>
                     </div>
                   </div>

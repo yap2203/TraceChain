@@ -1,3 +1,4 @@
+import { getConnectedWalletProvider } from '../auth/metamask-connection';
 import { invalidateNavigationActions } from '../workspaces/action-counts';
 import { BrowserProvider, getAddress, Interface } from 'ethers';
 import { BlockchainTimeWaitError, waitForMinedBlockTime } from '@tracechain/shared';
@@ -41,7 +42,8 @@ export async function submitProductionTransaction(
     onPhase?: (phase: 'waiting' | 'simulating' | 'submitting') => void;
   } = {},
 ) {
-  if (!window.ethereum)
+  const walletProvider = getConnectedWalletProvider();
+  if (!walletProvider)
     throw new ProductionTransactionError(
       'METAMASK_UNAVAILABLE',
       'MetaMask is not available in this browser.',
@@ -53,7 +55,7 @@ export async function submitProductionTransaction(
     );
   let submissionStarted = false;
   try {
-    const provider = new BrowserProvider(window.ethereum);
+    const provider = new BrowserProvider(walletProvider!);
     if ((await provider.getNetwork()).chainId !== BigInt(transaction.chainId))
       throw new ProductionTransactionError(
         'WRONG_NETWORK',

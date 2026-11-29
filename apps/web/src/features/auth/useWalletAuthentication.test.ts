@@ -115,6 +115,20 @@ const authenticatedSession = {
 };
 
 describe('wallet authentication with MetaMask Connect', () => {
+  it('reattaches the existing Mobile provider after login navigation without reconnecting or signing', async () => {
+    const { adapter, provider } = setupAdapter();
+    adapter.getConnectedProvider = () => provider;
+    authMocks.getAuthSession.mockResolvedValue(authenticatedSession);
+    const { result, unmount } = renderHook(() => useWalletAuthentication(adapter));
+    await waitFor(() => expect(result.current.state.phase).toBe('authenticated'));
+    expect(adapter.connect).not.toHaveBeenCalled();
+    expect(provider.request).not.toHaveBeenCalled();
+    expect(provider.listenerCount('accountsChanged')).toBe(1);
+    expect(provider.listenerCount('chainChanged')).toBe(1);
+    unmount();
+    expect(provider.listenerCount('accountsChanged')).toBe(0);
+    expect(provider.listenerCount('chainChanged')).toBe(0);
+  });
   beforeEach(() => {
     Object.values(authMocks).forEach((mock) => mock.mockReset());
     authMocks.deleteAuthSession.mockResolvedValue(undefined);

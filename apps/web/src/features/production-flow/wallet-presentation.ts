@@ -1,3 +1,4 @@
+import { getConnectedWalletProvider } from '../auth/metamask-connection';
 import { SDJwtInstance } from '@sd-jwt/core';
 import { BrowserProvider, getAddress } from 'ethers';
 import {
@@ -52,8 +53,9 @@ export async function createFullWalletPresentation(
 }
 
 async function signPresentationContent(sdJwt: string, context: WalletProofContext) {
-  if (!window.ethereum) throw new Error('Connect MetaMask before sharing.');
-  const provider = new BrowserProvider(window.ethereum);
+  const walletProvider = getConnectedWalletProvider();
+  if (!walletProvider) throw new Error('Connect MetaMask before sharing.');
+  const provider = new BrowserProvider(walletProvider!);
   if ((await provider.getNetwork()).chainId !== BigInt(context.chainId))
     throw new Error('Switch MetaMask to the configured TraceChain network.');
   const signer = await provider.getSigner();

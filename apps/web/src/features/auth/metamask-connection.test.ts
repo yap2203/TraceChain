@@ -150,12 +150,18 @@ describe('MetaMask Connect adapter', () => {
   });
 
   it('reports a mobile deep link connection on phone browsers', async () => {
-    const { adapter } = setup({ displayMobileUri: true, mobile: true });
+    const { adapter, factory, provider } = setup({ displayMobileUri: true, mobile: true });
     const onMobileConnection = vi.fn();
 
     await adapter.connect({ onMobileConnection });
 
     expect(onMobileConnection).toHaveBeenCalledWith('deeplink');
+    expect(factory).toHaveBeenCalledWith(
+      expect.objectContaining({ ui: expect.objectContaining({ showInstallModal: false }) }),
+    );
+    expect(adapter.getConnectedProvider()).toBe(provider);
+    await adapter.disconnect();
+    expect(adapter.getConnectedProvider()).toBeUndefined();
   });
 
   it('classifies rejected and expired connections for retry UX', async () => {

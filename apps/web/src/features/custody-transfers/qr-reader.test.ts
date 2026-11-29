@@ -2,7 +2,12 @@ import { createQrModel, renderQrCanvas } from '../product-traceability/product-q
 import { decodeShipmentQr } from '@tracechain/shared';
 import { createCanvas, loadImage, type Canvas } from '@napi-rs/canvas';
 import { BrowserQRCodeReader } from '@zxing/browser';
-import { encodeShipmentQr } from '@tracechain/shared';
+import {
+  encodeShipmentQr,
+  encodeIngredientDeliveryQr,
+  encodeTransferQrPayload,
+  encodeProductQrPayload,
+} from '@tracechain/shared';
 import qrcode from 'qrcode-generator';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -96,6 +101,51 @@ function harness(file: File) {
   });
   return { canvases, decodeFromImageUrl, reader, releaseImage, revokeObjectUrl };
 }
+
+const phoneConfiguration = { chainId: 31337, publicAppUrl: 'https://tracechain.example' };
+const phoneRegistry = '0x1000000000000000000000000000000000000001';
+it.each([
+  encodeShipmentQr({
+    ...phoneConfiguration,
+    kind: 'product',
+    shipmentId,
+    ordersAddress: phoneRegistry,
+  }),
+  encodeShipmentQr({
+    ...phoneConfiguration,
+    kind: 'ingredient',
+    shipmentId,
+    ordersAddress: phoneRegistry,
+  }),
+  encodeIngredientDeliveryQr({
+    ...phoneConfiguration,
+    orderId: shipmentId,
+    ordersAddress: phoneRegistry,
+  }),
+  encodeTransferQrPayload({
+    ...phoneConfiguration,
+    version: 1,
+    transferId: shipmentId,
+    custodyTransferAddress: phoneRegistry,
+  }),
+  encodeProductQrPayload({
+    ...phoneConfiguration,
+    version: 1,
+    batchId: shipmentId,
+    productRegistryAddress: phoneRegistry,
+  }),
+])(
+  'exports a phone PNG with exactly the same complete URL as its open/copy link: %s',
+  async (link) => {
+    const model = createQrModel(link);
+    const canvas = createCanvas(1, 1);
+    renderQrCanvas(model, canvas as unknown as HTMLCanvasElement);
+    const file = fileFrom(canvas.toBuffer('image/png'), 'phone-label.png', 'image/png');
+    const test = harness(file);
+    expect(await test.reader.decodeImage(file)).toBe(link);
+    expect(test.revokeObjectUrl).toHaveBeenCalledOnce();
+  },
+);
 
 describe('shared QR image decoder', () => {
   it('decodes the dense downloaded shipment PNG after the original ZXing attempt fails', async () => {

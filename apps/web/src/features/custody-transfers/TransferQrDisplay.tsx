@@ -100,6 +100,14 @@ export function TransferQrDisplay({
         </svg>
       </div>
       <div className="transfer-qr-actions">
+        <a
+          className="transfer-qr-secondary"
+          href={result.model.payload}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Open link
+        </a>
         <button
           className="transfer-qr-button"
           onClick={() => downloadPng(result.model!, transferId)}

@@ -1,3 +1,4 @@
+import { getConnectedWalletProvider } from '../auth/metamask-connection';
 import { useListState, useRecordId } from '../../components/ui/ListNavigation';
 import { signCompanyPresentation } from '../production-flow/company-presentation';
 import {
@@ -232,7 +233,7 @@ export function OrdersPage({
     }
   };
   const sign = async (transaction: PreparedTransaction) => {
-    if (!window.ethereum) throw new Error('Connect MetaMask to sign this action.');
+    if (!getConnectedWalletProvider()) throw new Error('Connect MetaMask to sign this action.');
     if (BigInt(transaction.chainId) !== targetChainId)
       throw new Error('The prepared transaction targets a different chain.');
     if (!data?.actor) throw new Error('Refresh the authenticated company before signing.');

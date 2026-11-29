@@ -126,7 +126,7 @@
     justify-content: center;
   }
   .product-trace-page button:not(.page-back-navigation__control),
-  .product-qr-label button {
+  .product-qr-label :is(button, .product-qr-actions a) {
     @apply inline-flex flex-nowrap items-center justify-center gap-[6px] leading-none;
     border: 1px solid #2d5068;
     @apply rounded-[8px] p-[9px_13px];
