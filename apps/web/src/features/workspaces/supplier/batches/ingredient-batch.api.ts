@@ -19,6 +19,7 @@ export interface IngredientBatchInput {
   allergen?: IngredientAllergen;
   certificationEntries?: IngredientCertification[];
   priceBasis?: string;
+  description?: string;
   price?: string;
   currency?: string;
   allergenInformation: string;

@@ -161,6 +161,28 @@ function fixture(
   };
 }
 describe('custody offer, acceptance, pickup and handoff', () => {
+  it('discovers a Manufacturer product offer once for its recipient but not from an isolated API journal', async () => {
+    const senderApi = fixture();
+    senderApi.actor(source, CompanyRole.MANUFACTURER);
+    const { offer } = await senderApi.offers.create('s', { ...input, kind: 2 });
+    senderApi.actor(carrier, CompanyRole.DISTRIBUTOR);
+    expect((await senderApi.offers.list('s')).offers.map((entry) => entry.offerId)).toEqual([
+      offer.offerId,
+    ]);
+    expect((await senderApi.offers.get('s', offer.offerId)).offerId).toBe(offer.offerId);
+    senderApi.actor(foreign, CompanyRole.DISTRIBUTOR);
+    expect((await senderApi.offers.list('s')).offers).toEqual([]);
+    await expect(senderApi.offers.get('s', offer.offerId)).rejects.toMatchObject({
+      code: 'OFFER_NOT_FOUND',
+    });
+    const otherApi = fixture();
+    otherApi.actor(carrier, CompanyRole.DISTRIBUTOR);
+    expect((await otherApi.offers.list('s')).offers).toEqual([]);
+    await expect(otherApi.offers.get('s', offer.offerId)).rejects.toMatchObject({
+      code: 'OFFER_NOT_FOUND',
+    });
+    expect(senderApi.records.has(offer.offerId)).toBe(true);
+  });
   it('preserves the captured handoff time and operation across timeout and retry', async () => {
     const f = fixture();
     f.actor(source, CompanyRole.MANUFACTURER);

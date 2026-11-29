@@ -1,13 +1,12 @@
 import { useListState } from '../../components/ui/ListNavigation';
 import { PaginatedRecords } from '../../components/ui/PaginatedTable';
 import { BackNavigation } from '../../components/ui/BackNavigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Boxes, Layers, MapPin, RefreshCw, Search, Warehouse } from 'lucide-react';
 import { ListPageHeader, ListToolbar, ListToolbarLoading } from '../workspaces/shared/ui/ListPage';
 import { StatusTabs } from '../workspaces/shared/ui';
 import { useSearchParams } from 'react-router-dom';
 
-import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { reportError } from '../../components/ui/feedback';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { getOrders, type OrderRecord, type OrdersState } from './orders.api';
@@ -22,6 +21,7 @@ import {
   Input,
   InventoryFact,
   InventorySummaryCard,
+  InventorySkeleton,
   InventoryViewToggle,
   openCardOnClick,
   LoadFailed,
@@ -72,12 +72,16 @@ export function CustodyInventoryPage({
   const [params, setParams] = useSearchParams();
 
   const [refreshing, setRefreshing] = useState(false);
+  const loadGeneration = useRef(0);
   const load = useCallback(async (refresh = false) => {
+    const generation = ++loadGeneration.current;
     setRefreshing(true);
     setError('');
     try {
-      setData(await getOrders('custody-inventory', { refresh }));
+      const result = await getOrders('custody-inventory', { refresh });
+      if (generation === loadGeneration.current) setData(result);
     } catch (cause) {
+      if (generation !== loadGeneration.current) return;
       setError(reportError(cause, 'Custody inventory unavailable.'));
       setData((current) =>
         current?.readModel
@@ -88,12 +92,15 @@ export function CustodyInventoryPage({
           : current,
       );
     } finally {
-      setRefreshing(false);
+      if (generation === loadGeneration.current) setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadGeneration.current++;
+    };
   }, [load]);
 
   const changeView = (nextView: InventoryView) => {
@@ -146,11 +153,7 @@ export function CustodyInventoryPage({
         {error ? (
           <LoadFailed message={error} onRetry={() => void load()} />
         ) : (
-          <LoadingIndicator
-            embedded
-            layout="table"
-            label="Reading your authorized custody inventory…"
-          />
+          <InventorySkeleton view={view} label="Reading your authorized custody inventory…" />
         )}
       </section>
     );

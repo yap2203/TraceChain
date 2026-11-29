@@ -1054,6 +1054,29 @@
     @apply rounded-[var(--radius)] max-h-[350px];
     object-fit: contain;
   }
+  .catalogue-image-frame {
+    position: relative;
+    overflow: hidden;
+  }
+  .catalogue-image-frame > img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: inherit;
+  }
+  .catalogue-image-skeleton {
+    background: var(--c-surface2, var(--color-surface));
+    animation: page-skeleton-pulse 1.5s ease-in-out infinite alternate;
+  }
+  .catalogue-image-frame > .catalogue-image-skeleton {
+    position: absolute;
+    inset: 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .catalogue-image-skeleton {
+      animation: none;
+    }
+  }
   .catalogue-card__body {
     @apply p-[16px] grid gap-[13px] h-full;
   }

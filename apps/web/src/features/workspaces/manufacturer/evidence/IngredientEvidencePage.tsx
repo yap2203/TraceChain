@@ -18,7 +18,6 @@ import { PaginatedTable } from '../../../../components/ui/PaginatedTable';
 import {
   EvidenceDecision,
   evidenceVerificationFailure,
-  EvidenceHowItWorks,
   ingredientEvidenceStatus,
   DeadlineCell,
   EvidenceStatusSelect,
@@ -278,6 +277,14 @@ export function IngredientEvidence({
   const nameFor = (id?: string) => (id ? catalogueItem(catalogue.data, id) : undefined);
   const banners = (
     <>
+      {catalogue.error && (
+        <div className="action-row">
+          <Alert type="warning" message="Ingredient names could not be loaded." />
+          <Btn variant="outline" size="sm" onClick={() => catalogue.reload()}>
+            Retry ingredient names
+          </Btn>
+        </div>
+      )}
       {error && <Alert type="error" message={error} />}
       {notice && <Alert type="success" message={notice} />}
     </>
@@ -364,16 +371,6 @@ export function IngredientEvidence({
                 onReject={(reason) => void reject(reason)}
               />
             )
-          }
-          howItWorks={
-            <EvidenceHowItWorks>
-              <p>
-                Verify evidence checks the Supplier&apos;s signature, that the proof belongs to this
-                request and recipient, and the credential&apos;s current on-chain status, without
-                accepting it. Accept evidence records your separate decision with a MetaMask
-                transaction.
-              </p>
-            </EvidenceHowItWorks>
           }
         />
       </div>
@@ -481,12 +478,6 @@ export function IngredientEvidence({
               }
             />
             <div className="evidence-actions">
-              <EvidenceHowItWorks>
-                <p>
-                  The request details and a one-time challenge are encrypted before upload. Only
-                  their hashes and the encrypted reference are recorded on chain.
-                </p>
-              </EvidenceHowItWorks>
               <Btn
                 disabled={
                   !batchId ||
@@ -569,7 +560,20 @@ export function IngredientEvidence({
                               </td>
                               <td>
                                 <span className="evidence-table__stack">
-                                  <strong>{item?.name ?? 'Ingredient batch'}</strong>
+                                  {catalogue.loading && !item ? (
+                                    <LoadingIndicator
+                                      embedded
+                                      layout="value"
+                                      label="Loading ingredient name"
+                                    />
+                                  ) : (
+                                    <strong>
+                                      {item?.name ??
+                                        (catalogue.error
+                                          ? 'Ingredient name unavailable'
+                                          : 'Ingredient batch')}
+                                    </strong>
+                                  )}
                                   <small>
                                     {item?.batchReference
                                       ? `Batch ${item.batchReference}`

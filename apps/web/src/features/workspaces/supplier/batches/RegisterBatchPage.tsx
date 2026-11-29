@@ -1,4 +1,5 @@
 import './ingredient-creation.css';
+import { continueWorkflow } from '../../../blockchain/transaction-progress';
 import { useEffect, useRef, useState } from 'react';
 import { type Country } from 'react-phone-number-input';
 import flags from 'react-phone-number-input/flags';
@@ -97,6 +98,7 @@ export function RegisterBatch({
     allergenKind: '',
     allergenDetails: '',
     price: '',
+    description: '',
     currency: 'MYR',
     priceBasis: 'kg',
   });
@@ -178,6 +180,7 @@ export function RegisterBatch({
           : `${allergen.kind === 'mayContain' ? 'May contain' : 'Contains'}: ${draft.allergenDetails}`,
     certifications: legacyCerts,
     certificationEntries: certificationEntries(entries, draft.reference.trim()),
+    ...(draft.description.trim() ? { description: draft.description.trim() } : {}),
     ...(draft.price
       ? { price: draft.price, currency: draft.currency, priceBasis: draft.priceBasis }
       : {}),
@@ -216,6 +219,7 @@ export function RegisterBatch({
       put('certifications', certificationError(entries));
     }
     if (which === 2) {
+      if (draft.description) put('description', textError(draft.description, 'Description', 1000));
       if (draft.price && !/^(0|[1-9]\d{0,11})(\.\d{1,2})?$/.test(draft.price))
         put('price', 'Enter a non-negative price with up to two decimal places.');
       if (draft.price && !/^[A-Z]{3}$/.test(draft.currency))
@@ -365,11 +369,39 @@ export function RegisterBatch({
         confirmationPending = false;
         confirmedStages.current.add(currentStage);
         workflow = await prepareWorkflow(frozen.current);
+        if (
+          workflow.state !== 'COMPLETE' &&
+          workflow.transaction &&
+          !confirmedStages.current.has(workflow.state)
+        ) {
+          const proceed = await continueWorkflow({
+            completed: 'Step 1 confirmed · Ingredient Credential registered',
+            next: 'Register ingredient batch',
+            reason:
+              'The first transaction registers the credential. The second creates the ingredient stock record. The confirmed credential will not be registered again.',
+          });
+          if (!proceed) {
+            setStatus('Credential confirmed. Resume registration to create the batch.');
+            return;
+          }
+          workflow = await prepareWorkflow(frozen.current);
+        }
       }
       setComplete(true);
       let imageFailed = false;
       if (image) {
         try {
+          const proceed = await continueWorkflow({
+            completed: 'Ingredient batch registered',
+            next: 'Attach listing photo',
+            reason:
+              'Attaching the photo records a separate encrypted media reference. You can add it later from My ingredients.',
+          });
+          if (!proceed) {
+            setImageNotice('Batch registered. Add the photo later from My ingredients.');
+            onCompleted?.(workflow.batchId);
+            return;
+          }
           setStatus('Saving the listing image…');
           await uploadIngredientCatalogueImage(workflow.batchId, await imageFilePayload(image));
           setImageNotice('Optional listing image saved.');
@@ -845,6 +877,15 @@ export function RegisterBatch({
                         <span className="ingredient-optional-badge">Optional</span>
                       </header>
                       <fieldset disabled={busy || started} className="ingredient-listing-fields">
+                        <Textarea
+                          label="Description (optional)"
+                          value={draft.description}
+                          onChange={(value) =>
+                            setDraft((current) => ({ ...current, description: value }))
+                          }
+                          maxLength={1000}
+                          error={errors.description}
+                        />
                         <div className="workspace-form-grid ingredient-price-fields">
                           {field('price', 'Indicative price (optional)', {
                             inputMode: 'decimal',
@@ -1019,8 +1060,8 @@ export function RegisterBatch({
                         edited later. Price, photo and description can.
                       </li>
                       <li>
-                        MetaMask asks you to confirm up to two transactions. Private details and
-                        documents stay encrypted off-chain.
+                        Register the credential, then the batch. Continue opens each transaction.
+                        Adding a photo is a separate transaction. Private documents stay encrypted.
                       </li>
                       <li>Certifications stay marked as supplier-provided, not verified.</li>
                     </ul>

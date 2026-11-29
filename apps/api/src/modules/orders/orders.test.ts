@@ -25,6 +25,80 @@ const orderId = id('order'),
   batchId = id('batch');
 const operationId = '00000000-0000-4000-8000-000000000001';
 afterEach(() => vi.unstubAllEnvs());
+
+it('persists owner-only product presentation separately and preserves it across photo replacements', async () => {
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const f = fixture(seller, true, CompanyRole.MANUFACTURER);
+  const previousRead = f.gateway.read.getMockImplementation()!;
+  let media = { contentHash: ZeroHash, encryptedCid: '', updatedAt: '0' };
+  f.gateway.read.mockImplementation(async (contract, method, args) =>
+    method === 'getProduct'
+      ? { manufacturer: seller }
+      : method === 'getMedia'
+        ? media
+        : previousRead(contract, method, args),
+  );
+  const publish = () => {
+    const args = f.gateway.prepare.mock.calls.at(-1)![3] as string[];
+    media = { contentHash: args[1], encryptedCid: args[2], updatedAt: '1' };
+  };
+  await request(f.app)
+    .post(`/api/orders/catalogue/products/${batchId}/image`)
+    .send({ data: png, fileName: 'product.png', mimeType: 'image/png' })
+    .expect(200);
+  publish();
+  const input = {
+    expectedHash: media.contentHash,
+    description: 'Updated listing description',
+    category: 'Cocoa',
+    price: '12.50',
+    currency: 'MYR',
+  };
+  await request(f.app)
+    .post(`/api/orders/catalogue/products/${batchId}/presentation`)
+    .send(input)
+    .expect(200);
+  publish();
+  const key = id(`catalogue-media:product:${batchId.toLowerCase()}`);
+  const record = await f.repository.findPrivate('products', key);
+  const content = JSON.parse(await f.store.decrypt(record!.payload));
+  expect(content.presentation).toEqual({
+    description: input.description,
+    category: input.category,
+    price: input.price,
+    currency: input.currency,
+  });
+  expect(content.data).toBe(png);
+  const identical = await request(f.app)
+    .post(`/api/orders/catalogue/products/${batchId}/presentation`)
+    .send(input)
+    .expect(200);
+  expect(identical.body.state).toBe('COMPLETE');
+  await request(f.app)
+    .post(`/api/orders/catalogue/products/${batchId}/presentation`)
+    .send({ ...input, description: 'Conflicting old revision' })
+    .expect(409);
+  await request(f.app)
+    .post(`/api/orders/catalogue/products/${batchId}/image`)
+    .send({ data: png, fileName: 'replacement.png', mimeType: 'image/png' })
+    .expect(200);
+  const replaced = await f.repository.findPrivate('products', key);
+  expect(JSON.parse(await f.store.decrypt(replaced!.payload)).presentation).toEqual(
+    content.presentation,
+  );
+  await request(f.app).get(`/api/orders/catalogue/products/${batchId}/image`).expect(200);
+  f.auth.getSession.mockResolvedValue({
+    authenticated: true,
+    authorizationReady: true,
+    address: outsider,
+    role: CompanyRole.MANUFACTURER,
+  });
+  await request(f.app)
+    .post(`/api/orders/catalogue/products/${batchId}/presentation`)
+    .send({ ...input, expectedHash: media.contentHash })
+    .expect(403);
+});
 describe('Manufacturer-selected Retailer product delivery', () => {
   function product(actor = seller, role = CompanyRole.MANUFACTURER) {
     const f = fixture(actor, true, role),
@@ -1744,6 +1818,34 @@ describe('order API and private metadata', () => {
     });
     expect(JSON.stringify(product)).not.toContain(png);
     expect(JSON.stringify(product)).not.toContain('ciphertext');
+    await request(f.app)
+      .post(`/api/orders/catalogue/products/${productBatchId}/presentation`)
+      .send({
+        expectedHash: mediaArgs[1],
+        description: 'Updated public product listing.',
+        category: 'Confectionery',
+        price: '13.50',
+        currency: 'MYR',
+      })
+      .expect(200);
+    const updatedArgs = f.gateway.prepare.mock.calls.at(-1)![3] as string[];
+    const previous = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (contract, method, args) =>
+      method === 'getMedia'
+        ? { contentHash: updatedArgs[1], encryptedCid: updatedArgs[2] }
+        : previous(contract, method, args),
+    );
+    const refreshed = await f.service.state('session');
+    const updated = refreshed.catalogue.find((entry) => Number(entry.kind) === 2);
+    expect(updated).toMatchObject({
+      description: 'Updated public product listing.',
+      price: '13.50',
+      imagePath: `/catalogue/products/${productBatchId}/image`,
+      name: 'Finished Chocolate',
+      productionLocation: location,
+    });
+    expect(JSON.stringify(updated)).not.toContain(png);
+    expect(f.gateway.prepare.mock.calls.at(-1)?.slice(1, 3)).toEqual(['products', 'updateMedia']);
   });
 
   it('rejects an oversized product image and a product image from another Manufacturer', async () => {

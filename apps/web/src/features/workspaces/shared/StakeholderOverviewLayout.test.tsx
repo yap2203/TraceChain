@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from '@testing-library/react';
 import { Package } from 'lucide-react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MemoryRouter } from 'react-router-dom';
 import { StakeholderOverviewLayout } from './StakeholderOverviewLayout';
+import { useOverviewSource } from './overview-data';
 
 const snapshot = (rows = [] as Array<{ key: string; cells: string[] }>) => ({
   title: 'Recent custody offers',
@@ -14,6 +23,51 @@ const snapshot = (rows = [] as Array<{ key: string; cells: string[] }>) => ({
   empty: 'No custody offers yet.',
   viewAllLabel: 'View all offers',
   onViewAll: vi.fn(),
+});
+
+it('ignores a superseded metadata lookup and preserves loaded rows during refresh failure', async () => {
+  let finishOld!: (value: string[]) => void;
+  let finishCurrent!: (value: string[]) => void;
+  const load = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOld = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishCurrent = resolve;
+        }),
+    );
+  const { result, unmount } = renderHook(() => useOverviewSource(load, 'Metadata unavailable'));
+  act(() => {
+    result.current.reload();
+  });
+  await act(async () => finishCurrent(['Current record']));
+  await act(async () => finishOld(['Old record']));
+  expect(result.current.data).toEqual(['Current record']);
+  let fail!: (reason: Error) => void;
+  load.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+  );
+  act(() => {
+    result.current.reload();
+  });
+  expect(result.current.loading).toBe(false);
+  expect(result.current.refreshing).toBe(true);
+  expect(result.current.data).toEqual(['Current record']);
+  await act(async () => fail(new Error('Metadata unavailable')));
+  expect(result.current.loading).toBe(false);
+  expect(result.current.refreshing).toBe(false);
+  expect(result.current.error).toBe('Metadata unavailable');
+  expect(result.current.data).toEqual(['Current record']);
+  unmount();
 });
 
 describe('shared stakeholder overview', () => {

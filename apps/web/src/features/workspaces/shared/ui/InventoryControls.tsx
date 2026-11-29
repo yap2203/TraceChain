@@ -6,6 +6,52 @@ import type { KeyboardEvent, ReactNode } from 'react';
 
 export type InventoryView = 'list' | 'grid';
 
+export function InventoryCardSkeleton({ view }: { view: InventoryView }) {
+  return (
+    <article
+      className={`ingredient-card ingredient-card--${view}`}
+      role="status"
+      aria-label="Loading record details"
+      aria-busy="true"
+    >
+      <div className="ingredient-card__media">
+        <div className="catalogue-image catalogue-image-skeleton" />
+      </div>
+      <div className={view === 'list' ? 'ingredient-card__list-content' : 'ingredient-card__body'}>
+        <LoadingIndicator embedded rows={view === 'list' ? 3 : 5} columns={2} />
+      </div>
+      {view === 'list' && <LoadingIndicator embedded rows={2} columns={1} />}
+    </article>
+  );
+}
+
+/** Same dimensions as inventory records, without fabricated text while metadata is pending. */
+export function InventorySkeleton({
+  view = 'list',
+  label = 'Loading inventory',
+  count = 3,
+}: {
+  view?: InventoryView;
+  label?: string;
+  count?: number;
+}) {
+  return (
+    <div
+      className={`ingredient-grid ingredient-grid--${view}`}
+      role="status"
+      aria-label={label}
+      aria-busy="true"
+    >
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: count }, (_, index) => (
+        <div key={index} aria-hidden="true" style={{ display: 'contents' }}>
+          <InventoryCardSkeleton view={view} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function InventorySummaryCard({
   label,
   value,

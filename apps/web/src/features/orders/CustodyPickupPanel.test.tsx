@@ -62,12 +62,10 @@ it('keeps a confirmed handoff locked when refreshing its shipment fails', async 
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm handoff with MetaMask' }));
   });
-  expect(
-    screen.getByText(/handoff transaction was confirmed, but the shipment refresh is pending/),
-  ).toBeTruthy();
+  expect(screen.getByText('Shipment refresh unavailable. Use Refresh above.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Confirm handoff with MetaMask' })).toBeNull();
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh records' }));
+    expect(screen.queryByRole('button', { name: 'Refresh records' })).toBeNull();
   });
   expect(submitProductionTransaction).toHaveBeenCalledTimes(1);
   expect(prepareCustodyOffer).toHaveBeenCalledTimes(1);

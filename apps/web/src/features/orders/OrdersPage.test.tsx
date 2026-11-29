@@ -282,7 +282,7 @@ describe('browse and request-only UI', () => {
       </MemoryRouter>,
     );
     expect(screen.getByRole('status', { name: 'Loading catalogue' })).toBeTruthy();
-    expect(container.querySelector('.page-skeleton--cards .page-skeleton__item')).toBeTruthy();
+    expect(container.querySelector('.ingredient-grid--grid .ingredient-card--grid')).toBeTruthy();
   });
   it('uses the compact Supplier ingredients route heading and filter state', async () => {
     api.getOrders.mockResolvedValue({

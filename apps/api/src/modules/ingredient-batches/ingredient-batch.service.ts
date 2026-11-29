@@ -97,7 +97,12 @@ export class IngredientBatchService {
     await this.verifyAttachments(input, supplierWallet);
     const normalized = this.issueInput(input, supplierWallet);
     const batchId = id(input.batchReference);
-    const canonicalMetadata = canonicalIngredientMetadata(normalized);
+    const credentialMetadata = canonicalIngredientMetadata(normalized);
+    // Listing copy belongs to encrypted catalogue metadata, never to credential claims.
+    const canonicalMetadata =
+      input.description === undefined
+        ? credentialMetadata
+        : JSON.stringify({ ...JSON.parse(credentialMetadata), description: input.description });
     const metadataHash = `0x${createHash('sha256').update(canonicalMetadata).digest('hex')}`;
     let record = await this.dependencies.repository.find(batchId);
     const agent = await this.dependencies.agentProvider();
@@ -703,6 +708,7 @@ export class IngredientBatchService {
       ...(input.allergen ? { allergen: input.allergen } : {}),
       ...(input.certificationEntries ? { certificationEntries: input.certificationEntries } : {}),
       ...(input.priceBasis ? { priceBasis: input.priceBasis } : {}),
+      ...(input.description !== undefined ? { description: input.description } : {}),
       allergenInformation: input.allergenInformation,
       batchId: input.batchReference,
       category: input.category,

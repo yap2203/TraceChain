@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ resolve: vi.fn(), payload: vi.fn(), model: vi.fn() }));
@@ -39,6 +39,7 @@ vi.mock('../../../blockchain/useOperationalData', () => ({
   }),
 }));
 vi.mock('../../../orders/orders.api', () => ({
+  saveProductPresentation: vi.fn().mockResolvedValue(undefined),
   getOrders: vi.fn().mockResolvedValue({
     catalogue: [
       {
@@ -70,7 +71,7 @@ vi.mock('../../../product-traceability/product-qr', async (original) => ({
   createProductQrModel: mocks.model,
 }));
 import { ProductBatchDetail } from './ProductBatchDetail';
-import { getOrders } from '../../../orders/orders.api';
+import { getOrders, saveProductPresentation } from '../../../orders/orders.api';
 
 const mount = () =>
   render(
@@ -93,6 +94,32 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
+
+it('lets the owner edit description and price without changing immutable fields or the photo', async () => {
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit presentation' }));
+  expect(screen.getByLabelText('Description (optional)')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Description (optional)'), {
+    target: { value: 'Updated cocoa presentation' },
+  });
+  const original = await getOrders();
+  vi.mocked(getOrders).mockResolvedValueOnce({
+    ...original,
+    catalogue: [{ ...original.catalogue[0], description: 'Updated cocoa presentation' }],
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save presentation' }));
+  await waitFor(() =>
+    expect(saveProductPresentation).toHaveBeenCalledWith(batchId, {
+      expectedHash: `0x${'00'.repeat(32)}`,
+      description: 'Updated cocoa presentation',
+      category: 'Confectionery',
+      price: '12',
+      currency: 'MYR',
+    }),
+  );
+  expect(await screen.findByText('Updated cocoa presentation')).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
 
 describe('Manufacturer product detail QR resilience', () => {
   it('does not open another Manufacturer product through a direct detail reference', () => {

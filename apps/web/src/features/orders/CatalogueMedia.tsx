@@ -1,8 +1,8 @@
-import { Building2, Image as ImageIcon, ImageOff, Leaf, Package } from 'lucide-react';
+import { Building2, Image as ImageIcon, Leaf, Package } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { CatalogueMediaError, fetchCatalogueMedia } from './orders.api';
 
-type MediaState = 'idle' | 'loading' | 'missing' | 'denied' | 'failed' | 'ready';
+type MediaState = 'loading' | 'missing' | 'denied' | 'failed' | 'ready';
 
 export function CatalogueImage({
   path,
@@ -11,6 +11,7 @@ export function CatalogueImage({
   large = false,
   compact = false,
   packageFallback = false,
+  metadataUnavailable = false,
 }: {
   path?: string;
   alt: string;
@@ -18,9 +19,17 @@ export function CatalogueImage({
   large?: boolean;
   compact?: boolean;
   packageFallback?: boolean;
+  metadataUnavailable?: boolean;
 }) {
-  const [source, setSource] = useState('');
-  const [state, setState] = useState<MediaState>('idle');
+  const [media, setMedia] = useState<{ path?: string; source: string; state: MediaState }>({
+    path,
+    source: '',
+    state: path ? 'loading' : 'missing',
+  });
+  const current =
+    media.path === path ? media : { path, source: '', state: path ? 'loading' : 'missing' };
+  const source = current.source;
+  const state = !path && metadataUnavailable ? 'failed' : current.state;
   const [element, setElement] = useState<Element | null>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -44,47 +53,78 @@ export function CatalogueImage({
   useEffect(() => {
     let active = true;
     let url = '';
-    setState(path ? 'loading' : 'missing');
-    setSource('');
-    if (path && visible)
+    setMedia({ path, source: '', state: path ? 'loading' : 'missing' });
+    if (path && visible) {
       void fetchCatalogueMedia(path)
         .then((blob) => {
           if (!active) return;
           url = URL.createObjectURL(blob);
-          setSource(url);
-          setState('ready');
+          setMedia((value) =>
+            value.path === path && value.state === 'loading'
+              ? { path, source: url, state: 'loading' }
+              : value,
+          );
         })
         .catch((error) => {
           if (!active) return;
-          setState(
-            error instanceof CatalogueMediaError
-              ? error.reason === 'denied'
-                ? 'denied'
-                : 'failed'
-              : 'failed',
-          );
+          setMedia({
+            path,
+            source: '',
+            state:
+              error instanceof CatalogueMediaError
+                ? error.reason === 'denied'
+                  ? 'denied'
+                  : 'failed'
+                : 'failed',
+          });
         });
+    }
     return () => {
       active = false;
       if (url) URL.revokeObjectURL(url);
     };
   }, [path, visible]);
-  if (source && state === 'ready')
+  useEffect(() => {
+    if (state !== 'loading' || !visible) return;
+    const timeout = setTimeout(() => setMedia({ path, source: '', state: 'failed' }), 30_000);
+    return () => clearTimeout(timeout);
+  }, [path, state, visible]);
+  // Resource identity is keyed to the path, so a late image event cannot restore an old page.
+  const finishImage = (next: MediaState) =>
+    setMedia((value) =>
+      value.path === path && value.source === source ? { ...value, state: next } : value,
+    );
+  if (source && (state === 'ready' || state === 'loading'))
     return (
-      <img
+      <div
         ref={setElement}
-        src={source}
-        alt={alt}
-        loading="lazy"
-        decoding="async"
-        onError={() => setState('failed')}
-        className={`catalogue-image ${large ? 'catalogue-image--large' : ''}`}
-      />
+        className={`catalogue-image catalogue-image-frame ${large ? 'catalogue-image--large' : ''}`}
+        aria-busy={state === 'loading'}
+      >
+        {state === 'loading' && (
+          <span className="catalogue-image-skeleton" role="status" aria-label={`Loading ${alt}`} />
+        )}
+        <img
+          key={source}
+          src={source}
+          className={large ? 'catalogue-image--large' : undefined}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          onLoad={() => finishImage('ready')}
+          onError={() => finishImage('failed')}
+          ref={(image) => {
+            if (image?.complete && image.naturalWidth > 0 && state === 'loading')
+              finishImage('ready');
+          }}
+          style={{ visibility: state === 'loading' ? 'hidden' : 'visible' }}
+        />
+      </div>
     );
   const text = category?.toLowerCase() ?? '';
   const Icon =
-    compact && (state === 'failed' || state === 'denied')
-      ? ImageOff
+    state === 'failed' || state === 'denied'
+      ? Package
       : packageFallback
         ? Package
         : text.includes('plant') || text.includes('produce')
@@ -95,20 +135,22 @@ export function CatalogueImage({
   return (
     <div
       ref={setElement}
-      className={`catalogue-image catalogue-image--fallback ${large ? 'catalogue-image--large' : ''}${compact ? ' catalogue-image--compact' : ''}`}
-      role="img"
+      className={`catalogue-image catalogue-image--fallback ${state === 'loading' ? 'catalogue-image-skeleton' : ''} ${large ? 'catalogue-image--large' : ''}${compact ? ' catalogue-image--compact' : ''}`}
+      role={state === 'loading' ? 'status' : 'img'}
       aria-label={
-        state === 'denied'
-          ? `${category || 'Ingredient'} image is not available to this account`
-          : state === 'failed'
-            ? `${category || 'Ingredient'} image could not be loaded`
-            : `${category || 'Ingredient'} image placeholder`
+        state === 'loading'
+          ? `Loading ${alt}`
+          : state === 'denied'
+            ? `${category || 'Ingredient'} image is not available to this account`
+            : state === 'failed'
+              ? `${category || 'Ingredient'} image could not be loaded`
+              : `${category || 'Ingredient'} image placeholder`
       }
       data-media-state={state}
     >
-      <Icon aria-hidden="true" size={large ? 52 : 34} />
-      {!compact && <span>{category || 'Ingredient'}</span>}
-      <small className={compact ? 'sr-only' : undefined}>
+      {state !== 'loading' && <Icon aria-hidden="true" size={large ? 52 : 34} />}
+      {!compact && state !== 'loading' && <span>{category || 'Ingredient'}</span>}
+      <small className={compact || state === 'loading' ? 'sr-only' : undefined}>
         {state === 'denied'
           ? 'Image access unavailable'
           : state === 'failed'

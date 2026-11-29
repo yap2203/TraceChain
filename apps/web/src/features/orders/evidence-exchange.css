@@ -431,18 +431,6 @@
     text-overflow: ellipsis;
   }
 
-  .evidence-how-it-works {
-    color: var(--c-text2);
-    font-size: var(--text-body);
-  }
-  .evidence-how-it-works summary {
-    cursor: pointer;
-  }
-  .evidence-how-it-works p {
-    margin: 8px 0 0;
-    line-height: 1.5;
-  }
-
   .evidence-context-strip {
     display: flex;
     flex-wrap: wrap;
@@ -646,7 +634,9 @@
     background: var(--c-surface);
     font-size: var(--text-body);
   }
-  :is(.ingredient-share-row, .ingredient-review-grid > div, .evidence-claim-row__value) .my-3 .action-row {
+  :is(.ingredient-share-row, .ingredient-review-grid > div, .evidence-claim-row__value)
+    .my-3
+    .action-row {
     display: flex;
     gap: 8px;
     margin: 0;
@@ -658,7 +648,9 @@
 }
 
 /* Unlayered: the older workspace .action-row rule would otherwise push the file buttons onto their own line. */
-:is(.ingredient-share-row, .ingredient-review-grid > div, .evidence-claim-row__value) .my-3 .action-row {
+:is(.ingredient-share-row, .ingredient-review-grid > div, .evidence-claim-row__value)
+  .my-3
+  .action-row {
   width: auto;
   margin: 0;
   justify-content: flex-end;

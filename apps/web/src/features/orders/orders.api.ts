@@ -113,11 +113,13 @@ export const getOrders = (
   const key = `${scopeKey}:${path}`;
   const existing = ordersRequests.get(key);
   if (existing) return existing;
-  const pending = request<OrdersState>(path).then((result) => {
-    if (scopeKey !== authRequestScope())
-      throw new Error('The wallet session changed. Reload your requests.');
-    return result;
-  });
+  const pending = request<OrdersState>(path, undefined, 'GET', AbortSignal.timeout(60_000)).then(
+    (result) => {
+      if (scopeKey !== authRequestScope())
+        throw new Error('The wallet session changed. Reload your requests.');
+      return result;
+    },
+  );
   ordersRequests.set(key, pending);
   const clear = () => {
     if (ordersRequests.get(key) === pending) ordersRequests.delete(key);
@@ -313,6 +315,26 @@ export const uploadProductCatalogueImage = async (batchId: string, image: Catalo
   mediaRequests.delete(result.image.path);
   return result;
 };
+export const saveProductPresentation = async (
+  batchId: string,
+  input: {
+    expectedHash: string;
+    description: string;
+    category: string;
+    price: string;
+    currency: string;
+  },
+) => {
+  const update = () =>
+    request<MediaUpdateResult>(`/catalogue/products/${batchId}/presentation`, input);
+  let result = await update();
+  if (result.transaction) {
+    await submitProductionTransaction(result.transaction, result.actorWallet);
+    result = await update();
+  }
+  if (result.state !== 'COMPLETE')
+    throw new Error('The product presentation confirmation is pending. Refresh before retrying.');
+};
 export const uploadCompanyLogo = async (wallet: string, image: CatalogueImageUpload) => {
   const upload = () =>
     request<MediaUpdateResult & { branding: { logoPath: string } }>(
@@ -360,7 +382,10 @@ export function fetchCatalogueMedia(path: string, revision = 0) {
   const existing = mediaRequests.get(requestKey);
   if (existing) return existing;
   const mediaUrl = path.startsWith('/api/') ? `${base}${path}` : `${base}/api/orders${path}`;
-  const pending = fetch(mediaUrl, { credentials: 'include' }).then(async (response) => {
+  const pending = fetch(mediaUrl, {
+    credentials: 'include',
+    signal: AbortSignal.timeout(30_000),
+  }).then(async (response) => {
     if (!response.ok)
       throw new CatalogueMediaError(
         response.status === 404

@@ -14,7 +14,7 @@ import {
 } from './production-flow.api';
 import { Alert, Btn, TechnicalDetails } from '../workspaces/shared/ui';
 import { PresentationSigningSettingsLink } from '../didcomm/HolderSigningKeyPanel';
-import { EvidenceFieldList, EvidenceHowItWorks, EvidenceNextStep } from '../orders/EvidenceParts';
+import { EvidenceFieldList, EvidenceNextStep } from '../orders/EvidenceParts';
 import type { WorkspaceRole } from '../workspaces/workspace-navigation';
 
 export function CompanyIdentityProofAction({
@@ -152,16 +152,6 @@ export function CompanyIdentityProofAction({
               {busy ? 'Signing…' : 'Sign and share'}
             </Btn>
           </div>
-          <EvidenceHowItWorks>
-            <p>
-              MetaMask asks for one signature to approve the selected fields, then one transaction
-              that records the encrypted response.
-              {material.bindingTransaction
-                ? ' The first time, it also records your wallet’s link to the company credential.'
-                : ''}{' '}
-              Sharing does not approve any order or move stock.
-            </p>
-          </EvidenceHowItWorks>
           {material.binding && (
             <TechnicalDetails
               fields={[

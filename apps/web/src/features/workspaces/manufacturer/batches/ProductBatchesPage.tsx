@@ -2,9 +2,8 @@ import { useListState } from '../../../../components/ui/ListNavigation';
 import { PaginationBar, usePagination } from '../../../../components/ui/PaginatedTable';
 import { ListPageHeader, ListToolbar, ListToolbarLoading } from '../../shared/ui/ListPage';
 import { ReadModelStatus } from '../../../orders/ReadModelStatus';
-import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { Archive, Boxes, CalendarClock, Package, PackageCheck, Plus, Search } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { OperationalProductBatch } from '../../../blockchain/blockchain.api';
 import { useOperationalData } from '../../../blockchain/useOperationalData';
@@ -19,6 +18,8 @@ import {
   Input,
   InventoryFact,
   InventorySummaryCard,
+  InventorySkeleton,
+  InventoryCardSkeleton,
   InventoryViewToggle,
   openCardOnClick,
   SelectField,
@@ -69,9 +70,11 @@ function OwnedProducts({
   onDetail: (id: string) => void;
   onTransfer: () => void;
 }) {
-  const { data, error, loading, reload } = useOperationalData();
+  const { data, error, loading, refreshing: recordsRefreshing, reload } = useOperationalData();
   const [orders, setOrders] = useState<OrdersState>();
   const [metadataError, setMetadataError] = useState('');
+  const [metadataLoading, setMetadataLoading] = useState(true);
+  const metadataGeneration = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useListState('ProductBatchesPage.search', '');
   const [status, setStatus] = useListState<'all' | ProductStatus>(
@@ -90,25 +93,37 @@ function OwnedProducts({
   const [view, setView] = useListState<InventoryView>('ProductBatchesPage.view', readProductView);
 
   const loadMetadata = useCallback(async () => {
+    const generation = ++metadataGeneration.current;
+    setMetadataLoading(true);
     setMetadataError('');
     try {
-      setOrders(await getOrders());
+      const result = await getOrders();
+      if (generation === metadataGeneration.current) setOrders(result);
     } catch {
-      setMetadataError(
-        'Readable product metadata is unavailable. Registered product records are still shown.',
-      );
+      if (generation === metadataGeneration.current)
+        setMetadataError(
+          'Readable product metadata is unavailable. Registered product records are still shown.',
+        );
+    } finally {
+      if (generation === metadataGeneration.current) setMetadataLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadMetadata();
+    return () => {
+      metadataGeneration.current++;
+    };
   }, [loadMetadata]);
 
   const refresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
-    await Promise.all([reload(), loadMetadata()]);
-    setRefreshing(false);
+    try {
+      await Promise.allSettled([reload(), loadMetadata()]);
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   const items = useMemo(
@@ -169,6 +184,7 @@ function OwnedProducts({
     'products-pagination',
   );
   const summary = productSummary(items);
+  const initialLoading = loading || (!orders && metadataLoading && !error);
   const filtersActive =
     !!search.trim() || status !== 'all' || expiry !== 'all' || sort !== 'newest' || showArchived;
   const clearFilters = () => {
@@ -196,7 +212,7 @@ function OwnedProducts({
         status={
           <ReadModelStatus
             state={orders}
-            refreshing={loading || refreshing}
+            refreshing={loading || refreshing || recordsRefreshing || metadataLoading}
             failed={!!error || !!metadataError}
           />
         }
@@ -217,14 +233,26 @@ function OwnedProducts({
           </Btn>
         </div>
       )}
-      {metadataError && <Alert type="warning" message={metadataError} />}
+      {metadataError && (
+        <div className="ingredient-page-alert">
+          <Alert type="warning" message={metadataError} />
+          <Btn
+            variant="outline"
+            size="sm"
+            onClick={() => void loadMetadata()}
+            disabled={metadataLoading}
+          >
+            Retry metadata
+          </Btn>
+        </div>
+      )}
 
-      {loading ? (
+      {initialLoading ? (
         <>
           <ListToolbarLoading />
-          <LoadingIndicator page label="Loading registered products…" />
+          <InventorySkeleton view={view} label="Loading registered products…" />
         </>
-      ) : error ? null : (
+      ) : error && !items.length ? null : (
         <>
           <div className="ingredient-summary-grid" aria-label="Product inventory summary">
             <InventorySummaryCard
@@ -332,6 +360,8 @@ function OwnedProducts({
               sub="Create your first product batch after receiving usable ingredient stock."
               action={<Btn onClick={onNew}>Create product batch</Btn>}
             />
+          ) : !shown.length && metadataLoading ? (
+            <InventorySkeleton view={view} label="Loading product details" />
           ) : !shown.length ? (
             <EmptyState
               icon={<Search size={44} />}
@@ -340,20 +370,27 @@ function OwnedProducts({
             />
           ) : (
             <div className={`ingredient-grid ingredient-grid--${view} manufacturer-product-grid`}>
-              {shown.slice(pagination.start, pagination.end).map((item) => (
-                <ProductCard
-                  key={item.product.batchId}
-                  item={item}
-                  view={view}
-                  onDetail={() => onDetail(item.product.batchId)}
-                  onTransfer={onTransfer}
-                />
-              ))}
+              {shown
+                .slice(pagination.start, pagination.end)
+                .map((item) =>
+                  metadataLoading && !item.metadata.name ? (
+                    <InventoryCardSkeleton key={item.product.batchId} view={view} />
+                  ) : (
+                    <ProductCard
+                      key={item.product.batchId}
+                      item={item}
+                      view={view}
+                      onDetail={() => onDetail(item.product.batchId)}
+                      onTransfer={onTransfer}
+                      metadataUnavailable={!!metadataError && !item.metadata.name}
+                    />
+                  ),
+                )}
             </div>
           )}
         </>
       )}
-      {(!loading || items.length > 0) && (!error || items.length > 0) && (
+      {!initialLoading && (!error || items.length > 0) && (
         <PaginationBar pagination={pagination} label="Product pages" />
       )}
     </section>
@@ -365,14 +402,16 @@ function ProductCard({
   view,
   onDetail,
   onTransfer,
+  metadataUnavailable = false,
 }: {
   item: ProductItem;
   view: InventoryView;
   onDetail: () => void;
   onTransfer: () => void;
+  metadataUnavailable?: boolean;
 }) {
   const { product, metadata } = item;
-  const name = productName(item);
+  const name = metadataUnavailable ? 'Product metadata unavailable' : productName(item);
   const reference = batchReference(item);
   const badge = productStatusBadge(item.status);
   const storage = Array.isArray(metadata.storageLocations) ? metadata.storageLocations : [];
@@ -396,6 +435,7 @@ function ProductCard({
           path={metadata.imagePath}
           category={metadata.category ?? 'Product'}
           alt={`${name} product image`}
+          metadataUnavailable={metadataUnavailable}
         />
         {view === 'grid' && (
           <div className="ingredient-card__status">

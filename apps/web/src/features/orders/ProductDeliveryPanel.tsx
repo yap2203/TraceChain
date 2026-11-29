@@ -71,6 +71,9 @@ export function ProductDeliveryPanel({
     [notice, setNotice] = useState('');
   const [selectionConfirmed, setSelectionConfirmed] = useState(false);
   const [refreshRequired, setRefreshRequired] = useState(false);
+  useEffect(() => {
+    setRefreshRequired(false);
+  }, [stage]);
   const [pickupReady, setPickupReady] = useState(false);
   const [requestEvidence, setRequestEvidence] = useState(false);
   const uploadAttempt = useRef(0);
@@ -250,20 +253,10 @@ export function ProductDeliveryPanel({
       </p>
       {error && <Alert type="error" announce={false} message={error} />}
       {refreshRequired && (
-        <Btn
-          variant="outline"
-          onClick={() => {
-            void onChanged()
-              .then(() => setRefreshRequired(false))
-              .catch(() =>
-                setError(
-                  'The transaction is confirmed. Retry refreshing records; do not resubmit.',
-                ),
-              );
-          }}
-        >
-          Refresh records
-        </Btn>
+        <Alert
+          type="info"
+          message="Transaction confirmed. Use Refresh above to update the delivery."
+        />
       )}
       {notice && <Alert type="success" message={notice} />}
       {!data.productDeliverySupported && (

@@ -27,6 +27,7 @@ export const ingredientBatchRequestSchema = z
       .max(20)
       .optional(),
     priceBasis: z.enum(['kg', 'g', 'litre', 'mL', 'each']).optional(),
+    description: z.string().trim().max(1000).optional(),
     price: z
       .string()
       .regex(/^(0|[1-9]\d{0,11})(\.\d{1,2})?$/)

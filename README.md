@@ -93,6 +93,41 @@ The screen labels the last update and refresh failures. Refresh data and confirm
 reads. Authorization and stock decisions remain current. Shared
 catalogue images defer downloads until near the viewport, and encrypted IPFS reads coalesce while
 in flight. See [measurements, cache scope and live timing checks](docs/ORDERS_LOADING_PERFORMANCE.md).
+Product lists wait for their existing display-metadata request before showing cards; ingredient,
+product and custody inventory skeletons follow the selected List/Grid layout. Shared catalogue
+images keep their image area in a skeleton until the browser loads the image, with a package
+fallback for failed images and distinct absent/denied states. Loaded records remain visible during
+background refresh. Read-only Orders/operational requests have a 60-second deadline and catalogue
+media a 30-second deadline; failed metadata can be retried without replacing known records with
+empty results. These presentation states do not add polling or blockchain reads.
+
+**Listing descriptions and edits:** Supplier registration accepts an optional 1,000-character
+description in encrypted listing metadata, separate from Ingredient Credential claims. The existing
+owner listing editor retains description/price independently of photo updates. Manufacturer creation
+already collects description; owned product details now offer **Edit presentation** for description,
+category and indicative price/currency. `POST /api/orders/catalogue/products/:batchId/presentation`
+validates the authorized Manufacturer, ownership and expected media revision, then prepares an unsigned
+`ProductRegistry.updateMedia` transaction. It reuses the encrypted media reference for an allowlisted
+presentation envelope, retains an existing photo and preserves presentation fields when the photo is
+replaced. Product identity, quantity, linked inputs, dates and production location stay immutable.
+Empty descriptions are omitted from read-only details. Updated API/frontend builds are required;
+no contract change or redeployment is needed.
+
+**Separate wallet steps:** Credential/batch registration, custody acceptance/physical receipt and
+evidence action/shared-reference publication pause between confirmed transactions with **Continue**.
+Optional batch/product photo attachment is a separate confirmed action. Cancellation preserves the
+confirmed step, and resumption rechecks the session/record before the remaining transaction. A wallet
+proof signature is labelled separately from publication. Evidence pages retain consent, verification
+and decision controls, while generic How this works copy and duplicate technical accordions are removed.
+Shipment/handoff Refresh reloads both its custody offer and shipment context; confirmed handoffs remain
+locked while indexing catches up, without a competing inline Refresh records button.
+
+**Pre-handoff custody-offer discovery limitation:** offers are encrypted API journal records with IPFS
+copies; their pre-handoff IDs/CIDs are not published in a shared on-chain inbox. Manufacturer and
+Distributor clients must use the API containing the offer journal (frontend `VITE_API_BASE_URL`).
+Matching contracts, encryption settings or IPFS access alone do not let a separate empty API discover
+an unpublished offer reference. Handoff/receipt shipment records remain on-chain. Existing offers must
+not be silently replayed or relabelled; use their original API or an explicitly approved recovery.
 Shipment lists use `GET /api/orders?scope=shipment-workspace`; custody inventory uses
 `scope=custody-inventory` and skips orders, evidence and shipment histories. Role overviews, Retailer
 evidence requests and product history use `scope=catalogue` for item names and images only, skipping

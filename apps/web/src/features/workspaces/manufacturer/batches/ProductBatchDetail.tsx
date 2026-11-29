@@ -1,7 +1,8 @@
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { useEffect, useState } from 'react';
-import { getOrders, type OrderRecord } from '../../../orders/orders.api';
+import { getOrders, saveProductPresentation, type OrderRecord } from '../../../orders/orders.api';
+import { reportError } from '../../../../components/ui/feedback';
 import { CatalogueImage, CompanyAvatar } from '../../../orders/CatalogueMedia';
 
 import { useOperationalData } from '../../../blockchain/useOperationalData';
@@ -21,6 +22,9 @@ import {
   TD,
   TechnicalDetails,
   TR,
+  Modal,
+  Textarea,
+  Input,
 } from '../../shared/ui';
 import {
   chainDate,
@@ -56,6 +60,16 @@ export function ProductBatchDetail({
   const [locations, setLocations] = useState<OrderRecord[]>([]);
   const [listingError, setListingError] = useState('');
   const [listingLoading, setListingLoading] = useState(true);
+  const [listingRevision, setListingRevision] = useState(0);
+  const [editing, setEditing] = useState<{
+    expectedHash: string;
+    description: string;
+    category: string;
+    price: string;
+    currency: string;
+  }>();
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState('');
   useEffect(() => {
     let active = true;
     setListingLoading(true);
@@ -80,7 +94,7 @@ export function ProductBatchDetail({
     return () => {
       active = false;
     };
-  }, [batchId]);
+  }, [batchId, listingRevision]);
 
   useEffect(() => {
     let active = true;
@@ -144,7 +158,94 @@ export function ProductBatchDetail({
           variant={p.status === 1 ? 'active' : 'pending'}
         />
         <Btn onClick={onTransfer}>Transfer Product</Btn>
+        {data.actorWallet?.toLowerCase() === p.manufacturer.toLowerCase() &&
+          !listingLoading &&
+          !listingError && (
+            <Btn
+              variant="outline"
+              onClick={() =>
+                setEditing({
+                  expectedHash: catalogueItem?.presentationHash ?? `0x${'00'.repeat(32)}`,
+                  description: catalogueItem?.description ?? '',
+                  category: catalogueItem?.category ?? '',
+                  price: String(catalogueItem?.price ?? ''),
+                  currency: catalogueItem?.currency ?? 'MYR',
+                })
+              }
+            >
+              Edit presentation
+            </Btn>
+          )}
       </div>
+      {editing && (
+        <Modal
+          title="Edit product presentation"
+          onClose={() => {
+            if (!saving) setEditing(undefined);
+          }}
+        >
+          {editError && <Alert type="error" message={editError} />}
+          <Textarea
+            label="Description (optional)"
+            maxLength={1000}
+            value={editing.description}
+            onChange={(description) => setEditing({ ...editing, description })}
+            disabled={saving}
+          />
+          <Input
+            label="Category (optional)"
+            value={editing.category}
+            onChange={(category) => setEditing({ ...editing, category })}
+            disabled={saving}
+          />
+          <Input
+            label="Indicative unit price (optional)"
+            value={editing.price}
+            onChange={(price) => setEditing({ ...editing, price })}
+            disabled={saving}
+          />
+          <Input
+            label="Currency"
+            value={editing.currency}
+            onChange={(currency) => setEditing({ ...editing, currency })}
+            disabled={saving}
+          />
+          <p>
+            Listing information only. Product identity, quantities, ingredients and dates stay
+            unchanged.
+          </p>
+          <div className="action-row">
+            <Btn variant="outline" disabled={saving} onClick={() => setEditing(undefined)}>
+              Cancel
+            </Btn>
+            <Btn
+              disabled={saving}
+              onClick={() => {
+                if (
+                  editing.description.length > 1000 ||
+                  !/^(?:|(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?)$/.test(editing.price) ||
+                  !/^[A-Z]{3}$/.test(editing.currency)
+                ) {
+                  setEditError('Enter a valid description, price and three-letter currency.');
+                  return;
+                }
+                setSaving(true);
+                void saveProductPresentation(batchId, editing)
+                  .then(() => {
+                    setEditing(undefined);
+                    setListingRevision((value) => value + 1);
+                  })
+                  .catch((cause) =>
+                    setEditError(reportError(cause, 'The presentation could not be saved.')),
+                  )
+                  .finally(() => setSaving(false));
+              }}
+            >
+              Save presentation
+            </Btn>
+          </div>
+        </Modal>
+      )}
       <Card>
         <h3>Product batch summary</h3>
         <div className="ingredient-detail__hero mb-[16px]">

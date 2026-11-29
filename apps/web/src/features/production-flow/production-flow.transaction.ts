@@ -3,6 +3,20 @@ import { invalidateNavigationActions } from '../workspaces/action-counts';
 import { BrowserProvider, getAddress, Interface } from 'ethers';
 import { BlockchainTimeWaitError, waitForMinedBlockTime } from '@tracechain/shared';
 import { notify } from '../../components/ui/feedback';
+import { continueWorkflow } from '../blockchain/transaction-progress';
+import { authRequestScope } from '../auth/auth-request-scope';
+import { getAuthSession } from '../auth/auth.api';
+
+const confirmedWorkflowSteps = new Set<string>();
+export class WorkflowContinuationError extends Error {
+  readonly code = 'WORKFLOW_STEP_PENDING';
+  readonly confirmationSucceeded = true;
+  constructor(
+    message = 'Step 1 is confirmed. Resume the remaining step; do not repeat the first transaction.',
+  ) {
+    super(message);
+  }
+}
 
 import { chainConfig } from '../../config/network';
 import { sendPreparedTransaction, type PreparedTransaction } from '../blockchain/blockchain.api';
@@ -54,6 +68,9 @@ export async function submitProductionTransaction(
       `This transaction requires ${chainConfig.name}.`,
     );
   let submissionStarted = false;
+  const workflowKey = transaction.nextTransactions?.length
+    ? `${authRequestScope()}:${actorWallet.toLowerCase()}:${transaction.chainId}:${transaction.to.toLowerCase()}:${transaction.data}:${transaction.value}`
+    : undefined;
   try {
     const provider = new BrowserProvider(walletProvider!);
     if ((await provider.getNetwork()).chainId !== BigInt(transaction.chainId))
@@ -67,91 +84,128 @@ export async function submitProductionTransaction(
         'WRONG_WALLET',
         'Select the wallet used for the authenticated TraceChain session.',
       );
-    if (transaction.notBeforeTimestamp !== undefined) {
-      const block = await waitForMinedBlockTime(
-        async () => {
-          const header = await provider.send('eth_getBlockByNumber', ['latest', false]);
-          return {
-            number: Number(BigInt(header.number)),
-            timestamp: Number(BigInt(header.timestamp)),
-          };
-        },
-        transaction.notBeforeTimestamp,
-        { signal: options.signal, onWaiting: () => options.onPhase?.('waiting') },
-      );
-      options.signal?.throwIfAborted();
-      options.onPhase?.('simulating');
-      if ((await provider.getNetwork()).chainId !== BigInt(transaction.chainId))
-        throw new ProductionTransactionError(
-          'WRONG_NETWORK',
-          `Switch MetaMask to ${chainConfig.name}.`,
-        );
-      signer = await provider.getSigner();
-      if (getAddress(await signer.getAddress()) !== getAddress(actorWallet))
-        throw new ProductionTransactionError(
-          'WRONG_WALLET',
-          'Select the wallet used for the authenticated TraceChain session.',
-        );
-      try {
-        await provider.send('eth_call', [
-          {
-            from: actorWallet,
-            to: transaction.to,
-            data: transaction.data,
-            value: transaction.value,
+    if (!workflowKey || !confirmedWorkflowSteps.has(workflowKey)) {
+      if (transaction.notBeforeTimestamp !== undefined) {
+        const block = await waitForMinedBlockTime(
+          async () => {
+            const header = await provider.send('eth_getBlockByNumber', ['latest', false]);
+            return {
+              number: Number(BigInt(header.number)),
+              timestamp: Number(BigInt(header.timestamp)),
+            };
           },
-          `0x${block.number.toString(16)}`,
-        ]);
-      } catch (error) {
-        const failure = error as { data?: string; info?: { error?: { data?: string } } };
-        let name: string | undefined;
-        try {
-          name = new Interface(transaction.simulationErrors ?? []).parseError(
-            failure.data ?? failure.info?.error?.data ?? '0x',
-          )?.name;
-        } catch {
-          /* No known ABI error: preserve RPC/revert classification below. */
-        }
-        const reasons: Record<string, string> = {
-          InvalidInput:
-            'Check product validity, production/arrival times, locations and whether this transfer already exists.',
-          InvalidState: 'Refresh the product and pickup location state.',
-          InsufficientInventory: 'Refresh available stock at the pickup location.',
-          Unauthorized: 'Check current sender/recipient roles, credentials and permissions.',
-        };
-        if (name && reasons[name])
+          transaction.notBeforeTimestamp,
+          { signal: options.signal, onWaiting: () => options.onPhase?.('waiting') },
+        );
+        options.signal?.throwIfAborted();
+        options.onPhase?.('simulating');
+        if ((await provider.getNetwork()).chainId !== BigInt(transaction.chainId))
           throw new ProductionTransactionError(
-            'REVERTED',
-            `Handoff simulation rejected (${name}). ${reasons[name]} No transaction was submitted.`,
-            'simulation',
+            'WRONG_NETWORK',
+            `Switch MetaMask to ${chainConfig.name}.`,
           );
-        throw error;
+        signer = await provider.getSigner();
+        if (getAddress(await signer.getAddress()) !== getAddress(actorWallet))
+          throw new ProductionTransactionError(
+            'WRONG_WALLET',
+            'Select the wallet used for the authenticated TraceChain session.',
+          );
+        try {
+          await provider.send('eth_call', [
+            {
+              from: actorWallet,
+              to: transaction.to,
+              data: transaction.data,
+              value: transaction.value,
+            },
+            `0x${block.number.toString(16)}`,
+          ]);
+        } catch (error) {
+          const failure = error as { data?: string; info?: { error?: { data?: string } } };
+          let name: string | undefined;
+          try {
+            name = new Interface(transaction.simulationErrors ?? []).parseError(
+              failure.data ?? failure.info?.error?.data ?? '0x',
+            )?.name;
+          } catch {
+            /* No known ABI error: preserve RPC/revert classification below. */
+          }
+          const reasons: Record<string, string> = {
+            InvalidInput:
+              'Check product validity, production/arrival times, locations and whether this transfer already exists.',
+            InvalidState: 'Refresh the product and pickup location state.',
+            InsufficientInventory: 'Refresh available stock at the pickup location.',
+            Unauthorized: 'Check current sender/recipient roles, credentials and permissions.',
+          };
+          if (name && reasons[name])
+            throw new ProductionTransactionError(
+              'REVERTED',
+              `Handoff simulation rejected (${name}). ${reasons[name]} No transaction was submitted.`,
+              'simulation',
+            );
+          throw error;
+        }
+      }
+      options.signal?.throwIfAborted();
+      options.onPhase?.('submitting');
+      submissionStarted = true;
+      const pending = await sendPreparedTransaction(signer, transaction);
+      const receipt = await pending.wait();
+      if (!receipt)
+        throw new ProductionTransactionError(
+          'RPC_ERROR',
+          'The transaction was sent, but its confirmation is unavailable. Check MetaMask activity and refresh records before submitting again.',
+          'submission',
+        );
+      if (receipt.status !== 1)
+        throw new ProductionTransactionError(
+          'REVERTED',
+          'The mined blockchain transaction failed. Refresh the record before deciding whether to retry.',
+          'mined',
+        );
+      invalidateNavigationActions();
+      notify('Blockchain transaction confirmed.', 'success');
+      if (workflowKey) {
+        confirmedWorkflowSteps.add(workflowKey);
+        if (confirmedWorkflowSteps.size > 128)
+          confirmedWorkflowSteps.delete(confirmedWorkflowSteps.values().next().value!);
       }
     }
-    options.signal?.throwIfAborted();
-    options.onPhase?.('submitting');
-    submissionStarted = true;
-    const pending = await sendPreparedTransaction(signer, transaction);
-    const receipt = await pending.wait();
-    if (!receipt)
-      throw new ProductionTransactionError(
-        'RPC_ERROR',
-        'The transaction was sent, but its confirmation is unavailable. Check MetaMask activity and refresh records before submitting again.',
-        'submission',
-      );
-    if (receipt.status !== 1)
-      throw new ProductionTransactionError(
-        'REVERTED',
-        'The mined blockchain transaction failed. Refresh the record before deciding whether to retry.',
-        'mined',
-      );
-    invalidateNavigationActions();
-    notify('Blockchain transaction confirmed.', 'success');
     for (const next of transaction.nextTransactions ?? []) {
-      notify('Confirm the shared proof reference in MetaMask to complete publication.', 'info');
-      await submitProductionTransaction(next, actorWallet);
+      const proceed = await continueWorkflow({
+        completed: 'Step 1 confirmed · Evidence action recorded',
+        next: 'Publish shared evidence reference',
+        reason:
+          'A separate transaction makes the evidence reference discoverable by the other company. The first transaction will not be repeated.',
+      });
+      if (!proceed) throw new WorkflowContinuationError();
+      let session;
+      try {
+        session = await getAuthSession();
+      } catch {
+        throw new WorkflowContinuationError(
+          'Step 1 is confirmed. Authorization could not be checked. Retry to resume publication.',
+        );
+      }
+      if (
+        !session.authenticated ||
+        !session.authorizationReady ||
+        !session.address ||
+        getAddress(session.address) !== getAddress(actorWallet)
+      )
+        throw new WorkflowContinuationError(
+          'Step 1 is confirmed. Sign in with the authorized company wallet before resuming publication.',
+        );
+      try {
+        await submitProductionTransaction(next, actorWallet);
+      } catch (error) {
+        throw new WorkflowContinuationError(
+          `Step 1 is confirmed. ${error instanceof ProductionTransactionError ? error.message : 'The publication step did not complete.'} Retry to resume publication.`,
+        );
+      }
     }
   } catch (error) {
+    if (error instanceof WorkflowContinuationError) throw error;
     if (options.signal?.aborted && !submissionStarted)
       throw new BlockchainTimeWaitError('HANDOFF_CANCELLED');
     if (error instanceof BlockchainTimeWaitError) throw error;

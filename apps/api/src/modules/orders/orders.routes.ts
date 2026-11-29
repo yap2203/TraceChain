@@ -1,6 +1,10 @@
 import { Router } from 'express';
 import { z, ZodError } from 'zod';
-import { catalogueImageSchema, orderActionSchema } from './orders.schema.js';
+import {
+  catalogueImageSchema,
+  orderActionSchema,
+  productPresentationSchema,
+} from './orders.schema.js';
 import { OrdersError, type OrdersService } from './orders.service.js';
 import { AuthError } from '../auth/auth.service.js';
 import { ProductionFlowApiError } from '../production-flow/production-flow.service.js';
@@ -317,6 +321,16 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
       }
     };
   router.get('/branding/:wallet/logo', media('company'));
+  router.post(
+    '/catalogue/products/:batchId/presentation',
+    action((service, session, request) =>
+      service.updateProductPresentation(
+        session,
+        hash.parse(request.params.batchId),
+        productPresentationSchema.parse(request.body),
+      ),
+    ),
+  );
   router.get('/catalogue/ingredients/:batchId/image', media('ingredient'));
   router.get('/catalogue/products/:batchId/image', media('product'));
   router.post(

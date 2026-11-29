@@ -1,4 +1,5 @@
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
+import { continueWorkflow } from '../../../blockchain/transaction-progress';
 import { formatLocationLabel } from '../../../orders/location-format';
 import { RequiredMarker } from '../../../../components/ui/RequiredLabel';
 import { reportError } from '../../../../components/ui/feedback';
@@ -305,6 +306,16 @@ export function CreateProductBatch({
       throw new Error('The confirmed product did not include its on-chain batch ID.');
     if (submitted.imageFile) {
       try {
+        const proceed = await continueWorkflow({
+          completed: 'Product batch created',
+          next: 'Attach product photo',
+          reason:
+            'This separate transaction records the photo reference. Cancelling keeps the product batch and its presentation fields.',
+        });
+        if (!proceed)
+          throw new Error(
+            'Product created. Photo attachment was deferred; do not create the batch again.',
+          );
         await uploadProductCatalogueImage(
           result.batchId,
           await imageFilePayload(submitted.imageFile),
@@ -425,7 +436,33 @@ export function CreateProductBatch({
           type="success"
           message="Confirmed on-chain. The permanent product traceability QR is ready."
         />
-        {presentationWarning && <Alert type="warning" message={presentationWarning} />}
+        {presentationWarning && (
+          <div className="action-row">
+            <Alert type="warning" message={presentationWarning} />
+            {imageFile && (
+              <Btn
+                disabled={busy}
+                onClick={() => {
+                  setBusy(true);
+                  void imageFilePayload(imageFile)
+                    .then((image) => uploadProductCatalogueImage(createdProduct.batchId, image))
+                    .then(() => setPresentationWarning(''))
+                    .catch((cause) =>
+                      setPresentationWarning(
+                        reportError(
+                          cause,
+                          'Photo attachment could not be completed. The product is already created.',
+                        ),
+                      ),
+                    )
+                    .finally(() => setBusy(false));
+                }}
+              >
+                Resume photo attachment
+              </Btn>
+            )}
+          </div>
+        )}
         <div className="product-success__layout">
           <Card className="product-success__details">
             <h3>Product summary</h3>

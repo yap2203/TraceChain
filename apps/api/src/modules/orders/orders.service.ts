@@ -21,6 +21,7 @@ import type { CredentialContentStore } from '../ssi/encrypted-credential.store.j
 import type { ProductionFlowRepository } from '../production-flow/production-flow.repository.js';
 import type { OrdersGateway, ChainRecord } from './orders.gateway.js';
 import type { OrderAction } from './orders.schema.js';
+import { productPresentationSchema } from './orders.schema.js';
 import { supplierStock } from './supplier-stock.js';
 import { readLogistics } from './logistics-state.js';
 import { readBusinessTraceability } from './business-traceability.js';
@@ -1589,8 +1590,22 @@ export class OrdersService {
         ? 'All linked ingredient credentials and product traceability checks are active'
         : 'One or more linked ingredient credentials or traceability checks are not active';
       const image = await this.optionalRead('products', 'getMedia', [batchId]);
-      if (image && !same(image.contentHash, ZeroHash))
-        summary.imagePath = `/catalogue/products/${batchId}/image`;
+      summary.presentationHash = image?.contentHash ?? ZeroHash;
+      if (image && !same(image.contentHash, ZeroHash)) {
+        const content = await this.readPrivateRecord({
+          cid: image.encryptedCid,
+          contentHash: image.contentHash,
+          id: mediaKey('product', batchId),
+          owner: batch.manufacturer,
+        });
+        if (content?.presentation) {
+          const presentation = productPresentationSchema
+            .omit({ expectedHash: true })
+            .parse(content.presentation);
+          Object.assign(summary, presentation);
+        }
+        if (content?.data) summary.imagePath = `/catalogue/products/${batchId}/image`;
+      }
     }
     return summary;
   }
@@ -2029,12 +2044,19 @@ export class OrdersService {
         403,
       );
     const image = validateImage(input);
+    const previous = await this.gateway.read('products', 'getMedia', [batchId]);
+    const content = await this.readPrivateRecord({
+      cid: previous?.encryptedCid,
+      contentHash: previous?.contentHash,
+      id: mediaKey('product', batchId),
+      owner: session.address,
+    });
     const record = await this.replacePresentationRecord(
       mediaKey('product', batchId),
       session.address,
-      image,
+      { ...image, ...(content?.presentation ? { presentation: content.presentation } : {}) },
     );
-    const current = await this.gateway.read('products', 'getMedia', [batchId]);
+    const current = previous;
     return {
       actorWallet: session.address,
       image: {
@@ -2056,6 +2078,57 @@ export class OrdersService {
               record.contentHash,
               record.cid,
             ]),
+    };
+  }
+
+  async updateProductPresentation(
+    sessionId: string | undefined,
+    batchId: string,
+    input: {
+      expectedHash: string;
+      description: string;
+      category: string;
+      price: string;
+      currency: string;
+    },
+  ) {
+    const session = await this.session(sessionId);
+    const product = await this.gateway.read('products', 'getProduct', [batchId]);
+    if (session.role !== CompanyRole.MANUFACTURER || !same(product.manufacturer, session.address))
+      throw new OrdersError(
+        'PRODUCT_OWNER_REQUIRED',
+        'Only this product’s Manufacturer can edit its presentation.',
+        403,
+      );
+    const current = await this.gateway.read('products', 'getMedia', [batchId]);
+    const content = await this.readPrivateRecord({
+      cid: current?.encryptedCid,
+      contentHash: current?.contentHash,
+      id: mediaKey('product', batchId),
+      owner: session.address,
+    });
+    const { expectedHash, ...presentation } = input;
+    if (JSON.stringify(content?.presentation) === JSON.stringify(presentation))
+      return { state: 'COMPLETE' as const, actorWallet: session.address };
+    if (!same(current?.contentHash ?? ZeroHash, expectedHash))
+      throw new OrdersError(
+        'PRODUCT_PRESENTATION_CHANGED',
+        'The presentation changed. Refresh before editing again.',
+      );
+    const { tracechainBinding: _binding, ...existing } = content ?? {};
+    const record = await this.replacePresentationRecord(
+      mediaKey('product', batchId),
+      session.address,
+      { ...existing, presentation },
+    );
+    return {
+      state: 'TRANSACTION_REQUIRED' as const,
+      actorWallet: session.address,
+      transaction: await this.gateway.prepare(session.address, 'products', 'updateMedia', [
+        batchId,
+        record.contentHash,
+        record.cid,
+      ]),
     };
   }
 

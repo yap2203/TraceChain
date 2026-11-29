@@ -2,13 +2,38 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TransactionProgress } from './TransactionProgress';
-import { beginTransaction } from '../../features/blockchain/transaction-progress';
+import { beginTransaction, continueWorkflow } from '../../features/blockchain/transaction-progress';
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+});
+
+it('shows a separate keyboard-accessible Continue step and allows cancellation', async () => {
+  render(<TransactionProgress />);
+  let result!: Promise<boolean>;
+  act(() => {
+    result = continueWorkflow({
+      completed: 'Custody accepted',
+      next: 'Confirm physical receipt',
+      reason: 'Acceptance does not record physical receipt.',
+    });
+  });
+  expect(screen.getByRole('dialog', { name: 'Continue wallet workflow' })).toBeTruthy();
+  expect(screen.getByText('Custody accepted')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(await result).toBe(false);
+  act(() => {
+    result = continueWorkflow({
+      completed: 'Custody accepted',
+      next: 'Confirm physical receipt',
+      reason: 'Acceptance does not record physical receipt.',
+    });
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  expect(await result).toBe(true);
 });
 
 it('opens a blocking modal, prevents Escape dismissal and restores the screen on completion', () => {

@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+vi.mock('../../../blockchain/transaction-progress', () => ({
+  continueWorkflow: vi.fn().mockResolvedValue(true),
+}));
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({

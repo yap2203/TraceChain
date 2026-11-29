@@ -372,6 +372,7 @@ describe('Supplier ingredient-batch API', () => {
         },
         allergen: { kind: 'declaresNone' },
         certificationEntries: entries,
+        description: 'Optional supplier listing description.',
       });
       const prepared = await issuer.prepare('session', input);
       const record = await repository.find(prepared.batchId);
@@ -379,6 +380,8 @@ describe('Supplier ingredient-batch API', () => {
         await dependencies.contentStore.decrypt(record!.encryptedPayload),
       );
       const claims = await readIngredientSdJwtClaims(envelope.sdJwt);
+      expect(envelope.metadata.description).toBe('Optional supplier listing description.');
+      expect(claims).not.toHaveProperty('description');
       expect(claims.vct).toBe('urn:tracechain:credential:ingredient:sd-jwt:v3');
       expect(
         Object.keys(claims).filter((key) => /^certification_[a-f0-9]{32}$/.test(key)),

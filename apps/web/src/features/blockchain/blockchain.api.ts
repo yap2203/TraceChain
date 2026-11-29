@@ -166,7 +166,7 @@ export interface OperationalData {
   evidenceRequests: OperationalEvidenceRequest[];
 }
 export function getOperationalData() {
-  return blockchainRequest<OperationalData>('/operations');
+  return blockchainRequest<OperationalData>('/operations', { signal: AbortSignal.timeout(60_000) });
 }
 
 export function prepareCredentialLifecycle(input: {

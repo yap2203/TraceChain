@@ -18,7 +18,6 @@ import { PaginatedTable } from '../../../../components/ui/PaginatedTable';
 import {
   EvidenceDecision,
   evidenceVerificationFailure,
-  EvidenceHowItWorks,
   ingredientEvidenceStatus,
   DeadlineCell,
   EvidenceStatusSelect,
@@ -364,16 +363,6 @@ export function RetailerEvidenceRequests({
                 onReject={(reason) => void decide(false, reason)}
               />
             )
-          }
-          howItWorks={
-            <EvidenceHowItWorks>
-              <p>
-                These are the Supplier&apos;s own declarations, not independent laboratory or
-                certification-body proof. Verifying checks the signature, the request binding and
-                the credential&apos;s on-chain status; your decision is recorded separately and does
-                not grant any manufacturing or custody rights.
-              </p>
-            </EvidenceHowItWorks>
           }
         />
       </div>

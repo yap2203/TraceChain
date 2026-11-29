@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { requestStatus } from '@tracechain/shared';
 
 import {
@@ -16,6 +16,7 @@ import type { OverviewTask } from './StakeholderOverviewLayout';
 
 /** Loads one overview source; a failure only affects its own section. */
 export function useOverviewSource<T>(load: () => Promise<T>, fallback: string) {
+  const generation = useRef(0);
   const [state, setState] = useState<{
     data?: T;
     error: string;
@@ -27,6 +28,7 @@ export function useOverviewSource<T>(load: () => Promise<T>, fallback: string) {
     refreshing: false,
   });
   const run = useCallback(() => {
+    const request = ++generation.current;
     let active = true;
     setState((current) => ({
       ...current,
@@ -35,10 +37,16 @@ export function useOverviewSource<T>(load: () => Promise<T>, fallback: string) {
       error: '',
     }));
     load()
-      .then((data) => active && setState({ data, error: '', loading: false, refreshing: false }))
+      .then(
+        (data) =>
+          active &&
+          request === generation.current &&
+          setState({ data, error: '', loading: false, refreshing: false }),
+      )
       .catch(
         (cause: unknown) =>
           active &&
+          request === generation.current &&
           setState((current) => ({
             ...current,
             error: cause instanceof Error ? cause.message : fallback,
@@ -51,7 +59,13 @@ export function useOverviewSource<T>(load: () => Promise<T>, fallback: string) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- loaders are module functions
   }, []);
-  useEffect(run, [run]);
+  useEffect(() => {
+    const cancel = run();
+    return () => {
+      cancel();
+      generation.current++;
+    };
+  }, [run]);
   return { ...state, reload: run };
 }
 

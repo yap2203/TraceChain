@@ -27,7 +27,6 @@ import {
 import { reportError } from '../../../../components/ui/feedback';
 import {
   EvidenceDetailLayout,
-  EvidenceHowItWorks,
   EvidenceNextStep,
   ingredientEvidenceStatus,
 } from '../../../orders/EvidenceParts';
@@ -585,19 +584,6 @@ export function SelectiveDisclosure({
             )}
           </>
         )}
-
-        <EvidenceHowItWorks>
-          <p>
-            Only the fields you select, plus the basic batch identity, are shared. Everything else
-            in your ingredient credential stays hidden. Certification requests need at least one
-            complete certification; choosing a document also shares the certification it belongs to.
-          </p>
-          <p>
-            MetaMask asks for one signature to approve the selection, then one transaction records
-            the encrypted response reference. A verified requester identity does not by itself
-            approve sharing. Sharing does not approve any order.
-          </p>
-        </EvidenceHowItWorks>
         <TechnicalDetails
           fields={[
             { label: 'Request ID', value: request.requestId },

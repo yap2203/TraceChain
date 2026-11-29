@@ -1,4 +1,5 @@
 import { useRecordId } from '../../components/ui/ListNavigation';
+import { continueWorkflow } from '../blockchain/transaction-progress';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { confirmedOrderShipment } from './delivery-state';
 import { shipmentStatusVariant } from '../workspaces/shared/shipment-status';
@@ -21,7 +22,10 @@ import {
   type OrderRecord,
   type OrdersState,
 } from './orders.api';
-import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
+import {
+  submitProductionTransaction,
+  WorkflowRefreshPendingError,
+} from '../production-flow/production-flow.transaction';
 import { ProductQrDisplay } from '../product-traceability/ProductQrDisplay';
 import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
@@ -194,6 +198,7 @@ export function ShipmentsWorkspace({
     [reviewDeliveryOrderId, setReviewDeliveryOrderId] = useRecordId('reviewOrderId'),
     [orderId, setOrderId] = useState(initialOrderId),
     [batchId, setBatchId] = useState(initialBatchId);
+  const [receiptAccepted, setReceiptAccepted] = useState('');
   const [from, setFrom] = useState(''),
     [to, setTo] = useState(''),
     [recipient, setRecipient] = useState(''),
@@ -219,24 +224,32 @@ export function ShipmentsWorkspace({
     scanner = useRef(new ZxingTransferQrReader());
   const focusedList =
     view === 'shipments' && !selected && !selectedDeliveryOrder && !reviewDeliveryOrderId;
+  const loadGeneration = useRef(0);
   const load = useCallback(
     async (refresh = false) => {
+      const generation = ++loadGeneration.current;
       setRefreshing(true);
       setRefreshFailed(false);
       try {
-        setData(await getOrders(focusedList ? 'shipment-workspace' : undefined, { refresh }));
+        const result = await getOrders(focusedList ? 'shipment-workspace' : undefined, { refresh });
+        if (generation === loadGeneration.current) setData(result);
       } catch (cause) {
-        setRefreshFailed(true);
+        if (generation === loadGeneration.current) setRefreshFailed(true);
         throw cause;
       } finally {
-        setRefreshing(false);
+        if (generation === loadGeneration.current) setRefreshing(false);
       }
     },
     [focusedList],
   );
   useEffect(() => {
-    void load().catch((cause) => setError(cause.message));
+    let active = true;
+    void load().catch((cause) => {
+      if (active) setError(cause.message);
+    });
     return () => {
+      active = false;
+      loadGeneration.current++;
       cameraAttempt.current++;
       uploadAttempt.current++;
       stop.current?.();
@@ -369,12 +382,22 @@ export function ShipmentsWorkspace({
     try {
       await load(true);
     } catch {
-      throw new Error('Confirmed, but refresh failed. Refresh this page; do not submit again.');
+      throw new WorkflowRefreshPendingError();
     }
   };
   const submit = async (values: Record<string, unknown>) => {
     const prepared = await prepareLogistics({ operationId: crypto.randomUUID(), ...values });
-    await sign(prepared);
+    try {
+      await sign(prepared);
+    } catch (cause) {
+      if (
+        cause instanceof WorkflowRefreshPendingError &&
+        values.action === 'warehouse-decision' &&
+        values.decision === 1
+      )
+        setReceiptAccepted(`${data!.actor.toLowerCase()}:${values.shipmentId}`);
+      throw cause;
+    }
     return prepared;
   };
   const verifyLabel = (value: string) => {
@@ -630,7 +653,11 @@ export function ShipmentsWorkspace({
         <ReadModelStatus state={data} refreshing={!!data && refreshing} failed={refreshFailed} />
       }
       refreshDisabled={busy || !data}
-      onRefresh={() => void run(() => load(true))}
+      onRefresh={() =>
+        void run(async () => {
+          await Promise.all([load(true), loadOffers()]);
+        })
+      }
     />
   ) : (
     <SectionTitle
@@ -679,7 +706,11 @@ export function ShipmentsWorkspace({
             variant="outline"
             icon={<RefreshCw size={16} />}
             disabled={busy || !data}
-            onClick={() => void run(() => load(true))}
+            onClick={() =>
+              void run(async () => {
+                await Promise.all([load(true), loadOffers()]);
+              })
+            }
           >
             Refresh
           </Btn>
@@ -976,13 +1007,28 @@ export function ShipmentsWorkspace({
                 !returning &&
                 intake &&
                 linkedCustodyOffer &&
-                Number(shipment.custodyDecision ?? 0) === 0
-              )
+                Number(shipment.custodyDecision ?? 0) === 0 &&
+                receiptAccepted !== `${data.actor.toLowerCase()}:${shipment.shipmentId}`
+              ) {
                 await submit({
                   action: 'warehouse-decision',
                   shipmentId: shipment.shipmentId,
                   decision: 1,
                 });
+                setReceiptAccepted(`${data.actor.toLowerCase()}:${shipment.shipmentId}`);
+                const proceed = await continueWorkflow({
+                  completed: 'Step 1 confirmed · Custody accepted',
+                  next: 'Confirm physical receipt',
+                  reason:
+                    'Custody acceptance and the scanned physical receipt are separate contract records. The next transaction records the actual receipt and quantities.',
+                });
+                if (!proceed) {
+                  setNotice(
+                    'Custody accepted. Continue receipt when ready; acceptance will not be repeated.',
+                  );
+                  return;
+                }
+              }
               await submit({
                 action: returning ? 'shipment-return' : 'shipment-receive',
                 shipmentId: shipment.shipmentId,
@@ -997,7 +1043,11 @@ export function ShipmentsWorkspace({
             })
           }
         >
-          {returning ? 'Confirm Return' : 'Confirm Receipt'}
+          {returning
+            ? 'Confirm Return'
+            : receiptAccepted === `${data.actor.toLowerCase()}:${shipment.shipmentId}`
+              ? 'Continue receipt'
+              : 'Confirm Receipt'}
         </Btn>
       </div>
       <p className="workspace-arrival-receipt__metamask-note">

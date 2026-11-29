@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { encodeBytes32String } from 'ethers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -151,6 +151,83 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+it.each(['list', 'grid'])(
+  'waits for metadata using the selected %s skeleton without premature fallbacks',
+  async (view) => {
+    window.localStorage.setItem('tracechain.manufacturer.products.view', view);
+    let finish!: (value: ReturnType<typeof orders>) => void;
+    mocks.getOrders.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const page = mount();
+    expect(screen.getByRole('status', { name: 'Loading registered products…' })).toBeTruthy();
+    expect(page.container.querySelector(`.ingredient-grid--${view}`)).toBeTruthy();
+    expect(page.container.querySelectorAll('.manufacturer-product-card')).toHaveLength(0);
+    expect(screen.queryByText('Registered product')).toBeNull();
+    expect(screen.queryByText('No products registered')).toBeNull();
+    await act(async () => finish(orders()));
+    expect(page.container.querySelectorAll('.manufacturer-product-card')).toHaveLength(2);
+    expect(mocks.getOrders).toHaveBeenCalledOnce();
+  },
+);
+
+it('retains product cards during metadata refresh and exposes a retry after failure', async () => {
+  const page = mount();
+  await screen.findByText('Boxed chocolate');
+  let fail!: (reason: Error) => void;
+  mocks.getOrders.mockReturnValueOnce(
+    new Promise((_, reject) => {
+      fail = reject;
+    }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect(page.container.querySelectorAll('.manufacturer-product-card')).toHaveLength(2);
+  expect(screen.queryByRole('status', { name: 'Loading registered products…' })).toBeNull();
+  await act(async () => fail(new Error('Metadata unavailable')));
+  expect(screen.getByText('Boxed chocolate')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Retry metadata' })).toBeTruthy();
+  expect(screen.queryByRole('status', { name: 'Loading registered products…' })).toBeNull();
+});
+
+it('keeps a newly discovered record in a skeleton while older products remain readable', async () => {
+  const page = mount();
+  await screen.findByText('Boxed chocolate');
+  let finish!: (value: ReturnType<typeof orders>) => void;
+  mocks.getOrders.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  const newId = `0x${'55'.repeat(32)}`;
+  mocks.operational.mockReturnValue(
+    operational([...defaultProducts(), { ...defaultProducts()[0], batchId: newId }]),
+  );
+  page.rerender(
+    <ProductBatches onNew={mocks.onNew} onTransfer={mocks.onTransfer} onDetail={mocks.onDetail} />,
+  );
+  expect(screen.getByText('Boxed chocolate')).toBeTruthy();
+  expect(screen.getByRole('status', { name: 'Loading record details' })).toBeTruthy();
+  expect(screen.queryByText('Registered product')).toBeNull();
+  const next = orders();
+  next.catalogue.push({ ...next.catalogue[0], batches: [newId], name: 'Newly resolved product' });
+  await act(async () => finish(next));
+  expect(screen.getByText('Newly resolved product')).toBeTruthy();
+  expect(screen.queryByRole('status', { name: 'Loading record details' })).toBeNull();
+});
+
+it('ends initial metadata failure with known chain records and a retry rather than indefinite loading', async () => {
+  mocks.getOrders.mockRejectedValue(new Error('Metadata unavailable'));
+  const page = mount();
+  await screen.findByRole('button', { name: 'Retry metadata' });
+  expect(page.container.querySelectorAll('.manufacturer-product-card')).toHaveLength(2);
+  expect(screen.queryByRole('status', { name: 'Loading registered products…' })).toBeNull();
+  expect(screen.queryByText('Registered product')).toBeNull();
+  expect(screen.getAllByText('Product metadata unavailable')).toHaveLength(2);
+});
 
 it('shares one product page across List/Grid without fetching another dataset', async () => {
   mocks.operational.mockReturnValue(

@@ -34,7 +34,6 @@ export function IngredientEvidenceReview({
   outcome,
   actions,
   children,
-  howItWorks,
 }: {
   review: EvidenceReview;
   ingredient: string;
@@ -46,7 +45,6 @@ export function IngredientEvidenceReview({
   actions?: ReactNode;
   /** Shown under the Next step box. */
   children?: ReactNode;
-  howItWorks?: ReactNode;
 }) {
   const supplier = review.supplierName ?? 'Supplier';
   const shared = Object.entries(review.sharedClaims).filter(([key]) => key !== 'policyVersion');
@@ -120,7 +118,7 @@ export function IngredientEvidenceReview({
           }))}
         />
       </EvidenceCard>
-      <EvidenceVerificationSummary verification={review.verification} />
+      <EvidenceVerificationSummary verification={review.verification} details={false} />
       <EvidenceNextStep
         tone={outcome.tone === 'done' ? 'done' : outcome.tone === 'closed' ? 'closed' : 'default'}
         title={outcome.title}
@@ -129,12 +127,18 @@ export function IngredientEvidenceReview({
         {actions}
       </EvidenceNextStep>
       {children}
-      {howItWorks}
       <TechnicalDetails
         fields={[
           { label: 'Request ID', value: review.requestId },
           { label: 'Ingredient batch ID', value: review.batchId },
           { label: 'Credential ID', value: review.credentialId },
+          ...(review.verification?.message
+            ? [{ label: 'Verification details', value: review.verification.message }]
+            : []),
+          ...(review.verification?.checks ?? []).map((check, index) => ({
+            label: `Verification check ${index + 1}`,
+            value: check.replaceAll('_', ' ').toLowerCase(),
+          })),
         ]}
       />
     </EvidenceDetailLayout>

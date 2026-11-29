@@ -7,6 +7,10 @@ import type { PreparedTransaction } from '../../../blockchain/blockchain.api';
 import { IngredientBatches } from './IngredientBatchesPage';
 import { RegisterBatch } from './RegisterBatchPage';
 import * as batchApi from './ingredient-batch.api';
+import * as progress from '../../../blockchain/transaction-progress';
+vi.mock('../../../blockchain/transaction-progress', () => ({
+  continueWorkflow: vi.fn().mockResolvedValue(true),
+}));
 import type { IngredientBatchWorkflow, IngredientDocumentExtraction } from './ingredient-batch.api';
 
 const TRANSACTION: PreparedTransaction = {
@@ -30,6 +34,60 @@ afterEach(() => {
 });
 
 describe('Supplier ingredient batch workflow', () => {
+  it('sends an optional listing description without requiring a photo or price', async () => {
+    const prepareWorkflow = vi.fn().mockResolvedValue({ ...BASE_WORKFLOW, state: 'COMPLETE' });
+    render(
+      <RegisterBatch
+        onBack={vi.fn()}
+        prepareWorkflow={prepareWorkflow}
+        submitTransaction={vi.fn()}
+      />,
+    );
+    completeForm();
+    fireEvent.change(screen.getByLabelText('Description (optional)'), {
+      target: { value: 'Natural cocoa for baking.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Register with MetaMask' }));
+    await waitFor(() => expect(prepareWorkflow).toHaveBeenCalledOnce());
+    expect(prepareWorkflow.mock.calls[0][0].description).toBe('Natural cocoa for baking.');
+  });
+
+  it('pauses after credential registration and resumes only the remaining batch transaction', async () => {
+    vi.mocked(progress.continueWorkflow).mockResolvedValueOnce(false);
+    const prepareWorkflow = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...BASE_WORKFLOW,
+        state: 'CREDENTIAL_REGISTRATION_REQUIRED',
+        transaction: TRANSACTION,
+      })
+      .mockResolvedValueOnce({
+        ...BASE_WORKFLOW,
+        state: 'BATCH_REGISTRATION_REQUIRED',
+        transaction: { ...TRANSACTION, data: '0xabcd' },
+      })
+      .mockResolvedValueOnce({
+        ...BASE_WORKFLOW,
+        state: 'BATCH_REGISTRATION_REQUIRED',
+        transaction: { ...TRANSACTION, data: '0xabcd' },
+      })
+      .mockResolvedValue({ ...BASE_WORKFLOW, state: 'COMPLETE' });
+    const submitTransaction = vi.fn().mockResolvedValue(undefined);
+    render(
+      <RegisterBatch
+        onBack={vi.fn()}
+        prepareWorkflow={prepareWorkflow}
+        submitTransaction={submitTransaction}
+      />,
+    );
+    completeForm();
+    fireEvent.click(screen.getByRole('button', { name: 'Register with MetaMask' }));
+    await screen.findByText('Credential confirmed. Resume registration to create the batch.');
+    expect(submitTransaction).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: /Retry registration/ }));
+    await waitFor(() => expect(submitTransaction).toHaveBeenCalledTimes(2));
+    expect(submitTransaction.mock.calls[1][0].data).toBe('0xabcd');
+  });
   it('shares concurrent batch-list reads but fetches fresh data after completion', async () => {
     let finish!: (response: Response) => void;
     const fetch = vi
@@ -398,6 +456,11 @@ describe('Supplier ingredient batch workflow', () => {
         state: 'BATCH_REGISTRATION_REQUIRED',
         transaction: TRANSACTION,
       })
+      .mockResolvedValueOnce({
+        ...BASE_WORKFLOW,
+        state: 'BATCH_REGISTRATION_REQUIRED',
+        transaction: TRANSACTION,
+      })
       .mockResolvedValueOnce({ ...BASE_WORKFLOW, state: 'COMPLETE' });
     const submitTransaction = vi.fn().mockResolvedValue(undefined);
     render(
@@ -415,7 +478,7 @@ describe('Supplier ingredient batch workflow', () => {
       'The ingredient batch was confirmed and read back from the blockchain.',
     );
     expect(submitTransaction).toHaveBeenCalledTimes(2);
-    expect(prepareWorkflow).toHaveBeenCalledTimes(3);
+    expect(prepareWorkflow).toHaveBeenCalledTimes(4);
     expect(new Set(prepareWorkflow.mock.calls.map((call) => call[0].operationId)).size).toBe(1);
   });
   it('does not resend a confirmed transaction when the RPC reread is stale', async () => {

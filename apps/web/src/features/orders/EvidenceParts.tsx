@@ -179,8 +179,10 @@ export function EvidenceDecision({
 
 export function EvidenceVerificationSummary({
   verification,
+  details = true,
 }: {
   verification?: EvidenceVerification;
+  details?: boolean;
 }) {
   const state = verification?.state ?? 'NOT_VERIFIED';
   const badge = verificationBadge(state);
@@ -192,17 +194,19 @@ export function EvidenceVerificationSummary({
           ? 'Checks passed. Acceptance is separate.'
           : (verification?.message ?? 'Shared content is untrusted until verification passes.')}
       </p>
-      <TechnicalDetails
-        fields={[
-          ...(verification?.checks ?? []).map((check, index) => ({
-            label: `Check ${index + 1}`,
-            value: check.replaceAll('_', ' ').toLowerCase(),
-          })),
-          ...(state === 'PASSED' && verification?.message
-            ? [{ label: 'Verification details', value: verification.message }]
-            : []),
-        ]}
-      />
+      {details && (
+        <TechnicalDetails
+          fields={[
+            ...(verification?.checks ?? []).map((check, index) => ({
+              label: `Check ${index + 1}`,
+              value: check.replaceAll('_', ' ').toLowerCase(),
+            })),
+            ...(state === 'PASSED' && verification?.message
+              ? [{ label: 'Verification details', value: verification.message }]
+              : []),
+          ]}
+        />
+      )}
     </section>
   );
 }
@@ -216,16 +220,6 @@ export function evidenceVerificationFailure(cause: unknown): EvidenceVerificatio
         ? cause.message
         : 'Verification is temporarily unavailable. Retry the checks; the evidence has not been marked invalid.',
   };
-}
-
-/** Explanations live here, collapsed, instead of being repeated across the page. */
-export function EvidenceHowItWorks({ children }: { children: ReactNode }) {
-  return (
-    <details className="evidence-how-it-works">
-      <summary>How this works</summary>
-      <div>{children}</div>
-    </details>
-  );
 }
 
 /** Requested company fields: required ones locked on, optional ones toggled by the holder. */

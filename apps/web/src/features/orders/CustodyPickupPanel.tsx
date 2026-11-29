@@ -49,7 +49,6 @@ export function CustodyPickupPanel({
   const sender = same(offer.sender, data.actor);
   const attempt = useRef<AbortController | undefined>(undefined);
   const submitting = useRef(false);
-  const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // The Distributor arranges vehicle and arrival with the pickup; the sender never enters them.
   const missingArrangement = !offer.vehicle || !offer.expectedAt;
   const [confirmed, setConfirmed] = useState(false),
@@ -62,7 +61,6 @@ export function CustodyPickupPanel({
     return () => {
       attempt.current?.abort();
       attempt.current = undefined;
-      clearTimeout(refreshTimer.current);
     };
   }, [offer.offerId]);
   const receiptConfirmed = confirmedOffer === offer.offerId;
@@ -97,14 +95,12 @@ export function CustodyPickupPanel({
         'Handoff recorded. The Distributor scans the label at its warehouse to confirm receipt.',
         'success',
       );
-      // Chain events count after the confirmation window; refresh once it passes.
-      refreshTimer.current = setTimeout(() => void onChanged().catch(() => undefined), 30_000);
       await onChanged();
     } catch (cause) {
       if (attempt.current !== controller) return;
       setError(
         confirmedOnChain
-          ? 'The handoff transaction was confirmed, but the shipment refresh is pending. Refresh records; do not submit the handoff again.'
+          ? 'Shipment refresh unavailable. Use Refresh above.'
           : controller.signal.aborted
             ? 'Handoff preparation cancelled. Retry keeps the captured handoff time.'
             : reportError(cause, 'The handoff could not be recorded.'),
@@ -167,25 +163,10 @@ export function CustodyPickupPanel({
               type="info"
               message={
                 receiptConfirmed
-                  ? 'Handoff confirmed. The shipment opens here once the indexed record refreshes. Do not submit the handoff again.'
-                  : 'Handoff submitted. The shipment opens here once the chain confirms it. Do not submit the handoff again.'
+                  ? 'Handoff confirmed. Updating shipment… Do not submit the handoff again.'
+                  : 'Handoff recorded. Updating shipment… Do not submit the handoff again.'
               }
             />
-            {receiptConfirmed && (
-              <Btn
-                onClick={() =>
-                  void onChanged()
-                    .then(() => setError(''))
-                    .catch(() =>
-                      setError(
-                        'The handoff is confirmed. Shipment refresh is still unavailable; do not submit again.',
-                      ),
-                    )
-                }
-              >
-                Refresh records
-              </Btn>
-            )}
           </div>
         ) : !sender ? (
           <div className="workspace-custody-detail__next-copy">

@@ -33,6 +33,8 @@ export { TechnicalIdentifier } from './TechnicalIdentifier';
 export { WorkflowHelp } from './WorkflowHelp';
 export {
   InventoryFact,
+  InventorySkeleton,
+  InventoryCardSkeleton,
   InventorySummaryCard,
   InventoryViewToggle,
   openCardOnClick,

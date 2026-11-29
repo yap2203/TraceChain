@@ -1,6 +1,7 @@
 import { useListState, useRecordId } from '../../components/ui/ListNavigation';
 import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
 import { ListToolbar } from '../workspaces/shared/ui/ListPage';
+import { InventorySkeleton } from '../workspaces/shared/ui/InventoryControls';
 import { CustodyIngredientList } from './CustodyIngredientList';
 import {
   CURRENT_INGREDIENT_REQUEST_CLAIMS as INGREDIENT_REQUEST_CLAIMS,
@@ -8,7 +9,6 @@ import {
 } from '@tracechain/shared';
 import { IngredientRequestPolicyFields } from '../production-flow/IngredientRequestPolicyFields';
 import { formatLocationLabel } from './location-format';
-import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { PackageSearch, Search, ShieldCheck } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -722,6 +722,12 @@ function CatalogueDetail({
           <div className="catalogue-dialog-section__heading">
             <h3>Batch details</h3>
           </div>
+          {hasPresentationValue(batch.description ?? item.description) && (
+            <div>
+              <h4>Description</h4>
+              <p>{batch.description ?? item.description}</p>
+            </div>
+          )}
           <dl className="catalogue-batch-grid">
             <Fact
               label="Batch reference"
@@ -906,7 +912,7 @@ function CatalogueDetail({
 }
 
 export function CatalogueSkeleton() {
-  return <LoadingIndicator page label="Loading catalogue" />;
+  return <InventorySkeleton view="grid" label="Loading catalogue" />;
 }
 
 function Fact({ label, value }: { label: string; value: string }) {

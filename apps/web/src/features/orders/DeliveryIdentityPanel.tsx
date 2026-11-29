@@ -15,7 +15,6 @@ import {
   EvidenceVerificationSummary,
   evidenceVerificationFailure,
   EvidenceFieldList,
-  EvidenceHowItWorks,
   EvidenceNextStep,
   SharedClaims,
   claimValueAvailable,
@@ -395,7 +394,7 @@ export function DeliveryIdentityPanel({
         />
       )}
       {!supplier && status?.verification && (
-        <EvidenceVerificationSummary verification={status.verification} />
+        <EvidenceVerificationSummary verification={status.verification} details={false} />
       )}
       {!material && (
         <EvidenceNextStep
@@ -463,22 +462,17 @@ export function DeliveryIdentityPanel({
           </div>
         </div>
       )}
-      <EvidenceHowItWorks>
-        <p>
-          The {sellerLabel.toLocaleLowerCase()} shares selected fields from its signed company
-          credential. The shared proof is encrypted, stored on IPFS and referenced on-chain, and
-          only works for this request, recipient and deadline.
-        </p>
-        <p>
-          Sharing needs a MetaMask signature plus one transaction. Sharing or verifying evidence
-          does not accept the custody offer or move stock, and later actions re-check the
-          company&apos;s current authorization.
-        </p>
-      </EvidenceHowItWorks>
       <TechnicalDetails
         fields={[
           { label: 'Reference ID', value: order.orderId },
           { label: 'Raw proof status', value: rawStatus },
+          ...(status?.verification?.message
+            ? [{ label: 'Verification details', value: status.verification.message }]
+            : []),
+          ...(status?.verification?.checks ?? []).map((check: string, index: number) => ({
+            label: `Verification check ${index + 1}`,
+            value: check.replaceAll('_', ' ').toLowerCase(),
+          })),
           ...(order.delivery.identityCredentialHash
             ? [{ label: 'Identity credential hash', value: order.delivery.identityCredentialHash }]
             : []),
@@ -521,6 +515,7 @@ export function DeliveryIdentityPanel({
               </ul>
             </div>
             <div className="company-evidence-review__actions action-row">
+              <p>Sign the proof first; publication requires a separate MetaMask transaction.</p>
               <Btn variant="outline" disabled={busy} onClick={() => setReviewOpen(false)}>
                 Cancel
               </Btn>

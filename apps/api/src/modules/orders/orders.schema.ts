@@ -187,3 +187,13 @@ export const catalogueImageSchema = z
     mimeType: z.enum(catalogueImageMimeTypes),
   })
   .strict();
+
+export const productPresentationSchema = z
+  .object({
+    expectedHash: hash,
+    description: z.string().trim().max(1000),
+    category: z.string().trim().max(120),
+    price: z.string().regex(/^(?:|(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?)$/),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+  })
+  .strict();

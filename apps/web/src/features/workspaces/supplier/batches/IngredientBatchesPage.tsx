@@ -40,8 +40,10 @@ import {
   Btn,
   EmptyState,
   Input,
+  Textarea,
   InventoryFact as Fact,
   InventorySummaryCard,
+  InventorySkeleton,
   InventoryViewToggle,
   openCardOnClick,
   Modal,
@@ -103,20 +105,27 @@ export function IngredientBatches({
     currency: 'MYR',
   });
 
+  const loadGeneration = useRef(0);
   const load = useCallback(async (withLoading = false) => {
+    const generation = ++loadGeneration.current;
     if (withLoading) setLoading(true);
     setError('');
     try {
-      setData(await getOrders('supplier-inventory'));
+      const result = await getOrders('supplier-inventory');
+      if (generation === loadGeneration.current) setData(result);
     } catch (cause) {
+      if (generation !== loadGeneration.current) return;
       setError(message(cause, 'The ingredient batch service is unavailable.'));
     } finally {
-      setLoading(false);
+      if (generation === loadGeneration.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadGeneration.current++;
+    };
   }, [load]);
 
   const items = useMemo(
@@ -432,7 +441,7 @@ export function IngredientBatches({
       {selected ? null : loading && !data ? (
         <>
           <ListToolbarLoading />
-          <IngredientLoading />
+          <InventorySkeleton view={view} label="Loading ingredient batches" />
         </>
       ) : !data ? null : !items.length ? (
         <EmptyState
@@ -523,7 +532,7 @@ export function IngredientBatches({
                 required
                 maxLength={80}
               />
-              <Input
+              <Textarea
                 label="Listing description"
                 value={form.description}
                 onChange={(description) => setForm((current) => ({ ...current, description }))}
@@ -939,10 +948,6 @@ function IngredientDetailPage({
       </div>
     </section>
   );
-}
-
-function IngredientLoading() {
-  return <LoadingIndicator page label="Loading ingredient batches" />;
 }
 
 function readIngredientView(): IngredientView {

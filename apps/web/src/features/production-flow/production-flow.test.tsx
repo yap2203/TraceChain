@@ -1,6 +1,15 @@
 // @vitest-environment jsdom
 
 import { metaMaskConnection } from '../auth/metamask-connection';
+import { workflowContinuation } from '../blockchain/transaction-progress';
+import { getAuthSession } from '../auth/auth.api';
+vi.mock('../auth/auth.api', () => ({
+  getAuthSession: vi.fn().mockResolvedValue({
+    authenticated: true,
+    authorizationReady: true,
+    address: '0x3000000000000000000000000000000000000003',
+  }),
+}));
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -114,6 +123,47 @@ afterEach(() => {
 });
 
 describe('production transaction workflow', () => {
+  it('preserves step one when authorization revalidation is unavailable before step two', async () => {
+    vi.mocked(getAuthSession).mockRejectedValueOnce(new Error('API unavailable'));
+    const chained = {
+      ...TRANSACTION,
+      data: '0xcafeba',
+      nextTransactions: [{ ...TRANSACTION, data: '0xab02' }],
+    };
+    const result = submitProductionTransaction(chained, MANUFACTURER).catch((cause) => cause);
+    await waitFor(() => expect(workflowContinuation()).toBeTruthy());
+    workflowContinuation()!.finish(true);
+    expect(await result).toMatchObject({
+      confirmationSucceeded: true,
+      message:
+        'Step 1 is confirmed. Authorization could not be checked. Retry to resume publication.',
+    });
+    expect(mocks.sendPreparedTransaction).toHaveBeenCalledOnce();
+  });
+  it('requires Continue before publication and resumes after cancellation without repeating step one', async () => {
+    const chained = {
+      ...TRANSACTION,
+      data: '0x1234ab',
+      nextTransactions: [{ ...TRANSACTION, data: '0xabcd' }],
+    };
+    const first = submitProductionTransaction(chained, MANUFACTURER).catch((cause) => cause);
+    await waitFor(() =>
+      expect(workflowContinuation()?.next).toBe('Publish shared evidence reference'),
+    );
+    expect(mocks.sendPreparedTransaction).toHaveBeenCalledTimes(1);
+    workflowContinuation()!.finish(false);
+    expect(await first).toMatchObject({
+      code: 'WORKFLOW_STEP_PENDING',
+      confirmationSucceeded: true,
+    });
+    const resumed = submitProductionTransaction(chained, MANUFACTURER);
+    await waitFor(() => expect(workflowContinuation()).toBeTruthy());
+    expect(mocks.sendPreparedTransaction).toHaveBeenCalledTimes(1);
+    workflowContinuation()!.finish(true);
+    await resumed;
+    expect(mocks.sendPreparedTransaction).toHaveBeenCalledTimes(2);
+    expect(mocks.sendPreparedTransaction.mock.calls[1][1].data).toBe('0xabcd');
+  });
   it('uses the already connected Mobile provider without a desktop injected wallet', async () => {
     Object.defineProperty(window, 'ethereum', { configurable: true, value: undefined });
     vi.spyOn(metaMaskConnection, 'getConnectedProvider').mockReturnValue({ request: vi.fn() });

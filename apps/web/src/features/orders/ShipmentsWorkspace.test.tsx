@@ -1,6 +1,10 @@
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import type { ReactElement } from 'react';
 // @vitest-environment jsdom
+import * as progress from '../blockchain/transaction-progress';
+vi.mock('../blockchain/transaction-progress', () => ({
+  continueWorkflow: vi.fn().mockResolvedValue(true),
+}));
 import {
   act,
   cleanup,
@@ -461,7 +465,10 @@ describe('unified warehouse shipments', () => {
       <ShipmentsWorkspace role="distributor" section="intake" initialShipmentId={shipmentId} />,
     );
 
-    const image = await screen.findByRole('img', { name: 'Actual flour' });
+    const image = await screen.findByAltText('Actual flour');
+    expect(screen.getByRole('status', { name: 'Loading Actual flour' })).toBeTruthy();
+    fireEvent.load(image);
+    expect(screen.getByRole('img', { name: 'Actual flour' })).toBeTruthy();
     expect(image.getAttribute('src')).toBe('blob:ingredient');
     expect(mocks.media).toHaveBeenCalledWith('/catalogue/ingredients/actual/image');
   });
@@ -501,6 +508,80 @@ describe('unified warehouse shipments', () => {
       'warehouse-decision',
       'shipment-receive',
     ]);
+  });
+  it('resumes receipt after cancelling step two without repeating confirmed custody acceptance', async () => {
+    vi.mocked(progress.continueWorkflow).mockResolvedValueOnce(false);
+    const next = structuredClone(state);
+    next.logistics!.shipments[0].custodyDecision = 0;
+    mocks.get.mockResolvedValue(next);
+    mocks.offers.mockResolvedValue({
+      offers: [
+        {
+          offerId: hash('a'),
+          shipmentId,
+          sender: supplier,
+          distributor: carrier,
+          status: 'DISPATCHED',
+        },
+      ],
+    });
+    render(
+      <ShipmentsWorkspace role="distributor" section="intake" initialShipmentId={shipmentId} />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan package QR' }));
+    fireEvent.click(screen.getByLabelText(/I physically received/));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }));
+    await screen.findByText(
+      'Custody accepted. Continue receipt when ready; acceptance will not be repeated.',
+    );
+    expect(mocks.sign).toHaveBeenCalledOnce();
+    expect(
+      screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }).textContent,
+    ).toContain('Continue receipt');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }));
+    await waitFor(() => expect(mocks.sign).toHaveBeenCalledTimes(2));
+    expect(mocks.prepare.mock.calls.map(([input]) => input.action)).toEqual([
+      'warehouse-decision',
+      'shipment-receive',
+    ]);
+  });
+  it('uses only the header Refresh to reconcile a pickup offer into its confirmed shipment', async () => {
+    const offerId = hash('a');
+    const scheduled = {
+      offerId,
+      kind: 1,
+      batchId: hash('5'),
+      quantity: '100',
+      unit: 'kg',
+      sender: supplier,
+      distributor: carrier,
+      senderName: 'Supplier',
+      distributorName: 'Distributor',
+      itemName: 'Actual flour',
+      fromLocation: hash('1'),
+      toLocation: hash('2'),
+      status: 'SCHEDULED',
+      plannedShipmentId: shipmentId,
+      pickupAt: now + 1800,
+      expectedAt: now + 7200,
+      vehicle: 'ABC123',
+    };
+    mocks.offers
+      .mockResolvedValueOnce({ offers: [scheduled] })
+      .mockResolvedValue({ offers: [{ ...scheduled, status: 'DISPATCHED', shipmentId }] });
+    render(<ShipmentsWorkspace role="distributor" section="tracking" initialOfferId={offerId} />);
+    await screen.findByText(/At pickup, check the TraceChain label/);
+    expect(screen.queryByRole('button', { name: 'Refresh records' })).toBeNull();
+    const initialReads = mocks.get.mock.calls.length;
+    const initialOffers = mocks.offers.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByRole('heading', { name: 'Delivery Tracking' });
+    expect(mocks.offers).toHaveBeenCalledTimes(initialOffers + 1);
+    const refreshedReads = mocks.get.mock.calls
+      .slice(initialReads)
+      .map((args) => JSON.stringify(args));
+    expect(new Set(refreshedReads).size).toBe(refreshedReads.length);
+    expect(mocks.sign).not.toHaveBeenCalled();
   });
   it('shows direct-carrier requests separately from custody intake and permits accept/reject', async () => {
     const next = structuredClone(state);
@@ -645,7 +726,9 @@ describe('unified warehouse shipments', () => {
 
     render(<ShipmentsWorkspace role="distributor" section="deliveries" initialKind="ingredient" />);
 
-    const image = await screen.findByRole('img', { name: 'Actual flour presentation image' });
+    const image = await screen.findByAltText('Actual flour presentation image');
+    fireEvent.load(image);
+    expect(screen.getByRole('img', { name: 'Actual flour presentation image' })).toBeTruthy();
     expect(image.getAttribute('src')).toBe('blob:delivery-ingredient');
   });
   it('filters ingredient delivery records with summaries and status tabs', async () => {
