@@ -87,6 +87,23 @@ function show(page = 'overview', role: WorkspaceRole = 'supplier') {
   );
 }
 
+it('toggles the whole parent row without navigating and opens the selected child', () => {
+  render(
+    <MemoryRouter initialEntries={['/manufacturer/overview']}>
+      <RoutedWorkspace />
+    </MemoryRouter>,
+  );
+  const button = screen.getByRole('button', { name: /^Expand Orders/ });
+  fireEvent.click(within(button).getByText('Orders'));
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByLabelText('Route').textContent).toBe('/manufacturer/overview');
+  fireEvent.click(button);
+  expect(button.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(button);
+  fireEvent.click(screen.getByRole('link', { name: /^Product requests/ }));
+  expect(screen.getByLabelText('Route').textContent).toBe('/manufacturer/product-orders');
+});
+
 it('synchronizes child links and page tabs, preserving list state and browser Back/Forward without fetching', () => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
@@ -98,13 +115,11 @@ it('synchronizes child links and page tabs, preserving list state and browser Ba
   const nav = screen.getByRole('navigation', { name: /navigation$/ });
   fireEvent.change(screen.getByLabelText('List search'), { target: { value: 'Cocoa' } });
   fireEvent.click(screen.getByRole('button', { name: 'Third page' }));
-  fireEvent.click(within(nav).getByRole('link', { name: /Product requests from Retailers/ }));
+  fireEvent.click(within(nav).getByRole('link', { name: /Product requests/ }));
   expect(screen.getByLabelText('Route').textContent).toBe('/manufacturer/product-orders');
-  expect(
-    screen
-      .getByRole('tab', { name: /Product requests from Retailers/ })
-      .getAttribute('aria-selected'),
-  ).toBe('true');
+  expect(screen.getByRole('tab', { name: /Product requests/ }).getAttribute('aria-selected')).toBe(
+    'true',
+  );
   fireEvent.click(screen.getByRole('tab', { name: 'Ingredient requests to Suppliers' }));
   expect((screen.getByLabelText('List search') as HTMLInputElement).value).toBe('Cocoa');
   expect(screen.getByLabelText('List page').textContent).toBe('3');
@@ -125,12 +140,12 @@ it('retains child highlighting on a direct detail link without showing parent li
   const nav = screen.getByRole('navigation', { name: /navigation$/ });
   expect(
     within(nav)
-      .getByRole('link', { name: /Product requests from Retailers/ })
+      .getByRole('link', { name: /Product requests/ })
       .getAttribute('aria-current'),
   ).toBe('page');
   expect(screen.queryByRole('tablist')).toBeNull();
   expect(
-    screen.getByRole('button', { name: 'Collapse Orders' }).getAttribute('aria-expanded'),
+    screen.getByRole('button', { name: /^Collapse Orders/ }).getAttribute('aria-expanded'),
   ).toBe('true');
 });
 
@@ -141,8 +156,8 @@ it('uses the same expandable links inside the mobile drawer and closes after cho
     </MemoryRouter>,
   );
   fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Expand Orders' }));
-  fireEvent.click(screen.getByRole('link', { name: /Product requests from Retailers/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Expand Orders/ }));
+  fireEvent.click(screen.getByRole('link', { name: /Product requests/ }));
   expect(screen.getByLabelText('Route').textContent).toBe('/manufacturer/product-orders');
   expect(
     screen.getByRole('button', { name: 'Open navigation' }).getAttribute('aria-expanded'),
@@ -169,7 +184,9 @@ describe('workspace navigation and guidance', () => {
     (role, page, label) => {
       show(page, role);
       const navigation = screen.getByRole('navigation', { name: /navigation$/ });
-      const disclosure = within(navigation).getByRole('button', { name: `Collapse ${label}` });
+      const disclosure = within(navigation).getByRole('button', {
+        name: new RegExp(`^Collapse ${label}(?:,|$)`),
+      });
       expect(disclosure.getAttribute('aria-expanded')).toBe('true');
       const children = document.getElementById(disclosure.getAttribute('aria-controls')!)!;
       expect(
@@ -186,7 +203,7 @@ describe('workspace navigation and guidance', () => {
       fireEvent.click(disclosure);
       expect(
         within(navigation)
-          .getByRole('button', { name: `Expand ${label}` })
+          .getByRole('button', { name: new RegExp(`^Expand ${label}(?:,|$)`) })
           .getAttribute('aria-expanded'),
       ).toBe('false');
       expect(within(children).queryByRole('link')).toBeNull();
@@ -252,14 +269,14 @@ describe('workspace navigation and guidance', () => {
   it('shows merged pages as one sidebar entry with tabs for each page', () => {
     show('product-orders', 'manufacturer');
     const navigation = screen.getByRole('navigation', { name: 'Manufacturer navigation' });
-    const orders = within(navigation).getByRole('link', {
-      name: 'Orders, action count unavailable',
+    const orders = within(navigation).getByRole('button', {
+      name: 'Collapse Orders, action count unavailable',
     });
-    expect(orders.getAttribute('href')).toBe(workspacePath('manufacturer', 'orders'));
-    expect(orders.getAttribute('aria-current')).toBe('location');
+    expect(orders.getAttribute('aria-expanded')).toBe('true');
+    expect(orders.querySelector('a')).toBeNull();
     expect(
       within(navigation)
-        .getByRole('link', { name: 'Product requests from Retailers, action count unavailable' })
+        .getByRole('link', { name: 'Product requests, action count unavailable' })
         .getAttribute('aria-current'),
     ).toBe('page');
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Orders');
@@ -316,7 +333,7 @@ describe('workspace navigation and guidance', () => {
     show('orders');
     expect(screen.queryByText('How to use this page')).toBeNull();
     expect(
-      screen.getByRole('link', { name: 'Evidence Exchange, action count unavailable' }),
+      screen.getByRole('button', { name: 'Expand Evidence Exchange, action count unavailable' }),
     ).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Sent requests' })).toBeNull();
   });
@@ -380,7 +397,7 @@ it('shares an accessible red needs-action count between sidebar and destination 
       authRequestScope(),
     ),
   );
-  expect(screen.getByRole('link', { name: 'Orders, 1 action required' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Collapse Orders, 1 action required' })).toBeTruthy();
   expect(
     screen.getByRole('tab', { name: 'Product requests from Retailers, 1 action required' }),
   ).toBeTruthy();
@@ -392,7 +409,9 @@ it('shares an accessible red needs-action count between sidebar and destination 
       true,
     ),
   );
-  expect(screen.getByRole('link', { name: 'Orders, action count unavailable' })).toBeTruthy();
+  expect(
+    screen.getByRole('button', { name: 'Collapse Orders, action count unavailable' }),
+  ).toBeTruthy();
   act(() =>
     observeNavigationData(
       '?scope=order-list&direction=received',
@@ -400,7 +419,7 @@ it('shares an accessible red needs-action count between sidebar and destination 
       authRequestScope(),
     ),
   );
-  expect(screen.getByRole('link', { name: 'Orders' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /^Collapse Orders/ })).toBeTruthy();
   expect(document.querySelector('.workspace-action-count')).toBeNull();
 });
 
@@ -416,7 +435,9 @@ it.each(['orders', 'product-orders'])(
     expect(selected?.tabIndex).toBe(0);
     expect(tabs.querySelectorAll('.workspace-action-slot')).toHaveLength(2);
     act(() => beginNavigationData('?scope=order-list&direction=received'));
-    expect(screen.getByRole('link', { name: 'Orders, loading action count' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Collapse Orders, loading action count' }),
+    ).toBeTruthy();
     expect(
       screen.getByRole('tab', { name: 'Product requests from Retailers, loading action count' }),
     ).toBeTruthy();
@@ -427,13 +448,17 @@ it.each(['orders', 'product-orders'])(
         authRequestScope(),
       ),
     );
-    expect(screen.getByRole('link', { name: 'Orders, 2 actions required' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Collapse Orders, 2 actions required' }),
+    ).toBeTruthy();
     view.unmount();
     show(page === 'orders' ? 'product-orders' : 'orders', 'manufacturer');
     expect(
       screen.getByRole('tab', { name: 'Product requests from Retailers, 2 actions required' }),
     ).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Orders, 2 actions required' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Collapse Orders, 2 actions required' }),
+    ).toBeTruthy();
     expect(screen.queryByText('?')).toBeNull();
   },
 );

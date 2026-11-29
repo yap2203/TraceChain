@@ -190,9 +190,14 @@
   .workspace-nav-disclosure {
     display: flex;
     align-items: center;
-    justify-content: center;
-    width: 36px;
-    flex-shrink: 0;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+    padding: 10px 12px;
+    text-align: left;
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.5;
     border: 0;
     border-radius: 7px;
     background: transparent;
@@ -203,7 +208,18 @@
     background: var(--c-teal-light);
     color: var(--c-teal);
   }
-  .workspace-nav-disclosure svg {
+  .workspace-nav-disclosure > span:first-of-type {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .workspace-nav-disclosure > svg {
+    flex-shrink: 0;
+  }
+  .workspace-nav-disclosure.active {
+    box-shadow: inset 3px 0 var(--c-teal);
+  }
+  .workspace-nav-disclosure > svg:last-child {
     transition: transform 150ms ease;
   }
   .workspace-nav-disclosure svg.is-expanded {

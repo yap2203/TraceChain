@@ -26,6 +26,18 @@ import {
 } from '../../components/ui/ListNavigation';
 import { chainConfig } from '../../config/network';
 
+const sidebarLabels: Record<string, string> = {
+  'Ingredient requests to Suppliers': 'Ingredient requests',
+  'Product requests from Retailers': 'Product requests',
+  'Stock at distributors': 'Distributor stock',
+  'Arriving at warehouses': 'Incoming stock',
+  'Ingredients to Manufacturers': 'Ingredient deliveries',
+  'Products to Retailers': 'Product deliveries',
+  'Ingredients arriving': 'Incoming ingredients',
+  'Products leaving': 'Outgoing products',
+  'Products arriving': 'Incoming products',
+};
+
 function WorkspaceNavigationItem({
   label,
   Icon,
@@ -60,51 +72,58 @@ function WorkspaceNavigationItem({
   return (
     <div className="workspace-nav-item">
       <div className={`workspace-nav-item__row${active ? ' is-active' : ''}`}>
-        <Link
-          to={parentPath}
-          className={active ? 'active' : ''}
-          aria-current={active ? (expandable ? 'location' : 'page') : undefined}
-          aria-label={actionCountLabel(count, label)}
-          title={
-            count === null
-              ? 'Action count unavailable until records refresh successfully'
-              : undefined
-          }
-          onClick={onNavigate}
-        >
-          <Icon aria-hidden="true" size={18} strokeWidth={1.8} style={{ flexShrink: 0 }} />
-          <span>{label}</span>
-          <ActionCountBadge count={count} label={label} reserveSpace />
-        </Link>
-        {expandable && (
+        {expandable ? (
           <button
             type="button"
-            className="workspace-nav-disclosure"
-            aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}
+            className={`workspace-nav-disclosure${active ? ' active' : ''}`}
+            aria-label={actionCountLabel(count, `${expanded ? 'Collapse' : 'Expand'} ${label}`)}
             aria-controls={childrenId}
             aria-expanded={expanded}
             onClick={() => setExpanded((value) => !value)}
           >
+            <Icon aria-hidden="true" size={18} strokeWidth={1.8} />
+            <span>{label}</span>
+            <ActionCountBadge count={count} label={label} reserveSpace />
             <ChevronDown aria-hidden="true" size={16} className={expanded ? 'is-expanded' : ''} />
           </button>
+        ) : (
+          <Link
+            to={parentPath}
+            className={active ? 'active' : ''}
+            aria-current={active ? (expandable ? 'location' : 'page') : undefined}
+            aria-label={actionCountLabel(count, label)}
+            title={
+              count === null
+                ? 'Action count unavailable until records refresh successfully'
+                : undefined
+            }
+            onClick={onNavigate}
+          >
+            <Icon aria-hidden="true" size={18} strokeWidth={1.8} style={{ flexShrink: 0 }} />
+            <span>{label}</span>
+            <ActionCountBadge count={count} label={label} reserveSpace />
+          </Link>
         )}
       </div>
       {expandable && (
         <ul className="workspace-nav-children" id={childrenId} hidden={!expanded}>
-          {pages.map(([id, childLabel]) => (
-            <li key={id}>
-              <Link
-                to={pathForPage(id)}
-                onClick={onNavigate}
-                className={page === id ? 'active' : ''}
-                aria-current={page === id ? 'page' : undefined}
-                aria-label={actionCountLabel(childCount(id), childLabel)}
-              >
-                <span>{childLabel}</span>
-                <ActionCountBadge count={childCount(id)} label={childLabel} reserveSpace />
-              </Link>
-            </li>
-          ))}
+          {pages.map(([id, fullLabel]) => {
+            const childLabel = sidebarLabels[fullLabel] ?? fullLabel;
+            return (
+              <li key={id}>
+                <Link
+                  to={pathForPage(id)}
+                  onClick={onNavigate}
+                  className={page === id ? 'active' : ''}
+                  aria-current={page === id ? 'page' : undefined}
+                  aria-label={actionCountLabel(childCount(id), childLabel)}
+                >
+                  <span>{childLabel}</span>
+                  <ActionCountBadge count={childCount(id)} label={childLabel} reserveSpace />
+                </Link>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

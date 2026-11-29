@@ -1,5 +1,10 @@
 # Project Progress
 
+## 2026-11-29 - Simpler sidebar dropdowns
+
+- Multi-view sidebar sections now use one full-width disclosure button for the icon, label, count and chevron. Clicking the row expands/collapses without navigating; child links retain the existing destinations. Single-view entries remain links. Removed the repeated sidebar company/role block; the top-right company identity and Account details remain available.
+- Shortened sidebar child wording while retaining contextual page-tab labels, existing action counts, direct-link highlighting and shared mobile navigation. No API calls or workflow rules changed.
+
 ## 2026-11-29 - Expandable shared sidebar sections
 
 - Added one shared sidebar-item presentation with a separately navigable parent link, keyboard-accessible disclosure button, `aria-expanded`/`aria-controls`, compact wrapping children and exact-child highlighting. Current sections expand on direct navigation/reload, and mobile uses the same tree with hidden children excluded from the focus trap. Existing single-view entries remain links; role route definitions and permissions are unchanged.

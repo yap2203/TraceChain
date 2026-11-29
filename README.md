@@ -1217,8 +1217,8 @@ The role sidebars separate incoming/outgoing orders, custody offers, warehouse a
 deliveries. Retailer shipments contain products only. Administrator navigation contains company
 administration, permissions, discrepancies and audit rather than operational ordering.
 Evidence requests share one Evidence Exchange destination with separate incoming and outgoing tabs.
-Multi-view sidebar entries have a separate expand/collapse chevron and compact child links; clicking
-the parent label still opens its existing default page. Shared navigation definitions drive both
+Multi-view sidebar entries expand/collapse when their whole row is clicked, with the chevron inside
+the same button. Compact child links open each view, with shorter sidebar labels. Shared navigation definitions drive both
 sidebar children and the existing page switches. The current section expands on direct load/reload,
 the exact child remains highlighted on detail pages, and parent list tabs remain hidden on details.
 The mobile drawer uses the same links and closes after navigation. Existing per-view list state and
