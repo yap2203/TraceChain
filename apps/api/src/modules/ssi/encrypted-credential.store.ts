@@ -1,5 +1,9 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { countRead, measureRead } from '../blockchain/read-timing.js';
+import {
+  uploadFilebaseEnvelope,
+  type FilebaseUploadConfiguration,
+} from './filebase-ipfs-upload.js';
 
 export interface EncryptedCredentialPayload {
   algorithm: 'aes-256-gcm';
@@ -88,13 +92,14 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
     private readonly pinningToken: string,
     private readonly gatewayUrl = 'https://gateway.pinata.cloud/ipfs',
     cache?: EncryptedEnvelopeCache,
+    private readonly filebase?: FilebaseUploadConfiguration,
   ) {
     if (encryptionKey.length !== 32) throw new Error('Credential encryption key must be 32 bytes.');
     this.envelopeReads = cache ?? new Map();
     this.downloads = downloadState(this.envelopeReads);
     this.cacheScope = createHash('sha256')
       .update(encryptionKey)
-      .update(JSON.stringify([gatewayUrl, pinningApiUrl, pinningToken]))
+      .update(JSON.stringify([gatewayUrl, pinningApiUrl, pinningToken, filebase]))
       .digest('hex');
   }
 
@@ -310,6 +315,10 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
       iv: iv.toString('base64'),
       version: 1,
     };
+    if (this.filebase) {
+      const cid = await uploadFilebaseEnvelope(JSON.stringify(payload), this.filebase);
+      return { cid, payload };
+    }
     const form = new FormData();
     form.append(
       'file',

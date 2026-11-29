@@ -880,6 +880,7 @@ SEPOLIA_RPC_URL=https://example.invalid
 VERAMO_KMS_SECRET_KEY=replace-with-a-64-character-hexadecimal-key
 TRACECHAIN_AUTHORITY_DID_ALIAS=tracechain-authority
 BOOTSTRAP_ADMIN_WALLET=0x0000000000000000000000000000000000000000
+IPFS_UPLOAD_PROVIDER=pinning-api
 IPFS_PINNING_API_URL=https://example.invalid/pinning/pinFileToIPFS
 IPFS_PINNING_TOKEN=replace-with-a-scoped-pinning-token
 # Required backend startup secret; retain the original value for existing encrypted records.
@@ -894,12 +895,66 @@ The CORS origin, SIWE domain, and SIWE URI must match the address used to open t
 
 ### IPFS upload and retrieval
 
-`IPFS_PINNING_API_URL` uploads AES-256-GCM encrypted content using the backend-only
-`IPFS_PINNING_TOKEN`. `IPFS_GATEWAY_URL` downloads that content by CID; it is not the upload URL.
+`IPFS_UPLOAD_PROVIDER` selects `pinning-api` (the backward-compatible default) or `filebase`.
+The default uploader uses `IPFS_PINNING_API_URL` with backend-only `IPFS_PINNING_TOKEN`.
+Both upload the unchanged AES-256-GCM envelope. `IPFS_GATEWAY_URL` downloads that content by CID;
+it is independent of the upload method and is not an S3 object URL.
 Set a full HTTPS gateway base ending in `/ipfs`, without a CID, for example:
 
 ```env
 IPFS_GATEWAY_URL=https://your-gateway.mypinata.cloud/ipfs
+```
+
+#### Filebase uploads and Render setup
+
+The backend uses the official AWS S3 SDK with Signature V4 access-key authentication. Filebase's
+[IPFS endpoint](https://filebase.com/docs/ipfs/overview) is **`https://s3.filebase.com`**, region
+**`us-east-1`**, distinct from its ordinary object-storage endpoint `s3.filebase.io`.
+Use an existing **IPFS-backed** bucket and the account's S3 access-key pair. No manually generated,
+short-lived bucket RPC token, frontend token, presigned upload URL or periodic token renewal is needed.
+Keys remain valid until revoked/rotated by the operator; store them as backend secrets.
+
+When ready to enable it, configure the **Render API service** (`tracechain-cunk`), not the web service:
+
+```env
+IPFS_UPLOAD_PROVIDER=filebase
+FILEBASE_ACCESS_KEY_ID=<filebase-access-key-id>
+FILEBASE_SECRET_ACCESS_KEY=<filebase-secret-access-key>
+FILEBASE_IPFS_BUCKET=tracechain-ipfs
+IPFS_GATEWAY_URL=https://ipfs.filebase.io/ipfs
+```
+
+1. Confirm `tracechain-ipfs` is an IPFS bucket in Filebase. Retrieve the S3 credentials from Access Keys;
+   do not use the dashboard's temporary IPFS RPC token. Never paste credentials into source or `VITE_` values.
+2. Add the variables above through Render's protected backend environment. **Keep the original
+   `IPFS_ENCRYPTION_KEY` and `VERAMO_KMS_SECRET_KEY` unchanged.** Existing Veramo/issuer data is unaffected.
+3. `IPFS_PINNING_API_URL` and `IPFS_PINNING_TOKEN` are not required/read in Filebase mode; they may remain
+   configured for rollback. An explicit gateway value always wins. Filebase mode defaults to the public
+   Filebase gateway only when `IPFS_GATEWAY_URL` is absent, so change any existing Pinata gateway explicitly
+   if intended. A dedicated gateway may be used instead; its access mode must permit all required CIDs.
+4. After separately approving rollout, deploy the updated **API code/dependencies** and restart the API
+   with the chosen environment. No frontend variables, frontend rebuild or contract deployment is needed.
+5. Verify an authorized registration/upload, genuine CID readback, decryption/integrity checks and an
+   existing record. Those live checks are not performed by the integration's local tests.
+
+[Filebase documents](https://filebase.com/docs/ipfs/pinning/pinning-files) the actual CID in
+`x-amz-meta-cid`. TraceChain captures this from PUT, using one metadata-only HEAD only if absent.
+It rejects a missing/malformed CID; an ETag, object key or S3 URL is never accepted as an IPFS reference.
+Opaque encrypted-content hashes name uploaded objects, avoiding company/document names in object keys.
+The combined PUT/HEAD operation has a 60-second timeout, one SDK attempt, sanitized errors and client cleanup.
+There is no automatic account/provider failover, retry loop, bucket creation or record migration.
+
+Reads retain the shared ciphertext cache, in-flight deduplication, concurrency bounds and quota cooldowns.
+Protected responses and current access/integrity checks are unchanged. Old CIDs/records are not rewritten
+or repinned: **keep their existing pins available** until an explicitly approved migration. A private
+Filebase gateway serving only that account's pins cannot read unmigrated content pinned elsewhere.
+The [public gateway](https://filebase.com/docs/ipfs/concepts/what-is-an-ipfs-gateway) is intended for testing/light use;
+use an appropriately configured dedicated gateway for production. No gateway Basic-auth integration is added.
+
+Offline tests (no Filebase credentials or paid requests) can be run from `apps/api`:
+
+```powershell
+npx vitest run src/config/credential-storage-env.test.ts src/modules/ssi/filebase-ipfs-upload.test.ts src/modules/ssi/ipfs-recovery.test.ts src/modules/ssi/ipfs-request-volume.test.ts
 ```
 
 Company identity reads the authenticated wallet's current credential CID from the registries,
@@ -908,7 +963,7 @@ binding on the backend. **Verify My Credential** performs the separate cryptogra
 authorization checks. Gateway retrieval does not require an npm Pinata SDK.
 
 The current retrieval client sends no gateway authentication headers. A restricted gateway may
-return HTTP 403 even when it is reachable; check its Pinata access configuration. The pinning token
+return HTTP 403 even when it is reachable; check its gateway access configuration. The pinning token
 is not automatically sent to the gateway. Network failures and denied retrieval do not establish
 credential tampering. Restart the API after changing gateway configuration.
 

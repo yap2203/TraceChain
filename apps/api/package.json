@@ -27,6 +27,7 @@
     "keys:restore": "tsx src/scripts/restore-admin-bundle.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1179.0",
     "@tesseract.js-data/eng": "^1.0.0",
     "@tracechain/shared": "^0.1.0",
     "@tracechain/ssi": "^0.1.0",

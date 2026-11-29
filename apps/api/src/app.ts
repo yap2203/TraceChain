@@ -1188,6 +1188,7 @@ async function withCredentialContentStore<T>(
         storage.pinningToken,
         storage.gatewayUrl,
         envelopeCache,
+        storage.filebase,
       ),
     );
   } finally {
