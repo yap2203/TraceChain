@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { IpfsEncryptedCredentialStore } from './encrypted-credential.store.js';
+import {
+  ENVELOPE_CACHE_LIMITS,
+  IpfsEncryptedCredentialStore,
+} from './encrypted-credential.store.js';
 const cid = 'b' + 'a'.repeat(58);
 it('profiles repeated per-operation stores (synthetic IPFS latency, no live RPC)', async () => {
   const payload = {
@@ -65,7 +68,7 @@ it('isolates shared ciphertext caches by key and gateway and expires them withou
   expect(fetch).toHaveBeenCalledTimes(3);
   // Cache contains only encrypted bytes. Authentication/decryption is still performed every time.
   await expect(store().retrieveAndDecrypt(cid)).rejects.toThrow();
-  vi.setSystemTime(Date.now() + 31_000);
+  vi.setSystemTime(Date.now() + ENVELOPE_CACHE_LIMITS.ttlMs + 1);
   fetch.mockResolvedValueOnce(new Response('', { status: 503 }));
   await expect(store().retrieveEnvelope(cid)).rejects.toThrow();
   await store().retrieveEnvelope(cid);
@@ -110,7 +113,7 @@ it('deduplicates concurrent encrypted downloads without retaining plaintext or c
   expect(first).not.toBe(second);
   expect(await store.retrieveEnvelope(cid)).toEqual(payload);
   expect(fetch).toHaveBeenCalledTimes(1);
-  vi.setSystemTime(Date.now() + 31_000);
+  vi.setSystemTime(Date.now() + ENVELOPE_CACHE_LIMITS.ttlMs + 1);
   await expect(store.retrieveEnvelope(cid)).rejects.toThrow('could not be retrieved');
   expect(await store.retrieveEnvelope(cid)).toEqual(payload);
   expect(fetch).toHaveBeenCalledTimes(3);
@@ -154,7 +157,7 @@ it('retrieves pinned encrypted bytes with a restored backend key and rejects wro
   const payload = JSON.parse(pinned);
   payload.ciphertext = 'AAAA';
   pinned = JSON.stringify(payload);
-  vi.setSystemTime(Date.now() + 31_000);
+  vi.setSystemTime(Date.now() + ENVELOPE_CACHE_LIMITS.ttlMs + 1);
   await expect(recovered.retrieveAndDecrypt(cid)).rejects.toThrow();
 });
 it('fails explicitly on unavailable gateways, malformed envelopes and non-CID references', async () => {

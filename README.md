@@ -140,12 +140,34 @@ a record. Snapshots live only in bounded API memory and rebuild after restart; n
 new snapshot file or contract redeployment is required.
 Protected Orders, operations and ingredient authorization checks now skip company-name/IPFS
 enrichment; on-chain authorization remains fresh. Directory lookups are scoped to the requested
-wallets, and small encrypted IPFS envelopes are reused for 30 seconds (never plaintext or permissions).
-The encrypted-envelope cache is shared across the API's temporary content-store instances, bounded
-to 64 entries, and isolated by encryption/storage configuration. Manufacturer catalogue builds skip
+wallets. Immutable encrypted IPFS envelopes are reused for up to 24 hours (never plaintext or permissions).
+The ciphertext LRU cache is shared across the API's temporary content-store instances, bounded
+to 512 entries / 64 MiB total, with a 16 MiB per-entry retention limit, and isolated by encryption/storage
+configuration and CID. Restarting the API clears it; separate API processes each have their own cache.
+All protected accesses still authorize, decrypt and validate current hashes/bindings; failed downloads
+are not retained, failed decryption evicts the envelope, and catalogue hash/binding rejection invalidates it.
+Downloads share in-flight work, with two active retrievals and at most 128 pending unique requests.
+Queue waiting is capped at 10 seconds and gateway fetches at 20 seconds. There are no automatic retries.
+Gateway 429/402 responses (or 503 with Retry-After) pause uncached retrievals across callers, honoring
+Retry-After seconds/dates up to a defensive 24-hour maximum; absent/invalid values use 60 seconds.
+Cached ciphertext remains usable during cooldown, with all current access checks. Retry is available
+after cooldown; this does not restore exhausted provider allowance. Catalogue quota failures remain
+explicit unavailable errors, never missing images or successful empty results.
+Catalogue images and company logos download only near the viewport. Protected media uses private
+browser revalidation with ETags and Cookie variation: authorization runs before any 304 response.
+Private evidence/document responses retain their no-store protections. No shared plaintext cache,
+disk cache, new infrastructure, environment variable, provider change or migration is introduced.
+List responses contain media references, not full image bytes; visible images still use the existing
+original file because no thumbnail pipeline exists. Manufacturer catalogue builds skip
 unrelated Manufacturers' products before enrichment, preserving the existing final visibility rules.
 Orders and operational-data responses expose aggregate queue, RPC, event-scan and IPFS durations
-and counts through `Server-Timing`; overlapping durations are not additive to HTTP latency.
+and counts through `Server-Timing`; `ipfs_cache` adds ciphertext hits, shared in-flight reads and
+cooldown-blocked reads. Authenticated catalogue media responses expose the same timing counters.
+The store's `retrievalMetrics()` supplies aggregate outbound/hit/deduplication/eviction counters for
+local diagnostics without recording CIDs, content, wallets or storage secrets. Overlapping durations
+are not additive to HTTP latency. Run the offline request-volume/cache regression fixtures with
+`npx vitest run src/modules/ssi/ipfs-request-volume.test.ts src/modules/ssi/ipfs-recovery.test.ts`
+from `apps/api`; these use mocked gateways and do not spend provider allowance.
 The earlier pacing-only Infura configuration used one transport, 500 ms ordinary spacing and 1,200 ms
 after log queries (`RPC_BULK_MIN_REQUEST_INTERVAL_MS`) following reproduced throughput rejections.
 Supplier operations skips product/custody history. Read-only live operations checks succeeded in

@@ -17,7 +17,10 @@ import {
   encodeShipmentQr,
 } from '@tracechain/shared';
 import { assertAuthorizationAvailable, type AuthService } from '../auth/auth.service.js';
-import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
+import {
+  CredentialRetrievalError,
+  type CredentialContentStore,
+} from '../ssi/encrypted-credential.store.js';
 import type { ProductionFlowRepository } from '../production-flow/production-flow.repository.js';
 import type { OrdersGateway, ChainRecord } from './orders.gateway.js';
 import type { OrderAction } from './orders.schema.js';
@@ -1436,10 +1439,13 @@ export class OrdersService {
             : await this.store.retrieveAndDecrypt?.(batch.encryptedCid);
           if (!serialized) throw new Error('Encrypted content unavailable');
           envelope = JSON.parse(serialized);
-        } catch {
+        } catch (error) {
+          await this.store.invalidateEnvelope?.(batch.encryptedCid);
           throw new OrdersError(
             'INGREDIENT_METADATA_UNAVAILABLE',
-            'The encrypted ingredient metadata could not be downloaded or decrypted.',
+            error instanceof CredentialRetrievalError
+              ? error.message
+              : 'The encrypted ingredient metadata could not be downloaded or decrypted.',
             503,
           );
         }
@@ -1451,22 +1457,26 @@ export class OrdersService {
             `0x${createHash('sha256').update(JSON.stringify(envelope.metadata)).digest('hex')}`,
             batch.metadataHash,
           )
-        )
+        ) {
+          await this.store.invalidateEnvelope?.(batch.encryptedCid);
           throw new OrdersError(
             'INGREDIENT_METADATA_INTEGRITY_MISMATCH',
             'The ingredient metadata does not match its blockchain hash.',
             409,
           );
+        }
         if (
           typeof envelope.metadata.batchId !== 'string' ||
           !same(id(envelope.metadata.batchId), batchId) ||
           !same(String(envelope.metadata.supplierWallet), batch.supplier)
-        )
+        ) {
+          await this.store.invalidateEnvelope?.(batch.encryptedCid);
           throw new OrdersError(
             'INGREDIENT_METADATA_BINDING_MISMATCH',
             'The ingredient metadata belongs to another batch or Supplier.',
             409,
           );
+        }
         metadata = envelope.metadata;
       }
     } else {
@@ -1485,29 +1495,38 @@ export class OrdersService {
           if (!recovered) throw new Error('Encrypted content unavailable');
           serialized = recovered;
           metadata = JSON.parse(serialized);
-        } catch {
+        } catch (error) {
+          await this.store.invalidateEnvelope?.(batch.publicCid);
           throw new OrdersError(
             'PRODUCT_METADATA_UNAVAILABLE',
-            'The encrypted product metadata could not be downloaded or decrypted.',
+            error instanceof CredentialRetrievalError
+              ? error.message
+              : 'The encrypted product metadata could not be downloaded or decrypted.',
             503,
           );
         }
-        if (!same(`0x${createHash('sha256').update(serialized).digest('hex')}`, batch.metadataHash))
+        if (
+          !same(`0x${createHash('sha256').update(serialized).digest('hex')}`, batch.metadataHash)
+        ) {
+          await this.store.invalidateEnvelope?.(batch.publicCid);
           throw new OrdersError(
             'PRODUCT_METADATA_INTEGRITY_MISMATCH',
             'The product metadata does not match its blockchain hash.',
             409,
           );
+        }
         if (
           !metadata ||
           typeof metadata.batchReference !== 'string' ||
           !same(id(metadata.batchReference), batchId)
-        )
+        ) {
+          await this.store.invalidateEnvelope?.(batch.publicCid);
           throw new OrdersError(
             'PRODUCT_METADATA_BINDING_MISMATCH',
             'The product metadata belongs to another batch.',
             409,
           );
+        }
       }
     }
     // Explicit public business summary only. Never spread the private metadata or credential.
@@ -1921,9 +1940,12 @@ export class OrdersService {
       try {
         serialized = await this.store.retrieveAndDecrypt(input.cid);
       } catch (error) {
+        await this.store.invalidateEnvelope?.(input.cid);
         throw new OrdersError(
           'ENCRYPTED_RECORD_UNAVAILABLE',
-          'The encrypted record could not be downloaded or decrypted.',
+          error instanceof CredentialRetrievalError
+            ? error.message
+            : 'The encrypted record could not be downloaded or decrypted.',
           503,
         );
       }
@@ -1931,24 +1953,28 @@ export class OrdersService {
     const calculated = `0x${createHash('sha256').update(serialized).digest('hex')}`;
     const value = JSON.parse(serialized) as Record<string, unknown>;
     const binding = value.tracechainBinding as Record<string, unknown> | undefined;
-    if ((!localRecord || binding) && !same(calculated, input.contentHash))
+    if ((!localRecord || binding) && !same(calculated, input.contentHash)) {
+      if (input.cid) await this.store.invalidateEnvelope?.(input.cid);
       throw new OrdersError(
         'ENCRYPTED_RECORD_INTEGRITY_MISMATCH',
         'The encrypted record does not match its blockchain hash.',
         409,
       );
+    }
     if (binding) {
       if (
         Number(binding.chainId) !== this.gateway.chainId ||
         String(binding.contractAddress).toLowerCase() !== this.gateway.address.toLowerCase() ||
         String(binding.recordId).toLowerCase() !== input.id.toLowerCase() ||
         (input.owner && !same(String(binding.owner), input.owner))
-      )
+      ) {
+        if (input.cid) await this.store.invalidateEnvelope?.(input.cid);
         throw new OrdersError(
           'ENCRYPTED_RECORD_BINDING_MISMATCH',
           'The encrypted record belongs to a different deployment, record, or participant.',
           409,
         );
+      }
     } else if (!localRecord) {
       throw new OrdersError(
         'LEGACY_RECORD_NOT_MIGRATED',

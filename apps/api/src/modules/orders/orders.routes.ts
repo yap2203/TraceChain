@@ -294,12 +294,16 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
           kind === 'company'
             ? wallet.parse(request.params.wallet)
             : hash.parse(request.params.batchId);
-        const result = await resolve().catalogueMedia(
-          request.cookies?.[cookieName],
-          kind,
-          reference,
+        const timed = await timeOrderRead(
+          () => resolve().catalogueMedia(request.cookies?.[cookieName], kind, reference),
+          false,
         );
-        response.setHeader('Cache-Control', 'private, max-age=300');
+        const result = timed.result;
+        response.setHeader('Server-Timing', timed.header);
+        // Browser storage is private and must revalidate through current authorization.
+        // Only the encrypted gateway envelope is reused without a network request.
+        response.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
+        response.vary('Cookie');
         response.setHeader('Content-Type', result.mimeType);
         response.setHeader('Content-Disposition', `inline; filename="${result.fileName}"`);
         response.setHeader('ETag', `"${result.contentHash.slice(2)}"`);

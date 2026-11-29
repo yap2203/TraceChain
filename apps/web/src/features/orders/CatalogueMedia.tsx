@@ -4,6 +4,30 @@ import { CatalogueMediaError, fetchCatalogueMedia } from './orders.api';
 
 type MediaState = 'loading' | 'missing' | 'denied' | 'failed' | 'ready';
 
+function useNearViewport() {
+  const [element, setElement] = useState<Element | null>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (visible || !element) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '200px' },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element, visible]);
+  return { setElement, visible };
+}
+
 export function CatalogueImage({
   path,
   alt,
@@ -30,26 +54,7 @@ export function CatalogueImage({
     media.path === path ? media : { path, source: '', state: path ? 'loading' : 'missing' };
   const source = current.source;
   const state = !path && metadataUnavailable ? 'failed' : current.state;
-  const [element, setElement] = useState<Element | null>(null);
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    if (visible || !element) return;
-    if (typeof IntersectionObserver === 'undefined') {
-      setVisible(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: '200px' },
-    );
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [element, visible]);
+  const { setElement, visible } = useNearViewport();
   useEffect(() => {
     let active = true;
     let url = '';
@@ -175,6 +180,7 @@ export function CompanyAvatar({
   size?: 'sm' | 'md' | 'lg';
 }) {
   const [source, setSource] = useState('');
+  const { setElement, visible } = useNearViewport();
   const initials = useMemo(
     () =>
       name
@@ -189,7 +195,7 @@ export function CompanyAvatar({
     let active = true;
     let url = '';
     setSource('');
-    if (logoPath)
+    if (logoPath && visible)
       void fetchCatalogueMedia(logoPath, revision)
         .then((blob) => {
           if (!active) return;
@@ -201,9 +207,9 @@ export function CompanyAvatar({
       active = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [logoPath, revision]);
+  }, [logoPath, revision, visible]);
   return (
-    <span className={`company-avatar company-avatar--${size}`}>
+    <span ref={setElement} className={`company-avatar company-avatar--${size}`}>
       {source ? (
         <img
           src={source}

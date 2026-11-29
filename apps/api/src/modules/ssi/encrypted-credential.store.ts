@@ -18,12 +18,14 @@ export class CredentialRetrievalError extends Error {
     public code: string,
     message: string,
     public httpStatus?: number,
+    public retryAfterMs?: number,
   ) {
     super(message);
   }
 }
 
 export interface CredentialContentStore {
+  invalidateEnvelope?(cid: string): void | Promise<void>;
   retrieveEnvelope?(cid: string): Promise<EncryptedCredentialPayload>;
   retrieveAndDecrypt?(cid: string): Promise<string>;
   decrypt(payload: EncryptedCredentialPayload): Promise<string>;
@@ -35,13 +37,51 @@ export interface CredentialContentStore {
 
 export type EncryptedEnvelopeCache = Map<
   string,
-  { value: Promise<EncryptedCredentialPayload>; until: number }
+  { value: Promise<EncryptedCredentialPayload>; until: number; bytes?: number }
 >;
+export const ENVELOPE_CACHE_LIMITS = {
+  ttlMs: 24 * 60 * 60 * 1000,
+  entries: 512,
+  bytes: 64 * 1024 * 1024,
+  entryBytes: 16 * 1024 * 1024,
+} as const;
+
+type DownloadState = {
+  active: number;
+  queue: Array<() => void>;
+  pending: Map<string, Promise<EncryptedCredentialPayload>>;
+  cooldowns: Map<string, number>;
+  metrics: {
+    downloads: number;
+    hits: number;
+    deduplicated: number;
+    quotaBlocked: number;
+    evictions: number;
+  };
+};
+// App-scoped, shared even when the runtime creates a short-lived store per operation.
+// No decrypted records, keys, URLs or authorization decisions are retained here.
+const downloadStates = new WeakMap<EncryptedEnvelopeCache, DownloadState>();
+function downloadState(cache: EncryptedEnvelopeCache) {
+  let state = downloadStates.get(cache);
+  if (!state) {
+    state = {
+      active: 0,
+      queue: [],
+      pending: new Map(),
+      cooldowns: new Map(),
+      metrics: { downloads: 0, hits: 0, deduplicated: 0, quotaBlocked: 0, evictions: 0 },
+    };
+    downloadStates.set(cache, state);
+  }
+  return state;
+}
 export class IpfsEncryptedCredentialStore implements CredentialContentStore {
   // Immutable encrypted envelopes only. Authorization, decryption and hash/context checks
   // remain in their callers on every access; no plaintext or authorization grants are cached.
   private readonly envelopeReads: EncryptedEnvelopeCache;
   private readonly cacheScope: string;
+  private readonly downloads: DownloadState;
   constructor(
     private readonly encryptionKey: Buffer,
     private readonly pinningApiUrl: string,
@@ -51,6 +91,7 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
   ) {
     if (encryptionKey.length !== 32) throw new Error('Credential encryption key must be 32 bytes.');
     this.envelopeReads = cache ?? new Map();
+    this.downloads = downloadState(this.envelopeReads);
     this.cacheScope = createHash('sha256')
       .update(encryptionKey)
       .update(JSON.stringify([gatewayUrl, pinningApiUrl, pinningToken]))
@@ -58,7 +99,27 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
   }
 
   async retrieveAndDecrypt(reference: string) {
-    return this.decrypt(await this.retrieveEnvelope(reference));
+    const payload = await this.retrieveEnvelope(reference);
+    try {
+      return await this.decrypt(payload);
+    } catch (error) {
+      this.invalidateEnvelope(reference);
+      throw error;
+    }
+  }
+
+  invalidateEnvelope(reference: string) {
+    this.envelopeReads.delete(`${this.cacheScope}:${reference.replace(/^ipfs:\/\//, '')}`);
+  }
+
+  /** Aggregate operational counters only; never includes content or identifiers. */
+  retrievalMetrics() {
+    return {
+      ...this.downloads.metrics,
+      entries: this.envelopeReads.size,
+      pending: this.downloads.pending.size,
+      bytes: [...this.envelopeReads.values()].reduce((sum, entry) => sum + (entry.bytes ?? 0), 0),
+    };
   }
 
   async retrieveEnvelope(reference: string) {
@@ -66,27 +127,109 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
     if (!/^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{20,})$/.test(cid))
       throw new Error('Invalid encrypted credential CID.');
     const cacheKey = `${this.cacheScope}:${cid}`;
+    for (const [key, entry] of this.envelopeReads) {
+      if (entry.until <= Date.now()) this.envelopeReads.delete(key);
+    }
     const existing = this.envelopeReads.get(cacheKey);
-    if (existing && existing.until > Date.now()) return structuredClone(await existing.value);
-    const pending = measureRead('ipfs', () => this.downloadEnvelope(cid));
-    const entry = { value: pending, until: Infinity };
-    this.envelopeReads.set(cacheKey, entry);
-    if (this.envelopeReads.size > 64)
-      this.envelopeReads.delete(this.envelopeReads.keys().next().value!);
+    if (existing) {
+      this.downloads.metrics.hits++;
+      countRead('ipfsHits');
+      this.envelopeReads.delete(cacheKey);
+      this.envelopeReads.set(cacheKey, existing);
+      return structuredClone(await existing.value);
+    }
+    const inFlight = this.downloads.pending.get(cacheKey);
+    if (inFlight) {
+      this.downloads.metrics.deduplicated++;
+      countRead('ipfsDeduplicated');
+      return structuredClone(await inFlight);
+    }
+    this.assertGatewayReady();
+    if (this.downloads.pending.size >= 128)
+      throw new CredentialRetrievalError(
+        'IPFS_BUSY',
+        'Content retrieval is busy. Please retry shortly.',
+        503,
+      );
+    const pending = measureRead(
+      'ipfs',
+      () =>
+        new Promise<EncryptedCredentialPayload>((resolve, reject) => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const run = () => {
+            clearTimeout(timer);
+            this.downloads.active++;
+            this.downloadEnvelope(cid)
+              .then(resolve, reject)
+              .finally(() => {
+                this.downloads.active--;
+                this.downloads.queue.shift()?.();
+              });
+          };
+          if (this.downloads.active < 2) run();
+          else {
+            this.downloads.queue.push(run);
+            timer = setTimeout(() => {
+              const index = this.downloads.queue.indexOf(run);
+              if (index >= 0) this.downloads.queue.splice(index, 1);
+              reject(
+                new CredentialRetrievalError(
+                  'IPFS_BUSY',
+                  'Content retrieval is busy. Please retry shortly.',
+                  503,
+                ),
+              );
+            }, 10_000);
+          }
+        }),
+    );
+    this.downloads.pending.set(cacheKey, pending);
     try {
       const result = await pending;
-      // Bound completed ciphertext retention to ~32 MB; large media only shares in-flight work.
-      if (result.ciphertext.length <= 512 * 1024) entry.until = Date.now() + 30_000;
-      else if (this.envelopeReads.get(cacheKey) === entry) this.envelopeReads.delete(cacheKey);
+      const bytes = Buffer.byteLength(JSON.stringify(result));
+      if (bytes <= ENVELOPE_CACHE_LIMITS.entryBytes) {
+        this.envelopeReads.set(cacheKey, {
+          value: Promise.resolve(result),
+          until: Date.now() + ENVELOPE_CACHE_LIMITS.ttlMs,
+          bytes,
+        });
+        let total = this.retrievalMetrics().bytes;
+        for (const [key, entry] of this.envelopeReads) {
+          if (
+            this.envelopeReads.size <= ENVELOPE_CACHE_LIMITS.entries &&
+            total <= ENVELOPE_CACHE_LIMITS.bytes
+          )
+            break;
+          this.envelopeReads.delete(key);
+          total -= entry.bytes ?? 0;
+          this.downloads.metrics.evictions++;
+        }
+      }
       return structuredClone(result);
-    } catch (error) {
-      if (this.envelopeReads.get(cacheKey) === entry) this.envelopeReads.delete(cacheKey);
-      throw error;
+    } finally {
+      this.downloads.pending.delete(cacheKey);
     }
   }
 
+  private assertGatewayReady() {
+    const until = this.downloads.cooldowns.get(this.cacheScope) ?? 0;
+    if (until > Date.now()) {
+      this.downloads.metrics.quotaBlocked++;
+      countRead('ipfsBlocked');
+      throw new CredentialRetrievalError(
+        'IPFS_RATE_LIMITED',
+        'Content retrieval is temporarily limited by the storage provider. Retry after the cooldown.',
+        429,
+        until - Date.now(),
+      );
+    }
+    this.downloads.cooldowns.delete(this.cacheScope);
+  }
+
   private async downloadEnvelope(cid: string) {
+    this.assertGatewayReady();
     countRead('ipfs');
+    this.downloads.metrics.downloads++;
     let response: Response;
     try {
       response = await fetch(`${this.gatewayUrl.replace(/\/$/, '')}/${encodeURIComponent(cid)}`, {
@@ -99,21 +242,61 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
         'The IPFS gateway is unreachable or timed out.',
       );
     }
-    if (!response.ok)
+    if (!response.ok) {
+      const header = response.headers.get('Retry-After');
+      const seconds = header === null ? NaN : Number(header);
+      const retryMs =
+        header === null
+          ? 0
+          : Number.isFinite(seconds)
+            ? Math.max(0, seconds * 1000)
+            : Math.max(0, Date.parse(header) - Date.now());
+      if (
+        response.status === 429 ||
+        response.status === 402 ||
+        (response.status === 503 && retryMs > 0)
+      ) {
+        const delay = Math.min(
+          24 * 60 * 60 * 1000,
+          Number.isFinite(retryMs) && retryMs > 0 ? retryMs : 60_000,
+        );
+        // Cooldowns are finite, configuration-scoped and shared across CIDs/callers.
+        this.downloads.cooldowns.set(
+          this.cacheScope,
+          Math.max(this.downloads.cooldowns.get(this.cacheScope) ?? 0, Date.now() + delay),
+        );
+        if (this.downloads.cooldowns.size > 32)
+          this.downloads.cooldowns.delete(this.downloads.cooldowns.keys().next().value!);
+        throw new CredentialRetrievalError(
+          'IPFS_RATE_LIMITED',
+          'Content retrieval is temporarily limited by the storage provider. Retry after the cooldown.',
+          response.status,
+          delay,
+        );
+      }
       throw new CredentialRetrievalError(
         'IPFS_HTTP_UNAVAILABLE',
         'The pinned credential could not be retrieved from IPFS.',
         response.status,
       );
+    }
     const payload = (await response.json()) as EncryptedCredentialPayload;
     if (
+      !payload ||
       payload.algorithm !== 'aes-256-gcm' ||
       payload.version !== 1 ||
       Buffer.from(payload.iv ?? '', 'base64').length !== 12 ||
-      Buffer.from(payload.authTag ?? '', 'base64').length !== 16
+      Buffer.from(payload.authTag ?? '', 'base64').length !== 16 ||
+      typeof payload.ciphertext !== 'string'
     )
       throw new Error('The pinned encrypted credential envelope is invalid.');
-    return payload;
+    return {
+      algorithm: payload.algorithm,
+      version: payload.version,
+      iv: payload.iv,
+      authTag: payload.authTag,
+      ciphertext: payload.ciphertext,
+    };
   }
 
   async encryptAndStore(serializedCredential: string, credentialId: string) {

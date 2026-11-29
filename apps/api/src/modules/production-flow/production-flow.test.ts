@@ -163,6 +163,55 @@ describe('production flow service', () => {
     service = createService(gateway, repository, manufacturerAuth(), encryptedWrites);
   });
 
+  it.each(['decryption', 'integrity'])(
+    'evicts rejected remote Ingredient Credential ciphertext after %s failure',
+    async (failure) => {
+      const prepared = await service.prepareEvidenceRequest('session', requestInput());
+      const record = evidence.get(prepared.requestId!.toLowerCase())!;
+      vi.mocked(gateway.getEvidenceRequest).mockResolvedValue({
+        requester: record.requester,
+        supplier: record.supplier,
+        ingredientBatchId: record.batchId,
+        challengeHash: record.challengeHash,
+        claimsHash: record.claimsHash,
+        requestCid: record.requestCid,
+        dueAt: record.dueAt,
+        status: 1,
+        updatedAt: 0,
+        presentationCid: '',
+        presentationHash: id('none'),
+        presentationExpiresAt: 0,
+      });
+      const credential = await gateway.getCredential(CREDENTIAL_ID);
+      vi.mocked(gateway.getCredential).mockResolvedValue({
+        ...credential!,
+        encryptedCid: 'bafy-remote-credential',
+      });
+      const invalidateEnvelope = vi.fn();
+      const supplier = new ProductionFlowService({
+        agentProvider: vi.fn(),
+        authService: supplierAuth(),
+        clock: () => NOW,
+        gateway,
+        repository,
+        ingredientRepository: { find: vi.fn(), listForSupplier: vi.fn(), save: vi.fn() },
+        contentStore: {
+          invalidateEnvelope,
+          retrieveEnvelope: vi.fn(async () => ({ ...PAYLOAD, ciphertext: 'remote' })),
+          decrypt: vi.fn(async (payload) => {
+            if (payload.ciphertext !== 'remote') return encryptedWrites[0]!;
+            if (failure === 'decryption') throw new Error('Authentication failed');
+            return JSON.stringify({ credential: { credentialSubject: {} }, metadata: {} });
+          }),
+          encryptAndStore: vi.fn(),
+        },
+      });
+      await expect(supplier.getEvidenceDetails('session', record.requestId)).rejects.toThrow();
+      expect(invalidateEnvelope).toHaveBeenCalledExactlyOnceWith('bafy-remote-credential');
+      expect(gateway.prepareEvidenceResponse).not.toHaveBeenCalled();
+    },
+  );
+
   it('recovers a confirmed evidence request from chain and IPFS without API A journal data', async () => {
     const prepared = await service.prepareEvidenceRequest('session', requestInput());
     const record = evidence.get(prepared.requestId!.toLowerCase())!;

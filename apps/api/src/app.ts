@@ -349,6 +349,8 @@ export function createApp({
     new JsonApplicationMetadataRepository(dataFile('applications/company-metadata.json'));
   const envelopeCache: EncryptedEnvelopeCache = new Map();
   const lazyCredentialContentStore: CredentialContentStore = {
+    invalidateEnvelope: async (cid) =>
+      withCredentialContentStore(async (store) => store.invalidateEnvelope?.(cid), envelopeCache),
     retrieveEnvelope: async (cid) =>
       withCredentialContentStore((store) => store.retrieveEnvelope!(cid), envelopeCache),
     retrieveAndDecrypt: async (cid) => {

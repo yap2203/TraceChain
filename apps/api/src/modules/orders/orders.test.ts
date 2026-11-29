@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash, createCipheriv } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { IpfsEncryptedCredentialStore } from '../ssi/encrypted-credential.store.js';
+import {
+  CredentialRetrievalError,
+  IpfsEncryptedCredentialStore,
+} from '../ssi/encrypted-credential.store.js';
 import { ingredientBatchRequestSchema } from '../ingredient-batches/ingredient-batch.schema.js';
 import { productRequestSchema } from '../production-flow/production-flow.schema.js';
 import express from 'express';
@@ -1684,6 +1687,17 @@ describe('order API and private metadata', () => {
       .expect('Content-Type', 'image/png');
     expect(image.headers['x-content-type-options']).toBe('nosniff');
     expect(image.body).toEqual(Buffer.from(png, 'base64'));
+    expect(image.headers['cache-control']).toBe('private, no-cache, must-revalidate');
+    expect(image.headers.vary).toContain('Cookie');
+    await request(f.app)
+      .get(`/api/orders/catalogue/ingredients/${batchId}/image`)
+      .set('If-None-Match', image.headers.etag)
+      .expect(304);
+    f.auth.getSession.mockResolvedValue({ authenticated: false });
+    await request(f.app)
+      .get(`/api/orders/catalogue/ingredients/${batchId}/image`)
+      .set('If-None-Match', image.headers.etag)
+      .expect(403);
   });
 
   it('serves a confirmed ingredient image from IPFS on an API with no local media record', async () => {
@@ -1722,6 +1736,18 @@ describe('order API and private metadata', () => {
       .get(`/api/orders/catalogue/ingredients/${batchId}/image`)
       .expect(503);
     expect(unavailable.body.error.code).toBe('ENCRYPTED_RECORD_UNAVAILABLE');
+    retrieveAndDecrypt.mockRejectedValueOnce(
+      new CredentialRetrievalError(
+        'IPFS_RATE_LIMITED',
+        'Content retrieval is temporarily limited by the storage provider. Retry after the cooldown.',
+        429,
+        60_000,
+      ),
+    );
+    const limited = await request(deviceB.app)
+      .get(`/api/orders/catalogue/ingredients/${batchId}/image`)
+      .expect(503);
+    expect(limited.body.error.message).toContain('Retry after the cooldown');
     retrieveAndDecrypt.mockResolvedValueOnce(serialized.replace('image/png', 'image/jpeg'));
     const altered = await request(deviceB.app)
       .get(`/api/orders/catalogue/ingredients/${batchId}/image`)

@@ -45,7 +45,10 @@ import type { AuthService } from '../auth/auth.service.js';
 import type { SessionRecord } from '../auth/auth.types.js';
 import type { IngredientBatchWorkflowRepository } from '../ingredient-batches/ingredient-batch.repository.js';
 import type { DidCommRepository } from '../didcomm/didcomm.repository.js';
-import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
+import {
+  CredentialRetrievalError,
+  type CredentialContentStore,
+} from '../ssi/encrypted-credential.store.js';
 import type { CompanyRoleIssuanceRepository } from '../ssi/issuance.repository.js';
 import type { TraceChainAgentProvider } from '../ssi/ssi.service.js';
 import type { StakeholderDirectory } from '../stakeholder-directory/stakeholder-directory.service.js';
@@ -572,9 +575,12 @@ export class ProductionFlowService {
       payload = await this.dependencies.contentStore.retrieveEnvelope(credential.encryptedCid);
       serialized = await this.dependencies.contentStore.decrypt(payload);
     } catch (error) {
+      await this.dependencies.contentStore.invalidateEnvelope?.(credential.encryptedCid);
       throw new ProductionFlowApiError(
         'ENCRYPTED_RECORD_UNAVAILABLE',
-        'The Ingredient Credential could not be downloaded or decrypted. Try again when the encrypted storage service is available.',
+        error instanceof CredentialRetrievalError
+          ? error.message
+          : 'The Ingredient Credential could not be downloaded or decrypted. Try again when the encrypted storage service is available.',
         503,
       );
     }
@@ -585,10 +591,12 @@ export class ProductionFlowService {
       !sameAddress(credential.subject, batch.supplier) ||
       !sameAddress(credential.issuer, batch.supplier) ||
       sha256(JSON.stringify(envelope.metadata)).toLowerCase() !== batch.metadataHash.toLowerCase()
-    )
+    ) {
+      await this.dependencies.contentStore.invalidateEnvelope?.(credential.encryptedCid);
       throw this.recordMismatch(
         'The shared Ingredient Credential does not match its on-chain batch or hash.',
       );
+    }
     const claims = envelope.sdJwt
       ? await readIngredientSdJwtClaims(envelope.sdJwt)
       : envelope.credential.credentialSubject;
@@ -3332,7 +3340,9 @@ export class ProductionFlowService {
     } catch (error) {
       throw new ProductionFlowApiError(
         'ENCRYPTED_RECORD_UNAVAILABLE',
-        `${label} could not be downloaded or decrypted.`,
+        error instanceof CredentialRetrievalError
+          ? error.message
+          : `${label} could not be downloaded or decrypted.`,
         503,
       );
     }

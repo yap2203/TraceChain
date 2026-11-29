@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { CatalogueImage } from './CatalogueMedia';
+import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { fetchCatalogueMedia, getOrders } from './orders.api';
 import { resetAuthRequestScope } from '../auth/auth-request-scope';
 
@@ -186,6 +186,35 @@ it('waits for viewport proximity before downloading a catalogue image', async ()
   await act(async () => notify([{ isIntersecting: true }]));
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(await screen.findByText('Image could not be loaded')).toBeTruthy();
+});
+
+it('defers off-screen company logos and disconnects visibility observation on unmount', async () => {
+  imageUrls();
+  let notify!: (entries: Array<{ isIntersecting: boolean }>) => void;
+  const disconnect = vi.fn();
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: typeof notify) {
+        notify = callback;
+      }
+      observe() {}
+      disconnect = disconnect;
+    },
+  );
+  const fetch = vi.fn(async () => new Response(new Blob(['logo'])));
+  vi.stubGlobal('fetch', fetch);
+  const view = render(<CompanyAvatar name="Fixture Supplier" logoPath="/branding/lazy/logo" />);
+  expect(screen.getByLabelText('Fixture Supplier initials')).toBeTruthy();
+  expect(fetch).not.toHaveBeenCalled();
+  await act(async () => notify([{ isIntersecting: false }]));
+  expect(fetch).not.toHaveBeenCalled();
+  await act(async () => notify([{ isIntersecting: true }]));
+  expect(await screen.findByAltText('Fixture Supplier company logo')).toBeTruthy();
+  expect(fetch).toHaveBeenCalledOnce();
+  view.unmount();
+  expect(disconnect).toHaveBeenCalled();
+  expect(URL.revokeObjectURL).toHaveBeenCalledOnce();
 });
 
 it('never shares an in-flight order response with a different wallet session', async () => {

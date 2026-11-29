@@ -4,6 +4,9 @@ type Counts = {
   rpc: number;
   scans: number;
   ipfs: number;
+  ipfsHits: number;
+  ipfsDeduplicated: number;
+  ipfsBlocked: number;
   failovers: number;
   endpointLabels: Set<string>;
   confirmedBlock?: number;
@@ -26,7 +29,9 @@ export async function measureRead<T>(
     recordReadDuration(kind, performance.now() - started);
   }
 }
-export function countRead(kind: 'rpc' | 'scans' | 'ipfs') {
+export function countRead(
+  kind: 'rpc' | 'scans' | 'ipfs' | 'ipfsHits' | 'ipfsDeduplicated' | 'ipfsBlocked',
+) {
   const counts = context.getStore();
   if (counts && typeof counts[kind] === 'number') (counts[kind] as number)++;
 }
@@ -53,6 +58,9 @@ export async function timeOrderRead<T>(operation: () => Promise<T>, pinReads = t
     rpc: 0,
     scans: 0,
     ipfs: 0,
+    ipfsHits: 0,
+    ipfsDeduplicated: 0,
+    ipfsBlocked: 0,
     failovers: 0,
     endpointLabels: new Set(),
     pinReads,
@@ -62,6 +70,6 @@ export async function timeOrderRead<T>(operation: () => Promise<T>, pinReads = t
   const result = await context.run(counts, operation);
   return {
     result,
-    header: `orders;dur=${(performance.now() - started).toFixed(1)}, rpc;desc="${counts.rpc} transports";dur=${counts.durations.rpc.toFixed(1)}, queue;dur=${counts.durations.queue.toFixed(1)}, scans;desc="${counts.scans} log pages";dur=${counts.durations.scans.toFixed(1)}, ipfs;desc="${counts.ipfs} downloads";dur=${counts.durations.ipfs.toFixed(1)}, failover;desc="${counts.failovers > 0 ? 'yes' : 'no'}", endpoints;desc="${[...counts.endpointLabels].join('+') || 'none'}"${counts.confirmedBlock === undefined ? '' : `, block;desc="${counts.confirmedBlock}"`}`,
+    header: `orders;dur=${(performance.now() - started).toFixed(1)}, rpc;desc="${counts.rpc} transports";dur=${counts.durations.rpc.toFixed(1)}, queue;dur=${counts.durations.queue.toFixed(1)}, scans;desc="${counts.scans} log pages";dur=${counts.durations.scans.toFixed(1)}, ipfs;desc="${counts.ipfs} downloads";dur=${counts.durations.ipfs.toFixed(1)}, ipfs_cache;desc="${counts.ipfsHits} hits ${counts.ipfsDeduplicated} shared ${counts.ipfsBlocked} blocked", failover;desc="${counts.failovers > 0 ? 'yes' : 'no'}", endpoints;desc="${[...counts.endpointLabels].join('+') || 'none'}"${counts.confirmedBlock === undefined ? '' : `, block;desc="${counts.confirmedBlock}"`}`,
   };
 }
