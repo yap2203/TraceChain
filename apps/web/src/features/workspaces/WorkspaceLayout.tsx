@@ -59,7 +59,7 @@ function WorkspaceNavigationItem({
   }, [active, page, pathname]);
   return (
     <div className="workspace-nav-item">
-      <div className="workspace-nav-item__row">
+      <div className={`workspace-nav-item__row${active ? ' is-active' : ''}`}>
         <Link
           to={parentPath}
           className={active ? 'active' : ''}
@@ -220,10 +220,6 @@ export function WorkspaceLayout({
           >
             <X aria-hidden="true" size={20} />
           </button>
-          <div className="workspace-role">
-            <strong>{identity?.companyName ?? workspaces[role].roleLabel}</strong>
-            <span>{workspaces[role].roleLabel}</span>
-          </div>
           <nav aria-label={`${workspaces[role].roleLabel} navigation`}>
             {workspaceNavigationGroups(role).map((group) => (
               <section className="workspace-nav-group" key={group.label} aria-label={group.label}>

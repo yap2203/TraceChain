@@ -144,17 +144,6 @@
   .workspace-brand .brand small {
     @apply text-[length:9px];
   }
-  .workspace-role {
-    @apply grid gap-[8px] p-[0_8px] text-[length:11px];
-    color: #8fa3ba;
-  }
-  .workspace-role select {
-    @apply w-[100%] p-[9px];
-    border: 1px solid #243d5a;
-    @apply rounded-[8px];
-    background: #101928;
-    color: #cdd9e5;
-  }
   .workspace-sidebar nav {
     @apply grid gap-[20px];
   }
@@ -179,6 +168,16 @@
     display: flex;
     align-items: stretch;
     min-width: 0;
+    border-radius: 9px;
+  }
+  .workspace-nav-item__row.is-active {
+    background: var(--c-teal-light);
+  }
+  .workspace-nav-item__row.is-active > a.active {
+    background: transparent;
+  }
+  .workspace-nav-item__row.is-active .workspace-nav-disclosure {
+    color: var(--c-teal);
   }
   .workspace-nav-item__row > a {
     flex: 1;
@@ -212,19 +211,36 @@
   }
   .workspace-nav-children {
     list-style: none;
-    margin: 3px 0 4px 21px;
-    padding: 0 0 0 9px;
-    border-left: 1px solid var(--c-border2);
+    margin: 6px 0 8px 18px;
+    padding: 0;
+    border-left: 1px solid #243d5a;
+  }
+  .workspace-nav-children li {
+    margin-left: -1px;
   }
   .workspace-sidebar nav .workspace-nav-children a {
-    padding: 7px 9px;
-    font-size: 12px;
+    position: relative;
+    padding: 9px 10px 9px 30px;
+    font-size: 13px;
     line-height: 1.5;
+    border-radius: 9px;
   }
   .workspace-sidebar nav .workspace-nav-children a.active {
-    box-shadow: inset 2px 0 var(--c-teal);
-    background: var(--c-teal-light);
+    box-shadow: none;
+    background: var(--c-teal-mid);
     color: var(--c-teal);
+    font-weight: 600;
+  }
+  .workspace-sidebar nav .workspace-nav-children a.active::before {
+    content: '';
+    position: absolute;
+    left: 11px;
+    top: 50%;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--c-teal);
+    transform: translateY(-50%);
   }
   @media (prefers-reduced-motion: reduce) {
     .workspace-nav-disclosure svg {
@@ -237,11 +253,6 @@
   }
   .workspace-sidebar nav a.active {
     box-shadow: inset 3px 0 #00e5ff;
-  }
-  .workspace-role strong {
-    @apply text-[13px] leading-relaxed;
-    color: #e1ecf5;
-    overflow-wrap: anywhere;
   }
   .workspace-page-guide,
   .workspace-workflow-help {
