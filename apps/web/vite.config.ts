@@ -12,7 +12,10 @@ export default defineConfig(({ mode }) => {
       ),
       'import.meta.env.VITE_CHAIN_ID': JSON.stringify(publicEnvironment.CHAIN_ID),
       'import.meta.env.VITE_CHAIN_NAME': JSON.stringify(publicEnvironment.CHAIN_NAME),
-      'import.meta.env.VITE_CHAIN_RPC_URL': JSON.stringify(publicEnvironment.CHAIN_RPC_URL),
+      'import.meta.env.VITE_CHAIN_RPC_URL': JSON.stringify(
+        ('VITE_CHAIN_RPC_URL' in publicEnvironment && publicEnvironment.VITE_CHAIN_RPC_URL) ||
+          publicEnvironment.CHAIN_RPC_URL,
+      ),
       'import.meta.env.VITE_CUSTODY_TRANSFER_ADDRESS': JSON.stringify(
         publicEnvironment.CUSTODY_TRANSFER_ADDRESS,
       ),

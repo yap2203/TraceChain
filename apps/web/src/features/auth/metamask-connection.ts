@@ -276,10 +276,12 @@ export class MetaMaskConnectionAdapter implements WalletConnectionAdapter {
   private getClient(preference: WalletConnectionPreference) {
     let clientPromise = this.clientPromises.get(preference);
     if (!clientPromise) {
+      // Validate before the SDK embeds an invalid URL in its initialization error.
+      const rpcUrl = walletRpcUrl(chainConfig.rpcUrl);
       const browser = this.getBrowser();
       clientPromise = this.clientFactory({
         analytics: { enabled: false },
-        api: { supportedNetworks: { [TARGET_CHAIN_HEX]: chainConfig.rpcUrl } },
+        api: { supportedNetworks: { [TARGET_CHAIN_HEX]: rpcUrl } },
         dapp: {
           iconUrl: browser.iconUrl,
           name: 'TraceChain',
@@ -308,6 +310,19 @@ export class MetaMaskConnectionAdapter implements WalletConnectionAdapter {
   private getBrowser() {
     this.browser ??= browserContext();
     return this.browser;
+  }
+}
+
+export function walletRpcUrl(value: string) {
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error();
+    return url.toString();
+  } catch {
+    throw new WalletConnectionError(
+      'CONNECTION_FAILED',
+      'Mobile wallet connection is not configured. Set VITE_CHAIN_RPC_URL on the frontend service to a browser-safe RPC URL for the configured network, then rebuild the frontend.',
+    );
   }
 }
 

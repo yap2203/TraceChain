@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { chainConfig } from '../../config/network';
 
 import {
   MetaMaskConnectionAdapter,
   TARGET_CHAIN_HEX,
   WalletConnectionError,
+  walletRpcUrl,
   type MetaMaskEvmClient,
   type MetaMaskEvmClientFactory,
   type TraceChainWalletProvider,
@@ -44,6 +46,30 @@ function setup({
 }
 
 describe('MetaMask Connect adapter', () => {
+  it.each(['', '   ', 'undefined', '/api/rpc', 'wss://rpc.example', 'javascript:alert(1)'])(
+    'reports invalid mobile RPC configuration safely: %s',
+    (url) => {
+      expect(() => walletRpcUrl(url)).toThrow('Set VITE_CHAIN_RPC_URL on the frontend service');
+    },
+  );
+
+  it.each(['http://127.0.0.1:8545', 'https://rpc.example/sepolia'])(
+    'supports local and deployed wallet RPC URLs: %s',
+    (url) => expect(walletRpcUrl(url)).toBe(new URL(url).toString()),
+  );
+
+  it('fails before creating a QR client when the frontend RPC URL is missing', async () => {
+    const original = Object.getOwnPropertyDescriptor(chainConfig, 'rpcUrl')!;
+    Object.defineProperty(chainConfig, 'rpcUrl', { ...original, value: '' });
+    try {
+      const { adapter, factory } = setup();
+      await expect(adapter.connect({}, 'mobile')).rejects.toThrow('Set VITE_CHAIN_RPC_URL');
+      expect(factory).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(chainConfig, 'rpcUrl', original);
+    }
+  });
+
   it('does not initialize MetaMask Connect until connect is requested', () => {
     const { factory } = setup();
     expect(factory).not.toHaveBeenCalled();

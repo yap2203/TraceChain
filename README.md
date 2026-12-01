@@ -1002,6 +1002,13 @@ Contract addresses and ABIs are backend configuration. For writes, the API valid
 
 For Sepolia, set `CHAIN_ID=11155111`, `CHAIN_NAME=Sepolia`, and replace `CHAIN_RPC_URL` with a browser-safe Sepolia endpoint. The active chain URL is deliberately public because MetaMask needs it in the browser. Restrict any embedded hosted-provider key to the intended frontend domains and Sepolia methods. Never put a privileged or unrestricted secret in a browser-exposed chain URL.
 
+For separately deployed Render services, Mobile QR needs a browser-safe RPC URL in the **frontend**
+build environment (`tracechain-web`), even when the API already has working RPC configuration.
+Set `VITE_CHAIN_RPC_URL` to your browser-safe Sepolia endpoint and rebuild/redeploy the frontend.
+Vite prefers this explicit frontend value and otherwise uses `CHAIN_RPC_URL` on that same build service.
+API-only `CHAIN_RPC_PRIMARY_URL`/`CHAIN_LOG_RPC_URL` values do not configure the browser wallet client.
+Missing/invalid mobile RPC configuration now shows an actionable error before creating the QR client.
+
 SSI variables are loaded lazily when an SSI request or command needs the Veramo agent, so API startup and SIWE-only tests do not require SSI secrets. Replace every SSI placeholder locally before bootstrapping or presenting a credential. `BOOTSTRAP_ADMIN_WALLET` is a public address; never provide its private key or recovery phrase.
 
 Admin approval activates the encrypted Company Role Credential without automatically downloading

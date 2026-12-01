@@ -1,5 +1,12 @@
 # Project Progress
 
+## 2026-12-01 - Mobile QR frontend RPC configuration
+
+- Inspected the deployed frontend network bundle: `rpcUrl` is an empty string. The installed MetaMask Connect SDK rejects empty supported-network URLs before displaying its QR. The generic connection-error normalization hid this configuration failure; API RPC settings do not populate a separately built frontend.
+- Vite now honors an explicit browser-safe `VITE_CHAIN_RPC_URL` before the existing `CHAIN_RPC_URL` fallback. The wallet adapter validates the URL before SDK initialization and gives a safe configuration/rebuild instruction without exposing the value. Existing extension, QR relay, SIWE, network and authorization checks remain intact.
+- Documented the frontend Render setup. Live phone approval/signing remains unverified; no Render settings, secrets, contracts or transactions were changed.
+- Validation: 43 frontend tests passed across the wallet adapter, authentication hook and login page; frontend typecheck and production build passed. Covered missing/invalid RPC configuration, local/HTTPS URLs and existing extension/mobile connection flows. Changed-file formatting and Git whitespace checks passed.
+
 ## 2026-11-29 - Simpler sidebar dropdowns
 
 - Multi-view sidebar sections now use one full-width disclosure button for the icon, label, count and chevron. Clicking the row expands/collapses without navigating; child links retain the existing destinations. Single-view entries remain links. Removed the repeated sidebar company/role block; the top-right company identity and Account details remain available.
