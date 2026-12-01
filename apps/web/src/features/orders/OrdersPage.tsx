@@ -790,7 +790,9 @@ export function OrdersPage({
                     </p>
                     <p>
                       {Number(order.decision?.status) === 1
-                        ? 'Supplier approved. The Distributor dispatches from the warehouse; the Manufacturer scans the shipment QR and confirms physical receipt.'
+                        ? order.custodyOrder.arranged === false
+                          ? 'Supplier approved, but the delivery is not released yet. The Distributor can dispatch only after the Supplier releases it.'
+                          : 'Supplier approved. The Distributor dispatches from the warehouse; the Manufacturer scans the shipment QR and confirms physical receipt.'
                         : Number(order.decision?.status) === 2
                           ? 'Supplier rejected. Undispatched stock is available again.'
                           : 'Awaiting Supplier approval. The requested quantity is reserved until rejection or expiry.'}

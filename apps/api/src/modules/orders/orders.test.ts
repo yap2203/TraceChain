@@ -298,6 +298,30 @@ describe('Supplier-selected direct or custody fulfilment', () => {
     expect(f.gateway.prepare).not.toHaveBeenCalled();
   });
 });
+describe('custody-only product requests', () => {
+  it('rejects a Retailer request that names no Distributor warehouse stock', async () => {
+    const f = fixture(buyer, true, CompanyRole.RETAILER),
+      read = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (c, m) => (m === 'custodyPolicy' ? 1 : read(c, m)));
+    await expect(
+      f.service.prepare('session', {
+        action: 'request',
+        operationId,
+        itemId,
+        batchId,
+        kind: 2,
+        quantity: '2',
+        unit: 'each',
+        location: id('shop'),
+        requestOnly: true,
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+        evidenceRequired: false,
+        note: '',
+      }),
+    ).rejects.toMatchObject({ code: 'CUSTODY_STOCK_REQUIRED', status: 400 });
+    expect(f.gateway.prepare).not.toHaveBeenCalled();
+  });
+});
 describe('cross-company management denial', () => {
   it('rejects another company receiving location before storing a new order', async () => {
     const f = fixture(),

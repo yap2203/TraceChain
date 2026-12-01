@@ -9,6 +9,63 @@ afterEach(() => {
 });
 
 describe('Retailer product catalogue data', () => {
+  it('requests a product only from Distributor warehouse stock', () => {
+    const request = vi.fn();
+    const item = {
+      itemId: 'product-item',
+      batches: ['product-batch'],
+      name: 'Dark chocolate bar',
+      kind: 2,
+      seller: 'manufacturer',
+      active: true,
+      unit: 'each',
+      batchDetails: [{ batchId: 'product-batch', manufacturerAvailable: '42' }],
+      storageLocations: [
+        {
+          batchId: 'product-batch',
+          distributor: 'carrier',
+          location: 'warehouse',
+          warehouseName: 'Warehouse A',
+          available: '20',
+        },
+      ],
+    };
+    render(
+      <MemoryRouter>
+        <CatalogueBrowser
+          actor="retailer"
+          role="retailer"
+          items={[item]}
+          busy={false}
+          onQuantityRequest={request}
+          onEvidenceRequest={vi.fn()}
+          onOpenEvidence={vi.fn()}
+          locations={[{ location: 'shop', label: 'My shop' }]}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Request quantity' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).queryByRole('option', { name: /Seller stock/ })).toBeNull();
+    expect(within(dialog).getByRole('option', { name: /Warehouse A/ })).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText(/Requested quantity/), {
+      target: { value: '2' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Response deadline/), {
+      target: { value: '2099-01-01T12:00' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Your receiving location/), {
+      target: { value: 'shop' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Submit request' }));
+    expect(request).toHaveBeenCalledWith(
+      item,
+      expect.objectContaining({
+        custodySource: { distributor: 'carrier', location: 'warehouse' },
+      }),
+    );
+  });
+
   it('shows orderable inventory, recorded origin and current linked-credential status', () => {
     render(
       <CatalogueBrowser
