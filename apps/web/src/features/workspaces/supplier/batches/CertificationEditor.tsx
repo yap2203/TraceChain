@@ -27,6 +27,10 @@ export const certificationEntries = (
       entry.scope === 'This batch' ? batchReference : entry.scopeReference?.trim() || undefined,
     documents: files.flatMap((file) => (file.document ? [file.document] : [])),
   }));
+/** Today where the user is, as a date input writes it. */
+const localToday = () => new Date().toLocaleDateString('en-CA');
+const issueDateError = (entry: CertificationDraft) =>
+  entry.issueDate && entry.issueDate > localToday() ? 'Issue date cannot be in the future.' : '';
 export function certificationError(entries: CertificationDraft[]) {
   if (entries.length > 20) return 'Use at most 20 certifications.';
   const files = entries.flatMap((entry) => entry.files);
@@ -41,6 +45,7 @@ export function certificationError(entries: CertificationDraft[]) {
       return 'Enter certification expiry or select No expiry stated.';
     if (entry.noExpiry && entry.expiryDate)
       return 'Clear expiry when No expiry stated is selected.';
+    if (issueDateError(entry)) return issueDateError(entry);
     if (entry.issueDate && entry.expiryDate && entry.expiryDate < entry.issueDate)
       return 'Certification expiry must follow issue date.';
     if (!entry.files.length)
@@ -320,6 +325,8 @@ export function CertificationEditor({
                 <Input
                   label="Issue date (optional)"
                   type="date"
+                  max={localToday()}
+                  error={issueDateError(entry) || undefined}
                   value={entry.issueDate ?? ''}
                   onChange={(issueDate) => patch(entry.id, { issueDate: issueDate || undefined })}
                 />

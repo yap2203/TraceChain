@@ -13,6 +13,7 @@ import {
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { formatLocationLabel } from './location-format';
 import { reportError } from '../../components/ui/feedback';
+import { IssuerCard } from './EvidenceIdentity';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -20,6 +21,7 @@ import { ClipboardList, RefreshCw } from 'lucide-react';
 import { targetChainId } from '../../config/chain';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
+import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import {
   getOrders,
   prepareOrder,
@@ -246,6 +248,16 @@ export function OrdersPage({
       );
     }
   };
+  const releaseDelivery = async (orderId: string) => {
+    const prepared = await prepareLogistics({
+      ...(releasesProduct
+        ? { action: 'product-order-select', mode: 2, ...productRoute }
+        : { action: 'arrange-delivery' }),
+      operationId: crypto.randomUUID(),
+      orderId,
+    });
+    await submitProductionTransaction(prepared.transaction, data!.actor);
+  };
   const submit = (action: string, values: Record<string, unknown>) =>
     run(async () => {
       const prepared = await prepareOrder({ ...values, action, operationId: crypto.randomUUID() });
@@ -288,6 +300,19 @@ export function OrdersPage({
     buyer &&
     !evidenceOnly &&
     Number(item?.kind ?? 1) === 1;
+  // The contracts need a second seller transaction before the Distributor can dispatch.
+  const releasesIngredient =
+    !!order?.custodyOrder && !order.custodyOrder.arranged && !!data?.shipmentReviewSupported;
+  const productRoute = {
+    distributor: order?.details?.custodySource?.distributor,
+    fromLocation: order?.details?.custodySource?.location,
+    toLocation: order?.deliveryReceivingLocation ?? order?.details?.receivingLocation,
+  };
+  const releasesProduct =
+    Object.values(productRoute).every(Boolean) &&
+    !order?.productDelivery &&
+    !!data?.productDeliverySupported;
+  const releasesDelivery = releasesIngredient || releasesProduct;
   const activeOrder =
     !!order &&
     Number(order.status) < 3 &&
@@ -791,23 +816,16 @@ export function OrdersPage({
                           disabled={busy || !data.shipmentReviewSupported}
                           onClick={() =>
                             void run(async () => {
-                              const prepared = await prepareLogistics({
-                                action: 'arrange-delivery',
-                                operationId: crypto.randomUUID(),
-                                orderId: order.orderId,
-                              });
-                              await sign(prepared.transaction);
+                              await releaseDelivery(order.orderId);
+                              await load();
                             })
                           }
                         >
-                          Arrange ingredient delivery
+                          Release delivery to Distributor
                         </Btn>
                       )}
                     {order.custodyOrder.arranged && (
-                      <p>
-                        Delivery arranged by the Supplier. The Distributor can now record physical
-                        dispatch.
-                      </p>
+                      <p>Delivery released. The Distributor can now record physical dispatch.</p>
                     )}
                   </section>
                 )}
@@ -1054,9 +1072,8 @@ export function OrdersPage({
                       >
                         {error && <Alert type="error" announce={false} message={error} />}
                         <p>
-                          {pendingDecision === 1 &&
-                          (order.custodyOrder || order.details?.custodySource)
-                            ? 'Approval records your decision. Delivery arrangement and dispatch are separate.'
+                          {pendingDecision === 1 && releasesDelivery
+                            ? 'Confirm two MetaMask requests: approve, then release the delivery to the Distributor. No stock moves yet.'
                             : 'Records your decision. No payment or stock movement.'}
                         </p>
                         <Input
@@ -1080,26 +1097,51 @@ export function OrdersPage({
                             disabled={busy || !decisionReason.trim()}
                             onClick={() =>
                               void run(async () => {
-                                const prepared = await prepareOrder({
-                                  action: 'decide-request',
-                                  operationId: crypto.randomUUID(),
-                                  orderId: order.orderId,
-                                  decision: pendingDecision,
-                                  reason: decisionReason.trim(),
-                                });
-                                await submitProductionTransaction(prepared.transaction, data.actor);
-                                setConfirmedDecision({
-                                  orderId: order.orderId,
-                                  status: pendingDecision,
-                                });
-                                setPendingDecision(undefined);
+                                const release = pendingDecision === 1 && releasesDelivery;
+                                const progress = release
+                                  ? beginWorkflowProgress(['Approve request', 'Release delivery'])
+                                  : undefined;
+                                let releaseFailed = false;
+                                try {
+                                  const prepared = await prepareOrder({
+                                    action: 'decide-request',
+                                    operationId: crypto.randomUUID(),
+                                    orderId: order.orderId,
+                                    decision: pendingDecision,
+                                    reason: decisionReason.trim(),
+                                  });
+                                  await submitProductionTransaction(
+                                    prepared.transaction,
+                                    data.actor,
+                                  );
+                                  progress?.advance();
+                                  setConfirmedDecision({
+                                    orderId: order.orderId,
+                                    status: pendingDecision,
+                                  });
+                                  setPendingDecision(undefined);
+                                  if (release) {
+                                    try {
+                                      await releaseDelivery(order.orderId);
+                                      progress?.advance();
+                                    } catch {
+                                      releaseFailed = true;
+                                    }
+                                  }
+                                } finally {
+                                  progress?.finish();
+                                }
                                 try {
                                   await load();
                                 } catch {
                                   throw new Error(
-                                    'Order decision confirmed. Refresh records; do not repeat approval. Arrange delivery separately after the record refreshes.',
+                                    'Order decision confirmed. Refresh records; do not repeat approval.',
                                   );
                                 }
+                                if (releaseFailed)
+                                  throw new Error(
+                                    'Request approved, but the delivery was not released. Choose "Release delivery to Distributor" to retry.',
+                                  );
                                 setNotice('Decision recorded. Dispatch is separate.');
                               })
                             }
@@ -1216,6 +1258,7 @@ export function OrdersPage({
                         Identity proof: {identityStatus.status}. {identityStatus.checks?.join(', ')}
                       </p>
                     )}
+                    <IssuerCard issuer={identityMaterial?.issuer ?? identityStatus?.issuer} />
                     {identityStatus?.credential && (
                       <dl>
                         {Object.entries(identityStatus.credential).map(([key, value]) => (

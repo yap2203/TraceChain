@@ -1,5 +1,20 @@
 # Project Progress
 
+## 2026-12-01 - Custody-only requests and visible unreleased deliveries
+
+- Manufacturers (ingredients) and Retailers (products) request only Distributor warehouse stock. The API rejects a new request without it with `CUSTODY_STOCK_REQUIRED` when the custody contracts are present; the contracts still accept direct calls. Existing seller-stock orders remain readable and can complete.
+- The owner still approves each request. Approval then sends the release transaction (ingredient `arrangeDelivery`, product `select` with the requested warehouse); a rejection releases nothing.
+- Approved but unreleased ingredient orders now appear for the Distributor as "Waiting for Supplier to release" and are not counted as work. Previously the badge counted them while the list hid them.
+- Not verified: live MetaMask transactions. No contract change or redeployment.
+
+## 2026-12-01 - Delivery release, certificate dates, loading box and credential issuer
+
+- Approving a custody order now also sends the Supplier's `arrangeDelivery` transaction (two MetaMask requests, one loading box). "Release delivery to Distributor" remains only as a retry. The contract rule is unchanged.
+- Certification issue dates after today are rejected in the form and on registration input. Stored credentials are not re-checked.
+- The loading box lists its steps with a spinner and ticks, shows a short success state, and keeps wallet or transaction failures on screen with the reason. Errors raised before signing still appear on the page. Review dialogs are hidden while it is open.
+- Company and ingredient evidence views show a "Credential issuer" card with name and DID. A name is given only for the configured authority DID, or the DID recorded for that ingredient.
+- Not verified: live MetaMask transactions, signed-in pages with real data, light theme and mobile. No contract change or redeployment.
+
 ## 2026-12-01 - Mobile QR retries and pending login signatures
 
 - Regression tests reproduced a cancelled sign-in still verifying its late signature, raw pending `personal_sign` errors, silent reuse of the last mobile session and the 30-second mobile cutoff. Screenshot evidence identifies a pending wallet signature; no live phone session was available to reproduce the reported account/device combination.

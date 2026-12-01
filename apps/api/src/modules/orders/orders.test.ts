@@ -265,7 +265,7 @@ describe('Supplier-selected direct or custody fulfilment', () => {
     await expect(f.service.prepareLogistics('session', input)).rejects.toMatchObject({ code });
     expect(f.gateway.prepare).not.toHaveBeenCalled();
   });
-  it('allows ingredient requests without a custody position for Supplier selection after approval', async () => {
+  it('rejects an ingredient request that names no Distributor warehouse stock', async () => {
     const f = fixture(),
       read = f.gateway.read.getMockImplementation()!;
     f.gateway.read.mockImplementation(async (c, m) =>
@@ -278,32 +278,24 @@ describe('Supplier-selected direct or custody fulfilment', () => {
         ? 1
         : read(c, m),
     );
-    await f.service.prepare('session', {
-      action: 'request',
-      operationId,
-      itemId,
-      batchId,
-      kind: 1,
-      quantity: '10',
-      unit: 'g',
-      location: id('factory'),
-      requestOnly: true,
-      expiresAt: Math.floor(Date.now() / 1000) + 600,
-      evidenceRequired: false,
-      note: '',
-    });
-    expect(f.gateway.prepare).toHaveBeenCalledWith(
-      buyer,
-      'orders',
-      'requestIngredientDelivery',
-      expect.any(Array),
-    );
-    expect(f.gateway.prepare).not.toHaveBeenCalledWith(
-      buyer,
-      'delivery',
-      'placeCustodyOrder',
-      expect.anything(),
-    );
+    await expect(
+      f.service.prepare('session', {
+        action: 'request',
+        operationId,
+        itemId,
+        batchId,
+        kind: 1,
+        quantity: '10',
+        unit: 'g',
+        location: id('factory'),
+        requestOnly: true,
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+        evidenceRequired: false,
+        note: '',
+      }),
+    ).rejects.toMatchObject({ code: 'CUSTODY_STOCK_REQUIRED', status: 400 });
+    expect(f.store.encryptAndStore).not.toHaveBeenCalled();
+    expect(f.gateway.prepare).not.toHaveBeenCalled();
   });
 });
 describe('cross-company management denial', () => {

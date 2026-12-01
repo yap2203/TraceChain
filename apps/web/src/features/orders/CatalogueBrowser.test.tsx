@@ -234,7 +234,7 @@ describe('Manufacturer requests with Supplier-selected fulfilment', () => {
     expect(screen.getByRole('button', { name: 'View details' })).toBeTruthy();
   });
 
-  it('requires a receiving location without forcing the buyer to choose warehouse stock', () => {
+  it('requires a receiving location and requests from Distributor warehouse stock', () => {
     const request = vi.fn().mockResolvedValue(undefined);
     const item = {
       itemId: 'item',
@@ -274,7 +274,7 @@ describe('Manufacturer requests with Supplier-selected fulfilment', () => {
     const dialog = screen.getByRole('dialog');
     expect(screen.getByRole('img', { name: 'Ingredient image placeholder' })).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText(/Requested quantity/), {
-      target: { value: '21' },
+      target: { value: '12' },
     });
     fireEvent.change(within(dialog).getByLabelText(/Response deadline/), {
       target: { value: '2099-01-01T12:00' },
@@ -283,7 +283,7 @@ describe('Manufacturer requests with Supplier-selected fulfilment', () => {
       name: 'Submit request',
     }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
-    expect(within(dialog).queryByLabelText(/Distributor warehouse/)).toBeNull();
+    expect(within(dialog).queryByRole('option', { name: /Seller stock/ })).toBeNull();
     fireEvent.change(within(dialog).getByLabelText(/Your receiving location/), {
       target: { value: 'factory' },
     });
@@ -293,10 +293,10 @@ describe('Manufacturer requests with Supplier-selected fulfilment', () => {
       item,
       expect.objectContaining({
         location: 'factory',
-        quantity: '21',
+        quantity: '12',
+        positionId: 'position',
       }),
     );
-    expect(request.mock.calls[0][1]).not.toHaveProperty('positionId');
   });
 });
 

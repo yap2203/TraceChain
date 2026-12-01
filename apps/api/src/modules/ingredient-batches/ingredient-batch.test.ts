@@ -420,6 +420,42 @@ describe('Supplier ingredient-batch API', () => {
         }).success,
       ).toBe(false);
   });
+  it('rejects a certification issued in the future', () => {
+    const certification = (issueDate: string) => ({
+      ...BODY,
+      operationId: randomUUID(),
+      originDetails: { countryCode: 'GH', countryName: 'Ghana' },
+      allergen: { kind: 'unknown' },
+      certificationEntries: [
+        {
+          id: randomUUID(),
+          name: 'Halal',
+          issuer: 'Certifier',
+          reference: 'REF-1',
+          issueDate,
+          noExpiry: true,
+          scope: 'Company',
+          documents: [
+            {
+              id: randomUUID(),
+              fileName: 'certificate.pdf',
+              mimeType: 'application/pdf',
+              size: 10,
+              sha256: 'ab'.repeat(32),
+              cid: 'bafy-test',
+            },
+          ],
+        },
+      ],
+    });
+    const day = (offset: number) =>
+      new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    expect(ingredientBatchRequestSchema.safeParse(certification(day(0))).success).toBe(true);
+    const future = ingredientBatchRequestSchema.safeParse(certification(day(2)));
+    expect(future.error?.issues.map((issue) => issue.message)).toEqual([
+      'Issue date cannot be in the future.',
+    ]);
+  });
   it('rejects removed processing and quality fields from new registrations', () => {
     const modern = {
       ...BODY,

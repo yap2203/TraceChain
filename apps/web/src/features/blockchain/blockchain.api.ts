@@ -302,6 +302,7 @@ import { JsonRpcProvider, type JsonRpcSigner, type TransactionResponse } from 'e
 
 import { chainConfig } from '../../config/network';
 import { beginTransaction } from './transaction-progress';
+import { readableError } from '../../components/ui/feedback';
 
 const pendingWalletActions = new Map<string, Promise<TransactionResponse>>();
 
@@ -328,7 +329,17 @@ export async function sendPreparedTransaction(
       const wait = transaction.wait.bind(transaction);
       transaction.wait = async (...args) => {
         try {
-          return await wait(...args);
+          const receipt = await wait(...args);
+          if (receipt?.status === 1) progress.succeed();
+          else if (receipt?.status === 0)
+            progress.fail('The mined transaction failed. Refresh the record before retrying.');
+          return receipt;
+        } catch (error) {
+          const { code, cancelled } = error as { code?: string; cancelled?: boolean };
+          // A timeout or lost connection says nothing about the outcome; the page explains it.
+          if (code === 'CALL_EXCEPTION' || (code === 'TRANSACTION_REPLACED' && cancelled))
+            progress.fail(readableError(error, 'The transaction did not complete.'));
+          throw error;
         } finally {
           progress.finish();
         }
@@ -336,7 +347,7 @@ export async function sendPreparedTransaction(
       return transaction;
     },
     (error) => {
-      progress.finish();
+      progress.fail(readableError(error, 'The transaction was not sent.'));
       throw error;
     },
   );

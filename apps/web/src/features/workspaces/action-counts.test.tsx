@@ -280,3 +280,27 @@ it('does not infer complete zero from a partial page, stale data or a different 
   );
   expect(navigationActionCount(entry.snapshot, ['orders'])).toBeNull();
 });
+
+it('counts a custody delivery only after the Supplier releases it', () => {
+  const entry = registerActionCountScope(actor, 'distributor'),
+    scope = authRequestScope();
+  const order = (arranged: boolean) => ({
+    orderId: 'custody',
+    status: 1,
+    requested: '12',
+    expiresAt: future(),
+    decision: { status: 1 },
+    delivery: { stage: 3, distributor: actor },
+    custodyOrder: { arranged, distributor: actor, dispatched: '0' },
+  });
+  const observe = (arranged: boolean) =>
+    observeNavigationData(
+      '?scope=shipment-workspace',
+      { actor, orders: [order(arranged)], logistics: { shipments: [] } },
+      scope,
+    );
+  observe(false);
+  expect(navigationActionCount(entry.snapshot, ['shipments'])).toBe(0);
+  observe(true);
+  expect(navigationActionCount(entry.snapshot, ['shipments'])).toBe(1);
+});

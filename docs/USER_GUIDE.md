@@ -35,14 +35,14 @@ Approving a company takes two transactions: the approval, then the credential re
 
 ### Supplier
 
-| Page                                    | Use it to                                    |
-| --------------------------------------- | -------------------------------------------- |
-| My ingredients                          | Register ingredient batches and check stock  |
-| Ingredient requests from Manufacturers  | Approve or reject requests, arrange delivery |
-| Send to custody / Stock at distributors | Move stock to a Distributor warehouse        |
-| Shipments                               | Track deliveries                             |
-| Evidence Exchange                       | Share selected claims, or ask for evidence   |
-| Trace ingredients                       | See where your batches went                  |
+| Page                                    | Use it to                                   |
+| --------------------------------------- | ------------------------------------------- |
+| My ingredients                          | Register ingredient batches and check stock |
+| Ingredient requests from Manufacturers  | Approve or reject requests                  |
+| Send to custody / Stock at distributors | Move stock to a Distributor warehouse       |
+| Shipments                               | Track deliveries                            |
+| Evidence Exchange                       | Share selected claims, or ask for evidence  |
+| Trace ingredients                       | See where your batches went                 |
 
 ### Manufacturer
 
@@ -88,10 +88,10 @@ All company roles also have **Company identity** (your credential), **Profile & 
 2. Each company adds its locations in its profile page.
 3. Supplier registers an ingredient batch.
 4. Supplier sends stock to a Distributor warehouse. Distributor accepts, collects and confirms arrival.
-5. Manufacturer requests that ingredient. Supplier approves and arranges delivery.
+5. Manufacturer requests that ingredient. Supplier approves with two MetaMask requests, which also releases the delivery to the Distributor.
 6. Distributor delivers. Manufacturer scans and confirms receipt.
 7. Manufacturer creates a product batch from the received stock and prints its product QR code.
-8. Retailer requests the product. Manufacturer approves and chooses the Distributor route.
+8. Retailer requests the product from Distributor warehouse stock. Manufacturer approves with two MetaMask requests, which also releases the delivery to the Distributor.
 9. Distributor dispatches. Retailer scans and confirms receipt.
 10. Anyone scans the product QR code to see the history.
 

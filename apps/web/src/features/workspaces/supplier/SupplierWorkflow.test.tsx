@@ -91,7 +91,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe('Supplier ingredient and request management', () => {
-  it('lets the Supplier explicitly arrange an approved Manufacturer custody order', async () => {
+  it('lets the Supplier retry releasing an approved custody order that was not released', async () => {
     api.getOrders.mockResolvedValue({
       ...state,
       shipmentReviewSupported: true,
@@ -116,7 +116,7 @@ describe('Supplier ingredient and request management', () => {
     fireEvent.click(
       await screen.findByRole(
         'button',
-        { name: 'Arrange ingredient delivery' },
+        { name: 'Release delivery to Distributor' },
         { timeout: 3_000 },
       ),
     );
@@ -124,6 +124,37 @@ describe('Supplier ingredient and request management', () => {
       expect(api.prepareLogistics).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'arrange-delivery', orderId: 'order' }),
       ),
+    );
+  });
+  it('releases a custody delivery as part of approving the request', async () => {
+    api.getOrders.mockResolvedValue({
+      ...state,
+      shipmentReviewSupported: true,
+      orders: [
+        {
+          ...order,
+          custodyOrder: {
+            arranged: false,
+            warehouseName: 'Warehouse A',
+            dispatched: '0',
+            received: '0',
+          },
+        },
+      ],
+    });
+    api.prepareLogistics.mockResolvedValue({
+      transaction: { chainId: 31337, to: actor, data: '0x', value: '0x0' },
+    });
+    mount(<OrdersPage role="supplier" mode="manage" initialOrderId="order" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }, { timeout: 3_000 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
+    await waitFor(() =>
+      expect(api.prepareLogistics).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'arrange-delivery', orderId: 'order' }),
+      ),
+    );
+    expect(api.prepareOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'decide-request', decision: 1 }),
     );
   });
   it('shows remaining stock after open requests in both ingredient cards and order details', async () => {

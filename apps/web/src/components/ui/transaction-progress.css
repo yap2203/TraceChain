@@ -7,7 +7,7 @@
   max-height: calc(100dvh - 32px);
   overflow-y: auto;
   margin: auto;
-  padding: 32px 24px;
+  padding: 8px 24px 16px;
   border: 1px solid var(--color-border);
   border-radius: 16px;
   color: var(--color-text);
@@ -26,63 +26,70 @@ body:has(.transaction-progress[open]) .workspace-dialog::backdrop {
   backdrop-filter: blur(2px);
 }
 
-.transaction-progress .loading-indicator__spinner {
-  width: 40px;
-  height: 40px;
-  border-width: 3px;
+.transaction-progress__steps {
+  display: grid;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.transaction-progress__steps li {
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  gap: 12px;
+  align-items: start;
+  padding: 16px 0;
+}
+
+.transaction-progress__steps li + li {
+  border-top: 1px solid var(--color-border);
+}
+
+.transaction-progress__steps strong {
+  display: block;
+  font-size: var(--text-section, 16px);
+  line-height: 24px;
+}
+
+.transaction-progress__steps small {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--text-body, 14px);
+  color: var(--color-text-muted);
+}
+
+.transaction-progress__icon {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+}
+
+.transaction-progress__icon .loading-indicator__spinner {
+  width: 20px;
+  height: 20px;
   border-color: var(--c-teal, var(--color-primary));
   border-right-color: transparent;
 }
 
-.transaction-progress__content {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  text-align: center;
-}
-
-.transaction-progress__steps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  padding: 0;
-  margin: 0;
-  list-style: none;
-  width: 100%;
-  text-align: left;
-}
-.transaction-progress__steps li {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 8px;
-  color: var(--color-text-muted);
-}
-.transaction-progress__steps li > span:first-child {
-  border: 1px solid currentColor;
-  border-radius: 50%;
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-}
-.transaction-progress__steps li[data-complete='true'] {
+.transaction-progress__steps li[data-state='done'] .transaction-progress__icon {
   color: var(--color-success);
 }
-.transaction-progress__steps li[aria-current='step'] {
-  color: var(--color-primary);
-}
-.transaction-progress .action-row {
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  width: 100%;
+
+.transaction-progress__steps li[data-state='failed'] .transaction-progress__icon {
+  color: var(--color-error);
 }
 
-.transaction-progress__content p {
-  margin: 0;
+.transaction-progress__steps li[data-state='pending'] {
   color: var(--color-text-muted);
+}
+
+.transaction-progress__steps li[data-state='pending'] strong {
+  font-weight: 500;
+}
+
+.transaction-progress .action-row {
+  justify-content: flex-end;
+  margin-top: 16px;
 }

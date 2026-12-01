@@ -298,7 +298,11 @@ function collectNavigationData(
         }
       for (const row of data?.orders ?? []) {
         const delivery = row.productDelivery ?? row.delivery;
-        if (sameWallet(delivery?.distributor, wallet) && [2, 3].includes(Number(delivery?.stage)))
+        if (
+          !row.custodyOrder &&
+          sameWallet(delivery?.distributor, wallet) &&
+          [2, 3].includes(Number(delivery?.stage))
+        )
           add(
             row.productDelivery ? 'product-shipments' : 'shipments',
             `order:${row.orderId.toLowerCase()}`,

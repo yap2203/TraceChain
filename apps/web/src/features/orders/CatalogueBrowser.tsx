@@ -523,22 +523,24 @@ function CatalogueDetail({
   });
   const [receiving, setReceiving] = useState('');
   const custodyOnly = presentation?.custodyOnly && Number(item.kind) === 1;
-  const sources: OrderRecord[] = custodyOnly
-    ? custodyStock(item)
-    : Number(item.kind) === 1
-      ? (item.custodyPositions ?? [])
-      : (item.storageLocations ?? []);
-  // Custody-only browsing requests from a custody holding, never from the Supplier's own stock.
-  const [source, setSource] = useState(custodyOnly ? '0' : 'seller');
-  const chosenSource = sources.find((entry, index) => String(index) === source);
+  // Requests always draw on Distributor warehouse stock, never on the seller's own stock.
+  const sources: OrderRecord[] = (
+    custodyOnly
+      ? custodyStock(item)
+      : Number(item.kind) === 1
+        ? (item.custodyPositions ?? [])
+        : (item.storageLocations ?? [])
+  ).filter((entry: OrderRecord) => BigInt(entry.available ?? '0') > 0n);
+  const [source, setSource] = useState('0');
+  const chosenSource = sources[Number(source)];
   const requiresLocation = Number(item.kind) === 1 || Number(item.kind) === 2;
 
   const validQuantity =
     /^[1-9]\d*$/.test(quantity) &&
     Boolean(deadline) &&
     (!requiresLocation || !!receiving) &&
-    (source === 'seller' ||
-      (!!chosenSource && BigInt(chosenSource.available ?? '0') >= BigInt(quantity || '0')));
+    !!chosenSource &&
+    BigInt(chosenSource.available) >= BigInt(quantity || '0');
   const requestedClaims = Object.keys(claims).filter((claim) => claims[claim] !== 'not-requested');
   return (
     <section className="catalogue-detail-page" aria-label={`${item.name} details`}>
@@ -647,9 +649,9 @@ function CatalogueDetail({
                   required
                 />
                 <p className="catalogue-section-note">
-                  {source === 'seller'
-                    ? 'The Supplier reviews this request and then chooses delivery. No stock is reserved and no payment is taken now.'
-                    : 'This uses the selected Distributor custody stock under the existing reservation rules. No payment or goods movement happens now.'}
+                  {sources.length
+                    ? 'This uses the selected Distributor custody stock under the existing reservation rules. No payment or goods movement happens now.'
+                    : 'No Distributor warehouse holds stock of this item yet, so it cannot be requested.'}
                 </p>
               </div>
               {requiresLocation && (
@@ -678,21 +680,10 @@ function CatalogueDetail({
                 label="Request from"
                 value={source}
                 onChange={setSource}
-                options={[
-                  ...(custodyOnly
-                    ? []
-                    : [{ value: 'seller', label: 'Seller stock · request Distributor pickup' }]),
-                  ...sources.flatMap((entry, index) =>
-                    BigInt(entry.available ?? '0') > 0n
-                      ? [
-                          {
-                            value: String(index),
-                            label: `${custodyOnly ? custodyName(entry) : (entry.warehouseName ?? 'Distributor warehouse')} · ${entry.available} ${item.unit} available`,
-                          },
-                        ]
-                      : [],
-                  ),
-                ]}
+                options={sources.map((entry, index) => ({
+                  value: String(index),
+                  label: `${custodyOnly ? custodyName(entry) : (entry.warehouseName ?? 'Distributor warehouse')} · ${entry.available} ${item.unit} available`,
+                }))}
               />
               <Input
                 label="Response deadline"

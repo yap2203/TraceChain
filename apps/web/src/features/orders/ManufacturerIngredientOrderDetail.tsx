@@ -99,6 +99,8 @@ export function ManufacturerIngredientOrderDetail({
         distributorName,
         expired,
         receivedComplete,
+        // Only an explicit false: some records do not carry the release flag.
+        released: order.custodyOrder.arranged !== false,
         shipment,
         supplierName,
       })
@@ -471,6 +473,7 @@ function manufacturerNextAction({
   distributorName,
   expired,
   receivedComplete,
+  released,
   shipment,
   supplierName,
 }: {
@@ -479,6 +482,7 @@ function manufacturerNextAction({
   distributorName: string;
   expired: boolean;
   receivedComplete: boolean;
+  released: boolean;
   shipment?: OrderRecord;
   supplierName: string;
 }) {
@@ -491,6 +495,8 @@ function manufacturerNextAction({
   if (decision !== 1) return `${supplierName} is reviewing this quantity request.`;
   if (shipment)
     return 'The shipment is ready to review. Scan its QR when the goods physically arrive.';
+  if (!released)
+    return `Waiting for ${supplierName} to release the delivery to ${distributorName}.`;
   return `${distributorName} will dispatch the reserved warehouse stock.`;
 }
 

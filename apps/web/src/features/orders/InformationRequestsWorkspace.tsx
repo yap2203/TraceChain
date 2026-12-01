@@ -43,7 +43,12 @@ import {
 import { workspaceSection, type WorkspaceRole } from '../workspaces/workspace-navigation';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { Building2, ClipboardList } from 'lucide-react';
-import { EvidenceSummaryCard, RequestSummary, evidenceDateFields } from './EvidenceIdentity';
+import {
+  EvidenceSummaryCard,
+  IssuerCard,
+  RequestSummary,
+  evidenceDateFields,
+} from './EvidenceIdentity';
 import {
   Alert,
   Badge,
@@ -642,6 +647,7 @@ function SharedCompanyProof({ row, role }: { row: CompanyProofRequestRow; role: 
           undisclosed={status.undisclosedClaims}
         />
       )}
+      <IssuerCard issuer={status?.issuer} />
       {status?.verification && <EvidenceVerificationSummary verification={status.verification} />}
       <EvidenceNextStep tone={outcome.tone} title={outcome.title} message={outcome.message}>
         {current === 'PRESENTED' && (
@@ -852,6 +858,7 @@ function IngredientCompanyProof({ role, requestId }: { role: WorkspaceRole; requ
           undisclosed={status.undisclosedClaims}
         />
       )}
+      <IssuerCard issuer={status.issuer} />
       {status.verification && <EvidenceVerificationSummary verification={status.verification} />}
       <EvidenceNextStep tone={outcome.tone} title={outcome.title} message={outcome.message}>
         {status.status === 'PRESENTED' && (

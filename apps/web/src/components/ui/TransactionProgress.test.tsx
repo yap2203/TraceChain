@@ -4,14 +4,18 @@ import { StrictMode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TransactionProgress } from './TransactionProgress';
 import {
+  SUCCESS_MS,
   beginTransaction,
   beginWorkflowProgress,
   transactionProgress,
+  dismissTransactionResult,
 } from '../../features/blockchain/transaction-progress';
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
+  act(() => dismissTransactionResult());
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
 });
@@ -36,14 +40,14 @@ it('stays up from the first transaction of a workflow to the last', () => {
   expect(transactionProgress()).toBe('preparing');
   expect(screen.getAllByRole('dialog')).toHaveLength(1);
   expect(screen.queryByRole('button')).toBeNull();
-  expect(screen.getByText('Create product').getAttribute('data-complete')).toBe('true');
+  expect(screen.getByText('Create product').closest('li')!.dataset.state).toBe('done');
 
   // A nested step joins the workflow and cannot close it.
   act(() => {
     const nested = beginWorkflowProgress(['Other']);
     nested.finish();
   });
-  expect(screen.getByText('Attach image')).toBeTruthy();
+  expect(screen.queryByText('Other')).toBeNull();
   act(() => {
     transaction = beginTransaction();
   });
@@ -81,10 +85,47 @@ it('opens a blocking modal, prevents Escape dismissal and restores the screen on
   fireEvent(dialog, cancel);
   expect(cancel.defaultPrevented).toBe(true);
   act(() => progress.confirming());
-  expect(screen.getByText('Waiting for confirmation', { selector: 'strong' })).toBeTruthy();
+  expect(
+    screen.getByText('Waiting for blockchain confirmation', { selector: 'strong' }),
+  ).toBeTruthy();
   act(() => progress.finish());
   expect(close).toHaveBeenCalledOnce();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(document.body.style.overflow).toBe('');
   trigger.remove();
+});
+
+it('ticks a confirmed transaction and then closes by itself', () => {
+  vi.useFakeTimers();
+  render(<TransactionProgress />);
+  act(() => beginTransaction().succeed());
+  expect(screen.getByText('Transaction confirmed')).toBeTruthy();
+  act(() => vi.advanceTimersByTime(SUCCESS_MS));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('keeps a failure on screen with its reason until it is closed', () => {
+  render(<TransactionProgress />);
+  let flow!: ReturnType<typeof beginWorkflowProgress>;
+  act(() => {
+    flow = beginWorkflowProgress(['Accept custody', 'Confirm receipt']);
+    beginTransaction().fail('The wallet request was cancelled.');
+    flow.finish();
+  });
+  expect(screen.getByText('Transaction was not completed')).toBeTruthy();
+  expect(screen.getByText('The wallet request was cancelled.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.body.style.overflow).toBe('');
+});
+
+it('shows no success for a workflow that stopped after its first transaction', () => {
+  render(<TransactionProgress />);
+  act(() => {
+    const flow = beginWorkflowProgress(['Approve request', 'Release delivery']);
+    beginTransaction().succeed();
+    flow.advance();
+    flow.finish();
+  });
+  expect(screen.queryByRole('dialog')).toBeNull();
 });

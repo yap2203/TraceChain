@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  BadgeCheck,
   CheckCircle2,
   Circle,
   Clock,
@@ -11,7 +12,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { ingredientClaimLabel, isRetiredIngredientClaim } from '@tracechain/shared';
-import { TechnicalIdentifier } from '../workspaces/shared/ui';
+import { Badge, TechnicalIdentifier } from '../workspaces/shared/ui';
 import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
 import { CompanyAvatar } from './CatalogueMedia';
 import { relativeDeadline } from './EvidenceParts';
@@ -96,7 +97,7 @@ export function EvidenceCard({
 }: {
   icon: LucideIcon;
   title: string;
-  meta?: string;
+  meta?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -148,6 +149,40 @@ export function IdentifierFields({
         </div>
       ))}
     </div>
+  );
+}
+
+/** The credential's issuer, set apart from the shared values. */
+export function IssuerCard({
+  issuer,
+  mark,
+}: {
+  issuer?: { did: string; name?: string };
+  /** Kind of issuer; omitted for a company credential, where only the authority is expected. */
+  mark?: string;
+}) {
+  if (!issuer) return null;
+  return (
+    <EvidenceCard
+      icon={BadgeCheck}
+      title="Credential issuer"
+      meta={
+        <Badge
+          label={mark ?? (issuer.name ? 'TraceChain authority' : 'Unrecognised issuer')}
+          variant={mark || issuer.name ? 'shared' : 'pending'}
+        />
+      }
+    >
+      <FieldPairs
+        fields={[
+          { label: 'Issuer name', value: issuer.name ?? 'Unavailable' },
+          {
+            label: 'Issuer DID',
+            value: <TechnicalIdentifier label="Issuer DID" value={issuer.did} boxed />,
+          },
+        ]}
+      />
+    </EvidenceCard>
   );
 }
 

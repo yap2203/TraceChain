@@ -243,6 +243,11 @@ it.each([CompanyRole.SUPPLIER, CompanyRole.MANUFACTURER])(
       const verified = await service.verifyCompanyIdentityProof('session', requestId);
       expect(verified.status).toBe('VERIFIED');
       expect(verified.checks).toContain('HOLDER_SIGNATURE');
+      // Holder and verifier both see the signing authority by name and DID.
+      const authority = { did: issuer.identifier.did, name: 'TraceChain Demo Authority' };
+      expect(material.issuer).toEqual(authority);
+      expect(preview).toMatchObject({ issuer: authority });
+      expect(verified).toMatchObject({ issuer: authority });
       expect(verified.credential).toMatchObject({
         companyName: 'Integration Supplier',
         role: sellerRole,

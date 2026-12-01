@@ -16,6 +16,7 @@ import {
 import { Alert, Btn, TechnicalDetails } from '../workspaces/shared/ui';
 import { EvidenceFieldList, EvidenceNextStep } from '../orders/EvidenceParts';
 import type { WorkspaceRole } from '../workspaces/workspace-navigation';
+import { IssuerCard } from '../orders/EvidenceIdentity';
 
 export function CompanyIdentityProofAction({
   requestId,
@@ -95,6 +96,7 @@ export function CompanyIdentityProofAction({
   return (
     <div className="evidence-panel">
       {error && <Alert type="error" message={error} />}
+      <IssuerCard issuer={material?.issuer ?? status.issuer} />
       {!material && (
         <EvidenceNextStep
           tone={

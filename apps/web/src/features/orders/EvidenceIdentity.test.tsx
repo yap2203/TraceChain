@@ -2,7 +2,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TechnicalIdentifier } from '../workspaces/shared/ui';
-import { RequestedFields, ingredientRequestedRows, verificationBadge } from './EvidenceIdentity';
+import {
+  IssuerCard,
+  RequestedFields,
+  ingredientRequestedRows,
+  verificationBadge,
+} from './EvidenceIdentity';
 
 afterEach(cleanup);
 
@@ -41,4 +46,15 @@ it('shortens an identifier for display but copies and expands the full value', a
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(value));
   fireEvent.click(screen.getByRole('button', { name: 'Show full Supplier wallet' }));
   expect(screen.getByText(value)).toBeTruthy();
+});
+
+it('marks the issuer and never names an unrecognised company issuer as the authority', () => {
+  const { rerender } = render(<IssuerCard issuer={{ did: 'did:ethr:sepolia:0x1' }} />);
+  expect(screen.getByText('Unrecognised issuer')).toBeTruthy();
+  rerender(
+    <IssuerCard issuer={{ did: 'did:ethr:sepolia:0x1', name: 'TraceChain Demo Authority' }} />,
+  );
+  expect(screen.getByText('TraceChain authority')).toBeTruthy();
+  expect(screen.getByText('TraceChain Demo Authority')).toBeTruthy();
+  expect(screen.getByText('Issuer DID', { selector: 'dt' })).toBeTruthy();
 });

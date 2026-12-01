@@ -7,6 +7,7 @@ vi.mock('./ingredient-batch.api', () => ({ uploadCertificationDocument: mocks.up
 import {
   CertificationEditor,
   certificationEntries,
+  certificationError,
   type CertificationDraft,
 } from './CertificationEditor';
 function Harness() {
@@ -30,6 +31,23 @@ function Harness() {
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+});
+it('rejects an issue date after today', () => {
+  const entry = {
+    id: '11111111-1111-4111-8111-111111111111',
+    name: 'Halal',
+    issuer: 'Certifier',
+    reference: 'REF-1',
+    noExpiry: true,
+    scope: 'Company',
+    files: [],
+  } as unknown as CertificationDraft;
+  const day = (offset: number) =>
+    new Date(Date.now() + offset * 86_400_000).toLocaleDateString('en-CA');
+  expect(certificationError([{ ...entry, issueDate: day(1) }])).toBe(
+    'Issue date cannot be in the future.',
+  );
+  expect(certificationError([{ ...entry, issueDate: day(0) }])).not.toContain('Issue date');
 });
 it('keeps stable entry identity when removing a middle certification', () => {
   render(<Harness />);

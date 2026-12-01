@@ -673,23 +673,21 @@ describe('unified warehouse shipments', () => {
     expect(screen.queryByRole('button', { name: 'Check label' })).toBeNull();
     expect(mocks.sign).not.toHaveBeenCalled();
   });
-  it('hides ingredient dispatch jobs until the Supplier arranges an approved order', async () => {
-    const next = structuredClone(state);
-    next.orders = [
-      {
-        orderId: hash('a'),
-        requested: '10',
-        status: 1,
-        expiresAt: Math.floor(Date.now() / 1000) + 3600,
-        decision: { status: 1 },
-        custodyOrder: { distributor: carrier, dispatched: '0', arranged: false },
-      },
-    ];
+  it('shows an approved order the Supplier has not released, with nothing to dispatch', async () => {
+    const next = arrangedDeliveryState();
+    next.orders[0]!.custodyOrder.arranged = false;
+    next.orders[0]!.delivery = { stage: 3, distributor: carrier };
     mocks.get.mockResolvedValue(next);
-    render(<ShipmentsWorkspace role="distributor" />);
-    await screen.findByRole('heading', { name: 'Shipments' });
-    expect(screen.queryByRole('button', { name: 'Record physical dispatch' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'New transfer' })).toBeNull();
+    render(<ShipmentsWorkspace role="distributor" section="deliveries" initialKind="ingredient" />);
+    expect(await screen.findByText('Actual flour')).toBeTruthy();
+    expect(screen.getByText('Waiting for Supplier to release')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Needs action\s*0/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Record dispatch' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'View details' }));
+    expect(await screen.findByRole('heading', { name: 'Ingredient delivery review' })).toBeTruthy();
+    expect(screen.getByText(/must release this approved order/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Record dispatch' })).toBeNull();
+    expect(mocks.prepare).not.toHaveBeenCalled();
   });
   it('renders an actionable ingredient delivery card and requires review before dispatch', async () => {
     mocks.get.mockResolvedValue(arrangedDeliveryState());
@@ -733,7 +731,7 @@ describe('unified warehouse shipments', () => {
     expect(await screen.findByRole('heading', { name: 'Ingredient delivery review' })).toBeTruthy();
     const progress = screen.getByRole('list', { name: 'Ingredient delivery progress' });
     for (const label of [
-      'Delivery arranged',
+      'Delivery released',
       'Distributor dispatches',
       'In transit',
       'Manufacturer receives',
@@ -898,9 +896,7 @@ describe('unified warehouse shipments', () => {
     render(<ShipmentsWorkspace role="distributor" section="deliveries" initialKind="ingredient" />);
 
     expect(await screen.findByText('No ingredient deliveries yet.')).toBeTruthy();
-    expect(
-      screen.getByText('Approved and arranged Supplier orders will appear here.'),
-    ).toBeTruthy();
+    expect(screen.getByText('Approved Supplier orders will appear here.')).toBeTruthy();
     expect(screen.queryByText('No matching shipments')).toBeNull();
   });
   it('uses Supplier-specific tracking and no inbound acceptance controls', async () => {

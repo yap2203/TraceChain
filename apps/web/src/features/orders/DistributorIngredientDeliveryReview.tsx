@@ -41,6 +41,7 @@ export function DistributorIngredientDeliveryReview({
   const manufacturerName =
     order.buyerName ?? companyName(data, order.buyer, 'Registered Manufacturer');
   const remaining = (BigInt(order.requested) - BigInt(order.custodyOrder.dispatched)).toString();
+  const released = !!order.custodyOrder.arranged;
   const evidenceCurrent =
     !!order.delivery?.identityCredentialHash &&
     !/^0x0+$/.test(order.delivery.identityCredentialHash) &&
@@ -50,8 +51,8 @@ export function DistributorIngredientDeliveryReview({
       actor: supplierName,
       detail: `${remaining} ${order.custodyOrder.unit} reserved at ${warehouseName}`,
       icon: <ClipboardCheck size={24} />,
-      label: 'Delivery arranged',
-      state: 'complete' as const,
+      label: released ? 'Delivery released' : 'Supplier releases delivery',
+      state: released ? ('complete' as const) : ('current' as const),
     },
     {
       actor:
@@ -60,7 +61,7 @@ export function DistributorIngredientDeliveryReview({
       detail: 'Review the route before recording physical dispatch',
       icon: <PackageCheck size={24} />,
       label: 'Distributor dispatches',
-      state: 'current' as const,
+      state: released ? ('current' as const) : ('pending' as const),
     },
     {
       actor: 'Road delivery',
@@ -97,7 +98,10 @@ export function DistributorIngredientDeliveryReview({
       <Card>
         <div className="workspace-arrival-summary__heading">
           <h3>Delivery summary</h3>
-          <Badge label="Awaiting dispatch" variant="pending" />
+          <Badge
+            label={released ? 'Awaiting dispatch' : 'Waiting for Supplier to release'}
+            variant="pending"
+          />
         </div>
         <div className="workspace-arrival-summary">
           <div className="workspace-arrival-summary__identity">
@@ -197,7 +201,9 @@ export function DistributorIngredientDeliveryReview({
             <PackageCheck size={20} aria-hidden="true" /> Next action
           </h3>
           <p className="distributor-delivery-review__next">
-            Confirm the physical stock, route, vehicle and delivery times before recording dispatch.
+            {released
+              ? 'Confirm the physical stock, route, vehicle and delivery times before recording dispatch.'
+              : `${supplierName} must release this approved order before you can record dispatch.`}
           </p>
           <div className="distributor-delivery-review__evidence">
             <ShieldCheck size={19} aria-hidden="true" />
@@ -209,13 +215,17 @@ export function DistributorIngredientDeliveryReview({
           <a className="workspace-custody-detail__evidence-link" href={evidenceHref}>
             Manage Supplier credential request
           </a>
-          <Alert
-            type="warning"
-            message="The final dispatch action requires confirmation in MetaMask. TraceChain never signs on your behalf."
-          />
-          <Btn icon={<Truck size={16} />} disabled={busy} onClick={onRecordDispatch}>
-            Record dispatch
-          </Btn>
+          {released && (
+            <>
+              <Alert
+                type="warning"
+                message="The final dispatch action requires confirmation in MetaMask. TraceChain never signs on your behalf."
+              />
+              <Btn icon={<Truck size={16} />} disabled={busy} onClick={onRecordDispatch}>
+                Record dispatch
+              </Btn>
+            </>
+          )}
         </section>
       </div>
 

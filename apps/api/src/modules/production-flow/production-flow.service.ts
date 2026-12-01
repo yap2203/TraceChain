@@ -17,6 +17,7 @@ import {
   COMPANY_IDENTITY_BINDING_CLAIMS,
   type IngredientCredential,
   type TraceChainAgent,
+  TRACECHAIN_DEMO_AUTHORITY_NAME,
 } from '@tracechain/ssi';
 import {
   CompanyRole,
@@ -113,6 +114,16 @@ interface EvidenceRequestPrivatePayload {
   requester?: string;
   requiredClaims?: string[];
   supplier?: string;
+}
+
+function issuerIdentity(did: unknown, name?: string) {
+  return typeof did === 'string' && did.startsWith('did:') ? { did, name } : undefined;
+}
+
+/** The Supplier is named only for the issuer DID recorded for this ingredient. */
+function supplierIssuer(did: unknown, recorded: string | undefined, name: string | undefined) {
+  const matches = typeof did === 'string' && did.toLowerCase() === recorded?.toLowerCase();
+  return issuerIdentity(did, matches ? (name ?? 'Supplier (company name unavailable)') : undefined);
 }
 
 export class ProductionFlowService {
@@ -474,6 +485,7 @@ export class ProductionFlowService {
     return {
       format: 'COMPANY_IDENTITY_SD_JWT' as const,
       sdJwt,
+      issuer: issuerIdentity(issuerDid, TRACECHAIN_DEMO_AUTHORITY_NAME),
       claims: Object.fromEntries(
         Object.entries(credential.credentialSubject).filter(
           ([key]) =>
@@ -837,9 +849,12 @@ export class ProductionFlowService {
     let presentation: unknown;
     let supplierSource:
       { credentialFormat: string; legacyClaims?: Record<string, unknown> } | undefined;
+    let issuer: ReturnType<typeof issuerIdentity>;
     if (sameAddress(session.address, workflow.supplier)) {
       const source = await this.ingredientRecord(workflow.batchId);
       if (source && sameAddress(source.supplierWallet, session.address)) {
+        const names = await this.identityNames([workflow.supplier]);
+        issuer = issuerIdentity(source.issuerDid, names.get(workflow.supplier.toLowerCase()));
         if (source.credentialFormat === 'SD_JWT_VC')
           supplierSource = { credentialFormat: 'SD_JWT_VC' };
         else {
@@ -879,6 +894,7 @@ export class ProductionFlowService {
       batchId: workflow.batchId,
       claims: request.claims ?? [],
       ...supplierSource,
+      issuer,
       requiredClaims: request.requiredClaims ?? request.claims ?? [],
       policy: (request as EvidenceRequestPrivatePayload).policy,
       dueAt: workflow.dueAt,
@@ -961,6 +977,12 @@ export class ProductionFlowService {
         requiredClaims: required,
         supplier: workflow.supplier,
         supplierName: names.get(workflow.supplier.toLowerCase()),
+        // The Supplier's server DID signs the ingredient credential on the Supplier's behalf.
+        issuer: supplierIssuer(
+          claims.iss,
+          ingredient.issuerDid,
+          names.get(workflow.supplier.toLowerCase()),
+        ),
         status: chain.status,
         verification: workflow.response.verification ?? { state: 'NOT_VERIFIED' as const },
       };
@@ -1020,6 +1042,11 @@ export class ProductionFlowService {
       }),
       supplier: workflow.supplier,
       supplierName: names.get(workflow.supplier.toLowerCase()),
+      issuer: supplierIssuer(
+        typeof credential.issuer === 'string' ? credential.issuer : credential.issuer?.id,
+        ingredient?.issuerDid,
+        names.get(workflow.supplier.toLowerCase()),
+      ),
       status: chain.status,
       verification: workflow.response.verification ?? { state: 'NOT_VERIFIED' as const },
     };
@@ -1320,6 +1347,7 @@ export class ProductionFlowService {
           ),
         ),
         policyVersion: 2,
+        issuer: issuerIdentity(issuerDid, TRACECHAIN_DEMO_AUTHORITY_NAME),
         binding: {
           issuerDid,
           credentialId: credential.id,
@@ -1451,6 +1479,7 @@ export class ProductionFlowService {
     return {
       ...this.identityProofSummary(workflow),
       actorWallet: session.address,
+      issuer: await this.companyIssuer(presentation, !!workflow.identityProof.selectiveDisclosure),
       transaction:
         workflow.sharedIdentity &&
         (await this.sharedCompanyReferences()!.get(requestId))?.status === 2
@@ -1552,12 +1581,17 @@ export class ProductionFlowService {
       throw new ProductionFlowApiError('IDENTITY_PROOF_ACCESS_DENIED', 'Access denied.', 403);
     const summary = this.identityProofSummary(workflow);
     const proof = workflow.identityProof;
-    if (
-      !sameAddress(session.address, workflow.supplier) ||
-      !proof ||
-      (!proof.presentationPayload && !proof.presentationCid)
-    )
-      return summary;
+    if (!proof || (!proof.presentationPayload && !proof.presentationCid)) return summary;
+    if (!sameAddress(session.address, workflow.supplier)) {
+      try {
+        const sent = proof.presentationPayload
+          ? await this.dependencies.contentStore.decrypt(proof.presentationPayload)
+          : await this.retrieveEncrypted(proof.presentationCid!, 'COMPANY_IDENTITY_PRESENTATION');
+        return { ...summary, issuer: await this.companyIssuer(sent, !!proof.selectiveDisclosure) };
+      } catch {
+        return summary;
+      }
+    }
     const presentation = proof.presentationPayload
       ? await this.dependencies.contentStore.decrypt(proof.presentationPayload)
       : await this.retrieveEncrypted(proof.presentationCid!, 'COMPANY_IDENTITY_PRESENTATION');
@@ -1608,6 +1642,7 @@ export class ProductionFlowService {
     const values = proof.selectiveDisclosure
       ? credential
       : ((credential.subject as Record<string, unknown>) ?? {});
+    const issuer = await this.companyIssuer(presentation, !!proof.selectiveDisclosure);
     const missingClaims = (proof.requiredClaims ?? []).filter((key) => !(key in values));
     const undisclosedClaims = [
       ...(proof.requiredClaims ?? []),
@@ -1621,6 +1656,7 @@ export class ProductionFlowService {
       );
       return {
         ...summary,
+        issuer,
         credential,
         missingClaims,
         undisclosedClaims,
@@ -1631,6 +1667,7 @@ export class ProductionFlowService {
       const failed = cause instanceof ProductionFlowApiError && cause.status < 500;
       return {
         ...summary,
+        issuer,
         credential,
         missingClaims,
         undisclosedClaims,
@@ -3564,6 +3601,31 @@ export class ProductionFlowService {
       proof.expiresAt > this.nowSeconds()
       ? Math.floor(at / 1000)
       : undefined;
+  }
+
+  /**
+   * Issuer shown for a company presentation, read from the signed token. The authority name is
+   * given only to the configured authority DID; whether the signature holds is reported separately.
+   */
+  private async companyIssuer(presentation: string, selective: boolean) {
+    try {
+      let did: unknown;
+      if (selective) did = (await readIngredientSdJwtClaims(presentation)).iss;
+      else {
+        const payload = JSON.parse(
+          Buffer.from(presentation.split('.')[1] ?? '', 'base64url').toString('utf8'),
+        );
+        did = payload.credential?.issuer?.id ?? payload.credential?.issuer;
+      }
+      return await this.authorityIssuer(did);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async authorityIssuer(did: unknown) {
+    const trusted = await this.trustedAuthorityDid().catch(() => undefined);
+    return issuerIdentity(did, did === trusted ? TRACECHAIN_DEMO_AUTHORITY_NAME : undefined);
   }
 
   private identityProofSummary(workflow: EvidenceWorkflowRecord) {

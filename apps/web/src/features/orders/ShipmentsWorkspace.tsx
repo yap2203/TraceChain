@@ -447,17 +447,21 @@ export function ShipmentsWorkspace({
     )
       verifyLabel(initialQr);
   }, [data?.actor, initialQr, selected]);
-  const ready = (data?.orders ?? []).filter(
+  const openCustody = (data?.orders ?? []).filter(
     (entry) =>
       entry.custodyOrder &&
-      entry.custodyOrder.arranged &&
       same(entry.custodyOrder.distributor, data?.actor) &&
       Number(entry.decision?.status) === 1 &&
       Number(entry.status) === 1 &&
       Number(entry.expiresAt) > Date.now() / 1000 &&
       BigInt(entry.requested) > BigInt(entry.custodyOrder.dispatched),
   );
-  const reviewDeliveryOrder = ready.find((entry) => same(entry.orderId, reviewDeliveryOrderId));
+  const ready = openCustody.filter((entry) => entry.custodyOrder.arranged);
+  // Approved but not yet released on chain: shown with its details, with nothing to record.
+  const awaitingRelease = openCustody.filter((entry) => !entry.custodyOrder.arranged);
+  const reviewDeliveryOrder = openCustody.find((entry) =>
+    same(entry.orderId, reviewDeliveryOrderId),
+  );
   const directIngredientDeliveries = (data?.orders ?? []).filter(
     (entry) =>
       !entry.custodyOrder &&
@@ -1364,6 +1368,7 @@ export function ShipmentsWorkspace({
               <DistributorIngredientDeliveries
                 data={data}
                 readyOrders={ready}
+                awaitingRelease={awaitingRelease}
                 shipments={distributorIngredientShipments}
                 hasDirectDeliveries={directIngredientDeliveries.length > 0}
                 locationName={label}

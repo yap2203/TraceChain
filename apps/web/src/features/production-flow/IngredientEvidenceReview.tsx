@@ -12,6 +12,7 @@ import {
   EvidenceSummaryCard,
   INGREDIENT_IDENTIFIER_CLAIMS,
   IdentifierFields,
+  IssuerCard,
   RequestSummary,
   evidenceDateFields,
   ingredientRequestedRows,
@@ -118,6 +119,10 @@ export function IngredientEvidenceReview({
           }))}
         />
       </EvidenceCard>
+      <IssuerCard
+        issuer={review.issuer}
+        mark={review.issuer?.name ? 'Supplier issuer' : undefined}
+      />
       <EvidenceVerificationSummary verification={review.verification} details={false} />
       <EvidenceNextStep
         tone={outcome.tone === 'done' ? 'done' : outcome.tone === 'closed' ? 'closed' : 'default'}

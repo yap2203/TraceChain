@@ -120,6 +120,7 @@ export interface RetailerEvidenceOption {
 export const listRetailerEvidenceOptions = () =>
   request<{ options: RetailerEvidenceOption[] }>('/retailer/evidence-options');
 export interface EvidenceDetails {
+  issuer?: CredentialIssuer;
   policy?: IngredientRequestPolicy;
   credentialFormat?: 'JWT_VC' | 'SD_JWT_VC';
   legacyClaims?: Record<string, unknown>;
@@ -144,7 +145,14 @@ export interface EvidenceVerification {
   checks?: string[];
 }
 
+/** Who signed the credential. No name means the DID is not the configured authority. */
+export interface CredentialIssuer {
+  did: string;
+  name?: string;
+}
+
 export interface EvidenceReview {
+  issuer?: CredentialIssuer;
   batchId: string;
   credentialExpiry: string;
   credentialId: string;
@@ -216,6 +224,7 @@ export const verifyEvidence = (requestId: string) =>
     method: 'POST',
   });
 export interface CompanyIdentityProofStatus {
+  issuer?: CredentialIssuer;
   actorWallet?: string;
   transaction?: PreparedTransaction;
   requiredClaims?: string[];
@@ -236,6 +245,7 @@ export interface CompanyIdentityProofStatus {
   credential?: Record<string, unknown>;
 }
 export interface CompanyIdentityProofMaterial {
+  issuer?: CredentialIssuer;
   walletContext?: WalletProofContext;
   bindingTransaction?: PreparedTransaction;
   binding?: Record<string, string>;

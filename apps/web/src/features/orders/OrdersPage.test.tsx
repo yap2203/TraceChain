@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({
   getOrders: vi.fn(),
   prepareOrder: vi.fn(),
   orderIdentity: vi.fn(),
+  prepareLogistics: vi.fn(),
   getRecall: vi.fn(),
   prepareOrderEvidence: vi.fn(),
 }));
@@ -458,7 +459,7 @@ describe('browse and request-only UI', () => {
     expect(screen.getByText('No incoming requests')).toBeTruthy();
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });
-  it('submits quantity interest with the owned receiving location and leaves delivery selection to the Supplier', async () => {
+  it('submits a quantity request against Distributor stock with the owned receiving location', async () => {
     Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
     api.getOrders.mockResolvedValue({
       ...state,
@@ -472,6 +473,15 @@ describe('browse and request-only UI', () => {
           active: true,
           batches: ['batch'],
           batchDetails: [],
+          custodyPositions: [
+            {
+              positionId: 'position',
+              batchId: 'batch',
+              available: '20',
+              orderable: true,
+              warehouseName: 'Warehouse A',
+            },
+          ],
         },
       ],
     });
@@ -653,6 +663,15 @@ describe('browse and request-only UI', () => {
           active: true,
           batches: ['batch'],
           batchDetails: [{ status: 1, expiresAt: 2000000000, supplierAvailable: '50' }],
+          custodyPositions: [
+            {
+              positionId: 'position',
+              batchId: 'batch',
+              available: '20',
+              orderable: true,
+              warehouseName: 'Warehouse A',
+            },
+          ],
         },
       ],
     });
@@ -917,6 +936,66 @@ describe('browse and request-only UI', () => {
     expect(screen.queryByRole('button', { name: 'Confirm receipt with MetaMask' })).toBeNull();
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });
+  it.each([
+    ['Approve', 'Confirm approval', 1],
+    ['Reject', 'Confirm rejection', 0],
+  ])(
+    'releases a Retailer custody request only when the owner chooses %s',
+    async (choice, confirm, releases) => {
+      api.prepareLogistics.mockReset();
+      api.getOrders.mockResolvedValue({
+        ...state,
+        productDeliverySupported: true,
+        catalogue: [
+          {
+            itemId: 'item',
+            name: 'Custody product',
+            kind: 2,
+            unit: 'each',
+            batches: ['batch'],
+            storageLocations: [],
+          },
+        ],
+        orders: [
+          {
+            ...order,
+            seller: actor,
+            buyer: distributor,
+            isRequestOnly: true,
+            decision: { status: 0 },
+            details: { custodySource: { distributor: 'carrier', location: 'warehouse' } },
+            deliveryReceivingLocation: 'shop',
+          },
+        ],
+      });
+      const prepared = { transaction: { chainId: 31337, to: actor, data: '0x', value: '0x0' } };
+      api.prepareOrder.mockResolvedValue(prepared);
+      api.prepareLogistics.mockResolvedValue(prepared);
+      render(
+        <MemoryRouter>
+          <OrdersPage role="manufacturer" mode="manage" initialOrderId="request" />
+        </MemoryRouter>,
+      );
+      fireEvent.click(await screen.findByRole('button', { name: choice }));
+      expect(api.prepareLogistics).not.toHaveBeenCalled();
+      const reason = screen.getByLabelText(/Decision reason/);
+      fireEvent.change(reason, { target: { value: 'Checked' } });
+      fireEvent.click(screen.getByRole('button', { name: confirm }));
+      await waitFor(() => expect(api.prepareLogistics).toHaveBeenCalledTimes(releases));
+      await waitFor(() => expect(api.getOrders.mock.calls.length).toBeGreaterThan(1));
+      expect(api.prepareLogistics).toHaveBeenCalledTimes(releases);
+      if (releases)
+        expect(api.prepareLogistics).toHaveBeenCalledWith(
+          expect.objectContaining({
+            action: 'product-order-select',
+            mode: 2,
+            distributor: 'carrier',
+            fromLocation: 'warehouse',
+            toLocation: 'shop',
+          }),
+        );
+    },
+  );
   it('keeps a confirmed approval separate from delivery arrangement, even during stale readback', async () => {
     api.getOrders.mockResolvedValue({
       ...state,

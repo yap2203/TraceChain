@@ -3495,6 +3495,15 @@ export class OrdersService {
           await this.gateway.read('orders', 'locationOwner', [input.location]),
           session.address,
         );
+      if (
+        (kind === 1 ? !input.positionId : !input.custodySource) &&
+        Number(await this.optionalRead('delivery', 'custodyPolicy')) === 1
+      )
+        throw new OrdersError(
+          'CUSTODY_STOCK_REQUIRED',
+          'Request stock that a Distributor warehouse holds.',
+          400,
+        );
     }
     if (
       input.action === 'request' &&

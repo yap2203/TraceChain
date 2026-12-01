@@ -2,6 +2,7 @@ import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { ClipboardList, Leaf } from 'lucide-react';
 import {
   EvidenceSummaryCard,
+  IssuerCard,
   RequestSummary,
   evidenceDateFields,
 } from '../../../orders/EvidenceIdentity';
@@ -335,6 +336,7 @@ export function SelectiveDisclosure({
             )
           }
         />
+        <IssuerCard issuer={details?.issuer} mark="Supplier issuer" />
         {open && (
           <>
             {hasRetiredRequiredClaim && (
@@ -569,7 +571,6 @@ export function SelectiveDisclosure({
             { label: 'Ingredient batch ID', value: request.ingredientBatchId },
             ...(preview
               ? [
-                  { label: 'Issuer DID', value: String(preview.iss ?? 'Unavailable') },
                   {
                     label: 'Credential reference',
                     value: String(preview.credentialId ?? 'Unavailable'),

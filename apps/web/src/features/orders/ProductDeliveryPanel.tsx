@@ -375,7 +375,9 @@ export function ProductDeliveryPanel({
                 })
               }
             >
-              Arrange delivery
+              {order.details?.custodySource
+                ? 'Release delivery to Distributor'
+                : 'Arrange delivery'}
             </Btn>
           </div>
         </div>

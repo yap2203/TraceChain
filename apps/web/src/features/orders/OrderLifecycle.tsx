@@ -37,15 +37,17 @@ export function OrderLifecycle({
   if (decision === 1)
     next = order.custodyOrder?.arranged
       ? 'The Distributor will arrange dispatch from warehouse stock.'
-      : Number(delivery?.stage) === 2
-        ? 'Waiting for the Distributor to accept the delivery.'
-        : Number(delivery?.stage) === 3
-          ? 'The Distributor will arrange pickup and record physical collection.'
-          : Number(delivery?.stage) === 4
-            ? 'Delivery is in transit. The receiver scans the shipment QR on arrival.'
-            : same(order.seller, actor)
-              ? 'Choose or complete the delivery arrangement below.'
-              : 'The seller is preparing the delivery arrangement.';
+      : order.custodyOrder
+        ? 'Waiting for the Supplier to release the delivery to the Distributor.'
+        : Number(delivery?.stage) === 2
+          ? 'Waiting for the Distributor to accept the delivery.'
+          : Number(delivery?.stage) === 3
+            ? 'The Distributor will arrange pickup and record physical collection.'
+            : Number(delivery?.stage) === 4
+              ? 'Delivery is in transit. The receiver scans the shipment QR on arrival.'
+              : same(order.seller, actor)
+                ? 'Choose or complete the delivery arrangement below.'
+                : 'The seller is preparing the delivery arrangement.';
   if (received)
     next =
       role === 'manufacturer'

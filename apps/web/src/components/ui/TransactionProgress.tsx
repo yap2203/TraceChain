@@ -1,16 +1,35 @@
+import { CircleAlert, CircleCheck, Circle } from 'lucide-react';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { LoadingIndicator } from './LoadingIndicator';
+import { Button } from './Button';
 import {
+  dismissTransactionResult,
   subscribeTransactionProgress,
   transactionProgress,
+  transactionResult,
   workflowProgress,
 } from '../../features/blockchain/transaction-progress';
 import './transaction-progress.css';
 
+const STAGES = {
+  wallet: ['Confirm in MetaMask', 'Review and approve the transaction in your wallet.'],
+  confirming: [
+    'Waiting for blockchain confirmation',
+    'Your transaction has been submitted and is waiting to be included in a block.',
+  ],
+} as const;
+
+interface Row {
+  state: 'done' | 'active' | 'pending' | 'failed';
+  title: string;
+  detail?: string;
+}
+
 export function TransactionProgress() {
   const stage = useSyncExternalStore(subscribeTransactionProgress, transactionProgress);
   const flow = useSyncExternalStore(subscribeTransactionProgress, workflowProgress);
-  const active = Boolean(stage);
+  const result = useSyncExternalStore(subscribeTransactionProgress, transactionResult);
+  const failed = result?.status === 'failed';
+  const active = Boolean(stage || result);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (!active || !dialog.current) return;
@@ -28,49 +47,97 @@ export function TransactionProgress() {
       previousFocus?.focus();
     };
   }, [active]);
-  if (!stage) return null;
-  const label =
-    stage === 'wallet'
-      ? 'Confirm in MetaMask'
-      : stage === 'preparing'
-        ? (flow?.preparingLabel ?? 'Preparing transaction')
-        : 'Waiting for confirmation';
-  const steps = flow?.steps ?? [];
-  const completed = flow?.completed ?? 0;
+  if (!active) return null;
+  const rows = progressRows(stage, flow, result);
   return (
     <dialog
       ref={dialog}
       className="transaction-progress"
-      aria-label="Transaction in progress"
-      aria-busy
-      onCancel={(event) => event.preventDefault()}
+      aria-label={failed ? 'Transaction failed' : 'Transaction in progress'}
+      aria-busy={Boolean(stage) && !failed}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (failed) dismissTransactionResult();
+      }}
     >
-      <div className="transaction-progress__content" role="status" aria-live="polite">
-        {!!steps.length && (
-          <ol className="transaction-progress__steps" aria-label="Workflow steps">
-            {steps.map((step, index) => (
-              <li
-                key={index}
-                data-complete={index < completed}
-                aria-current={index === completed ? 'step' : undefined}
-              >
-                <span aria-hidden="true">{index < completed ? '✓' : index + 1}</span>
-                {step}
-                {index < completed && <span className="sr-only"> — Complete</span>}
-              </li>
-            ))}
-          </ol>
-        )}
-        <LoadingIndicator label={label} />
-        <strong>{label}</strong>
-        <p>
-          {stage === 'wallet'
-            ? 'Review the transaction in your wallet.'
-            : stage === 'preparing'
-              ? 'Preparing the next step. Keep this page open.'
-              : 'Waiting for blockchain confirmation.'}
-        </p>
+      <div role={failed ? 'alert' : 'status'} aria-live="polite">
+        <ol className="transaction-progress__steps" aria-label="Transaction steps">
+          {rows.map((row, index) => (
+            <li
+              key={index}
+              data-state={row.state}
+              aria-current={row.state === 'active' ? 'step' : undefined}
+            >
+              <span className="transaction-progress__icon" aria-hidden="true">
+                {row.state === 'active' ? (
+                  <span className="loading-indicator__spinner" />
+                ) : row.state === 'done' ? (
+                  <CircleCheck />
+                ) : row.state === 'failed' ? (
+                  <CircleAlert />
+                ) : (
+                  <Circle />
+                )}
+              </span>
+              <span>
+                <strong>{row.title}</strong>
+                {row.state === 'done' && <span className="sr-only"> — Complete</span>}
+                {row.detail && <small>{row.detail}</small>}
+              </span>
+            </li>
+          ))}
+        </ol>
       </div>
+      {failed && (
+        <div className="action-row">
+          <Button autoFocus onClick={dismissTransactionResult}>
+            Close
+          </Button>
+        </div>
+      )}
     </dialog>
   );
+}
+
+/** A failure or success replaces the steps; otherwise the live step carries the status. */
+function progressRows(
+  stage: ReturnType<typeof transactionProgress>,
+  flow: ReturnType<typeof workflowProgress>,
+  result: ReturnType<typeof transactionResult>,
+): Row[] {
+  if (result?.status === 'failed')
+    return [{ state: 'failed', title: 'Transaction was not completed', detail: result.reason }];
+  if (result)
+    return [
+      {
+        state: 'done',
+        title: 'Transaction confirmed',
+        detail: 'The blockchain transaction succeeded.',
+      },
+    ];
+  const [title, detail] =
+    stage === 'wallet' || stage === 'confirming'
+      ? STAGES[stage]
+      : [flow?.preparingLabel ?? 'Preparing transaction', 'Keep this page open.'];
+  if (flow?.steps.length) {
+    const current = Math.min(flow.completed, flow.steps.length - 1);
+    return flow.steps.map((step, index) =>
+      index < current || index < flow.completed
+        ? { state: 'done', title: step }
+        : index === current
+          ? { state: 'active', title, detail: `${step}. ${detail}` }
+          : { state: 'pending', title: step },
+    );
+  }
+  if (stage === 'wallet')
+    return [
+      { state: 'active', title, detail },
+      { state: 'pending', title: STAGES.confirming[0] },
+    ];
+  if (stage === 'confirming')
+    return [
+      { state: 'done', title: 'Confirmed in MetaMask' },
+      { state: 'active', title, detail },
+    ];
+  return [{ state: 'active', title, detail }];
 }

@@ -19,10 +19,18 @@ export const ingredientBatchRequestSchema = z
     allergen: ingredientAllergenSchema.optional(),
     certificationEntries: z
       .array(
-        ingredientCertificationSchema.refine((entry) => entry.documents.length > 0, {
-          message: 'Attach at least one supporting document to each certification.',
-          path: ['documents'],
-        }),
+        ingredientCertificationSchema
+          .refine((entry) => entry.documents.length > 0, {
+            message: 'Attach at least one supporting document to each certification.',
+            path: ['documents'],
+          })
+          // Checked on input only, so stored credentials stay readable. +14h is the latest time zone.
+          .refine(
+            (entry) =>
+              !entry.issueDate ||
+              entry.issueDate <= new Date(Date.now() + 14 * 3_600_000).toISOString().slice(0, 10),
+            { message: 'Issue date cannot be in the future.', path: ['issueDate'] },
+          ),
       )
       .max(20)
       .optional(),

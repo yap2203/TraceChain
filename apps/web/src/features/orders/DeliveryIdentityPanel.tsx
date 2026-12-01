@@ -6,6 +6,7 @@ import {
   toggleCompanyDisclosure,
 } from '@tracechain/shared';
 import { reportError } from '../../components/ui/feedback';
+import { IssuerCard } from './EvidenceIdentity';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
@@ -400,6 +401,7 @@ export function DeliveryIdentityPanel({
           undisclosed={status.undisclosedClaims}
         />
       )}
+      <IssuerCard issuer={material?.issuer ?? status?.issuer} />
       {!supplier && status?.verification && (
         <EvidenceVerificationSummary verification={status.verification} details={false} />
       )}

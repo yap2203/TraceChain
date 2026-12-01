@@ -28,7 +28,12 @@ import {
 type DeliveryTab =
   'all' | 'needs-action' | 'scheduled' | 'in-transit' | 'awaiting-receipt' | 'completed';
 type DeliveryStatus =
-  'awaiting-dispatch' | 'in-transit' | 'awaiting-receipt' | 'completed' | 'attention';
+  | 'awaiting-release'
+  | 'awaiting-dispatch'
+  | 'in-transit'
+  | 'awaiting-receipt'
+  | 'completed'
+  | 'attention';
 
 interface DeliveryRecord {
   batchId: string;
@@ -39,7 +44,7 @@ interface DeliveryRecord {
   imagePath?: string;
   itemCategory?: string;
   itemName: string;
-  kind: 'job' | 'shipment';
+  kind: 'waiting' | 'job' | 'shipment';
   manufacturerName: string;
   order: OrderRecord;
   pickupAt?: number;
@@ -50,7 +55,7 @@ interface DeliveryRecord {
   status: DeliveryStatus;
   statusLabel: string;
   supplierName: string;
-  tab: Exclude<DeliveryTab, 'all'>;
+  tab: Exclude<DeliveryTab, 'all'> | 'waiting';
   unit: string;
   vehicle?: string;
   warehouse: string;
@@ -59,6 +64,7 @@ interface DeliveryRecord {
 export function DistributorIngredientDeliveries({
   data,
   readyOrders,
+  awaitingRelease,
   shipments,
   hasDirectDeliveries,
   locationName,
@@ -69,6 +75,7 @@ export function DistributorIngredientDeliveries({
 }: {
   data: OrdersState;
   readyOrders: OrderRecord[];
+  awaitingRelease: OrderRecord[];
   shipments: OrderRecord[];
   hasDirectDeliveries: boolean;
   locationName: (location?: string) => string;
@@ -91,8 +98,8 @@ export function DistributorIngredientDeliveries({
     false,
   );
   const records = useMemo(
-    () => buildDeliveryRecords(data, readyOrders, shipments, locationName),
-    [data, locationName, readyOrders, shipments],
+    () => buildDeliveryRecords(data, readyOrders, awaitingRelease, shipments, locationName),
+    [awaitingRelease, data, locationName, readyOrders, shipments],
   );
   const warehouses = unique(records.map((record) => record.warehouse));
   const suppliers = unique(records.map((record) => record.supplierName));
@@ -120,7 +127,7 @@ export function DistributorIngredientDeliveries({
             .includes(query)),
     )
     .sort((left, right) => {
-      if (left.kind !== right.kind) return left.kind === 'job' ? -1 : 1;
+      if (left.kind !== right.kind) return KIND_ORDER[left.kind] - KIND_ORDER[right.kind];
       if (sort === 'oldest') return left.sortTime - right.sortTime;
       if (sort === 'expected')
         return (
@@ -308,6 +315,25 @@ export function DistributorIngredientDeliveries({
 
       {shown.length ? (
         <div className="distributor-deliveries__list">
+          {page.some((record) => record.kind === 'waiting') && (
+            <DeliveryGroup
+              title="Waiting for Supplier"
+              description="Approved orders the Supplier has not released for delivery yet"
+            >
+              {page
+                .filter((record) => record.kind === 'waiting')
+                .map((record) => (
+                  <DeliveryCard
+                    key={`${record.kind}:${record.id}`}
+                    record={record}
+                    actor={data.actor}
+                    locationDisplayName={locationDisplayName}
+                    onReview={() => onReviewOrder(record.id)}
+                    onSecondary={() => onReviewOrder(record.id)}
+                  />
+                ))}
+            </DeliveryGroup>
+          )}
           {page.some((record) => record.kind === 'job') && (
             <DeliveryGroup
               title="Delivery jobs"
@@ -364,7 +390,7 @@ export function DistributorIngredientDeliveries({
         <EmptyState
           icon={<Truck size={36} />}
           title="No ingredient deliveries yet."
-          sub="Approved and arranged Supplier orders will appear here."
+          sub="Approved Supplier orders will appear here."
         />
       )}
       <PaginationBar pagination={pagination} label="Delivery pages" />
@@ -392,8 +418,11 @@ function DeliveryGroup({
   );
 }
 
+const KIND_ORDER = { job: 0, waiting: 1, shipment: 2 } as const;
+
 const GROUP: Record<DeliveryStatus, string> = {
   attention: 'attention',
+  'awaiting-release': 'attention',
   'awaiting-dispatch': 'attention',
   'in-transit': 'transit',
   'awaiting-receipt': 'receipt',
@@ -414,10 +443,12 @@ function DeliveryCard({
   onSecondary: () => void;
 }) {
   const job = record.kind === 'job';
+  // Both are orders that have not moved yet; only a job can be dispatched.
+  const pending = record.kind !== 'shipment';
   const shipment = record.shipment ?? { pickupOfferId: record.id, pickupAt: record.pickupAt };
   const origin = locationDisplayName
     ? (locationDisplayName(record.shipment?.fromLocation ?? record.order.custodyOrder?.location) ??
-      (job ? record.order.custodyOrder?.warehouseName : undefined))
+      (pending ? record.order.custodyOrder?.warehouseName : undefined))
     : record.warehouse;
   const destination = locationDisplayName
     ? locationDisplayName(
@@ -429,7 +460,7 @@ function DeliveryCard({
       shipment={shipment}
       name={record.itemName}
       reference={
-        job ? 'ORD-' + record.id.replace(/^0x/, '').slice(0, 8).toUpperCase() : record.reference
+        pending ? 'ORD-' + record.id.replace(/^0x/, '').slice(0, 8).toUpperCase() : record.reference
       }
       status={record.statusLabel}
       group={GROUP[record.status]}
@@ -443,7 +474,7 @@ function DeliveryCard({
       actionLabel={
         job
           ? 'Record dispatch'
-          : shipmentNeedsAction(shipment, actor)
+          : !pending && shipmentNeedsAction(shipment, actor)
             ? shipmentNextAction(shipment, actor)
             : undefined
       }
@@ -456,10 +487,12 @@ function DeliveryCard({
 function buildDeliveryRecords(
   data: OrdersState,
   readyOrders: OrderRecord[],
+  awaitingRelease: OrderRecord[],
   shipments: OrderRecord[],
   locationName: (location?: string) => string,
 ) {
-  const jobs: DeliveryRecord[] = readyOrders.map((order) => {
+  const jobs: DeliveryRecord[] = [...readyOrders, ...awaitingRelease].map((order) => {
+    const released = !!order.custodyOrder.arranged;
     const item = catalogueItem(data, order.custodyOrder.batchId);
     const pickupAt = timestamp(order.custodyOrder.pickupAt);
     const arrangedAt = timestamp(order.custodyOrder.arrangedAt);
@@ -473,18 +506,22 @@ function buildDeliveryRecords(
       imagePath: item?.imagePath,
       itemCategory: item?.category,
       itemName: item?.name ?? 'Registered ingredient',
-      kind: 'job',
+      kind: released ? 'job' : 'waiting',
       manufacturerName: order.buyerName ?? companyName(data, order.buyer, 'Manufacturer'),
       order,
       pickupAt: pickupAt || undefined,
       quantity: (BigInt(order.requested) - BigInt(order.custodyOrder.dispatched)).toString(),
       reference: `Order ${shortReference(order.orderId)}`,
       sortTime: pickupAt || arrangedAt || 0,
-      status: 'awaiting-dispatch',
-      statusLabel: scheduled ? 'Scheduled' : 'Awaiting dispatch',
+      status: released ? 'awaiting-dispatch' : 'awaiting-release',
+      statusLabel: !released
+        ? 'Waiting for Supplier to release'
+        : scheduled
+          ? 'Scheduled'
+          : 'Awaiting dispatch',
       supplierName:
         order.sellerName ?? item?.sellerName ?? companyName(data, order.seller, 'Supplier'),
-      tab: scheduled ? 'scheduled' : 'needs-action',
+      tab: !released ? 'waiting' : scheduled ? 'scheduled' : 'needs-action',
       unit: order.custodyOrder.unit,
       vehicle: order.custodyOrder.vehicle,
       warehouse: order.custodyOrder.warehouseName ?? locationName(order.custodyOrder.location),

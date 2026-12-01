@@ -14,6 +14,7 @@ export {
 export type { TraceChainSsiConfig } from './config/ssi-config.js';
 export {
   CompanyRoleCredentialStatus,
+  TRACECHAIN_DEMO_AUTHORITY_NAME,
   companyRoleCredentialSchema,
 } from './credentials/company-role-credential.js';
 export type { CompanyRoleCredential } from './credentials/company-role-credential.js';

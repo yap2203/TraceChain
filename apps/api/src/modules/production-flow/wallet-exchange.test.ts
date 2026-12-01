@@ -614,6 +614,8 @@ describe('Wallet exchange across independent API data directories', () => {
     const restartedA = f.service('API-A', f.agentA);
     const view = await restartedA.reviewEvidence(f.manufacturer.address, requestId);
     expect(view.sharedClaims.countryOfOrigin).toBe('Ghana');
+    expect(view.issuer?.did).toMatch(/^did:/);
+    expect(view.issuer?.name).toBeTruthy();
     expect(view.sharedClaims).not.toHaveProperty('exactSourceFacility');
     expect(view.sharedClaims).not.toHaveProperty(f.docKey);
     await expect(
@@ -747,6 +749,10 @@ describe('Wallet exchange across independent API data directories', () => {
       f.apply(checked.transaction);
       expect(checked.credential).toHaveProperty('companyName');
       expect(checked.credential).not.toHaveProperty('companyId');
+      expect(checked.issuer).toMatchObject({ name: 'TraceChain Demo Authority' });
+      expect(
+        await restartedA.getCompanyIdentityProofStatus(verifier.address, requestId),
+      ).toMatchObject({ issuer: { name: 'TraceChain Demo Authority' } });
       expect(
         (await restartedA.getCompanyIdentityProofStatus(verifier.address, requestId)).status,
       ).toBe('VERIFIED');
