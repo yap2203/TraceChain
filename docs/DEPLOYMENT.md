@@ -1,0 +1,121 @@
+# Deployment guide
+
+Local setup is in the [README](../README.md#set-up-tracechain). This guide covers contracts, providers and
+hosting. Never paste keys into source files, chat or `VITE_` variables.
+
+## Contracts on Sepolia
+
+> `deploy:sepolia` and `configure:sepolia` both use the Ignition deployment ID `tracechain-v2`, which
+> holds the current `.env` addresses. Running deploy again **resumes** it: with unchanged contracts it
+> deploys nothing, and with changed contracts Ignition stops at reconciliation. For a new suite, change
+> the ID in both `packages/contracts/package.json` and `scripts/configure-sepolia.ts`, and back up
+> `.env` first. A working suite already configured in `.env` needs no deployment.
+
+1. Store a funded, dedicated deployment key in Hardhat's encrypted keystore.
+
+   ```powershell
+   npm exec --workspace @tracechain/contracts -- hardhat keystore set SEPOLIA_PRIVATE_KEY
+   ```
+
+2. Set `CHAIN_ID=11155111`, `CHAIN_NAME=Sepolia` and `CHAIN_RPC_URL` in `.env`.
+3. Deploy.
+
+   ```powershell
+   npm run deploy:sepolia
+   ```
+
+4. `npm run configure:sepolia` verifies the deployed contracts and writes their addresses,
+   `CHAIN_EVENT_START_BLOCK`, `TRACECHAIN_DATA_DIR` and `BOOTSTRAP_ADMIN_WALLET` into `.env`.
+5. Check that every `*_ADDRESS` value belongs to the same deployment, then restart the app.
+
+Companion deployment: `ignition/modules/CompanyProofs.ts` adds `CompanyProofRegistry` to an existing
+`StakeholderRegistry`.
+
+### If a deployment stops
+
+- Run the same command again. Do not use `--reset` or delete the deployment folder.
+- `in-flight transaction limit reached`: wait for the pending transaction, then rerun. Do not send other
+  transactions from the same wallet.
+- `HHE10410`: a send reserved a nonce without saving its hash. Check the wallet's confirmed and pending
+  nonces. If the transaction exists, use the suggested `track-tx` command. Only if the nonce is
+  confirmed unused, back up the journal and `ignition wipe` that single step.
+
+## Local Hardhat chain
+
+```powershell
+cd packages/contracts
+npx hardhat node --chain-id 31337
+```
+
+In a second terminal in the same folder:
+
+```powershell
+npx hardhat ignition deploy ignition/modules/TraceChain.ts --network localhost
+```
+
+Put the addresses in `.env` with `CHAIN_ID=31337`, `CHAIN_RPC_URL=http://127.0.0.1:8545`,
+`CHAIN_EVENT_CONFIRMATIONS=0` and `RPC_MULTICALL_ENABLED=false`. Use a separate `TRACECHAIN_DATA_DIR`.
+Hardhat's test keys are public: never fund them on a public network.
+
+## RPC providers
+
+`CHAIN_RPC_URL` alone is enough. It is visible to the browser, so use a domain-restricted key. The API
+can also use backend-only endpoints:
+
+| Variable                  | Use                                      |
+| ------------------------- | ---------------------------------------- |
+| `CHAIN_RPC_PRIMARY_URL`   | First choice for reads                   |
+| `CHAIN_RPC_SECONDARY_URL` | Used when the primary fails or throttles |
+| `CHAIN_RPC_EMERGENCY_URL` | Optional last resort                     |
+| `CHAIN_LOG_RPC_URL`       | Event logs                               |
+| `CHAIN_LOG_FALLBACK_URL`  | Backup for event logs                    |
+
+- Keep `CHAIN_EVENT_START_BLOCK` at or before the first deployment block, or history is missed.
+- If a provider limits batches, set `RPC_BATCH_MAX_COUNT=1`.
+- `.env.example` lists the pacing, retry and timeout settings.
+- These variables do not change how MetaMask sends transactions.
+
+## IPFS storage
+
+Files are encrypted before upload. `IPFS_UPLOAD_PROVIDER` chooses the uploader.
+
+**Filebase**
+
+```dotenv
+IPFS_UPLOAD_PROVIDER=filebase
+FILEBASE_ACCESS_KEY_ID=<access key id>
+FILEBASE_SECRET_ACCESS_KEY=<secret access key>
+FILEBASE_IPFS_BUCKET=<ipfs bucket name>
+IPFS_GATEWAY_URL=https://ipfs.filebase.io/ipfs
+```
+
+Use an **IPFS** bucket and S3 access keys. An explicit `IPFS_GATEWAY_URL` overrides the default, so
+change an old gateway value if needed. The public gateway suits testing only.
+
+**Pinning API** (the default when `IPFS_UPLOAD_PROVIDER` is unset): set `IPFS_PINNING_API_URL`,
+`IPFS_PINNING_TOKEN` and `IPFS_GATEWAY_URL`.
+
+Changing provider does not move old files. Keep old content pinned and reachable. The gateway request
+sends no authentication header.
+
+## Hosting
+
+- Web app: set `VITE_API_BASE_URL`, `VITE_PUBLIC_APP_URL`, the `CHAIN_*` public values,
+  `CUSTODY_TRANSFER_ADDRESS` and, if different, `VITE_CHAIN_RPC_URL`. Rebuild after changing them.
+- API: set `NODE_ENV=production`, `FRONTEND_URL`, `SIWE_DOMAIN`, `SIWE_URI` and
+  `VITE_PUBLIC_APP_URL` to the exact HTTPS web address, plus all server secrets. Restart after changes.
+- Keep `TRACECHAIN_DATA_DIR` on persistent storage. It holds issuer files and workflow state.
+- Sign-in sessions are held in memory and end when the API restarts.
+- Back up the two secret keys and the data directory. See
+  [storage and recovery](STORAGE_AND_RECOVERY.md).
+
+## Troubleshooting
+
+| Problem                                         | Fix                                                                        |
+| ----------------------------------------------- | -------------------------------------------------------------------------- |
+| `ERR_MODULE_NOT_FOUND` at API start             | Run `npm install`, then start again                                        |
+| `authority identity is not configured`          | For a new data directory run `npm run ssi:bootstrap-admin`, then restart   |
+| API stops on missing or mismatched issuer files | Restore the original files and keys. Do not create a new issuer            |
+| HTTP 503 with `Retry-After`                     | RPC provider is busy. Wait, or add a second provider                       |
+| HTTP 403 from the IPFS gateway                  | Check the gateway's access settings                                        |
+| Wrong network in the browser                    | Match `CHAIN_ID` and `CHAIN_RPC_URL`, rebuild the web app, switch MetaMask |

@@ -22,9 +22,6 @@ resolve either ingredient or product coordinators from the exact context; they d
 all seller credentials are Supplier credentials. Requested Manufacturer proof is verified separately
 and its on-chain attestation gates pickup/dispatch. No new login prerequisite is added.
 
-See [the product request/delivery test flow](../testing/PRODUCT_DISTRIBUTOR_RETAILER_FLOW.md) for
-setup, stock timing, privacy and the current local deployment limitation.
-
 ## Supplier-selected ingredient fulfilment
 
 Normal ingredient `request` preparation no longer requires `positionId`. The Manufacturer supplies
@@ -43,7 +40,6 @@ Actual direct carrier participants receive `deliveryReceivingLocation`, validate
 buyer's registered locations and sourced from the hashed encrypted request metadata. They do not
 receive buyer/seller private notes. Direct receiving location is recorded by the existing on-chain
 receipt action; this metadata projection is not described as an earlier on-chain location field.
-See [the two-mode test guide](../testing/TWO_MODE_INGREDIENT_DELIVERY.md).
 
 ## Custody ownership and company proof inbox
 
@@ -76,7 +72,7 @@ Supplier stock dispatch, approved-order Distributor dispatch, product road dispa
 participant-scoped shipment records and product balances per location. Modern ingredient requests
 require `positionId`, the original `batchId`, canonical unit and the buyer's registered receiving location;
 the contract reserves stock atomically at placement. Pending custodians cannot read private order notes.
-See [setup, fields, permissions and tests](../testing/WAREHOUSE_CUSTODY_FLOW.md).
+
 The old assignment endpoints below remain for legacy compatibility; new custody orders use Shipments.
 
 ## Ingredient delivery
@@ -111,22 +107,17 @@ process, without substituting “now”. Other RPC and contract validation failu
 `present`, `verify`, `decline`, `status`. Only the assigned Distributor can request/verify Supplier
 proof; only that Supplier can retrieve/present its credential. Synthetic delivery-proof references
 bind to the actual order and current assigned carrier, with independent challenge, purpose, claims,
-expiry and encrypted DIDComm reply thread. Signature/source hash/holder/wallet/role/lifecycle checks
+expiry and encrypted on-chain response reference. Signature/source hash/holder/wallet/role/lifecycle checks
 precede an unsigned verification attestation. Proof verification never confirms physical custody.
 
-See [the end-to-end test and deployment guide](../testing/INGREDIENT_DISTRIBUTOR_DELIVERY.md).
+## DIDComm historical records
 
-## DIDComm ciphertext relay
+Authenticated, currently authorized companies can read historical records under `/api/didcomm`:
 
-Authenticated, currently authorized Manufacturer and Supplier sessions use `/api/didcomm` for the Stage 1 secure-message proof of concept:
+- `GET /directory` returns known messaging identities of currently authorized participants.
+- `GET /mailbox` returns only envelopes involving the authenticated company's DID.
 
-- `POST /binding/challenge` issues a short-lived wallet-bound challenge.
-- `POST /binding` verifies a `did:key` DID-JWT control proof and saves the public SIWE-wallet association.
-- `GET /directory` returns verified public messaging recipients.
-- `GET /mailbox` returns only envelopes involving the authenticated company's bound DID.
-- `POST /relay` accepts only the Manufacturer request and Supplier acknowledgement message types with role, recipient, expiry, duplicate and thread checks.
-
-The API stores encrypted DIDComm envelopes and routing metadata only. Participant private keys and decrypted message bodies are never accepted by these endpoints.
+Nothing creates new messaging keys or messages. Stored envelopes remain encrypted.
 
 The integrated production evidence flow also provides participant-scoped retrieval and separate
 verification/decision operations:
@@ -139,9 +130,8 @@ verification/decision operations:
 
 Private details are restricted to the exact Supplier and requesting Manufacturer or Retailer wallets
 recorded for the request. Unrelated callers receive not found so the endpoint does not disclose that
-a private record exists. The authenticated API returns the existing backend-signed VP so the Supplier
-browser can encrypt it for the verified DIDComm recipient; plaintext is not written to relay logs or
-URLs.
+a private record exists. New responses are signed by the Supplier in the browser; historical
+backend-signed presentations remain verifiable.
 
 The Express API defaults to `http://localhost:3000`. It accepts credentialed browser requests only from the configured `FRONTEND_URL` origin. All authentication responses set `Cache-Control: no-store`, and authentication request bodies are limited to 10 KB.
 
@@ -381,7 +371,7 @@ The following endpoints require a SIWE session and a fresh matching on-chain rol
 - `GET /api/production-flow/retailers` returns active verified Retailer identities as company name, role, and wallet address; the wallet remains the transaction recipient.
 - `POST /api/production-flow/distributor/transfers/prepare` rechecks Distributor authorization, product transferability, inventory, Retailer role and permission, encrypts shipment details, and returns idempotent unsigned `CustodyTransfer.createTransfer` calldata. A retry reports completion only after the on-chain record matches and is `AwaitingReceipt`.
 
-Workflow retries reuse ignored metadata under `.tracechain/issuance/production-flow.json` and reject changed inputs. The repository uses atomic replacement, preserves records across API restarts, and fails closed without overwriting a malformed file. Complete credentials, VPs, private metadata, encryption keys, and pinning credentials are never returned to the browser. The current JWT VP contains the complete Ingredient Credential; selective disclosure is not supported or claimed.
+Workflow retries reuse ignored metadata under `.tracechain/issuance/production-flow.json` and reject changed inputs. The repository uses atomic replacement, preserves records across API restarts, and fails closed without overwriting a malformed file. Complete credentials, VPs, private metadata, encryption keys, and pinning credentials are never returned to the browser. Historical full-JWT presentations contain the complete Ingredient Credential; current SD-JWT credentials disclose selected claims.
 
 ### `POST /api/custody-transfers/resolve-qr`
 
@@ -572,7 +562,7 @@ Prepared transactions contain `chainId`, `to`, `data`, and `value`. The frontend
 The former raw backend-key `POST /api/ssi/storage-key-backup` route is removed and returns 404.
 Its replacement exports only the encrypted portable Admin bundle through the authorization rules
 above. Credential issuance and authenticated IPFS retrieval/verification require an unlocked
-bundle. Company presentation-signing recovery uses a different per-company keystore.
+bundle.
 See [storage and recovery](../STORAGE_AND_RECOVERY.md).
 
 ### Role workflows (2026-11-16)
@@ -653,3 +643,108 @@ all existing cryptographic, expiry, revocation, participant and request bindings
 Ingredient /review allows preview before acceptance; /verify records technical checks only;
 /accept/prepare requires verification and rechecks it before preparing the separate wallet transaction.
 Permitted attachment retrieval retains its own authorization and fresh cryptographic/integrity checks.
+
+## Custody-transfer QR locator
+
+TraceChain uses this canonical phone-camera-compatible version 1 reference:
+
+```text
+{publicAppUrl}/receive/transfer?v=1&chainId={chainId}&contract={custodyTransferAddress}&transferId={transferId}
+```
+
+The QR payload is only an untrusted locator for an existing on-chain transfer. It never contains
+quantity, product, credential, company, private-document, key, wallet-secret, or receipt data.
+The frontend generates the QR only from a successful on-chain `bytes32` transfer ID, using
+`VITE_PUBLIC_APP_URL`, the configured `CHAIN_ID`, and `CUSTODY_TRANSFER_ADDRESS`. The public
+`/receive/transfer` route validates that exact origin and path, restores an existing SIWE session,
+or opens the existing MetaMask Mobile flow on a phone. Legacy `tracechain://` payloads are accepted
+only by manual paste for backwards compatibility. Decoded fields are never treated as verified data.
+
+`POST /api/custody-transfers/resolve-qr` requires a fully credential-authorized SIWE session,
+resolves `getTransfer(transferId)` through a read-only gateway, and verifies the configured chain,
+contract deployment, `AwaitingReceipt` status, intended Distributor/Retailer recipient, and current
+`RECEIVE_TRANSFER` permission before returning a minimal transfer summary. The frontend displays
+that summary only after this response succeeds. Scanning never prepares or sends a transaction.
+
+After resolution, the intended recipient records actual, damaged, and rejected quantities; usable
+quantity is calculated as `actual - damaged - rejected`. Receipt notes and optional PNG, JPEG,
+WebP, or PDF evidence are deterministically serialized, AES-256-GCM encrypted, and pinned through
+the existing injectable IPFS content store before any transaction is prepared. Identical retries
+reuse the encrypted workflow record, while changed details are rejected as a conflict.
+
+When actual quantity matches the transfer, `POST
+/api/custody-transfers/transactions/confirm-receipt` returns unsigned `confirmReceipt` calldata
+containing only required quantities, the deterministic receipt hash, and encrypted CID. A shortage
+or excess instead returns unsigned `reportDiscrepancy` calldata and leaves the transfer awaiting
+System Admin review. Complete and wrong-product rejection use the separate unsigned `reject`
+transaction. The frontend validates the destination, network, and recipient wallet, asks MetaMask
+to sign, waits for mining, then refreshes `GET /api/custody-transfers/:transferId` and operational
+inventory.
+
+Encrypted receipt preparations are versioned, content-hash-addressed drafts. An identical retry
+reuses its existing draft, while corrected quantities, notes, arrival time, or evidence create a new
+draft without overwriting the earlier one as long as the transfer remains `AwaitingReceipt`. After
+the contract action is finalized, private retrieval selects only the draft matching the
+authoritative receipt hash/CID, discrepancy hash/CID, or rejection reason hash. Superseded drafts
+are never returned as finalized evidence. Existing single-record JSON receipt repositories remain
+readable as schema version 1; new records use schema version 2.
+
+Confirmed transfers show the private recorded actual-arrival time to the authorized sender,
+recipient, and System Admin. If the recipient omitted it, the UI says **Not recorded**. Actual
+arrival is not included in public product traceability.
+
+The Admin **Receipt discrepancies** screen reads real discrepancy events and current contract
+records. An authorized System Admin can prepare `resolveDiscrepancy` to accept the reported actual
+quantity or cancel the transfer. Acceptance returns the transfer to `AwaitingReceipt`; the intended
+recipient must then confirm separately. Cancellation releases the sender reservation according to
+the contract. All APIs return unsigned transactions only; the backend never signs or broadcasts.
+
+The deployed contract's direct `reject` method stores a reason hash but has no CID parameter.
+TraceChain therefore keeps encrypted rejection evidence in its authorized off-chain receipt
+repository and places only the deterministic reason hash on-chain. Public product traceability
+shows safe receipt/discrepancy lifecycle wording and never returns private notes, files, hashes, or
+encrypted CIDs.
+
+## Product traceability QR
+
+Each real product batch can expose a separate permanent Product Traceability QR:
+
+```text
+https://tracechain.example/trace/product?v=1&chainId={chainId}&registry={productRegistryAddress}&batchId={batchId}
+```
+
+The QR is a read-only locator containing only its version, configured chain, ProductRegistry
+deployment, and real `bytes32` product batch ID. Manufacturers can display it after product
+creation, download a PNG, print a name-first label containing the readable product name and batch
+reference, or copy the link. The readable values are display data resolved outside the QR payload.
+It is distinct from the custody-transfer QR and can never confirm receipt or change custody.
+
+Product labels obtain `{ chainId, productRegistryAddress, publicAppUrl }` from
+`GET /api/product-traceability/configuration`, using the same API deployment configuration as
+product operations and QR resolution. On Render, configure `PRODUCT_REGISTRY_ADDRESS`, `CHAIN_ID`
+and `VITE_PUBLIC_APP_URL` on the API service (`tracechain-cunk`); the latter must be the canonical
+HTTPS frontend origin. The frontend service (`tracechain-web`) uses `VITE_API_BASE_URL` to reach
+that API. It no longer needs a separate product-registry build variable. Deploy the updated API
+and rebuild the frontend once to install this fix. Subsequent product QR deployment-value changes
+require an API restart, not a frontend registry rebuild. Other frontend network settings remain
+build-time configuration. The configuration response contains no RPC credentials or secrets.
+
+The public `/trace/product` page and `POST /api/product-traceability/resolve` reject malformed,
+duplicate, missing, unknown, wrong-chain, and wrong-registry parameters before resolving configured
+contract records. Public visitors receive a privacy-minimized product, ingredient-verification,
+company-name, current-custodian, and chronological custody summary. An authorized session may also
+receive technical IDs, wallets, quantities, and transaction hashes in collapsed Technical details;
+complete credentials, private claims, CIDs, encrypted content, keys, and documents are never
+returned. A verified blockchain traceability record does not by itself prove the physical item is
+genuine.
+
+Set `VITE_PUBLIC_APP_URL` to the externally reachable HTTPS application origin when generating
+production labels. A normal phone camera can open that HTTPS link. Another phone cannot open a
+developer machine's `localhost`. A complete phone test needs an externally reachable HTTPS
+frontend and API, reachable RPC, configured deployed contracts, an onboarded recipient wallet, and
+a real `AwaitingReceipt` transfer; Sepolia is recommended for the final demonstration. Keep the
+session cookie HttpOnly and Secure in production; production uses SameSite=None for cross-site
+frontend/API origins.
+New phone labels require an absolute, non-localhost HTTPS frontend origin. Localhost links already
+issued remain decodable for development, but the label UI now refuses to generate new localhost or
+HTTP labels. Missing/invalid public configuration displays a QR error without hiding product details.

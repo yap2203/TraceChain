@@ -34,11 +34,8 @@ import { proofStatusLabel, proofStatusVariant } from '../../../orders/DeliveryId
 import { useEffect, useState } from 'react';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 
-import {
-  createSelectiveIngredientPresentation,
-  getActiveMessagingAgent,
-  readSelectiveIngredientClaims,
-} from '../../../didcomm/didcomm-agent';
+import { readSelectiveIngredientClaims } from '../../../production-flow/selective-claims';
+import { WALLET_REPLACEMENT_REQUIRED } from '../../../production-flow/legacy-credential';
 
 import {
   getEvidenceDetails,
@@ -53,7 +50,6 @@ import { completePreparedWorkflow } from '../../../production-flow/production-fl
 import { Alert, Badge, Btn, ClaimRow, Input, Modal, TechnicalDetails } from '../../shared/ui';
 import { chainDate } from '../../shared/operational-format';
 import { textError } from '../../../validation/form-validation';
-import { PresentationSigningSettingsLink } from '../../../didcomm/HolderSigningKeyPanel';
 
 export function SelectiveDisclosure({
   request,
@@ -139,31 +135,14 @@ export function SelectiveDisclosure({
       setHolderDid(signing.holderSigning.holderDid);
       const walletContext = signing.holderSigning.walletContext;
       const walletBound = preview?.vct === 'urn:tracechain:credential:ingredient:sd-jwt:v3';
-      const holder = walletBound ? undefined : getActiveMessagingAgent();
-      if (!walletBound && !holder)
-        throw new Error('Restore the holder presentation signing key before responding.');
-      if (!walletBound && holder!.did !== signing.holderSigning.holderDid)
-        throw new Error(
-          'The active presentation key is not bound to this credential. Restore the correct signing-key backup.',
-        );
+      if (!walletBound) throw new Error(WALLET_REPLACEMENT_REQUIRED);
       // The holder decides; withheld required fields are reported to the requester, not blocked.
       const selected = [...new Set(optionalClaims)];
-      const presentation = walletBound
-        ? await createWalletPresentation(signing.holderSigning.credential, selected, walletContext!)
-        : await createSelectiveIngredientPresentation(holder!, signing.holderSigning.credential, {
-            audience: signing.holderSigning.audience,
-            claims: selected,
-            nonce: signing.holderSigning.nonce,
-            context: signing.holderSigning.context
-              ? {
-                  ...signing.holderSigning.context,
-                  expiresAt: Math.min(
-                    previewExpiresAt ?? signing.holderSigning.context.expiresAt,
-                    signing.holderSigning.context.expiresAt,
-                  ),
-                }
-              : undefined,
-          });
+      const presentation = await createWalletPresentation(
+        signing.holderSigning.credential,
+        selected,
+        walletContext!,
+      );
       await completePreparedWorkflow(() =>
         prepareEvidenceResponse(request.requestId, presentation),
       );
@@ -480,9 +459,6 @@ export function SelectiveDisclosure({
                       .
                     </p>
                   </details>
-                )}
-                {holderDid && preview.vct !== 'urn:tracechain:credential:ingredient:sd-jwt:v3' && (
-                  <PresentationSigningSettingsLink role="supplier" />
                 )}
               </div>
             )}

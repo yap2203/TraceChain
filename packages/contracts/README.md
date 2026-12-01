@@ -18,16 +18,16 @@ npm run deploy:sepolia
 ```
 
 The command deploys/resumes the complete `TraceChain` module under deployment ID
-`tracechain-sepolia-storage-v2`. Its post-deploy step reads the completed address manifest,
-checks all seven contracts and their references on Sepolia, then atomically writes
-their addresses and the actual registry administrator to root `.env`. It does not
-register test stakeholders or transfer local records. An incomplete deployment or
-wrong RPC leaves `.env` unchanged. Rerun `npm run configure:sepolia` if verification
-must be retried after a completed deployment. Restart the API/Vite processes afterward.
+`tracechain-v2`. Its post-deploy step reads that deployment's address manifest, checks the contracts
+and their references on Sepolia, then writes their addresses and the actual registry administrator
+to root `.env`. It does not register test stakeholders or transfer local records. An incomplete
+deployment or wrong RPC leaves `.env` unchanged. Rerun `npm run configure:sepolia` if verification
+must be retried after a completed deployment. For a new suite, change the deployment ID in both
+`package.json` and `scripts/configure-sepolia.ts`. Restart the API/Vite processes afterward.
 
 No public deployment is performed by compilation, tests or `configure:sepolia`.
-`TRACECHAIN_DATA_DIR=.tracechain/sepolia` keeps Sepolia application data separate from
-local history without deleting existing issuer keys, recovery records or workflow files.
+`configure:sepolia` writes `TRACECHAIN_DATA_DIR=.tracechain`; existing issuer keys and workflow
+files there are not deleted.
 
 Registered ingredient/product batches now support direct `SupplyChainOrders.requestBatch` requests.
 The buyer transaction resolves the trusted source seller/unit; there is no separate seller publishing
@@ -109,7 +109,7 @@ Deploy the complete suite through `ignition/modules/TraceChain.ts`. The module p
 10. Call `IngredientRegistry.configureSupplyOrders(orders)` and `CustodyTransfer.configureSupplyOrders(orders)` once. Production then consumes Manufacturer-accepted stock through `createProductAt`, not the Supplier's remaining global stock.
 
 New stage contracts require a fresh, consistently wired deployment. Use a new deployment ID and
-retain old journals. See [the complete local order/VP/dispatch/receipt/production/recall test flow](../../docs/ORDERS_PHYSICAL_FLOW_TEST_GUIDE.md).
+retain old journals.
 Stock quantities remain integers in their registered named unit (for example `g`, `kg`, `litre`,
 `each` or `unit`). Catalogue items and their batches must share an exact unit; requests cannot
 substitute another unit. No value is automatically converted or rescaled. `catalogueUnitPolicy()`

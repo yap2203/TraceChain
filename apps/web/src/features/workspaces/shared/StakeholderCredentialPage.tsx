@@ -9,7 +9,6 @@ import {
   type CompanyIdentityResponse,
 } from '../../auth/auth.api';
 import { CredentialCard } from './CredentialCard';
-import { HolderSigningKeyPanel } from '../../didcomm/HolderSigningKeyPanel';
 import { Alert, Badge, Btn, Card, SectionTitle, T, TechnicalDetails } from './ui';
 import './company-identity.css';
 import { CompanyBrandingPanel } from './CompanyBrandingPanel';
@@ -99,9 +98,6 @@ export function StakeholderCredentialPage({
   const verification = data.verification;
   const role = displayRole(identity.role);
   const authorized = identity.lifecycleStatus === 'ACTIVE';
-  // Recovery for older Ed25519-bound credentials: shown only when a "Manage legacy presentation keys" link opens it.
-  const legacyKeys =
-    typeof window !== 'undefined' && window.location.hash === '#legacy-presentation-signing';
   return (
     <div className="company-identity-page">
       <SectionTitle
@@ -232,16 +228,6 @@ export function StakeholderCredentialPage({
         <summary>Company logo settings</summary>
         <CompanyBrandingPanel walletAddress={identity.associatedWallet} />
       </details>
-      {legacyKeys && (
-        <details id="legacy-presentation-signing" className="workspace-profile-settings" open>
-          <summary>Legacy Ed25519 presentation keys</summary>
-          <p className="company-identity-note">
-            Only older credentials bound to these keys need this recovery flow. New credentials sign
-            with MetaMask.
-          </p>
-          <HolderSigningKeyPanel />
-        </details>
-      )}
       <TechnicalDetails
         fields={[
           { label: 'Full credential ID', value: identity.credentialId },

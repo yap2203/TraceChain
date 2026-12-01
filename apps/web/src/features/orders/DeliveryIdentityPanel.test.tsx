@@ -1,15 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ identity: vi.fn(), selective: vi.fn(), full: vi.fn() }));
+const mocks = vi.hoisted(() => ({ identity: vi.fn(), selective: vi.fn() }));
 vi.mock('./orders.api', () => ({ deliveryIdentity: mocks.identity }));
-vi.mock('../didcomm/didcomm-agent', () => ({
-  getActiveMessagingAgent: () => ({ did: 'did:key:supplier' }),
-  createSelectiveCompanyIdentityPresentation: mocks.selective,
-  createCompanyIdentityPresentation: mocks.full,
-}));
-vi.mock('../didcomm/HolderSigningKeyPanel', () => ({
-  PresentationSigningSettingsLink: () => <span>Profile presentation key settings</span>,
+vi.mock('../production-flow/wallet-presentation', () => ({
+  createWalletPresentation: mocks.selective,
 }));
 import { DeliveryIdentityPanel } from './DeliveryIdentityPanel';
 afterEach(() => {
@@ -20,7 +15,8 @@ it('shares exactly the paired optional registration values with the mandatory co
   const material = {
     format: 'COMPANY_IDENTITY_SD_JWT',
     sdJwt: 'v2-attestation',
-    holderDid: 'did:key:supplier',
+    holderDid: '',
+    walletContext: { holder: 'supplier' },
     audience: 'distributor',
     challenge: 'fresh',
     purpose: 'Check seller',
@@ -53,10 +49,9 @@ it('shares exactly the paired optional registration values with the mandatory co
   fireEvent.click(screen.getByRole('button', { name: 'Review and sign proof' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Sign and share' }));
   await waitFor(() =>
-    expect(mocks.selective).toHaveBeenCalledWith(expect.anything(), 'v2-attestation', {
-      audience: 'distributor',
-      nonce: 'fresh',
-      claims: [
+    expect(mocks.selective).toHaveBeenCalledWith(
+      'v2-attestation',
+      [
         'companyName',
         'role',
         'walletAddress',
@@ -64,7 +59,8 @@ it('shares exactly the paired optional registration values with the mandatory co
         'companyRegistrationNumber',
         'registrationCountry',
       ],
-    }),
+      { holder: 'supplier' },
+    ),
   );
 });
 
@@ -72,7 +68,8 @@ it('uses locked required toggles, readable optional claims and a review modal be
   const material = {
     format: 'COMPANY_IDENTITY_SD_JWT',
     sdJwt: 'issuer-signed-selective-company-material',
-    holderDid: 'did:key:supplier',
+    holderDid: '',
+    walletContext: { holder: 'supplier' },
     audience: 'distributor',
     challenge: 'delivery-challenge',
     purpose: 'Check before collection',
@@ -149,16 +146,11 @@ it('uses locked required toggles, readable optional claims and a review modal be
   fireEvent.click(screen.getByRole('button', { name: 'Sign and share' }));
   await waitFor(() =>
     expect(mocks.selective).toHaveBeenCalledWith(
-      expect.objectContaining({ did: material.holderDid }),
       material.sdJwt,
-      {
-        audience: material.audience,
-        nonce: material.challenge,
-        claims: ['companyId', 'role', 'walletAddress', 'companyName'],
-      },
+      ['companyId', 'role', 'walletAddress', 'companyName'],
+      material.walletContext,
     ),
   );
-  expect(mocks.full).not.toHaveBeenCalled();
   await waitFor(() =>
     expect(mocks.identity).toHaveBeenCalledWith('order', {
       action: 'present',
@@ -270,7 +262,8 @@ it('toggles all optional fields and updates the selected claim count', async () 
   const material = {
     format: 'COMPANY_IDENTITY_SD_JWT',
     sdJwt: 'selective-material',
-    holderDid: 'did:key:supplier',
+    holderDid: '',
+    walletContext: { holder: 'supplier' },
     audience: 'distributor',
     challenge: 'challenge',
     purpose: 'Verify seller identity',

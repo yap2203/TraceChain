@@ -519,7 +519,7 @@ describe('Supplier ingredient-batch API', () => {
   });
   it('stores multiple certification files encrypted, binds references and discloses only one complete entry', async () => {
     const browser = await import(
-      new URL('../../../../web/src/features/didcomm/didcomm-agent.ts', import.meta.url).href
+      new URL('../../../test/helpers/legacy-holder.ts', import.meta.url).href
     );
     const holder = await browser.createMessagingAgent();
     const documents = new Map<string, any>(),

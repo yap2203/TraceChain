@@ -13,7 +13,6 @@ import {
   type CompanyIdentityProofMaterial,
 } from './production-flow.api';
 import { Alert, Btn, TechnicalDetails } from '../workspaces/shared/ui';
-import { PresentationSigningSettingsLink } from '../didcomm/HolderSigningKeyPanel';
 import { EvidenceFieldList, EvidenceNextStep } from '../orders/EvidenceParts';
 import type { WorkspaceRole } from '../workspaces/workspace-navigation';
 
@@ -137,7 +136,6 @@ export function CompanyIdentityProofAction({
               setSelected(toggleCompanyDisclosure(selected, claim, !selected.includes(claim)))
             }
           />
-          {!material.walletContext && <PresentationSigningSettingsLink role={role} />}
           {missingRequired && (
             <Alert
               type="error"

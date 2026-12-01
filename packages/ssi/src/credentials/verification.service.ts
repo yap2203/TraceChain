@@ -92,7 +92,10 @@ export async function verifyCompanyRoleCredential(
         now: now.getTime() / 1000,
       },
     });
-    if (!verification.verified) reasons.push('INVALID_SIGNATURE');
+    // `verification.issuer` is the DID whose key verified, not the issuer the payload names.
+    if (!verification.verified || verification.issuer !== issuerDid) {
+      reasons.push('INVALID_SIGNATURE');
+    }
   } catch {
     reasons.push('INVALID_SIGNATURE');
   }

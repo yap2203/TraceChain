@@ -21,7 +21,6 @@ import {
   friendlyClaim,
 } from './EvidenceParts';
 import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
-import { PresentationSigningSettingsLink } from '../didcomm/HolderSigningKeyPanel';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { EvidenceRequestModal } from './EvidenceRequestModal';
 import { normalizeCompanyRequestFields } from '../production-flow/CompanyRequestFields';
@@ -433,11 +432,6 @@ export function DeliveryIdentityPanel({
             onToggle={toggleClaim}
             onToggleAll={toggleAllOptional}
           />
-          {!material.walletContext && (
-            <PresentationSigningSettingsLink
-              role={order.productDelivery ? 'manufacturer' : 'supplier'}
-            />
-          )}
           {!requiredAvailable && (
             <Alert
               type="error"

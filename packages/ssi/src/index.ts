@@ -40,17 +40,12 @@ export type { IngredientCredential } from './credentials/ingredient-credential.j
 export {
   canonicalIngredientMetadata,
   hashIngredientCredential,
-  issueIngredientCredential,
   serializeIngredientCredential,
   verifyIngredientCredential,
 } from './credentials/ingredient-credential.service.js';
 export type { IssueIngredientCredentialInput } from './credentials/ingredient-credential.service.js';
 export { createOrGetSupplierIssuerDid } from './did/supplier-issuer-did.service.js';
-export {
-  createIngredientEvidencePresentation,
-  verifyIngredientEvidencePresentation,
-} from './presentations/ingredient-evidence-presentation.js';
-export type { CreateIngredientEvidencePresentationInput } from './presentations/ingredient-evidence-presentation.js';
+export { verifyIngredientEvidencePresentation } from './presentations/ingredient-evidence-presentation.js';
 export {
   INGREDIENT_SD_JWT_VCT,
   issueIngredientSdJwt,

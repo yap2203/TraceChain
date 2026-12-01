@@ -4,14 +4,14 @@ Implemented 2026-11-23. This replaces DIDComm for new Ingredient Evidence and Co
 
 ## Storage and discovery
 
-| Content | Shared reference | Storage |
-| --- | --- | --- |
-| Ingredient information request | EvidenceRegistry requestCid, challengeHash, claimsHash and participants | Encrypted IPFS request/context |
-| Ingredient presentation | EvidenceRegistry presentationCid, presentationHash and expiry | Encrypted IPFS exact presentation |
-| Selected certification attachment | Issuer-signed, disclosed document CID and SHA-256 | Existing encrypted IPFS attachment |
-| Company identity request, including order and delivery contexts | CompanyProofRegistry Requested event and get(requestId) | Encrypted IPFS request/context snapshot |
-| Company identity response | CompanyProofRegistry responseCid, responseHash and status | Encrypted IPFS exact presentation |
-| Generic company wallet authorization | CompanyProofRegistry bindings(wallet), source VC hash and content hash | Original-issuer-signed wallet attestation on encrypted IPFS |
+| Content                                                         | Shared reference                                                        | Storage                                                     |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Ingredient information request                                  | EvidenceRegistry requestCid, challengeHash, claimsHash and participants | Encrypted IPFS request/context                              |
+| Ingredient presentation                                         | EvidenceRegistry presentationCid, presentationHash and expiry           | Encrypted IPFS exact presentation                           |
+| Selected certification attachment                               | Issuer-signed, disclosed document CID and SHA-256                       | Existing encrypted IPFS attachment                          |
+| Company identity request, including order and delivery contexts | CompanyProofRegistry Requested event and get(requestId)                 | Encrypted IPFS request/context snapshot                     |
+| Company identity response                                       | CompanyProofRegistry responseCid, responseHash and status               | Encrypted IPFS exact presentation                           |
+| Generic company wallet authorization                            | CompanyProofRegistry bindings(wallet), source VC hash and content hash  | Original-issuer-signed wallet attestation on encrypted IPFS |
 
 The API checks the authenticated wallet against chain participants **before** decrypting request/response contents. Attachment access additionally requires a current, cryptographically verified presentation containing that exact file descriptor. Missing local attachment indexes are recovered from its signed CID; unselected files are denied. Response bytes and source credentials are checked against registered hashes. Company snapshots bind chain, registry, request ID, participants, challenge and expiry.
 
@@ -33,17 +33,17 @@ This uses ethers `signTypedData`/`verifyTypedData` and the EIP-712 domain model.
 
 ## Credential compatibility
 
-| Credential | New sharing behavior | Migration |
-| --- | --- | --- |
-| Ingredient SD-JWT v3 | Issuer-signed `cnf.wallet` and `cnf.proof=tracechain:eip712:holder:v1`; MetaMask holder proof | All newly issued ingredient credentials use v3 |
-| Ingredient SD-JWT v1/v2 | Original Ed25519 holder proof and key binding remain required | Issuer must issue/register a wallet-bound replacement; wrapping the old token in a wallet proof is rejected |
-| Existing full Ingredient JWT VC | MetaMask signs an envelope containing the original full VC; signed supplierWallet supplies binding | No selective disclosure is claimed; full disclosure requires explicit approval |
-| Company Role VC | Verified original issuer creates a generic selective v3 wallet attestation referencing the original VC ID/hash/validity and signed company wallet | One-time issuer authorization and holder publication; original signed VC is not modified |
-| Historical company/ingredient VPs | Original verification path is retained | Original keys/files may still be needed for old key-bound credentials |
+| Credential                        | New sharing behavior                                                                                                                              | Migration                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Ingredient SD-JWT v3              | Issuer-signed `cnf.wallet` and `cnf.proof=tracechain:eip712:holder:v1`; MetaMask holder proof                                                     | All newly issued ingredient credentials use v3                                                              |
+| Ingredient SD-JWT v1/v2           | Existing signed presentations still verify; the web app can no longer sign new ones                                                               | Issuer must issue/register a wallet-bound replacement; wrapping the old token in a wallet proof is rejected |
+| Existing full Ingredient JWT VC   | MetaMask signs an envelope containing the original full VC; signed supplierWallet supplies binding                                                | No selective disclosure is claimed; full disclosure requires explicit approval                              |
+| Company Role VC                   | Verified original issuer creates a generic selective v3 wallet attestation referencing the original VC ID/hash/validity and signed company wallet | One-time issuer authorization and holder publication; original signed VC is not modified                    |
+| Historical company/ingredient VPs | Original verification path is retained                                                                                                            | None to verify; new sharing needs a wallet-bound credential                                                 |
 
 The company attestation is published on the first approved company sharing (MetaMask transaction). First setup requires the original issuer key to be available in the existing environment-backed issuer store. Later sharing uses the published attestation and needs no holder recovery kit. An API without that issuer key fails explicitly if no attestation was published. No new issuer identity is invented. Missing signed registration-country/binding claims may require authorized credential replacement; application metadata cannot silently supply them.
 
-Legacy Ed25519 setup/recovery remains under a separate collapsed **Legacy Ed25519 presentation keys** section. It is not a prerequisite for wallet-bound credentials. A holder can use the same MetaMask account on another device. TraceChain does not request its seed phrase or MetaMask password.
+The web app no longer holds or restores Ed25519 presentation keys. A holder can use the same MetaMask account on another device. TraceChain does not request its seed phrase or MetaMask password.
 
 ## UI flow
 
@@ -72,7 +72,12 @@ Set root COMPANY_PROOF_REGISTRY_ADDRESS to that companion's address and restart 
 
 ## Historical data and remaining local state
 
-New migrated flows do not call DIDComm send/relay. Those POST routes and the frontend evidence-DIDComm adapter were removed. DIDComm directory/mailbox and binding routes remain for historical recovery and legacy Ed25519 holder binding. Existing DIDComm service files, envelopes, backend keys and participant recovery kits were preserved.
+New flows do not use DIDComm. Messaging send, relay and key-binding routes were removed, as was
+all web Ed25519 holder-key creation, restore and signing. DIDComm
+directory and mailbox routes, stored envelopes, backend keys and participant recovery kits are
+preserved, but no app screen decrypts old messages. Sharing company identity therefore
+requires `COMPANY_PROOF_REGISTRY_ADDRESS`. Backend-signed JWT presentations and full-JWT ingredient
+issuance are no longer created; both still verify.
 
 Old messages still depend on the original DIDComm state and company-agent decryption keys. Historical requests with usable on-chain encrypted references remain recoverable; purely local or unpublished legacy company-proof records still need their original backend until their requester publishes a shared reference. Never delete the historical files as part of this upgrade.
 
@@ -103,17 +108,17 @@ Automated negative coverage includes wrong signer/context/domain/recipient, chan
 - SSI: ingredient v3 issuance/verification and company wallet attestation issuance/verification in `packages/ssi/src/credentials/ingredient-sd-jwt.ts` and `company-identity-sd-jwt.ts`; SSI exports and cryptographic tests.
 - API: production-flow service/gateway/repository/controller/router, new company-proof gateway, Orders identity/inbox handling, ingredient issuance, encrypted-content retrieval and app wiring. Removed DIDComm send/relay routes while preserving historical services.
 - Web: new wallet/company signing helpers, cross-device setup panel, company presentation action, Ingredient selective-disclosure screen, Orders/Delivery identity screens, shared Information Requests, credential profile and ingredient creation text. Removed the obsolete evidence-DIDComm transport adapter and unused frontend send/relay methods. Updated affected screen tests and added wallet-signing/approval tests.
-- Configuration/documentation: `.env.example`, README, DECISIONS, PROGRESS and this guide. The active `.env`, historical state and key files were untouched.
+- Configuration/documentation: `.env.example`, README and this guide. The active `.env`, historical state and key files were untouched.
 
 Executed successfully for this change:
 
-| Check | Result |
-| --- | --- |
-| Scoped API suites: production-flow, ingredient-batches, orders, didcomm, auth, ssi | 293 tests |
-| Scoped frontend suites: production-flow, orders, supplier/manufacturer/retailer evidence, identity card, wallet authentication and login presentation | 160 tests |
-| Complete SSI suite | 29 tests |
-| Complete contract suite on local EDR | 74 tests: 3 Solidity and 71 Mocha |
-| Root `npm run build` | Passed shared, SSI, API and web |
-| Root `npm run typecheck` | Passed all five workspaces |
+| Check                                                                                                                                                 | Result                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| Scoped API suites: production-flow, ingredient-batches, orders, didcomm, auth, ssi                                                                    | 293 tests                         |
+| Scoped frontend suites: production-flow, orders, supplier/manufacturer/retailer evidence, identity card, wallet authentication and login presentation | 160 tests                         |
+| Complete SSI suite                                                                                                                                    | 29 tests                          |
+| Complete contract suite on local EDR                                                                                                                  | 74 tests: 3 Solidity and 71 Mocha |
+| Root `npm run build`                                                                                                                                  | Passed shared, SSI, API and web   |
+| Root `npm run typecheck`                                                                                                                              | Passed all five workspaces        |
 
 The web build retains bundle-size and third-party `use strict` directive warnings. Tests use synthetic keys/data. No live Pinata upload, public transaction, full-app browser automation, commit or push was performed.

@@ -217,5 +217,4 @@ Automated checks cover exact conversion, legacy units, zero/one/multiple entries
 multiple files/retry/removal, corrupt/oversized/unsupported files, disclosure
 context, hidden claims, wrong hash/CID, unauthorized reads, proof/source binding,
 wallet rejection, transaction retry and confirmed readback. Responsive Chrome
-review covers 375px, 768px and 1440px; synthetic screenshots are local ignored
-artifacts under `.tracechain/ui-review/ingredient-*.png`.
+review covers 375px, 768px and 1440px.

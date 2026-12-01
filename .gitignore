@@ -90,3 +90,13 @@ Desktop.ini
 *.temp
 .tmp/
 tmp/
+
+# AI assistant files (local only, never published)
+AGENTS.md
+CLAUDE.md
+.agents/
+.codex/
+.cursor/
+docs/PROJECT_CONTEXT.md
+docs/DECISIONS.md
+docs/PROGRESS.md
