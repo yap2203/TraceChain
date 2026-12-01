@@ -1009,6 +1009,14 @@ Vite prefers this explicit frontend value and otherwise uses `CHAIN_RPC_URL` on 
 API-only `CHAIN_RPC_PRIMARY_URL`/`CHAIN_LOG_RPC_URL` values do not configure the browser wallet client.
 Missing/invalid mobile RPC configuration now shows an actionable error before creating the QR client.
 
+Mobile QR explicitly starts a fresh phone pairing, including after a previous phone connected.
+The application allows up to three minutes instead of 30 seconds; MetaMask's relay may expire its
+own QR earlier. Expiry clears the old transport and offers a manual retry rather than silently
+replacing the code. When MetaMask reports a pending login signature, finish or reject it in the app,
+then Cancel and reconnect. Duplicate signing/network-switch clicks are blocked, and cancelled
+attempts cannot verify a late signature or replace the current login state. This does not change
+the five-minute SIWE nonce expiry or company authorization checks.
+
 SSI variables are loaded lazily when an SSI request or command needs the Veramo agent, so API startup and SIWE-only tests do not require SSI secrets. Replace every SSI placeholder locally before bootstrapping or presenting a credential. `BOOTSTRAP_ADMIN_WALLET` is a public address; never provide its private key or recovery phrase.
 
 Admin approval activates the encrypted Company Role Credential without automatically downloading

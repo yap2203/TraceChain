@@ -115,6 +115,114 @@ const authenticatedSession = {
 };
 
 describe('wallet authentication with MetaMask Connect', () => {
+  it('uses the server-verified authorization for a registered wallet after mobile login', async () => {
+    authMocks.verifySiweMessage.mockResolvedValue({
+      ...authenticatedSession,
+      authorizationStatus: 'AUTHORIZED',
+      authorizationReady: true,
+      onChainStatusChecked: true,
+      credentialVerified: true,
+      role: 'MANUFACTURER',
+    });
+    const { adapter, provider } = setupAdapter();
+    const { result } = renderHook(() => useWalletAuthentication(adapter));
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+    await act(() => result.current.connectMobile());
+    expect(result.current.state.phase).toBe('authenticated');
+    expect(result.current.state.authorizationReady).toBe(true);
+    expect(result.current.state.role).toBe('MANUFACTURER');
+    expect(provider.request).toHaveBeenCalledOnce();
+    expect(authMocks.verifySiweMessage).toHaveBeenCalledOnce();
+  });
+
+  it('authenticates an unregistered wallet without assigning company access', async () => {
+    authMocks.verifySiweMessage.mockResolvedValue({
+      ...authenticatedSession,
+      authorizationStatus: 'UNREGISTERED',
+    });
+    const { adapter } = setupAdapter();
+    const { result } = renderHook(() => useWalletAuthentication(adapter));
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+    await act(() => result.current.connectMobile());
+    expect(result.current.state.phase).toBe('authenticated');
+    expect(result.current.state.authorizationStatus).toBe('UNREGISTERED');
+    expect(result.current.state.authorizationReady).toBe(false);
+    expect(result.current.state.role).toBeUndefined();
+  });
+
+  it('deduplicates network-switch clicks through the login signature', async () => {
+    const { adapter, provider } = setupAdapter('0x1');
+    let release!: () => void;
+    vi.mocked(adapter.switchToTargetNetwork).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useWalletAuthentication(adapter));
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+    await act(() => result.current.connectMobile());
+    let switching!: Promise<void>;
+    act(() => {
+      switching = result.current.switchToTargetNetwork();
+    });
+    await act(() => result.current.switchToTargetNetwork());
+    await act(async () => {
+      release();
+      await switching;
+    });
+    expect(adapter.switchToTargetNetwork).toHaveBeenCalledOnce();
+    expect(provider.request).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a signature completed after cancellation and does not verify it', async () => {
+    const { adapter, provider } = setupAdapter();
+    let release!: (signature: string) => void;
+    provider.request.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useWalletAuthentication(adapter));
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+    let connecting!: Promise<void>;
+    act(() => {
+      connecting = result.current.connectMobile();
+    });
+    await waitFor(() => expect(result.current.state.phase).toBe('signing'));
+    await act(() => result.current.connectMobile());
+    expect(provider.request).toHaveBeenCalledOnce();
+    await act(() => result.current.cancelConnection());
+    await act(async () => {
+      release('0xlate');
+      await connecting;
+    });
+    expect(authMocks.verifySiweMessage).not.toHaveBeenCalled();
+    expect(result.current.state.phase).toBe('idle');
+  });
+
+  it('does not resend personal_sign while MetaMask reports an existing pending signature', async () => {
+    const { adapter, provider } = setupAdapter();
+    provider.request.mockRejectedValue({
+      code: -32002,
+      message: "Request of type 'personal_sign' already pending",
+    });
+    const { result } = renderHook(() => useWalletAuthentication(adapter));
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+    await act(() => result.current.connectMobile());
+    expect(result.current.state.message).toMatch(/already open in MetaMask/);
+    await act(() => result.current.connectMobile());
+    expect(provider.request).toHaveBeenCalledOnce();
+    expect(authMocks.verifySiweMessage).not.toHaveBeenCalled();
+    expect(result.current.state.authorizationReady).toBe(false);
+    await act(() => result.current.cancelConnection());
+    provider.request.mockResolvedValue('0xsigned');
+    await act(() => result.current.connectMobile());
+    expect(result.current.state.phase).toBe('authenticated');
+    expect(result.current.state.authorizationReady).toBe(false);
+  });
+
   it('reattaches the existing Mobile provider after login navigation without reconnecting or signing', async () => {
     const { adapter, provider } = setupAdapter();
     adapter.getConnectedProvider = () => provider;

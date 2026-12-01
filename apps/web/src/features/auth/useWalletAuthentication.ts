@@ -32,6 +32,7 @@ export type WalletAuthPhase =
   | 'mobile_connecting'
   | 'rejected'
   | 'restoring'
+  | 'signature_pending'
   | 'signing'
   | 'switch_required'
   | 'unavailable'
@@ -102,6 +103,21 @@ function isUserRejection(error: unknown) {
   );
 }
 
+function isPendingSignature(error: unknown) {
+  const candidate = error as {
+    code?: number;
+    message?: string;
+    info?: { error?: { code?: number; message?: string } };
+  };
+  return (
+    candidate?.code === -32002 ||
+    candidate?.info?.error?.code === -32002 ||
+    /personal_sign.*already pending/i.test(
+      candidate?.message ?? candidate?.info?.error?.message ?? '',
+    )
+  );
+}
+
 function errorMessage(error: unknown) {
   return reportError(error, 'Wallet authentication could not be completed.');
 }
@@ -137,6 +153,7 @@ export function useWalletAuthentication(
   const authenticatedAddress = useRef<string | undefined>(undefined);
   const connectionAttempt = useRef(0);
   const connectionInFlight = useRef(false);
+  const signatureBlocked = useRef(false);
   const pendingConnection = useRef<
     | {
         address: string;
@@ -149,13 +166,14 @@ export function useWalletAuthentication(
     return () => {
       connectionAttempt.current += 1;
       connectionInFlight.current = false;
+      signatureBlocked.current = false;
     };
   }, []);
 
   const clearSession = useCallback(
     async (message = 'Wallet session ended') => {
-      connectionAttempt.current += 1;
-      connectionInFlight.current = false;
+      const attempt = ++connectionAttempt.current;
+      connectionInFlight.current = true;
       authenticatedAddress.current = undefined;
       pendingConnection.current = undefined;
       setWalletProvider(undefined);
@@ -163,6 +181,10 @@ export function useWalletAuthentication(
       setState({ ...emptyAuthorization, message, phase: 'idle' });
 
       await Promise.allSettled([deleteAuthSession(), walletConnection.disconnect()]);
+      if (attempt === connectionAttempt.current) {
+        connectionInFlight.current = false;
+        signatureBlocked.current = false;
+      }
     },
     [walletConnection],
   );
@@ -232,62 +254,81 @@ export function useWalletAuthentication(
     };
   }, [clearSession, walletProvider]);
 
-  const signIn = useCallback(async (provider: BrowserProvider, address: string) => {
-    try {
-      const [challenge, { SiweMessage }] = await Promise.all([
-        requestNonce(address),
-        import('siwe'),
-      ]);
-      const siweMessage = new SiweMessage({
-        address,
-        chainId: chainConfig.chainId,
-        domain: window.location.host,
-        expirationTime: challenge.expiresAt,
-        issuedAt: new Date().toISOString(),
-        nonce: challenge.nonce,
-        statement: 'Sign in to TraceChain. This proves wallet ownership only.',
-        uri: window.location.origin,
-        version: '1',
-      }).prepareMessage();
+  const signIn = useCallback(
+    async (provider: BrowserProvider, address: string, attempt: number) => {
+      try {
+        const [challenge, { SiweMessage }] = await Promise.all([
+          requestNonce(address),
+          import('siwe'),
+        ]);
+        if (attempt !== connectionAttempt.current) return;
+        const siweMessage = new SiweMessage({
+          address,
+          chainId: chainConfig.chainId,
+          domain: window.location.host,
+          expirationTime: challenge.expiresAt,
+          issuedAt: new Date().toISOString(),
+          nonce: challenge.nonce,
+          statement: 'Sign in to TraceChain. This proves wallet ownership only.',
+          uri: window.location.origin,
+          version: '1',
+        }).prepareMessage();
 
-      setState({
-        ...emptyAuthorization,
-        address,
-        message: 'Review the sign-in request in MetaMask',
-        phase: 'signing',
-      });
-      const signer = await provider.getSigner(address);
-      const signature = await signer.signMessage(siweMessage);
-
-      setState({
-        ...emptyAuthorization,
-        address,
-        message: 'Verifying the wallet and checking company authorization',
-        phase: 'verifying',
-      });
-      const session = await verifySiweMessage(siweMessage, signature);
-
-      authenticatedAddress.current = session.address;
-      pendingConnection.current = undefined;
-      setState(stateFromSession(session));
-    } catch (error) {
-      if (isUserRejection(error)) {
         setState({
           ...emptyAuthorization,
           address,
-          message: 'The MetaMask login signature was rejected.',
-          phase: 'rejected',
+          message: 'Review the sign-in request in MetaMask',
+          phase: 'signing',
         });
-        return;
-      }
+        const signer = await provider.getSigner(address);
+        if (attempt !== connectionAttempt.current) return;
+        const signature = await signer.signMessage(siweMessage);
+        if (attempt !== connectionAttempt.current) return;
 
-      setState({ ...emptyAuthorization, address, message: errorMessage(error), phase: 'error' });
-    }
-  }, []);
+        setState({
+          ...emptyAuthorization,
+          address,
+          message: 'Verifying the wallet and checking company authorization',
+          phase: 'verifying',
+        });
+        const session = await verifySiweMessage(siweMessage, signature);
+        if (attempt !== connectionAttempt.current) return;
+
+        authenticatedAddress.current = session.address;
+        pendingConnection.current = undefined;
+        setState(stateFromSession(session));
+      } catch (error) {
+        if (attempt !== connectionAttempt.current) return;
+        if (isPendingSignature(error)) {
+          signatureBlocked.current = true;
+          setState({
+            ...emptyAuthorization,
+            address,
+            phase: 'signature_pending',
+            message:
+              'A sign-in request is already open in MetaMask. Approve or reject it there, then cancel here and reconnect.',
+          });
+          return;
+        }
+        if (isUserRejection(error)) {
+          setState({
+            ...emptyAuthorization,
+            address,
+            message: 'The MetaMask login signature was rejected.',
+            phase: 'rejected',
+          });
+          return;
+        }
+
+        setState({ ...emptyAuthorization, address, message: errorMessage(error), phase: 'error' });
+      }
+    },
+    [],
+  );
 
   const connect = useCallback(
     async (preference: WalletConnectionPreference = 'automatic') => {
-      if (connectionInFlight.current) return;
+      if (connectionInFlight.current || signatureBlocked.current) return;
       connectionInFlight.current = true;
       const attempt = ++connectionAttempt.current;
 
@@ -331,7 +372,7 @@ export function useWalletAuthentication(
           return;
         }
 
-        await signIn(new BrowserProvider(connection.provider), address);
+        await signIn(new BrowserProvider(connection.provider), address, attempt);
       } catch (error) {
         if (attempt !== connectionAttempt.current) return;
         if (error instanceof WalletConnectionError && error.code === 'CONNECTION_REJECTED') {
@@ -348,8 +389,8 @@ export function useWalletAuthentication(
   );
 
   const cancelConnection = useCallback(async () => {
-    connectionAttempt.current += 1;
-    connectionInFlight.current = false;
+    const attempt = ++connectionAttempt.current;
+    connectionInFlight.current = true;
     pendingConnection.current = undefined;
     setWalletProvider(undefined);
     setState({ ...emptyAuthorization, message: 'MetaMask connection cancelled', phase: 'idle' });
@@ -358,10 +399,16 @@ export function useWalletAuthentication(
       await walletConnection.disconnect();
     } catch {
       // A pending remote session may already be closed or expired.
+    } finally {
+      if (attempt === connectionAttempt.current) {
+        connectionInFlight.current = false;
+        signatureBlocked.current = false;
+      }
     }
   }, [walletConnection]);
 
   const switchToTargetNetwork = useCallback(async () => {
+    if (connectionInFlight.current || signatureBlocked.current) return;
     const connection = pendingConnection.current;
 
     if (!connection) {
@@ -373,6 +420,8 @@ export function useWalletAuthentication(
       return;
     }
 
+    connectionInFlight.current = true;
+    const attempt = ++connectionAttempt.current;
     try {
       setState({
         ...emptyAuthorization,
@@ -381,8 +430,10 @@ export function useWalletAuthentication(
         phase: 'connecting',
       });
       await walletConnection.switchToTargetNetwork();
-      await signIn(new BrowserProvider(connection.provider), connection.address);
+      if (attempt !== connectionAttempt.current) return;
+      await signIn(new BrowserProvider(connection.provider), connection.address, attempt);
     } catch (error) {
+      if (attempt !== connectionAttempt.current) return;
       if (isUserRejection(error)) {
         setState({
           ...emptyAuthorization,
@@ -399,6 +450,8 @@ export function useWalletAuthentication(
         message: errorMessage(error),
         phase: 'error',
       });
+    } finally {
+      if (attempt === connectionAttempt.current) connectionInFlight.current = false;
     }
   }, [signIn, walletConnection]);
 

@@ -1,5 +1,14 @@
 # Project Progress
 
+## 2026-12-01 - Mobile QR retries and pending login signatures
+
+- Regression tests reproduced a cancelled sign-in still verifying its late signature, raw pending `personal_sign` errors, silent reuse of the last mobile session and the 30-second mobile cutoff. Screenshot evidence identifies a pending wallet signature; no live phone session was available to reproduce the reported account/device combination.
+- Explicit mobile attempts now disconnect the prior SDK session and force fresh pairing. The application deadline is three minutes (MetaMask retains its own relay expiry); expired/timed-out QR attempts clear their transport without automatically replacing the QR. Extension timeout/reuse and bounded stale-transport recovery remain in place.
+- Sign-in asynchronous stages now check the active attempt; cancelled/unmounted results cannot trigger subsequent signature verification or overwrite UI state. Network switching shares the duplicate-attempt guard. Pending-signature errors show Check MetaMask with cancellation and block repeated signing until transport cleanup finishes. Signing can be cancelled locally; pending wallet approval must still be handled in MetaMask. Busy status copy appears once.
+- No nonce lifetime, SIWE verification, company authorization, contracts, secrets or deployment settings changed. Live registered/unregistered phone login and wallet-owned relay expiry remain unverified.
+- Transport cleanup has a five-second deadline. Unresolved SDK disconnects are deduplicated and tracked so the same singleton cannot reconnect while still closing; stalled cleanup gives a recoverable error instead of leaving connecting/cancel locked.
+- Validation: the four initial regressions failed before the fix. All 80 frontend auth tests across five files now pass, including cancellation/late signatures, pending-request blocking and recovery, duplicate network-switch clicks, registered/unregistered-wallet access limits, switching between phone accounts with the same SDK client, fresh pairing, bounded QR expiry and stalled disconnects. Frontend typecheck and production build passed; changed-file formatting and Git whitespace checks passed.
+
 ## 2026-12-01 - Mobile QR frontend RPC configuration
 
 - Inspected the deployed frontend network bundle: `rpcUrl` is an empty string. The installed MetaMask Connect SDK rejects empty supported-network URLs before displaying its QR. The generic connection-error normalization hid this configuration failure; API RPC settings do not populate a separately built frontend.

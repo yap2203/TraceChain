@@ -70,6 +70,8 @@ interface BrowserContext {
 }
 
 const DEFAULT_CONNECTION_TIMEOUT_MS = 30_000;
+const MOBILE_CONNECTION_TIMEOUT_MS = 180_000;
+const TRANSPORT_CLEANUP_TIMEOUT_MS = 5_000;
 
 const defaultClientFactory: MetaMaskEvmClientFactory = async (options) => {
   const { createEVMClient: createClient } = await import('@metamask/connect-evm');
@@ -87,6 +89,7 @@ export class MetaMaskConnectionAdapter implements WalletConnectionAdapter {
   private callbacks: WalletConnectionCallbacks = {};
   private connectionGeneration = 0;
   private pendingConnection?: Promise<WalletConnectionResult>;
+  private readonly closingClients = new Map<MetaMaskEvmClient, Promise<void>>();
 
   constructor(
     private readonly clientFactory: MetaMaskEvmClientFactory = defaultClientFactory,
@@ -103,14 +106,14 @@ export class MetaMaskConnectionAdapter implements WalletConnectionAdapter {
     if (this.pendingConnection) return this.pendingConnection;
 
     this.callbacks = callbacks;
-    const generation = this.connectionGeneration;
+    const generation = ++this.connectionGeneration;
     const connection = this.connectOnce(preference, generation)
       .catch((error: unknown) => {
         throw normalizeConnectionError(error);
       })
       .finally(() => {
         if (this.pendingConnection === connection) this.pendingConnection = undefined;
-        this.callbacks = {};
+        if (generation === this.connectionGeneration) this.callbacks = {};
       });
     this.pendingConnection = connection;
     return connection;
@@ -139,7 +142,7 @@ export class MetaMaskConnectionAdapter implements WalletConnectionAdapter {
 
     await Promise.all(
       clients.flatMap((result) =>
-        result.status === 'fulfilled' ? [result.value.disconnect()] : [],
+        result.status === 'fulfilled' ? [this.closeClient(result.value)] : [],
       ),
     );
   }
@@ -223,13 +226,19 @@ export class MetaMaskConnectionAdapter implements WalletConnectionAdapter {
     }
 
     const client = await this.getClient(preference);
+    this.assertCurrentConnection(generation);
     this.activeClient = client;
     this.activeProvider = undefined;
 
     try {
+      // Explicit Mobile QR means pair a phone, not silently resume the previous phone's session.
+      if (preference === 'mobile' || this.closingClients.has(client)) {
+        await this.closeClient(client);
+        this.assertCurrentConnection(generation);
+      }
       const connection = await withConnectionTimeout(
-        client.connect({ chainIds: [TARGET_CHAIN_HEX], forceRequest: false }),
-        this.connectionTimeoutMs,
+        client.connect({ chainIds: [TARGET_CHAIN_HEX], forceRequest: preference === 'mobile' }),
+        preference === 'mobile' ? MOBILE_CONNECTION_TIMEOUT_MS : this.connectionTimeoutMs,
       );
       this.assertCurrentConnection(generation);
       const provider = client.getProvider() as TraceChainWalletProvider;
@@ -240,6 +249,18 @@ export class MetaMaskConnectionAdapter implements WalletConnectionAdapter {
         provider,
       };
     } catch (error) {
+      if (generation !== this.connectionGeneration) throw error;
+      if (error instanceof WalletConnectionError && error.code === 'CONNECTION_TIMEOUT') {
+        await this.disconnectClient(preference, client);
+        throw error;
+      }
+      if (
+        preference === 'mobile' &&
+        normalizeConnectionError(error).code === 'CONNECTION_EXPIRED'
+      ) {
+        await this.disconnectClient(preference, client);
+        throw error;
+      }
       if (
         generation !== this.connectionGeneration ||
         !allowStaleRetry ||
@@ -267,9 +288,30 @@ export class MetaMaskConnectionAdapter implements WalletConnectionAdapter {
     this.clientPromises.delete(preference);
     if (this.activeClient === client) this.activeClient = undefined;
     try {
-      await client.disconnect();
+      await this.closeClient(client);
     } catch {
-      // A stale transport may already be closed; removing this client is sufficient.
+      // closeClient keeps unresolved cleanup tracked so the SDK singleton cannot reconnect yet.
+    }
+  }
+
+  private async closeClient(client: MetaMaskEvmClient) {
+    let closing = this.closingClients.get(client);
+    if (!closing) {
+      closing = Promise.resolve()
+        .then(() => client.disconnect())
+        .finally(() => {
+          this.closingClients.delete(client);
+        });
+      this.closingClients.set(client, closing);
+    }
+    try {
+      await withConnectionTimeout(closing, TRANSPORT_CLEANUP_TIMEOUT_MS);
+    } catch {
+      // Keep an unresolved cleanup tracked: a singleton client must not reconnect while it closes.
+      throw new WalletConnectionError(
+        'CONNECTION_FAILED',
+        'MetaMask could not close the previous connection. Close pending requests in MetaMask and reload this page before trying again.',
+      );
     }
   }
 
