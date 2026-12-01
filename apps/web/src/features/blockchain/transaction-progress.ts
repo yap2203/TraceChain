@@ -3,60 +3,42 @@ const pending = new Map<symbol, Stage>();
 const listeners = new Set<() => void>();
 let flow: { token: symbol; steps: string[]; completed: number; preparingLabel: string } | undefined;
 export const workflowProgress = () => flow;
+/**
+ * Keeps the loading dialog open from the first wallet transaction of a workflow to the last.
+ * A call made while a workflow is already shown joins it; only the owner can close it.
+ */
 export function beginWorkflowProgress(
   steps: string[],
   completed = 0,
   preparingLabel = 'Preparing transaction',
 ) {
+  const notify = () => listeners.forEach((listener) => listener());
+  if (flow) {
+    if (completed > flow.completed) {
+      flow = { ...flow, completed };
+      notify();
+    }
+    return { advance: (_label?: string) => undefined, finish: () => undefined };
+  }
   const token = Symbol();
   flow = { token, steps, completed, preparingLabel };
-  listeners.forEach((listener) => listener());
+  notify();
   return {
+    advance: (label?: string) => {
+      if (flow?.token !== token) return;
+      flow = {
+        ...flow,
+        completed: flow.completed + 1,
+        preparingLabel: label ?? flow.preparingLabel,
+      };
+      notify();
+    },
     finish: () => {
-      if (flow?.token === token) {
-        flow = undefined;
-        listeners.forEach((listener) => listener());
-      }
+      if (flow?.token !== token) return;
+      flow = undefined;
+      notify();
     },
   };
-}
-
-export interface WorkflowContinuation {
-  completed: string;
-  next: string;
-  reason: string;
-  continueLabel?: string;
-  deferLabel?: string;
-}
-let continuation: (WorkflowContinuation & { finish: (proceed: boolean) => void }) | undefined;
-let continuationToken: symbol | undefined;
-const continuationListeners = new Set<() => void>();
-export const workflowContinuation = () => continuation;
-export const subscribeWorkflowContinuation = (listener: () => void) => {
-  continuationListeners.add(listener);
-  return () => {
-    continuationListeners.delete(listener);
-  };
-};
-/** Confirmation only: never signs, sends, or replays a transaction. */
-export function continueWorkflow(input: WorkflowContinuation): Promise<boolean> {
-  if (continuation)
-    return Promise.reject(new Error('Complete or cancel the current wallet workflow first.'));
-  const token = Symbol();
-  continuationToken = token;
-  return new Promise((resolve) => {
-    continuation = {
-      ...input,
-      finish: (proceed) => {
-        if (continuationToken !== token) return;
-        continuationToken = undefined;
-        continuation = undefined;
-        continuationListeners.forEach((listener) => listener());
-        resolve(proceed);
-      },
-    };
-    continuationListeners.forEach((listener) => listener());
-  });
 }
 
 export function transactionProgress() {

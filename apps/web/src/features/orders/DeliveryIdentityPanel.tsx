@@ -1,4 +1,5 @@
 import { signCompanyPresentation } from '../production-flow/company-presentation';
+import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import {
   COMPANY_ALWAYS_CLAIMS,
   COMPANY_EVIDENCE_CLAIMS,
@@ -181,10 +182,17 @@ export function DeliveryIdentityPanel({
     }, 'review');
   const signAndShare = () =>
     run(async () => {
-      const presentation = await signCompanyPresentation(material, selectedClaims);
-      await submit(await deliveryIdentity(order.orderId, { action: 'present', presentation }));
-
+      // Close the review first so the loading dialog is the only one on screen.
       setReviewOpen(false);
+      const progress = material.bindingTransaction
+        ? beginWorkflowProgress([], 0, 'Approve the requests in MetaMask')
+        : undefined;
+      try {
+        const presentation = await signCompanyPresentation(material, selectedClaims);
+        await submit(await deliveryIdentity(order.orderId, { action: 'present', presentation }));
+      } finally {
+        progress?.finish();
+      }
       setMaterial(undefined);
       setNotice('Company proof sent securely to the assigned Distributor.');
     }, 'share');

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { metaMaskConnection } from '../auth/metamask-connection';
-import { workflowContinuation } from '../blockchain/transaction-progress';
+import { transactionProgress } from '../blockchain/transaction-progress';
 import { getAuthSession } from '../auth/auth.api';
 vi.mock('../auth/auth.api', () => ({
   getAuthSession: vi.fn().mockResolvedValue({
@@ -131,8 +131,6 @@ describe('production transaction workflow', () => {
       nextTransactions: [{ ...TRANSACTION, data: '0xab02' }],
     };
     const result = submitProductionTransaction(chained, MANUFACTURER).catch((cause) => cause);
-    await waitFor(() => expect(workflowContinuation()).toBeTruthy());
-    workflowContinuation()!.finish(true);
     expect(await result).toMatchObject({
       confirmationSucceeded: true,
       message:
@@ -140,29 +138,30 @@ describe('production transaction workflow', () => {
     });
     expect(mocks.sendPreparedTransaction).toHaveBeenCalledOnce();
   });
-  it('requires Continue before publication and resumes after cancellation without repeating step one', async () => {
+  it('publishes straight after step one and resumes a rejected publication without repeating it', async () => {
     const chained = {
       ...TRANSACTION,
       data: '0x1234ab',
       nextTransactions: [{ ...TRANSACTION, data: '0xabcd' }],
     };
-    const first = submitProductionTransaction(chained, MANUFACTURER).catch((cause) => cause);
-    await waitFor(() =>
-      expect(workflowContinuation()?.next).toBe('Publish shared evidence reference'),
-    );
-    expect(mocks.sendPreparedTransaction).toHaveBeenCalledTimes(1);
-    workflowContinuation()!.finish(false);
-    expect(await first).toMatchObject({
+    const loading: unknown[] = [];
+    mocks.sendPreparedTransaction
+      .mockImplementationOnce(async () => ({ wait: async () => ({ status: 1 }) }))
+      .mockImplementationOnce(async () => {
+        loading.push(transactionProgress());
+        throw { code: 4001 };
+      });
+
+    await expect(submitProductionTransaction(chained, MANUFACTURER)).rejects.toMatchObject({
       code: 'WORKFLOW_STEP_PENDING',
       confirmationSucceeded: true,
     });
-    const resumed = submitProductionTransaction(chained, MANUFACTURER);
-    await waitFor(() => expect(workflowContinuation()).toBeTruthy());
-    expect(mocks.sendPreparedTransaction).toHaveBeenCalledTimes(1);
-    workflowContinuation()!.finish(true);
-    await resumed;
-    expect(mocks.sendPreparedTransaction).toHaveBeenCalledTimes(2);
-    expect(mocks.sendPreparedTransaction.mock.calls[1][1].data).toBe('0xabcd');
+    expect(loading).toEqual(['preparing']);
+    expect(transactionProgress()).toBeUndefined();
+
+    await submitProductionTransaction(chained, MANUFACTURER);
+    expect(mocks.sendPreparedTransaction).toHaveBeenCalledTimes(3);
+    expect(mocks.sendPreparedTransaction.mock.calls[2][1].data).toBe('0xabcd');
   });
   it('uses the already connected Mobile provider without a desktop injected wallet', async () => {
     Object.defineProperty(window, 'ethereum', { configurable: true, value: undefined });

@@ -1,4 +1,5 @@
 import { signCompanyPresentation } from './company-presentation';
+import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import { submitProductionTransaction } from './production-flow.transaction';
 import { COMPANY_ALWAYS_CLAIMS, toggleCompanyDisclosure } from '@tracechain/shared';
 import { reportError } from '../../components/ui/feedback';
@@ -50,6 +51,9 @@ export function CompanyIdentityProofAction({
   const present = async () => {
     setBusy(true);
     setError('');
+    const progress = material?.bindingTransaction
+      ? beginWorkflowProgress([], 0, 'Approve the requests in MetaMask')
+      : undefined;
     try {
       if (!material) throw new Error('Preview the requested claims before approving.');
       const presentation = await signCompanyPresentation(material, selected);
@@ -60,6 +64,7 @@ export function CompanyIdentityProofAction({
     } catch (cause) {
       setError(reportError(cause, 'Identity presentation failed.'));
     } finally {
+      progress?.finish();
       setBusy(false);
     }
   };

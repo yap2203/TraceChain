@@ -269,6 +269,10 @@ export function createApp({
       if (!resolvedGateway) resolvedGateway = createDefaultBlockchainGateway();
       return resolvedGateway.getAdministrator();
     },
+    applicationExists: async (applicationId) => {
+      if (!resolvedGateway) resolvedGateway = createDefaultBlockchainGateway();
+      return resolvedGateway.applicationExists(applicationId);
+    },
     getApplicationForIssuance: async (applicationId) => {
       if (!resolvedGateway) resolvedGateway = createDefaultBlockchainGateway();
       return resolvedGateway.getApplicationForIssuance(applicationId);

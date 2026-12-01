@@ -264,7 +264,7 @@ export class ApplicationManifestService {
 
   async validatePreparedApplication(input: {
     applicationId: string;
-    applicantSignature: string;
+    applicantSignature?: string;
     applicantWallet: string;
     encryptedProfileCid: string;
     previousApplicationId: string;
@@ -283,12 +283,25 @@ export class ApplicationManifestService {
       updatedAt: 0,
     };
     const resolved = await this.resolve(application);
-    const prepared = this.preparedResult(
-      input.encryptedProfileCid,
-      input.profileHash,
-      resolved.manifest,
-    );
-    this.verifyApplicant(prepared.bindingMessage, input.applicantSignature, input.applicantWallet);
+    // The content signature, checked on load, covers everything except an initial location.
+    if (resolved.manifest.initialLocation) {
+      if (!input.applicantSignature)
+        throw new ApplicationManifestError(
+          'APPLICANT_SIGNATURE_REQUIRED',
+          'An application with an initial location needs the applicant signature.',
+          400,
+        );
+      const prepared = this.preparedResult(
+        input.encryptedProfileCid,
+        input.profileHash,
+        resolved.manifest,
+      );
+      this.verifyApplicant(
+        prepared.bindingMessage,
+        input.applicantSignature,
+        input.applicantWallet,
+      );
+    }
     return resolved.manifest;
   }
 
@@ -311,7 +324,10 @@ export class ApplicationManifestService {
       this.cache.set(application.encryptedProfileCid, pending);
       pending.catch(() => this.cache.delete(application.encryptedProfileCid));
     }
-    return pending;
+    const resolved = await pending;
+    // Checked on every read: a cached manifest must still belong to this application.
+    this.assertRecord(application, resolved);
+    return resolved;
   }
 
   async readDocuments(application: ChainApplicationRecord) {
@@ -357,14 +373,8 @@ export class ApplicationManifestService {
         409,
       );
     }
+    // The content behind a CID cannot change; `resolve` checks it against each record.
     const profileHash = id(canonicalJson(manifest));
-    if (profileHash.toLowerCase() !== application.profileHash.toLowerCase())
-      throw new ApplicationManifestError(
-        'APPLICATION_INTEGRITY_MISMATCH',
-        'The application manifest does not match its on-chain profile hash.',
-        409,
-      );
-    this.assertContext(application, manifest);
     const authorization = this.contentAuthorizationFromManifest(manifest);
     const message = companyApplicationContentAuthorizationMessage(authorization);
     if (id(message).toLowerCase() !== manifest.authorization.contentDigest.toLowerCase())
@@ -375,6 +385,19 @@ export class ApplicationManifestService {
       );
     this.verifyApplicant(message, manifest.authorization.signature, manifest.applicantWallet);
     return { manifest, profileHash };
+  }
+
+  private assertRecord(
+    application: ChainApplicationRecord,
+    { manifest, profileHash }: ResolvedApplicationManifest,
+  ) {
+    if (profileHash.toLowerCase() !== application.profileHash.toLowerCase())
+      throw new ApplicationManifestError(
+        'APPLICATION_INTEGRITY_MISMATCH',
+        'The application manifest does not match its on-chain profile hash.',
+        409,
+      );
+    this.assertContext(application, manifest);
   }
 
   private assertContext(application: ChainApplicationRecord, manifest: ApplicationManifest) {

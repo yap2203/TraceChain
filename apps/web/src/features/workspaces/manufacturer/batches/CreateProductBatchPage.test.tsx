@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 vi.mock('../../../blockchain/transaction-progress', () => ({
-  continueWorkflow: vi.fn().mockResolvedValue(true),
-  beginWorkflowProgress: vi.fn(() => ({ finish: vi.fn() })),
+  beginWorkflowProgress: vi.fn(() => ({ advance: vi.fn(), finish: vi.fn() })),
 }));
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { continueWorkflow } from '../../../blockchain/transaction-progress';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   ingredients: vi.fn(),
@@ -173,13 +171,15 @@ describe('multi-ingredient production', () => {
     fireEvent.click(screen.getByRole('button', { name: /Product presentation/ }));
     const file = new File(['image'], 'product.png', { type: 'image/png' });
     fireEvent.change(screen.getByLabelText('Product image'), { target: { files: [file] } });
-    vi.mocked(continueWorkflow).mockResolvedValueOnce(false);
+    mocks.uploadImage.mockRejectedValueOnce(
+      Object.assign(new Error('cancelled'), { code: 'REJECTED' }),
+    );
     fireEvent.click(screen.getByRole('button', { name: /Review and create/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Create product batch' }));
     await screen.findByText('Product created. Add the image later from product details.');
-    expect(mocks.uploadImage).not.toHaveBeenCalled();
+    expect(mocks.uploadImage).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'Resume photo attachment' }));
-    await waitFor(() => expect(mocks.uploadImage).toHaveBeenCalledOnce());
+    await waitFor(() => expect(mocks.uploadImage).toHaveBeenCalledTimes(2));
     expect(mocks.complete).toHaveBeenCalledOnce();
     expect(mocks.prepare).toHaveBeenCalledOnce();
     expect(mocks.imagePayload).toHaveBeenCalledWith(file);

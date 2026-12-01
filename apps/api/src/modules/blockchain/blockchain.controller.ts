@@ -611,6 +611,21 @@ export class BlockchainController {
             'Encrypted application storage is unavailable.',
             503,
           );
+        // No signature is needed here, so a submitted application's public fields must not be
+        // usable to test guesses against its encrypted content.
+        const submitted = await this.gateway.applicationExists(input.applicationId).catch(() => {
+          throw new BlockchainApiError(
+            'BLOCKCHAIN_UNAVAILABLE',
+            'The blockchain could not be checked. Try again shortly.',
+            503,
+          );
+        });
+        if (submitted)
+          throw new BlockchainApiError(
+            'APPLICATION_ALREADY_SUBMITTED',
+            'This application is already submitted. Sign in to check its status.',
+            409,
+          );
         const manifest = await this.applicationManifests.validatePreparedApplication(input);
         if (
           manifest.company.companyName !== input.companyName ||
@@ -647,6 +662,12 @@ export class BlockchainController {
         );
         return;
       }
+      if (!input.applicantSignature)
+        throw new BlockchainApiError(
+          'APPLICANT_SIGNATURE_REQUIRED',
+          'The company application must be signed by the applicant wallet.',
+          400,
+        );
       if (input.logo && !this.applicationBranding)
         throw new BlockchainApiError(
           'COMPANY_BRANDING_UNAVAILABLE',

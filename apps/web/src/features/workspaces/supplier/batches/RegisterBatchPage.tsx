@@ -1,5 +1,5 @@
 import './ingredient-creation.css';
-import { beginWorkflowProgress, continueWorkflow } from '../../../blockchain/transaction-progress';
+import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
 import { useEffect, useRef, useState } from 'react';
 import { type Country } from 'react-phone-number-input';
 import flags from 'react-phone-number-input/flags';
@@ -342,6 +342,11 @@ export function RegisterBatch({
       setStatus('Preparing registration…');
       let workflow = await prepareWorkflow(frozen.current);
       setBatchId(workflow.batchId);
+      if (workflow.state !== 'COMPLETE')
+        progress = beginWorkflowProgress(
+          ['Register credential', 'Register ingredient batch', ...(image ? ['Attach image'] : [])],
+          workflow.state === 'CREDENTIAL_REGISTRATION_REQUIRED' ? 0 : 1,
+        );
       for (let count = 0; workflow.state !== 'COMPLETE'; count++) {
         if (count >= 2 || !workflow.transaction)
           throw new Error(
@@ -369,50 +374,15 @@ export function RegisterBatch({
         });
         confirmationPending = false;
         confirmedStages.current.add(currentStage);
+        progress?.advance();
         workflow = await prepareWorkflow(frozen.current);
-        if (
-          workflow.state !== 'COMPLETE' &&
-          workflow.transaction &&
-          !confirmedStages.current.has(workflow.state)
-        ) {
-          const proceed = await continueWorkflow({
-            completed: 'Step 1 confirmed · Ingredient Credential registered',
-            next: 'Register ingredient batch',
-            reason:
-              'The first transaction registers the credential. The second creates the ingredient stock record. The confirmed credential will not be registered again.',
-          });
-          if (!proceed) {
-            setStatus('Credential confirmed. Resume registration to create the batch.');
-            return;
-          }
-          progress = beginWorkflowProgress(
-            ['Register credential', 'Register ingredient batch'],
-            1,
-            'Preparing ingredient batch',
-          );
-          workflow = await prepareWorkflow(frozen.current);
-        }
       }
       setComplete(true);
-      progress?.finish();
       let imageFailed = false;
       if (image) {
         try {
-          const proceed = await continueWorkflow({
-            completed: 'Ingredient batch registered',
-            next: 'Attach listing photo',
-            continueLabel: 'Continue to attach image',
-            deferLabel: 'Do this later',
-            reason:
-              'Attaching the photo records a separate encrypted media reference. You can add it later from My ingredients.',
-          });
-          if (!proceed) {
-            setImageNotice('Batch registered. Add the photo later from My ingredients.');
-            onCompleted?.(workflow.batchId);
-            return;
-          }
           setStatus('Saving the listing image…');
-          progress = beginWorkflowProgress(
+          progress ??= beginWorkflowProgress(
             ['Register ingredient batch', 'Attach image'],
             1,
             'Preparing image',
@@ -420,10 +390,14 @@ export function RegisterBatch({
           await uploadIngredientCatalogueImage(workflow.batchId, await imageFilePayload(image));
           setImageNotice('Optional listing image saved.');
         } catch (cause) {
-          imageFailed = true;
-          setError(
-            `The batch is already registered. ${reportError(cause, 'Add the optional image later from batch details. Do not register again.')}`,
-          );
+          if ((cause as { code?: string }).code === 'REJECTED')
+            setImageNotice('Batch registered. Add the photo later from My ingredients.');
+          else {
+            imageFailed = true;
+            setError(
+              `The batch is already registered. ${reportError(cause, 'Add the optional image later from batch details. Do not register again.')}`,
+            );
+          }
         }
       }
       setStatus('');
@@ -454,7 +428,10 @@ export function RegisterBatch({
       setStatus(
         confirmationPending && !/revert/i.test(cause instanceof Error ? cause.message : '')
           ? 'Transaction sent, but its confirmation is not known yet. Retry registration checks the chain first and will not register twice.'
-          : '',
+          : (cause as { code?: string }).code === 'REJECTED' &&
+              confirmedStages.current.has('CREDENTIAL_REGISTRATION_REQUIRED')
+            ? 'Credential confirmed. Resume registration to create the batch.'
+            : '',
       );
     } finally {
       progress?.finish();

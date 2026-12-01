@@ -1,7 +1,7 @@
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { AsyncFieldStatus } from '../../../../components/ui/AsyncFieldStatus';
-import { beginWorkflowProgress, continueWorkflow } from '../../../blockchain/transaction-progress';
+import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
 import { formatLocationLabel } from '../../../orders/location-format';
 import { RequiredMarker } from '../../../../components/ui/RequiredLabel';
 import { reportError } from '../../../../components/ui/feedback';
@@ -324,39 +324,33 @@ export function CreateProductBatch({
   const showCreatedProduct = async (
     result: { batchId?: string; production?: { location: string; recordedAt: number } },
     submitted: SubmittedProduct,
+    outer?: ReturnType<typeof beginWorkflowProgress>,
   ) => {
     if (!result.batchId)
       throw new Error('The confirmed product did not include its on-chain batch ID.');
     onCreated?.(result.batchId);
     const flow = submitted.imageFile
-      ? beginWorkflowProgress(['Create product', 'Attach image'], 1, 'Preparing image')
+      ? (outer ?? beginWorkflowProgress(['Create product', 'Attach image'], 1, 'Preparing image'))
       : undefined;
+    // The caller's dialog was opened for product creation; move it on to the image step.
+    if (outer) outer.advance('Preparing image');
     try {
       if (submitted.imageFile) {
         try {
-          const proceed = await continueWorkflow({
-            completed: 'Product created',
-            next: 'Attach image',
-            continueLabel: 'Continue to attach image',
-            deferLabel: 'Do this later',
-            reason:
-              'Image attachment is a separate transaction. You can also add it later from product details.',
-          });
-          if (proceed) {
-            await uploadProductCatalogueImage(
-              result.batchId,
-              await imageFilePayload(submitted.imageFile),
-            );
-            setPresentationWarning('');
-          } else
-            setPresentationWarning('Product created. Add the image later from product details.');
+          await uploadProductCatalogueImage(
+            result.batchId,
+            await imageFilePayload(submitted.imageFile),
+          );
+          setPresentationWarning('');
         } catch (cause) {
           setPresentationWarning(
-            'Product already created. ' +
-              reportError(
-                cause,
-                'Image attachment did not complete; retry the image step or add it from product details.',
-              ),
+            (cause as { code?: string }).code === 'REJECTED'
+              ? 'Product created. Add the image later from product details.'
+              : 'Product already created. ' +
+                  reportError(
+                    cause,
+                    'Image attachment did not complete; retry the image step or add it from product details.',
+                  ),
           );
         }
       }
@@ -433,7 +427,7 @@ export function CreateProductBatch({
       : undefined;
     try {
       const result = await completePreparedWorkflow(() => prepareProduct(request));
-      await showCreatedProduct(result, submitted);
+      await showCreatedProduct(result, submitted, progress);
     } catch (cause) {
       if (cause instanceof WorkflowRefreshPendingError) {
         const prepared = cause.prepared as { batchId?: string } | undefined;

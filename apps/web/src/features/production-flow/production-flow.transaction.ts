@@ -3,7 +3,7 @@ import { invalidateNavigationActions } from '../workspaces/action-counts';
 import { BrowserProvider, getAddress, Interface } from 'ethers';
 import { BlockchainTimeWaitError, waitForMinedBlockTime } from '@tracechain/shared';
 import { notify } from '../../components/ui/feedback';
-import { beginWorkflowProgress, continueWorkflow } from '../blockchain/transaction-progress';
+import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import { authRequestScope } from '../auth/auth-request-scope';
 import { getAuthSession } from '../auth/auth.api';
 
@@ -70,6 +70,12 @@ export async function submitProductionTransaction(
   let submissionStarted = false;
   const workflowKey = transaction.nextTransactions?.length
     ? `${authRequestScope()}:${actorWallet.toLowerCase()}:${transaction.chainId}:${transaction.to.toLowerCase()}:${transaction.data}:${transaction.value}`
+    : undefined;
+  const progress = workflowKey
+    ? beginWorkflowProgress(
+        ['Record evidence action', 'Publish evidence reference'],
+        confirmedWorkflowSteps.has(workflowKey) ? 1 : 0,
+      )
     : undefined;
   try {
     const provider = new BrowserProvider(walletProvider!);
@@ -171,46 +177,31 @@ export async function submitProductionTransaction(
           confirmedWorkflowSteps.delete(confirmedWorkflowSteps.values().next().value!);
       }
     }
+    if (workflowKey) progress?.advance();
     for (const next of transaction.nextTransactions ?? []) {
-      const proceed = await continueWorkflow({
-        completed: 'Step 1 confirmed · Evidence action recorded',
-        next: 'Publish shared evidence reference',
-        reason:
-          'A separate transaction makes the evidence reference discoverable by the other company. The first transaction will not be repeated.',
-      });
-      if (!proceed) throw new WorkflowContinuationError();
-      const progress = beginWorkflowProgress(
-        ['Record evidence action', 'Publish evidence reference'],
-        1,
-        'Preparing publication',
-      );
+      let session;
       try {
-        let session;
-        try {
-          session = await getAuthSession();
-        } catch {
-          throw new WorkflowContinuationError(
-            'Step 1 is confirmed. Authorization could not be checked. Retry to resume publication.',
-          );
-        }
-        if (
-          !session.authenticated ||
-          !session.authorizationReady ||
-          !session.address ||
-          getAddress(session.address) !== getAddress(actorWallet)
-        )
-          throw new WorkflowContinuationError(
-            'Step 1 is confirmed. Sign in with the authorized company wallet before resuming publication.',
-          );
-        try {
-          await submitProductionTransaction(next, actorWallet);
-        } catch (error) {
-          throw new WorkflowContinuationError(
-            `Step 1 is confirmed. ${error instanceof ProductionTransactionError ? error.message : 'The publication step did not complete.'} Retry to resume publication.`,
-          );
-        }
-      } finally {
-        progress.finish();
+        session = await getAuthSession();
+      } catch {
+        throw new WorkflowContinuationError(
+          'Step 1 is confirmed. Authorization could not be checked. Retry to resume publication.',
+        );
+      }
+      if (
+        !session.authenticated ||
+        !session.authorizationReady ||
+        !session.address ||
+        getAddress(session.address) !== getAddress(actorWallet)
+      )
+        throw new WorkflowContinuationError(
+          'Step 1 is confirmed. Sign in with the authorized company wallet before resuming publication.',
+        );
+      try {
+        await submitProductionTransaction(next, actorWallet);
+      } catch (error) {
+        throw new WorkflowContinuationError(
+          `Step 1 is confirmed. ${error instanceof ProductionTransactionError ? error.message : 'The publication step did not complete.'} Retry to resume publication.`,
+        );
       }
     }
   } catch (error) {
@@ -257,6 +248,8 @@ export async function submitProductionTransaction(
       'RPC_ERROR',
       'MetaMask or the blockchain RPC could not complete the transaction.',
     );
+  } finally {
+    progress?.finish();
   }
 }
 

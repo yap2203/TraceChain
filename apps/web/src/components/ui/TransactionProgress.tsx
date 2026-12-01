@@ -3,17 +3,14 @@ import { LoadingIndicator } from './LoadingIndicator';
 import {
   subscribeTransactionProgress,
   transactionProgress,
-  subscribeWorkflowContinuation,
-  workflowContinuation,
   workflowProgress,
 } from '../../features/blockchain/transaction-progress';
 import './transaction-progress.css';
 
 export function TransactionProgress() {
   const stage = useSyncExternalStore(subscribeTransactionProgress, transactionProgress);
-  const next = useSyncExternalStore(subscribeWorkflowContinuation, workflowContinuation);
   const flow = useSyncExternalStore(subscribeTransactionProgress, workflowProgress);
-  const active = Boolean(stage || next);
+  const active = Boolean(stage);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (!active || !dialog.current) return;
@@ -30,26 +27,22 @@ export function TransactionProgress() {
       previousFocus?.focus();
     };
   }, [active]);
-  if (!stage && !next) return null;
-  const waitingForUser = Boolean(next && (!stage || stage === 'preparing'));
+  if (!stage) return null;
   const label =
     stage === 'wallet'
       ? 'Confirm in MetaMask'
       : stage === 'preparing'
         ? (flow?.preparingLabel ?? 'Preparing transaction')
         : 'Waiting for confirmation';
-  const steps = flow?.steps ?? (next ? [next.completed, next.next] : []);
-  const completed = flow?.completed ?? 1;
+  const steps = flow?.steps ?? [];
+  const completed = flow?.completed ?? 0;
   return (
     <dialog
       ref={dialog}
       className="transaction-progress"
-      aria-label={waitingForUser ? 'Continue wallet workflow' : 'Transaction in progress'}
-      aria-busy={!!stage && !waitingForUser}
-      onCancel={(event) => {
-        event.preventDefault();
-        if (waitingForUser) next?.finish(false);
-      }}
+      aria-label="Transaction in progress"
+      aria-busy
+      onCancel={(event) => event.preventDefault()}
     >
       <div className="transaction-progress__content" role="status" aria-live="polite">
         {!!steps.length && (
@@ -67,42 +60,15 @@ export function TransactionProgress() {
             ))}
           </ol>
         )}
-        {waitingForUser && next ? (
-          <>
-            <strong>{next.completed}</strong>
-            <p>{next.reason}</p>
-            <div className="action-row">
-              <button
-                type="button"
-                className="ui-button ui-button--secondary ui-button--medium"
-                onClick={() => next.finish(false)}
-              >
-                {next.deferLabel ?? 'Cancel'}
-              </button>
-              <button
-                type="button"
-                className="ui-button ui-button--primary ui-button--medium"
-                onClick={() => next.finish(true)}
-              >
-                {next.continueLabel ?? 'Continue'}
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            <LoadingIndicator label={label} />
-            <strong>{label}</strong>
-            <p>
-              {flow?.completed
-                ? 'The first step is confirmed. Complete only the remaining step.'
-                : stage === 'preparing'
-                  ? 'Preparing the next step.'
-                  : stage === 'wallet'
-                    ? 'Review the transaction in your wallet.'
-                    : 'Waiting for blockchain confirmation.'}
-            </p>
-          </>
-        )}
+        <LoadingIndicator label={label} />
+        <strong>{label}</strong>
+        <p>
+          {stage === 'wallet'
+            ? 'Review the transaction in your wallet.'
+            : stage === 'preparing'
+              ? 'Preparing the next step. Keep this page open.'
+              : 'Waiting for blockchain confirmation.'}
+        </p>
       </div>
     </dialog>
   );

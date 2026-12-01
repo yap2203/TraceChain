@@ -106,6 +106,8 @@ export function SelectiveDisclosure({
       .catch(() => undefined);
   }, [request.requestId]);
   const respond = async () => {
+    // Close the review first so the loading dialog is the only one on screen.
+    setReviewOpen(false);
     setBusy(true);
     setError('');
     try {

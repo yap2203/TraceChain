@@ -5,11 +5,12 @@ hosting. Never paste keys into source files, chat or `VITE_` variables.
 
 ## Contracts on Sepolia
 
-> `deploy:sepolia` and `configure:sepolia` both use the Ignition deployment ID `tracechain-v2`, which
-> holds the current `.env` addresses. Running deploy again **resumes** it: with unchanged contracts it
-> deploys nothing, and with changed contracts Ignition stops at reconciliation. For a new suite, change
-> the ID in both `packages/contracts/package.json` and `scripts/configure-sepolia.ts`, and back up
-> `.env` first. A working suite already configured in `.env` needs no deployment.
+> `deploy:sepolia` and `configure:sepolia` use the Ignition deployment ID `tracechain-v3`. Running
+> deploy again **resumes** it: with unchanged contracts it deploys nothing, and with changed contracts
+> Ignition stops at reconciliation. For a new suite, back up `.env`, change the ID in
+> `packages/contracts/package.json`, deploy, then run
+> `npm run configure:sepolia -- --deployment-id=<id>`. Never copy addresses into `.env` by hand. A
+> working suite already configured in `.env` needs no deployment.
 
 1. Store a funded, dedicated deployment key in Hardhat's encrypted keystore.
 

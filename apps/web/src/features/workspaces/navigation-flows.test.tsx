@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   prepare: vi.fn(),
   prepareManifest: vi.fn(),
   send: vi.fn(),
+  signMessage: vi.fn(),
   wait: vi.fn(),
 }));
 const wallet = '0x2000000000000000000000000000000000000002';
@@ -48,7 +49,7 @@ vi.mock('ethers', async (importOriginal) => ({
       return { chainId: 31337n };
     }
     async getSigner() {
-      return { getAddress: async () => wallet, signMessage: async () => `0x${'11'.repeat(65)}` };
+      return { getAddress: async () => wallet, signMessage: mocks.signMessage };
     }
   },
 }));
@@ -58,6 +59,7 @@ import { Notifications } from '../../components/ui/Notifications';
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.logout.mockResolvedValue(undefined);
+  mocks.signMessage.mockResolvedValue(`0x${'11'.repeat(65)}`);
   mocks.prepare.mockResolvedValue({ chainId: 31337 });
   mocks.prepareManifest.mockImplementation(async (input) => ({
     applicationId: input.applicationId,
@@ -138,6 +140,9 @@ it('returns to Login only after company application confirmation and announces s
   await waitFor(() => expect(mocks.prepareManifest).toHaveBeenCalledOnce(), { timeout: 10_000 });
   await waitFor(() => expect(mocks.wait).toHaveBeenCalledOnce(), { timeout: 10_000 });
   const application = mocks.prepare.mock.calls[0]![0];
+  // One content signature, then the transaction: two wallet prompts in total.
+  expect(mocks.signMessage).toHaveBeenCalledOnce();
+  expect(application).not.toHaveProperty('applicantSignature');
   expect(application).not.toHaveProperty('initialLocationName');
   expect(application).not.toHaveProperty('initialLocationAddress');
   expect(screen.queryByRole('heading', { name: 'Wallet login destination' })).toBeNull();

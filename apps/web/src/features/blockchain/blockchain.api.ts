@@ -237,7 +237,7 @@ export function prepareRolePermission(input: {
 export function prepareCompanyApplication(input: {
   applicationId: string;
   applicantWallet: string;
-  applicantSignature: string;
+  applicantSignature?: string;
   companyName: string;
   companyRegistrationNumber: string;
   registrationCountry?: string;

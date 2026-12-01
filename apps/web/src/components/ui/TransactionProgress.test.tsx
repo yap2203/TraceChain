@@ -6,82 +6,53 @@ import { TransactionProgress } from './TransactionProgress';
 import {
   beginTransaction,
   beginWorkflowProgress,
-  continueWorkflow,
-  workflowContinuation,
+  transactionProgress,
 } from '../../features/blockchain/transaction-progress';
 
 afterEach(() => {
-  act(() => workflowContinuation()?.finish(false));
   cleanup();
   vi.restoreAllMocks();
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
 });
 
-it('shows a separate keyboard-accessible Continue step and allows cancellation', async () => {
+it('stays up from the first transaction of a workflow to the last', () => {
   render(<TransactionProgress />);
-  let result!: Promise<boolean>;
-  act(() => {
-    result = continueWorkflow({
-      completed: 'Custody accepted',
-      next: 'Confirm physical receipt',
-      reason: 'Acceptance does not record physical receipt.',
-    });
-  });
-  expect(screen.getByRole('dialog', { name: 'Continue wallet workflow' })).toBeTruthy();
-  expect(screen.getByText('Custody accepted', { selector: 'strong' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-  expect(await result).toBe(false);
-  act(() => {
-    result = continueWorkflow({
-      completed: 'Custody accepted',
-      next: 'Confirm physical receipt',
-      reason: 'Acceptance does not record physical receipt.',
-    });
-  });
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
-  expect(await result).toBe(true);
-});
-
-it('keeps one dialog through explicit image continuation, preparation and wallet confirmation', async () => {
-  const view = render(
-    <StrictMode>
-      <TransactionProgress />
-    </StrictMode>,
-  );
   let flow!: ReturnType<typeof beginWorkflowProgress>;
-  let decision!: Promise<boolean>;
   act(() => {
-    flow = beginWorkflowProgress(['Create product', 'Attach image'], 1, 'Preparing image');
-    decision = continueWorkflow({
-      completed: 'Product created',
-      next: 'Attach image',
-      reason: 'Image attachment is a separate transaction.',
-      continueLabel: 'Continue to attach image',
-      deferLabel: 'Do this later',
-    });
+    flow = beginWorkflowProgress(['Create product', 'Attach image']);
   });
-  expect(screen.getAllByRole('dialog')).toHaveLength(1);
-  expect(screen.getByText('Create product').getAttribute('data-complete')).toBe('true');
-  fireEvent.click(screen.getByRole('button', { name: 'Continue to attach image' }));
-  expect(await decision).toBe(true);
-  expect(screen.getByText('Preparing image', { selector: 'strong' })).toBeTruthy();
   let transaction!: ReturnType<typeof beginTransaction>;
   act(() => {
     transaction = beginTransaction();
   });
   expect(screen.getByText('Confirm in MetaMask', { selector: 'strong' })).toBeTruthy();
-  const cancel = new Event('cancel', { cancelable: true });
-  fireEvent(screen.getByRole('dialog'), cancel);
-  expect(cancel.defaultPrevented).toBe(true);
   act(() => transaction.confirming());
-  expect(screen.getByText('Waiting for confirmation', { selector: 'strong' })).toBeTruthy();
-  view.unmount();
-  // Removing the UI does not cancel or complete an active wallet submission.
+  act(() => {
+    transaction.finish();
+    flow.advance();
+  });
+  // Between the two transactions the dialog neither closes nor asks the user to continue.
+  expect(transactionProgress()).toBe('preparing');
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.getByText('Create product').getAttribute('data-complete')).toBe('true');
+
+  // A nested step joins the workflow and cannot close it.
+  act(() => {
+    const nested = beginWorkflowProgress(['Other']);
+    nested.finish();
+  });
+  expect(screen.getByText('Attach image')).toBeTruthy();
+  act(() => {
+    transaction = beginTransaction();
+  });
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
   act(() => {
     transaction.finish();
     flow.finish();
   });
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('opens a blocking modal, prevents Escape dismissal and restores the screen on completion', () => {

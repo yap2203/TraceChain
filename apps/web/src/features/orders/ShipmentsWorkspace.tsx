@@ -1,5 +1,5 @@
 import { useRecordId } from '../../components/ui/ListNavigation';
-import { beginWorkflowProgress, continueWorkflow } from '../blockchain/transaction-progress';
+import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { confirmedOrderShipment } from './delivery-state';
 import { shipmentStatusVariant } from '../workspaces/shared/shipment-status';
@@ -1003,54 +1003,47 @@ export function ShipmentsWorkspace({
           disabled={arrivalReceiptDisabled}
           onClick={() =>
             void run(async () => {
-              if (
+              const accepting =
                 !returning &&
-                intake &&
-                linkedCustodyOffer &&
-                Number(shipment.custodyDecision ?? 0) === 0 &&
-                receiptAccepted !== `${data.actor.toLowerCase()}:${shipment.shipmentId}`
-              ) {
-                await submit({
-                  action: 'warehouse-decision',
-                  shipmentId: shipment.shipmentId,
-                  decision: 1,
-                });
-                setReceiptAccepted(`${data.actor.toLowerCase()}:${shipment.shipmentId}`);
-                const proceed = await continueWorkflow({
-                  completed: 'Step 1 confirmed · Custody accepted',
-                  next: 'Confirm physical receipt',
-                  reason:
-                    'Custody acceptance and the scanned physical receipt are separate contract records. The next transaction records the actual receipt and quantities.',
-                });
-                if (!proceed) {
-                  setNotice(
-                    'Custody accepted. Continue receipt when ready; acceptance will not be repeated.',
-                  );
-                  return;
-                }
-              }
-              const progress =
-                intake &&
-                linkedCustodyOffer &&
-                !returning &&
-                Number(shipment.custodyDecision ?? 0) === 0
-                  ? beginWorkflowProgress(
-                      ['Accept custody', 'Confirm receipt'],
-                      1,
-                      'Preparing receipt',
-                    )
-                  : undefined;
+                Boolean(intake && linkedCustodyOffer) &&
+                Number(shipment.custodyDecision ?? 0) === 0;
+              const accepted = `${data.actor.toLowerCase()}:${shipment.shipmentId}`;
+              // Acceptance and physical receipt stay two records, each approved in MetaMask.
+              const progress = accepting
+                ? beginWorkflowProgress(
+                    ['Accept custody', 'Confirm receipt'],
+                    receiptAccepted === accepted ? 1 : 0,
+                  )
+                : undefined;
               try {
-                await submit({
-                  action: returning ? 'shipment-return' : 'shipment-receive',
-                  shipmentId: shipment.shipmentId,
-                  ...(!returning ? { kind: shipment.kind, quantity } : {}),
-                  occurredAt: at,
-                  qrPayload: checked,
-                  ...(!returning && receiveVehicle.trim()
-                    ? { vehicle: receiveVehicle.trim() }
-                    : {}),
-                });
+                if (accepting && receiptAccepted !== accepted) {
+                  await submit({
+                    action: 'warehouse-decision',
+                    shipmentId: shipment.shipmentId,
+                    decision: 1,
+                  });
+                  setReceiptAccepted(accepted);
+                  progress?.advance();
+                }
+                try {
+                  await submit({
+                    action: returning ? 'shipment-return' : 'shipment-receive',
+                    shipmentId: shipment.shipmentId,
+                    ...(!returning ? { kind: shipment.kind, quantity } : {}),
+                    occurredAt: at,
+                    qrPayload: checked,
+                    ...(!returning && receiveVehicle.trim()
+                      ? { vehicle: receiveVehicle.trim() }
+                      : {}),
+                  });
+                } catch (cause) {
+                  // Only a rejected prompt is safe to retry; otherwise the receipt may be sent.
+                  if (accepting && (cause as { code?: string }).code === 'REJECTED')
+                    setNotice(
+                      'Custody accepted. Continue receipt when ready; acceptance will not be repeated.',
+                    );
+                  throw cause;
+                }
               } finally {
                 progress?.finish();
               }

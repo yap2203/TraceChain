@@ -9,6 +9,7 @@ import { BrowserProvider } from 'ethers';
 
 import { getCompanyCredentials, type ChainCredential } from '../../../blockchain/blockchain.api';
 import { sendPreparedTransaction } from '../../../blockchain/blockchain.api';
+import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
 import { prepareAdministratorCredentialOnChain } from '../../../auth/auth.api';
 import { Badge, Btn, Card, EmptyState, SectionTitle, T, Table, TD, TR } from '../../shared/ui';
 import { CredDetail } from './CredentialDetail';
@@ -61,8 +62,11 @@ export function CompanyCredentials() {
     }
     setConnectingAdmin(true);
     setError('');
+    let progress: ReturnType<typeof beginWorkflowProgress> | undefined;
     try {
       let prepared = await prepareAdministratorCredentialOnChain();
+      if (prepared.credentialRegistrationTransaction)
+        progress = beginWorkflowProgress(['Register credential', 'Connect credential']);
       const signer = await new BrowserProvider(window.ethereum).getSigner();
       if (prepared.credentialRegistrationTransaction) {
         const transaction = await sendPreparedTransaction(
@@ -70,6 +74,7 @@ export function CompanyCredentials() {
           prepared.credentialRegistrationTransaction,
         );
         await transaction.wait();
+        progress?.advance();
         prepared = await prepareAdministratorCredentialOnChain();
       }
       if (prepared.credentialReferenceTransaction) {
@@ -83,6 +88,7 @@ export function CompanyCredentials() {
     } catch (cause) {
       setError(reportError(cause, 'Admin credential connection failed.'));
     } finally {
+      progress?.finish();
       setConnectingAdmin(false);
     }
   };

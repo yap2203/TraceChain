@@ -7,15 +7,15 @@ import { parse } from 'dotenv';
 class ConfigurationError extends Error {}
 const root = new URL('../../../', import.meta.url);
 const environmentPath = fileURLToPath(new URL('.env', root));
-const addressesPath = fileURLToPath(
-  new URL(
-    '../ignition/deployments/tracechain-v2/deployed_addresses.json',
-    import.meta.url,
-  ),
-);
-const journalPath = fileURLToPath(
-  new URL('../ignition/deployments/tracechain-v2/journal.jsonl', import.meta.url),
-);
+// The default matches the ID in the package's deploy:sepolia script.
+const deploymentId =
+  process.argv.find((value) => value.startsWith('--deployment-id='))?.split('=')[1] ??
+  'tracechain-v3';
+if (!/^[\w-]+$/.test(deploymentId)) throw new Error('Invalid deployment ID.');
+const deploymentFile = (name: string) =>
+  fileURLToPath(new URL(`../ignition/deployments/${deploymentId}/${name}`, import.meta.url));
+const addressesPath = deploymentFile('deployed_addresses.json');
+const journalPath = deploymentFile('journal.jsonl');
 const contracts = {
   StakeholderRegistry: 'STAKEHOLDER_REGISTRY_ADDRESS',
   CredentialRegistry: 'CREDENTIAL_REGISTRY_ADDRESS',

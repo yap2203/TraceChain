@@ -85,6 +85,24 @@ describe('encrypted company application manifests', () => {
     await expect(reader.resolve(application)).rejects.toBeInstanceOf(ApplicationManifestError);
   });
 
+  it('rechecks ownership on every read, including a cached manifest', async () => {
+    const storage = memoryContentStore();
+    const wallet = Wallet.createRandom();
+    const backend = service(storage, []);
+    const prepared = await backend.create(await signedInput(wallet));
+    const own = chainRecord(prepared, wallet.address);
+    await expect(backend.resolve(own)).resolves.toBeDefined();
+
+    for (const change of [
+      { applicant: Wallet.createRandom().address },
+      { profileHash: `0x${'ff'.repeat(32)}` },
+      { id: `0x${'ee'.repeat(32)}` },
+    ])
+      await expect(backend.resolve({ ...own, ...change })).rejects.toBeInstanceOf(
+        ApplicationManifestError,
+      );
+  });
+
   it('rejects a manifest read through the wrong configured chain', async () => {
     const storage = memoryContentStore();
     const wallet = Wallet.createRandom();

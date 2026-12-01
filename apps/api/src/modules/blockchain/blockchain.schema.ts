@@ -17,7 +17,11 @@ export const applicationTransactionSchema = z
   .object({
     applicationId: bytes32Schema,
     applicantWallet: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
-    applicantSignature: z.string().regex(/^0x[0-9a-fA-F]{130}$/),
+    // Not needed for a signed encrypted manifest; the legacy format still requires it.
+    applicantSignature: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{130}$/)
+      .optional(),
     companyName: z.string().trim().min(1).max(200),
     companyRegistrationNumber: z.string().trim().min(1).max(120),
     registrationCountry: z

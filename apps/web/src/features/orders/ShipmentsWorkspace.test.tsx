@@ -1,10 +1,8 @@
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import type { ReactElement } from 'react';
 // @vitest-environment jsdom
-import * as progress from '../blockchain/transaction-progress';
 vi.mock('../blockchain/transaction-progress', () => ({
-  beginWorkflowProgress: vi.fn(() => ({ finish: vi.fn() })),
-  continueWorkflow: vi.fn().mockResolvedValue(true),
+  beginWorkflowProgress: vi.fn(() => ({ advance: vi.fn(), finish: vi.fn() })),
 }));
 import {
   act,
@@ -72,6 +70,7 @@ vi.mock('./orders.api', () => ({
 }));
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: mocks.sign,
+  WorkflowRefreshPendingError: class extends Error {},
 }));
 vi.mock('../product-traceability/ProductQrDisplay', () => ({
   ProductQrDisplay: () => <p>Print shipment label</p>,
@@ -510,8 +509,12 @@ describe('unified warehouse shipments', () => {
       'shipment-receive',
     ]);
   });
-  it('resumes receipt after cancelling step two without repeating confirmed custody acceptance', async () => {
-    vi.mocked(progress.continueWorkflow).mockResolvedValueOnce(false);
+  it('resumes receipt after rejecting step two without repeating confirmed custody acceptance', async () => {
+    mocks.sign
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Wallet request rejected'), { code: 'REJECTED' }),
+      );
     const next = structuredClone(state);
     next.logistics!.shipments[0].custodyDecision = 0;
     mocks.get.mockResolvedValue(next);
@@ -535,16 +538,48 @@ describe('unified warehouse shipments', () => {
     await screen.findByText(
       'Custody accepted. Continue receipt when ready; acceptance will not be repeated.',
     );
-    expect(mocks.sign).toHaveBeenCalledOnce();
+    expect(mocks.sign).toHaveBeenCalledTimes(2);
     expect(
       screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }).textContent,
     ).toContain('Continue receipt');
     fireEvent.click(screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }));
-    await waitFor(() => expect(mocks.sign).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.sign).toHaveBeenCalledTimes(3));
     expect(mocks.prepare.mock.calls.map(([input]) => input.action)).toEqual([
       'warehouse-decision',
       'shipment-receive',
+      'shipment-receive',
     ]);
+  });
+  it('does not invite a second receipt when the first may already be sent', async () => {
+    mocks.sign
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('Confirmation is unavailable'));
+    const next = structuredClone(state);
+    next.logistics!.shipments[0].custodyDecision = 0;
+    mocks.get.mockResolvedValue(next);
+    mocks.offers.mockResolvedValue({
+      offers: [
+        {
+          offerId: hash('a'),
+          shipmentId,
+          sender: supplier,
+          distributor: carrier,
+          status: 'DISPATCHED',
+        },
+      ],
+    });
+    render(
+      <ShipmentsWorkspace role="distributor" section="intake" initialShipmentId={shipmentId} />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan package QR' }));
+    fireEvent.click(screen.getByLabelText(/I physically received/));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }));
+    await waitFor(() => expect(mocks.sign).toHaveBeenCalledTimes(2));
+    expect(
+      screen.queryByText(
+        'Custody accepted. Continue receipt when ready; acceptance will not be repeated.',
+      ),
+    ).toBeNull();
   });
   it('uses only the header Refresh to reconcile a pickup offer into its confirmed shipment', async () => {
     const offerId = hash('a');

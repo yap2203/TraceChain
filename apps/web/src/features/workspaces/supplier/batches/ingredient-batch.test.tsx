@@ -7,10 +7,8 @@ import type { PreparedTransaction } from '../../../blockchain/blockchain.api';
 import { IngredientBatches } from './IngredientBatchesPage';
 import { RegisterBatch } from './RegisterBatchPage';
 import * as batchApi from './ingredient-batch.api';
-import * as progress from '../../../blockchain/transaction-progress';
 vi.mock('../../../blockchain/transaction-progress', () => ({
-  continueWorkflow: vi.fn().mockResolvedValue(true),
-  beginWorkflowProgress: vi.fn(() => ({ finish: vi.fn() })),
+  beginWorkflowProgress: vi.fn(() => ({ advance: vi.fn(), finish: vi.fn() })),
 }));
 import type { IngredientBatchWorkflow, IngredientDocumentExtraction } from './ingredient-batch.api';
 
@@ -53,8 +51,7 @@ describe('Supplier ingredient batch workflow', () => {
     expect(prepareWorkflow.mock.calls[0][0].description).toBe('Natural cocoa for baking.');
   });
 
-  it('pauses after credential registration and resumes only the remaining batch transaction', async () => {
-    vi.mocked(progress.continueWorkflow).mockResolvedValueOnce(false);
+  it('stops when the second approval is rejected and resumes only the remaining batch transaction', async () => {
     const prepareWorkflow = vi
       .fn()
       .mockResolvedValueOnce({
@@ -73,7 +70,11 @@ describe('Supplier ingredient batch workflow', () => {
         transaction: { ...TRANSACTION, data: '0xabcd' },
       })
       .mockResolvedValue({ ...BASE_WORKFLOW, state: 'COMPLETE' });
-    const submitTransaction = vi.fn().mockResolvedValue(undefined);
+    const submitTransaction = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Object.assign(new Error('cancelled'), { code: 'REJECTED' }))
+      .mockResolvedValue(undefined);
     render(
       <RegisterBatch
         onBack={vi.fn()}
@@ -84,10 +85,10 @@ describe('Supplier ingredient batch workflow', () => {
     completeForm();
     fireEvent.click(screen.getByRole('button', { name: 'Register with MetaMask' }));
     await screen.findByText('Credential confirmed. Resume registration to create the batch.');
-    expect(submitTransaction).toHaveBeenCalledOnce();
+    expect(submitTransaction).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole('button', { name: /Retry registration/ }));
-    await waitFor(() => expect(submitTransaction).toHaveBeenCalledTimes(2));
-    expect(submitTransaction.mock.calls[1][0].data).toBe('0xabcd');
+    await waitFor(() => expect(submitTransaction).toHaveBeenCalledTimes(3));
+    expect(submitTransaction.mock.calls[2][0].data).toBe('0xabcd');
   });
   it('shares concurrent batch-list reads but fetches fresh data after completion', async () => {
     let finish!: (response: Response) => void;
@@ -457,11 +458,6 @@ describe('Supplier ingredient batch workflow', () => {
         state: 'BATCH_REGISTRATION_REQUIRED',
         transaction: TRANSACTION,
       })
-      .mockResolvedValueOnce({
-        ...BASE_WORKFLOW,
-        state: 'BATCH_REGISTRATION_REQUIRED',
-        transaction: TRANSACTION,
-      })
       .mockResolvedValueOnce({ ...BASE_WORKFLOW, state: 'COMPLETE' });
     const submitTransaction = vi.fn().mockResolvedValue(undefined);
     render(
@@ -479,7 +475,7 @@ describe('Supplier ingredient batch workflow', () => {
       'The ingredient batch was confirmed and read back from the blockchain.',
     );
     expect(submitTransaction).toHaveBeenCalledTimes(2);
-    expect(prepareWorkflow).toHaveBeenCalledTimes(4);
+    expect(prepareWorkflow).toHaveBeenCalledTimes(3);
     expect(new Set(prepareWorkflow.mock.calls.map((call) => call[0].operationId)).size).toBe(1);
   });
   it('does not resend a confirmed transaction when the RPC reread is stale', async () => {

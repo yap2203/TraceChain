@@ -37,6 +37,7 @@ import {
   sendPreparedTransaction,
   type PreparedApplicationManifest,
 } from '../blockchain/blockchain.api';
+import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import { imageFilePayload } from '../orders/orders.api';
 import { textError, uploadError } from '../validation/form-validation';
 
@@ -417,6 +418,7 @@ export function RegisterCompanyPage() {
     setSubmitting(true);
     setError('');
     let broadcastTransaction: { applicationId: string; hash: string } | undefined;
+    let progress: ReturnType<typeof beginWorkflowProgress> | undefined;
     try {
       const provider = new BrowserProvider(window.ethereum);
       const network = await provider.getNetwork();
@@ -487,6 +489,7 @@ export function RegisterCompanyPage() {
           companyApplicationContentAuthorizationMessage(contentAuthorization),
         );
         setSubmissionStage('Encrypting and uploading application content...');
+        progress = beginWorkflowProgress([], 0, 'Uploading your application');
         manifest = await prepareApplicationManifest({
           applicationId,
           applicantWallet: data.wallet,
@@ -510,12 +513,10 @@ export function RegisterCompanyPage() {
         });
         preparedManifest.current = manifest;
       }
-      setSubmissionStage('Confirm the on-chain application reference in MetaMask...');
-      const applicantSignature = await signer.signMessage(manifest.bindingMessage);
+      progress ??= beginWorkflowProgress([], 0, 'Preparing transaction');
       const prepared = await prepareCompanyApplication({
         applicationId: manifest.applicationId,
         applicantWallet: manifest.applicantWallet,
-        applicantSignature,
         companyName: manifest.companyName,
         companyRegistrationNumber: manifest.companyRegistrationNumber,
         ...(manifest.registrationCountry
@@ -549,6 +550,7 @@ export function RegisterCompanyPage() {
           : readableError(cause, 'The application could not be submitted. Please try again.'),
       );
     } finally {
+      progress?.finish();
       setSubmitting(false);
       setSubmissionStage('');
     }

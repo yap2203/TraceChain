@@ -18,7 +18,7 @@ npm run deploy:sepolia
 ```
 
 The command deploys/resumes the complete `TraceChain` module under deployment ID
-`tracechain-v2`. Its post-deploy step reads that deployment's address manifest, checks the contracts
+`tracechain-v3`. Its post-deploy step reads that deployment's address manifest, checks the contracts
 and their references on Sepolia, then writes their addresses and the actual registry administrator
 to root `.env`. It does not register test stakeholders or transfer local records. An incomplete
 deployment or wrong RPC leaves `.env` unchanged. Rerun `npm run configure:sepolia` if verification

@@ -11,6 +11,7 @@ import {
   prepareApplicationRejection,
   sendPreparedTransaction,
 } from '../../../blockchain/blockchain.api';
+import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
 import { Alert, Badge, Btn, Card, Input, Modal, T, Textarea } from '../../shared/ui';
 import type { ChainApplication } from './types';
 import { textError, futureDateError } from '../../../validation/form-validation';
@@ -103,11 +104,20 @@ export function AppDetail({
       );
       const provider = new BrowserProvider(window.ethereum);
       const signer = await provider.getSigner();
-      for (const prepared of transactions) {
-        if (BigInt(prepared.chainId) !== targetChainId)
-          throw new Error('The API transaction targets a different chain.');
-        const transaction = await sendPreparedTransaction(signer, prepared);
-        if (!(await transaction.wait())) throw new Error('A transaction was not confirmed.');
+      const progress =
+        transactions.length > 1
+          ? beginWorkflowProgress(['Approve application', 'Register credential'])
+          : undefined;
+      try {
+        for (const prepared of transactions) {
+          if (BigInt(prepared.chainId) !== targetChainId)
+            throw new Error('The API transaction targets a different chain.');
+          const transaction = await sendPreparedTransaction(signer, prepared);
+          if (!(await transaction.wait())) throw new Error('A transaction was not confirmed.');
+          progress?.advance();
+        }
+      } finally {
+        progress?.finish();
       }
       setApproving(false);
       notify(

@@ -1,6 +1,6 @@
 import { blockchainProvider } from './rpc-provider.js';
 import { queryContractEvents } from './contract-events.js';
-import { Contract, Interface, JsonRpcProvider } from 'ethers';
+import { Contract, Interface, JsonRpcProvider, id } from 'ethers';
 
 const stakeholderRegistryAbi = [
   'event ApplicationSubmitted(bytes32 indexed applicationId,address indexed applicant,uint8 indexed role,bytes32 profileHash,string encryptedProfileCid,bytes32 previousApplicationId)',
@@ -103,6 +103,7 @@ export interface BlockchainGateway {
     options?: { administrator?: boolean; role?: string },
   ): Promise<OperationalData>;
   getAdministrator(): Promise<string>;
+  applicationExists(applicationId: string): Promise<boolean>;
   getApplicationForIssuance(applicationId: string): Promise<{
     applicant: string;
     requestedRole: number;
@@ -426,6 +427,20 @@ export class BlockchainGatewayService implements BlockchainGateway {
       this.requireDeployment(),
     ]);
     return String(administrator);
+  }
+
+  async applicationExists(applicationId: string) {
+    await this.requireDeployment();
+    try {
+      await this.registry.getApplication(applicationId);
+      return true;
+    } catch (error) {
+      // The registry reverts for an unknown ID; any other failure must not read as "unknown".
+      const data = (error as { data?: unknown }).data;
+      const notFound = id('ApplicationNotFound(bytes32)').slice(0, 10);
+      if (typeof data === 'string' && data.startsWith(notFound)) return false;
+      throw error;
+    }
   }
 
   async getApplicationForIssuance(applicationId: string) {
