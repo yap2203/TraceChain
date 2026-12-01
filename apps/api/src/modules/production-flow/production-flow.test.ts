@@ -8,7 +8,6 @@ import { Interface, id, encodeBytes32String } from 'ethers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ssiMocks = vi.hoisted(() => ({
-  createPresentation: vi.fn(),
   parseCredential: vi.fn(),
   safeParseCredential: vi.fn(),
   verifyCredential: vi.fn(),
@@ -18,7 +17,6 @@ vi.mock('@tracechain/ssi', async (importOriginal) => {
   const original = await importOriginal<typeof import('@tracechain/ssi')>();
   return {
     ...original,
-    createIngredientEvidencePresentation: ssiMocks.createPresentation,
     ingredientCredentialSchema: {
       parse: ssiMocks.parseCredential,
       safeParse: ssiMocks.safeParseCredential,
@@ -79,11 +77,6 @@ describe('production flow service', () => {
   beforeEach(() => {
     evidence = new Map();
     encryptedWrites = [];
-    ssiMocks.createPresentation.mockResolvedValue({
-      holder: 'did:example:supplier',
-      proof: { jwt: 'presentation.jwt.value' },
-      verifiableCredential: [],
-    });
     ssiMocks.parseCredential.mockImplementation((value) => value);
     ssiMocks.safeParseCredential.mockImplementation((value) => ({ data: value, success: true }));
     ssiMocks.verifyCredential.mockResolvedValue({
@@ -425,13 +418,10 @@ describe('production flow service', () => {
     ).rejects.toMatchObject({ code: 'INSUFFICIENT_INGREDIENT_QUANTITY' });
     expect(gateway.prepareProduct).not.toHaveBeenCalled();
   });
-  it('resolves messaging participants only from a matching live chain request, not stale workflow storage', async () => {
+  it('reuses the open company-proof request when the Supplier asks again', async () => {
     const prepared = await service.prepareEvidenceRequest('session', requestInput());
     const workflow = evidence.get(prepared.requestId!.toLowerCase())!;
-    await expect(
-      service.resolveEvidenceMessagingParticipants(prepared.requestId!),
-    ).resolves.toBeUndefined();
-    const chain = {
+    vi.mocked(gateway.getEvidenceRequest).mockResolvedValue({
       challengeHash: workflow.challengeHash,
       claimsHash: workflow.claimsHash,
       dueAt: workflow.dueAt,
@@ -444,14 +434,6 @@ describe('production flow service', () => {
       supplier: workflow.supplier,
       status: 1,
       updatedAt: 0,
-    };
-    vi.mocked(gateway.getEvidenceRequest).mockResolvedValue(chain);
-    await expect(
-      service.resolveEvidenceMessagingParticipants(prepared.requestId!),
-    ).resolves.toEqual({
-      requester: workflow.requester,
-      supplier: workflow.supplier,
-      identityRequestAllowed: false,
     });
     workflow.identityProof = {
       audience: workflow.supplier,
@@ -462,27 +444,13 @@ describe('production flow service', () => {
       purpose: 'Company evidence',
       status: 'REQUESTED',
     };
-    await expect(
-      service.resolveEvidenceMessagingParticipants(prepared.requestId!),
-    ).resolves.toMatchObject({ identityRequestAllowed: true });
     const supplierService = createService(gateway, repository, supplierAuth(), encryptedWrites);
     await supplierService.requestCompanyIdentityProof('session', prepared.requestId!);
     await supplierService.requestCompanyIdentityProof('session', prepared.requestId!);
     expect(workflow.identityProof.challenge).toBe('fresh-challenge');
     expect(workflow.identityProof.expiresAt).toBe(Math.floor(NOW.getTime() / 1000) + 900);
-    vi.mocked(gateway.getEvidenceRequest).mockResolvedValue({ ...chain, requester: RETAILER });
-    await expect(service.resolveEvidenceMessagingParticipants(prepared.requestId!)).rejects.toThrow(
-      'Evidence request record mismatch',
-    );
-    vi.mocked(gateway.getEvidenceRequest).mockResolvedValue({ ...chain, status: 6 });
-    await expect(
-      service.resolveEvidenceMessagingParticipants(prepared.requestId!),
-    ).resolves.toBeUndefined();
-    vi.mocked(gateway.getEvidenceRequest).mockResolvedValue({ ...chain, dueAt: 1 });
-    await expect(
-      service.resolveEvidenceMessagingParticipants(prepared.requestId!),
-    ).resolves.toBeUndefined();
   });
+
   it('lets a Retailer request details of an active registered product before ordering without returning private claims', async () => {
     const retailer = createService(gateway, repository, retailerAuth(), encryptedWrites);
     vi.mocked(gateway.listReceivedProductBatchIds).mockResolvedValue([]);
@@ -532,7 +500,7 @@ describe('production flow service', () => {
     ).rejects.toMatchObject({ code: 'REQUEST_NOT_RESPONDABLE', status: 409 });
   });
 
-  it('completes request, response, and acceptance only from the server-held credential and matching presentation', async () => {
+  it('never signs a presentation itself, and accepts a stored one only with a matching credential', async () => {
     const operationId = '22222222-2222-4222-8222-222222222222';
     const requestId = id(`${operationId}:${MANUFACTURER}`);
     const ingredientBatchId = id('COCOA-001');
@@ -645,7 +613,13 @@ describe('production flow service', () => {
       ingredientRepository,
       repository,
     });
-    ssiMocks.createPresentation.mockResolvedValueOnce({
+    await expect(
+      supplierService.prepareEvidenceResponse('session', requestId),
+    ).rejects.toMatchObject({ code: 'PRESENTATION_DOMAIN_UNAVAILABLE', status: 503 });
+    expect(gateway.prepareEvidenceResponse).not.toHaveBeenCalled();
+
+    // A response recorded before backend signing was removed.
+    const historical = JSON.stringify({
       expirationDate: '2026-11-08T00:00:00.000Z',
       holder: ingredientRecord.issuerDid,
       proof: { jwt: 'presentation.jwt.value' },
@@ -668,10 +642,18 @@ describe('production flow service', () => {
         },
       ],
     });
-    const response = await supplierService.prepareEvidenceResponse('session', requestId);
-    expect(response.state).toBe('TRANSACTION_REQUIRED');
-    const saved = evidence.get(requestId.toLowerCase())!;
-    expect(saved.response?.credentialId).toBe(ingredientRecord.credentialId);
+    serializedByPayload.set('presentation', historical);
+    const saved: EvidenceWorkflowRecord = {
+      ...workflow,
+      response: {
+        credentialId: ingredientRecord.credentialId,
+        presentationCid: 'bafy-presentation',
+        presentationExpiresAt: ingredientRecord.expiresAt,
+        presentationHash: `0x${createHash('sha256').update(historical).digest('hex')}`,
+        presentationPayload: { ...PAYLOAD, ciphertext: 'presentation' },
+      },
+    };
+    evidence.set(requestId.toLowerCase(), saved);
 
     vi.mocked(gateway.getEvidenceRequest).mockResolvedValue({
       challengeHash: workflow.challengeHash,

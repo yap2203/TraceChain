@@ -60,14 +60,32 @@ The prototype Veramo KMS holds each Supplier issuer DID key in the server-side e
 
 ## Ingredient evidence presentation flow
 
-The intended Supplier retrieves the complete issued Ingredient Credential only through the authorized server repository. Veramo signs a JWT VP whose protected context contains the request ID, ingredient batch ID, intended verifier, requesting company, Supplier wallet, purpose, context-bound challenge, issue/expiry times, and exact credential ID/hash. The server verifies that context, the VP signature, holder/issuer DID, nested Ingredient Credential signature, current exact batch credential, dates, and on-chain credential/Supplier status before returning unsigned `EvidenceRegistry.accept` calldata. The EvidenceRegistry permanently consumes the request challenge when a response is recorded. The encrypted VP is pinned off chain; only its hash and encrypted CID are written to Ethereum. JWT selective disclosure is not supported, so the UI explicitly describes this as full-credential presentation.
+New responses are signed by the holder in the browser with MetaMask; see
+[wallet-signed presentations](../WALLET_PRESENTATIONS.md). The API verifies the proof, the issuer-signed
+credential and the current on-chain batch, credential and Supplier status before returning unsigned
+calldata. The API never signs a presentation for a holder: without a configured presentation domain
+it refuses with `PRESENTATION_DOMAIN_UNAVAILABLE`. Only the hash and encrypted CID go on-chain.
+
+Presentations that the API signed earlier as JWT VPs are historical records and still verify. The DID
+that signed a VP or credential must be the expected issuer, and the VP context and credential are
+taken from the signed token, not from the surrounding JSON.
+
+## Who is trusted as ingredient issuer
+
+The trust anchor is the blockchain record: the Supplier wallet that created the batch registers the
+credential hash, and the signed supplier wallet, the on-chain credential issuer and subject, and the
+batch Supplier must match. The server's per-Supplier DID signs on that Supplier's behalf. It is not
+checked against a list, because another API instance may not hold DIDs created after its keys were
+restored. A Supplier who registers a credential with their own transaction is therefore trusted for
+their own batch, although the server's document checks were skipped.
+
+Company Role Credentials differ: only the configured TraceChain authority DID is trusted.
 
 ## Still required
 
 - Production credential delivery and holder-wallet design (the Admin file export remains development-only).
 - Production-grade organizational DID key custody, rotation, recovery, and durable workflow repositories.
 - Redundant IPFS retention and encrypted-content recovery procedures.
-- A separately designed presentation/selective-disclosure format if the project later requires selective disclosure; the current JWT VP presents the complete credential.
 - Migration of remaining Manufacturer, Distributor, Retailer, evidence, and report fixtures.
 
 No browser route exposes raw Veramo methods. Supplier workspace access continues to depend on the existing Company Role Credential and blockchain authorization gate.

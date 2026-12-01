@@ -36,14 +36,14 @@ This uses ethers `signTypedData`/`verifyTypedData` and the EIP-712 domain model.
 | Credential                        | New sharing behavior                                                                                                                              | Migration                                                                                                   |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Ingredient SD-JWT v3              | Issuer-signed `cnf.wallet` and `cnf.proof=tracechain:eip712:holder:v1`; MetaMask holder proof                                                     | All newly issued ingredient credentials use v3                                                              |
-| Ingredient SD-JWT v1/v2           | Original Ed25519 holder proof and key binding remain required                                                                                     | Issuer must issue/register a wallet-bound replacement; wrapping the old token in a wallet proof is rejected |
+| Ingredient SD-JWT v1/v2           | Existing signed presentations still verify; the web app can no longer sign new ones                                                               | Issuer must issue/register a wallet-bound replacement; wrapping the old token in a wallet proof is rejected |
 | Existing full Ingredient JWT VC   | MetaMask signs an envelope containing the original full VC; signed supplierWallet supplies binding                                                | No selective disclosure is claimed; full disclosure requires explicit approval                              |
 | Company Role VC                   | Verified original issuer creates a generic selective v3 wallet attestation referencing the original VC ID/hash/validity and signed company wallet | One-time issuer authorization and holder publication; original signed VC is not modified                    |
-| Historical company/ingredient VPs | Original verification path is retained                                                                                                            | Original keys/files may still be needed for old key-bound credentials                                       |
+| Historical company/ingredient VPs | Original verification path is retained                                                                                                            | None to verify; new sharing needs a wallet-bound credential                                                 |
 
 The company attestation is published on the first approved company sharing (MetaMask transaction). First setup requires the original issuer key to be available in the existing environment-backed issuer store. Later sharing uses the published attestation and needs no holder recovery kit. An API without that issuer key fails explicitly if no attestation was published. No new issuer identity is invented. Missing signed registration-country/binding claims may require authorized credential replacement; application metadata cannot silently supply them.
 
-Legacy Ed25519 setup/recovery remains under a separate collapsed **Legacy Ed25519 presentation keys** section. It is not a prerequisite for wallet-bound credentials. A holder can use the same MetaMask account on another device. TraceChain does not request its seed phrase or MetaMask password.
+The web app no longer holds or restores Ed25519 presentation keys. A holder can use the same MetaMask account on another device. TraceChain does not request its seed phrase or MetaMask password.
 
 ## UI flow
 
@@ -72,7 +72,12 @@ Set root COMPANY_PROOF_REGISTRY_ADDRESS to that companion's address and restart 
 
 ## Historical data and remaining local state
 
-New migrated flows do not call DIDComm send/relay. Those POST routes and the frontend evidence-DIDComm adapter were removed. DIDComm directory/mailbox and binding routes remain for historical recovery and legacy Ed25519 holder binding. Existing DIDComm service files, envelopes, backend keys and participant recovery kits were preserved.
+New flows do not use DIDComm. Messaging send, relay and key-binding routes were removed, as was
+all web Ed25519 holder-key creation, restore and signing. DIDComm
+directory and mailbox routes, stored envelopes, backend keys and participant recovery kits are
+preserved, but no app screen decrypts old messages. Sharing company identity therefore
+requires `COMPANY_PROOF_REGISTRY_ADDRESS`. Backend-signed JWT presentations and full-JWT ingredient
+issuance are no longer created; both still verify.
 
 Old messages still depend on the original DIDComm state and company-agent decryption keys. Historical requests with usable on-chain encrypted references remain recoverable; purely local or unpublished legacy company-proof records still need their original backend until their requester publishes a shared reference. Never delete the historical files as part of this upgrade.
 

@@ -7,7 +7,7 @@ import {
   verifyIngredientCredential,
 } from '../credentials/ingredient-credential.service.js';
 
-interface IngredientEvidenceBinding {
+export interface IngredientEvidenceBinding {
   batchId: string;
   challenge: string;
   credentialHash: string;
@@ -23,131 +23,53 @@ interface IngredientEvidenceBinding {
   version: 1;
 }
 
-export interface CreateIngredientEvidencePresentationInput {
+interface ExpectedIngredientEvidence {
   batchId: string;
   challenge: string;
-  credential: IngredientCredential;
   domain: string;
-  expirationDate: Date;
-  holderDid: string;
-  issuedAt?: Date;
+  expectedIssuerDid: string;
+  now?: Date;
   purpose: string;
   requestId: string;
   supplierWallet: string;
   verifier: string;
 }
 
-export async function createIngredientEvidencePresentation(
-  agent: TraceChainAgent,
-  input: CreateIngredientEvidencePresentationInput,
-) {
-  const issuedAt = input.issuedAt ?? new Date();
-  const binding: IngredientEvidenceBinding = {
-    batchId: input.batchId,
-    challenge: input.challenge,
-    credentialHash: `0x${hashIngredientCredential(input.credential)}`,
-    credentialId: input.credential.id,
-    domain: input.domain,
-    expiresAt: input.expirationDate.toISOString(),
-    issuedAt: issuedAt.toISOString(),
-    purpose: input.purpose,
-    requestId: input.requestId,
-    requesterWallet: input.verifier,
-    supplierWallet: input.supplierWallet,
-    verifierWallet: input.verifier,
-    version: 1,
-  };
-  return agent.createVerifiablePresentation({
-    challenge: input.challenge,
-    domain: input.domain,
-    presentation: {
-      expirationDate: input.expirationDate.toISOString(),
-      holder: input.holderDid,
-      issuanceDate: issuedAt.toISOString(),
-      tracechainEvidenceBinding: binding,
-      type: ['VerifiablePresentation', 'TraceChainIngredientEvidencePresentation'],
-      verifiableCredential: [input.credential],
-    } as never,
-    proofFormat: 'jwt',
-  });
-}
-
 export async function verifyIngredientEvidencePresentation(
   agent: TraceChainAgent,
   presentationInput: unknown,
-  input: {
-    batchId: string;
-    challenge: string;
-    domain: string;
-    expectedIssuerDid: string;
-    now?: Date;
-    purpose: string;
-    requestId: string;
-    supplierWallet: string;
-    verifier: string;
-  },
+  input: ExpectedIngredientEvidence,
 ) {
-  const presentation = presentationInput as Partial<VerifiablePresentation> & {
-    expirationDate?: string;
-    issuanceDate?: string;
-    tracechainEvidenceBinding?: Partial<IngredientEvidenceBinding>;
-  };
-  const credentials = presentation?.verifiableCredential;
-  if (
-    !presentation ||
-    presentation.holder !== input.expectedIssuerDid ||
-    !Array.isArray(credentials) ||
-    credentials.length !== 1
-  ) {
-    return { reasons: ['MALFORMED_PRESENTATION'] as const, verified: false };
-  }
   const now = input.now ?? new Date();
-  const binding = presentation.tracechainEvidenceBinding;
-  const issuedAt = presentation.issuanceDate ? new Date(presentation.issuanceDate) : undefined;
-  if (
-    !presentation.expirationDate ||
-    new Date(presentation.expirationDate).getTime() <= now.getTime()
-  ) {
-    return { reasons: ['PRESENTATION_EXPIRED'] as const, verified: false };
-  }
-  if (!issuedAt || Number.isNaN(issuedAt.getTime()) || issuedAt.getTime() > now.getTime()) {
-    return { reasons: ['INVALID_PRESENTATION_ISSUED_AT'] as const, verified: false };
-  }
+  // Unsigned wrapper: used only to name a rejection reason, never to accept.
+  const claimed = checkPresentationContext(presentationInput, input, now);
+  if (claimed.reason) return { reasons: [claimed.reason], verified: false };
 
-  const credential = credentials[0] as IngredientCredential;
-  const credentialHash = `0x${hashIngredientCredential(credential)}`;
-  if (
-    !binding ||
-    binding.version !== 1 ||
-    binding.requestId !== input.requestId ||
-    !sameText(binding.batchId, input.batchId) ||
-    binding.challenge !== input.challenge ||
-    binding.domain !== input.domain ||
-    binding.purpose !== input.purpose ||
-    !sameText(binding.requesterWallet, input.verifier) ||
-    !sameText(binding.verifierWallet, input.verifier) ||
-    !sameText(binding.supplierWallet, input.supplierWallet) ||
-    binding.credentialId !== credential.id ||
-    !sameText(binding.credentialHash, credentialHash) ||
-    binding.issuedAt !== presentation.issuanceDate ||
-    binding.expiresAt !== presentation.expirationDate
-  ) {
-    return { reasons: ['PRESENTATION_CONTEXT_MISMATCH'] as const, verified: false };
-  }
-
+  let signer: unknown;
+  let signedPresentation: unknown;
   try {
-    const presentationVerification = await agent.verifyPresentation({
+    const verification = await agent.verifyPresentation({
       challenge: input.challenge,
       domain: input.domain,
       presentation: presentationInput as VerifiablePresentation,
       policies: { now: now.getTime() / 1_000 },
     });
-    if (!presentationVerification.verified) {
+    if (!verification.verified) {
       return { reasons: ['INVALID_PRESENTATION_SIGNATURE'] as const, verified: false };
     }
+    // `issuer` is the DID whose key verified; `holder` is only a claim that DID signed.
+    signer = verification.verifiablePresentation?.issuer;
+    signedPresentation = verification.verifiablePresentation?.verifiablePresentation;
   } catch {
     return { reasons: ['INVALID_PRESENTATION_SIGNATURE'] as const, verified: false };
   }
+  if (signer !== input.expectedIssuerDid) {
+    return { reasons: ['INVALID_PRESENTATION_SIGNATURE'] as const, verified: false };
+  }
+
+  const signed = checkPresentationContext(signedPresentation, input, now);
+  if (signed.reason) return { reasons: [signed.reason], verified: false };
+  const credential = signed.credential;
 
   const credentialVerification = await verifyIngredientCredential(
     agent,
@@ -169,6 +91,59 @@ export async function verifyIngredientEvidencePresentation(
     reasons: [] as string[],
     verified: true as const,
   };
+}
+
+function checkPresentationContext(value: unknown, input: ExpectedIngredientEvidence, now: Date) {
+  const presentation = value as
+    | (Partial<VerifiablePresentation> & {
+        expirationDate?: string;
+        issuanceDate?: string;
+        tracechainEvidenceBinding?: Partial<IngredientEvidenceBinding>;
+      })
+    | null
+    | undefined;
+  const credentials = presentation?.verifiableCredential;
+  if (
+    !presentation ||
+    presentation.holder !== input.expectedIssuerDid ||
+    !Array.isArray(credentials) ||
+    credentials.length !== 1
+  ) {
+    return { reason: 'MALFORMED_PRESENTATION' as const };
+  }
+  const binding = presentation.tracechainEvidenceBinding;
+  const issuedAt = presentation.issuanceDate ? new Date(presentation.issuanceDate) : undefined;
+  if (
+    !presentation.expirationDate ||
+    new Date(presentation.expirationDate).getTime() <= now.getTime()
+  ) {
+    return { reason: 'PRESENTATION_EXPIRED' as const };
+  }
+  if (!issuedAt || Number.isNaN(issuedAt.getTime()) || issuedAt.getTime() > now.getTime()) {
+    return { reason: 'INVALID_PRESENTATION_ISSUED_AT' as const };
+  }
+
+  const credential = credentials[0] as IngredientCredential;
+  const credentialHash = `0x${hashIngredientCredential(credential)}`;
+  if (
+    !binding ||
+    binding.version !== 1 ||
+    binding.requestId !== input.requestId ||
+    !sameText(binding.batchId, input.batchId) ||
+    binding.challenge !== input.challenge ||
+    binding.domain !== input.domain ||
+    binding.purpose !== input.purpose ||
+    !sameText(binding.requesterWallet, input.verifier) ||
+    !sameText(binding.verifierWallet, input.verifier) ||
+    !sameText(binding.supplierWallet, input.supplierWallet) ||
+    binding.credentialId !== credential.id ||
+    !sameText(binding.credentialHash, credentialHash) ||
+    binding.issuedAt !== presentation.issuanceDate ||
+    binding.expiresAt !== presentation.expirationDate
+  ) {
+    return { reason: 'PRESENTATION_CONTEXT_MISMATCH' as const };
+  }
+  return { credential };
 }
 
 function sameText(value: unknown, expected: string) {

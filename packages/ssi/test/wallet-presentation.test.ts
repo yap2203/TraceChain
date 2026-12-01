@@ -156,6 +156,15 @@ describe('TraceChain EIP-712 holder proofs', () => {
       ),
     ).rejects.toThrow();
   });
+  it('rejects a presentation checked against a Supplier other than the signed wallet', async () => {
+    const presentation = await present(await ingredient());
+    await expect(
+      verifyIngredientSdJwtPresentation(agent, presentation, {
+        ...expected,
+        supplierWallet: verifier.address,
+      }),
+    ).rejects.toThrow(/wallet mismatch/);
+  });
   it('cannot use wallet signing to bypass an existing Ed25519 binding', async () => {
     const pair = generateKeyPairSync('ed25519');
     const jwk = pair.publicKey.export({ format: 'jwk' });

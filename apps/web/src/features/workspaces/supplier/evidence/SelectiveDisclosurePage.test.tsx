@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   details: vi.fn(),
   prepare: vi.fn(),
   claims: vi.fn(),
-  sign: vi.fn(),
   walletSign: vi.fn(),
   sent: vi.fn(),
   identity: vi.fn(),
@@ -19,10 +18,8 @@ vi.mock('../../../production-flow/production-flow.api', () => ({
 vi.mock('../../../production-flow/production-flow.transaction', () => ({
   completePreparedWorkflow: async (prepare: () => Promise<unknown>) => prepare(),
 }));
-vi.mock('../../../didcomm/didcomm-agent', () => ({
-  getActiveMessagingAgent: () => ({ did: 'did:key:holder' }),
+vi.mock('../../../production-flow/selective-claims', () => ({
   readSelectiveIngredientClaims: mocks.claims,
-  createSelectiveIngredientPresentation: mocks.sign,
 }));
 vi.mock('../../../production-flow/wallet-presentation', () => ({
   createWalletPresentation: mocks.walletSign,
@@ -41,7 +38,6 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.identity.mockResolvedValue({ status: 'NOT_REQUESTED' });
   mocks.sent.mockResolvedValue(undefined);
-  mocks.sign.mockResolvedValue('signed selective presentation');
 });
 afterEach(cleanup);
 it('previews legacy full disclosure read-only, then shares only after explicit approval', async () => {
@@ -65,7 +61,6 @@ it('previews legacy full disclosure read-only, then shares only after explicit a
   fireEvent.click(await screen.findByText('Review values to share'));
   await screen.findByText('Legacy source value');
   expect(mocks.prepare).not.toHaveBeenCalled();
-  expect(mocks.sign).not.toHaveBeenCalled();
   // Approval is the review dialog, as for company identity: nothing is signed before it.
   fireEvent.click(screen.getByRole('button', { name: 'Review and sign proof' }));
   expect(screen.getByText(/authorizes full disclosure/)).toBeTruthy();
@@ -73,84 +68,77 @@ it('previews legacy full disclosure read-only, then shares only after explicit a
   fireEvent.click(screen.getByRole('button', { name: 'Share full credential' }));
   await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
   expect(mocks.prepare).toHaveBeenCalledWith('request');
-  expect(mocks.sign).not.toHaveBeenCalled();
 });
-it.each([false, true])(
-  'selects one document for legacy/wallet-bound credentials (%s) with its complete certification, leaving another entry and private origin hidden',
-  async (walletBound) => {
-    const id = '11111111-1111-4111-8111-111111111111',
-      key = 'certification_' + id.replaceAll('-', ''),
-      other = 'certification_' + '3'.repeat(32),
-      file = 'certificationDocuments_' + '2'.repeat(32);
-    mocks.details.mockResolvedValue({
-      ...request,
-      batchId: 'batch',
-      claims: ['certifications', 'certificationDocuments'],
+it('selects one document with its complete certification , leaving another entry and private origin hidden', async () => {
+  const id = '11111111-1111-4111-8111-111111111111',
+    key = 'certification_' + id.replaceAll('-', ''),
+    other = 'certification_' + '3'.repeat(32),
+    file = 'certificationDocuments_' + '2'.repeat(32);
+  mocks.details.mockResolvedValue({
+    ...request,
+    batchId: 'batch',
+    claims: ['certifications', 'certificationDocuments'],
+    requiredClaims: ['certifications'],
+    reason: 'Review certification',
+    credentialFormat: 'SD_JWT_VC',
+  });
+  mocks.prepare.mockResolvedValue({
+    state: 'HOLDER_SIGNATURE_REQUIRED',
+    holderSigning: {
+      credential: 'credential',
+      walletContext: { holder: 'supplier' },
+      holderDid: '',
       requiredClaims: ['certifications'],
-      reason: 'Review certification',
-      credentialFormat: 'SD_JWT_VC',
-    });
-    mocks.prepare.mockResolvedValue({
-      state: 'HOLDER_SIGNATURE_REQUIRED',
-      holderSigning: {
-        credential: 'credential',
-        ...(walletBound ? { walletContext: { holder: 'supplier' } } : {}),
-        holderDid: 'did:key:holder',
-        requiredClaims: ['certifications'],
-        audience: 'manufacturer',
-        nonce: 'nonce',
-      },
-    });
-    mocks.walletSign.mockResolvedValue('wallet selective presentation');
-    mocks.claims.mockResolvedValue({
-      ...(walletBound ? { vct: 'urn:tracechain:credential:ingredient:sd-jwt:v3' } : {}),
-      [key]: {
-        id,
-        name: 'Organic',
-        issuer: 'Stated organization',
-        reference: 'ONE',
-        scope: 'This batch',
-      },
-      [other]: { id: '3', name: 'Halal', reference: 'HIDDEN' },
-      [file]: {
-        certificationId: id,
-        documents: [{ id: 'file', fileName: 'certificate.png', size: 68 }],
-      },
-      privateOriginAddress: 'Never share this address',
-    });
-    render(<SelectiveDisclosure request={request} onBack={vi.fn()} />);
-    fireEvent.click(await screen.findByText('Review values to share'));
-    const documentSwitch = await screen.findByRole('switch', {
-      name: /Share Supporting document: certificate.png/,
-    });
-    // "certifications" is required as a group: sharing one entry meets it, so entries say "Choose one".
-    const tag = (name: RegExp) =>
-      screen
-        .getByRole('switch', { name })
-        .closest('.evidence-claim-row')!
-        .querySelector('.evidence-claim-row__requirement')!.textContent;
-    expect(tag(/Share Supplier-provided certification: Organic/)).toBe('Choose one');
-    expect(tag(/Share Supporting document: certificate.png/)).toBe('Optional');
-    fireEvent.click(documentSwitch);
-    expect(
-      screen
-        .getByRole('switch', { name: /Share Supplier-provided certification: Organic/ })
-        .getAttribute('aria-checked'),
-    ).toBe('true');
-    expect(screen.queryByText('Never share this address')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Review and sign proof' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Sign and share' }));
-    await waitFor(() => expect(walletBound ? mocks.walletSign : mocks.sign).toHaveBeenCalled());
-    if (walletBound) expect(mocks.sign).not.toHaveBeenCalled();
-    const selected = walletBound
-      ? mocks.walletSign.mock.calls[0]![1]
-      : mocks.sign.mock.calls[0]![2].claims;
-    expect(selected).toContain(key);
-    expect(selected).toContain(file);
-    expect(selected).not.toContain(other);
-    expect(selected).not.toContain('privateOriginAddress');
-  },
-);
+      audience: 'manufacturer',
+      nonce: 'nonce',
+    },
+  });
+  mocks.walletSign.mockResolvedValue('wallet selective presentation');
+  mocks.claims.mockResolvedValue({
+    vct: 'urn:tracechain:credential:ingredient:sd-jwt:v3',
+    [key]: {
+      id,
+      name: 'Organic',
+      issuer: 'Stated organization',
+      reference: 'ONE',
+      scope: 'This batch',
+    },
+    [other]: { id: '3', name: 'Halal', reference: 'HIDDEN' },
+    [file]: {
+      certificationId: id,
+      documents: [{ id: 'file', fileName: 'certificate.png', size: 68 }],
+    },
+    privateOriginAddress: 'Never share this address',
+  });
+  render(<SelectiveDisclosure request={request} onBack={vi.fn()} />);
+  fireEvent.click(await screen.findByText('Review values to share'));
+  const documentSwitch = await screen.findByRole('switch', {
+    name: /Share Supporting document: certificate.png/,
+  });
+  // "certifications" is required as a group: sharing one entry meets it, so entries say "Choose one".
+  const tag = (name: RegExp) =>
+    screen
+      .getByRole('switch', { name })
+      .closest('.evidence-claim-row')!
+      .querySelector('.evidence-claim-row__requirement')!.textContent;
+  expect(tag(/Share Supplier-provided certification: Organic/)).toBe('Choose one');
+  expect(tag(/Share Supporting document: certificate.png/)).toBe('Optional');
+  fireEvent.click(documentSwitch);
+  expect(
+    screen
+      .getByRole('switch', { name: /Share Supplier-provided certification: Organic/ })
+      .getAttribute('aria-checked'),
+  ).toBe('true');
+  expect(screen.queryByText('Never share this address')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Review and sign proof' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Sign and share' }));
+  await waitFor(() => expect(mocks.walletSign).toHaveBeenCalled());
+  const selected = mocks.walletSign.mock.calls[0]![1];
+  expect(selected).toContain(key);
+  expect(selected).toContain(file);
+  expect(selected).not.toContain(other);
+  expect(selected).not.toContain('privateOriginAddress');
+});
 
 it('shows a closed request as closed, with no response actions', async () => {
   mocks.details.mockResolvedValue({
@@ -180,13 +168,18 @@ it('lets the holder withhold a required field, warns, and still shares', async (
     state: 'HOLDER_SIGNATURE_REQUIRED',
     holderSigning: {
       credential: 'credential',
-      holderDid: 'did:key:holder',
+      holderDid: '',
+      walletContext: { holder: 'supplier' },
       requiredClaims: ['countryOfOrigin'],
       audience: 'manufacturer',
       nonce: 'nonce',
     },
   });
-  mocks.claims.mockResolvedValue({ countryOfOrigin: 'Ghana' });
+  mocks.claims.mockResolvedValue({
+    vct: 'urn:tracechain:credential:ingredient:sd-jwt:v3',
+    countryOfOrigin: 'Ghana',
+  });
+  mocks.walletSign.mockResolvedValue('wallet selective presentation');
   const back = vi.fn();
   render(<SelectiveDisclosure request={request} onBack={back} />);
   fireEvent.click(await screen.findByText('Review values to share'));
@@ -200,5 +193,36 @@ it('lets the holder withhold a required field, warns, and still shares', async (
   fireEvent.click(screen.getByRole('button', { name: 'Review and sign proof' }));
   fireEvent.click(screen.getByRole('button', { name: 'Sign and share' }));
   await waitFor(() => expect(back).toHaveBeenCalled());
-  expect(mocks.sign.mock.calls[0]![2].claims).not.toContain('countryOfOrigin');
+  expect(mocks.walletSign.mock.calls[0]![1]).not.toContain('countryOfOrigin');
+});
+
+it('refuses to share an older credential that has no wallet binding', async () => {
+  mocks.details.mockResolvedValue({
+    ...request,
+    batchId: 'batch',
+    claims: ['countryOfOrigin'],
+    requiredClaims: ['countryOfOrigin'],
+    reason: 'Origin check',
+    credentialFormat: 'SD_JWT_VC',
+  });
+  mocks.prepare.mockResolvedValue({
+    state: 'HOLDER_SIGNATURE_REQUIRED',
+    holderSigning: {
+      credential: 'credential',
+      holderDid: 'did:key:old',
+      requiredClaims: ['countryOfOrigin'],
+      audience: 'manufacturer',
+      nonce: 'nonce',
+    },
+  });
+  mocks.claims.mockResolvedValue({ countryOfOrigin: 'Ghana' });
+  const back = vi.fn();
+  render(<SelectiveDisclosure request={request} onBack={back} />);
+  fireEvent.click(await screen.findByText('Review values to share'));
+  await screen.findByRole('switch', { name: /Share Country of origin/ });
+  fireEvent.click(screen.getByRole('button', { name: 'Review and sign proof' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Sign and share' }));
+  expect(await screen.findAllByText(/wallet-bound replacement/)).not.toHaveLength(0);
+  expect(mocks.walletSign).not.toHaveBeenCalled();
+  expect(back).not.toHaveBeenCalled();
 });

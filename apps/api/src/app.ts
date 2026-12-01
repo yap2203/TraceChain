@@ -569,6 +569,15 @@ export function createApp({
     createDefaultProductionFlowService(
       resolvedAuthService,
       defaultSsi.agentProvider,
+      async () => {
+        const alias = defaultSsi.authorityDidAlias;
+        const agent = await defaultSsi.agentProvider();
+        return (
+          await agent.didManagerGetByAlias({
+            alias: typeof alias === 'function' ? alias() : alias,
+          })
+        ).did;
+      },
       lazyCredentialContentStore,
       stakeholderDirectory,
       didCommRepository,
@@ -582,33 +591,8 @@ export function createApp({
   const didCommService = new DidCommService(
     resolvedAuthService,
     didCommRepository,
-    env.SIWE_DOMAIN,
-    env.CHAIN_ID,
     stakeholderDirectory,
-    undefined,
     backendDidCommAgents,
-    async (reference) => {
-      const record = await new JsonProductionFlowRepository(
-        didCommStorage.productionWorkflowStorePath,
-      ).findEvidence(reference);
-      if (record?.orderContext) {
-        if (record.deliveryOrderId) {
-          if (!(await resolveOrders().deliveryIdentityParticipants(record))) return undefined;
-          return { requester: record.requester, supplier: record.supplier, order: true };
-        }
-        const order = await resolveOrders().gateway.read('orders', 'getOrder', [reference]);
-        if (
-          order.status === '0' ||
-          order.status === '3' ||
-          Number(order.expiresAt) <= Date.now() / 1000
-        )
-          return undefined;
-        return { requester: order.buyer, supplier: order.seller, order: true };
-      }
-      return record
-        ? resolvedProductionFlowService.resolveEvidenceMessagingParticipants(reference)
-        : undefined;
-    },
   );
   const productTraceabilityController = new ProductTraceabilityController(
     productTraceabilityService ??
@@ -1060,6 +1044,7 @@ function createDefaultIngredientBatchService(
 function createDefaultProductionFlowService(
   authService: AuthService,
   agentProvider: TraceChainAgentProvider,
+  trustedAuthorityDid: () => Promise<string>,
   contentStore: CredentialContentStore,
   stakeholderDirectory: StakeholderDirectory,
   messagingIdentityRepository: DidCommRepository,
@@ -1154,6 +1139,7 @@ function createDefaultProductionFlowService(
       : undefined,
     validateDeliveryIdentity,
     agentProvider,
+    trustedAuthorityDid,
     authService,
     companyRoleRepository,
     contentStore,

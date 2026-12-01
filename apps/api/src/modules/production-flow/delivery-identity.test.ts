@@ -18,9 +18,9 @@ it.each([CompanyRole.SUPPLIER, CompanyRole.MANUFACTURER])(
   async (sellerRole) => {
     const directory = await mkdtemp(join(tmpdir(), 'tracechain-delivery-proof-'));
     try {
-      // Import the existing browser signer as an integration boundary, not a production API dependency.
+      // Historical Ed25519 holder signing, kept for tests: the web app no longer signs this way.
       const browser = await import(
-        new URL('../../../../web/src/features/didcomm/didcomm-agent.ts', import.meta.url).href
+        new URL('../../../test/helpers/legacy-holder.ts', import.meta.url).href
       );
       const holder = await browser.createMessagingAgent(),
         attacker = await browser.createMessagingAgent();
@@ -116,6 +116,7 @@ it.each([CompanyRole.SUPPLIER, CompanyRole.MANUFACTURER])(
       const service = new ProductionFlowService({
         authService: { requireSession: async () => current } as any,
         agentProvider: async () => agent,
+        trustedAuthorityDid: async () => issuer.identifier.did,
         clock: () => new Date(),
         gateway: {
           assertDeployment: async () => undefined,

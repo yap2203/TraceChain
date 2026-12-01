@@ -4,22 +4,13 @@ import type {
   IngredientAllergen,
   IngredientCertification,
 } from '@tracechain/shared';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 
-import type { VerifiableCredential } from '@veramo/core';
 import { getAddress } from 'ethers';
 
 import type { TraceChainAgent } from '../agent/tracechain-agent.js';
-import { COMPANY_ROLE_CREDENTIAL_CONTEXT } from './company-role-credential.js';
 import { walletAddressToDid } from './company-role-credential.service.js';
-import {
-  INGREDIENT_CREDENTIAL_SCHEMA_ID,
-  INGREDIENT_CREDENTIAL_SCHEMA_V2,
-  INGREDIENT_CREDENTIAL_TYPE,
-  SUPPLIER_INGREDIENT_ISSUER_NAME,
-  ingredientCredentialSchema,
-  type IngredientCredential,
-} from './ingredient-credential.js';
+import { ingredientCredentialSchema, type IngredientCredential } from './ingredient-credential.js';
 
 export interface IssueIngredientCredentialInput {
   originDetails?: IngredientOrigin;
@@ -45,63 +36,6 @@ export interface IssueIngredientCredentialInput {
   quantity: string;
   supplierWallet: string;
   unit: string;
-}
-
-export async function issueIngredientCredential(
-  agent: TraceChainAgent,
-  input: IssueIngredientCredentialInput,
-) {
-  const supplierWallet = getAddress(input.supplierWallet);
-  const subjectDid = walletAddressToDid(supplierWallet);
-  const credential = await agent.createVerifiableCredential({
-    credential: {
-      '@context': [COMPANY_ROLE_CREDENTIAL_CONTEXT],
-      credentialSchema: {
-        id: input.originDetails ? INGREDIENT_CREDENTIAL_SCHEMA_V2 : INGREDIENT_CREDENTIAL_SCHEMA_ID,
-        type: 'JsonSchema',
-      },
-      credentialSubject: {
-        ...(input.qualityTests ? { qualityTests: input.qualityTests } : {}),
-        ...(input.internalQualityRemarks
-          ? { internalQualityRemarks: input.internalQualityRemarks }
-          : {}),
-        ...(input.originDetails ? { originDetails: input.originDetails } : {}),
-        ...(input.allergen ? { allergen: input.allergen } : {}),
-        ...(input.certificationEntries ? { certificationEntries: input.certificationEntries } : {}),
-        allergenInformation: input.allergenInformation,
-        batchId: input.batchId,
-        category: input.category,
-        certifications: input.certifications,
-        expiryDate: input.expiryDate.toISOString(),
-        id: subjectDid,
-        ingredientName: input.ingredientName,
-        origin: input.origin,
-        productionDate: input.productionDate.toISOString(),
-        ...(input.productionDateMeaning
-          ? { productionDateMeaning: input.productionDateMeaning }
-          : {}),
-        quantity: input.quantity,
-        supplierWallet,
-        unit: input.unit,
-      },
-      expirationDate: input.expiryDate.toISOString(),
-      id: `urn:uuid:${randomUUID()}`,
-      issuanceDate: (input.issuanceDate ?? new Date()).toISOString(),
-      issuer: {
-        blockchainAccountId: `eip155:${input.issuerOperatorChainId}:${supplierWallet}`,
-        id: input.issuerDid,
-        name: SUPPLIER_INGREDIENT_ISSUER_NAME,
-      },
-      type: ['VerifiableCredential', INGREDIENT_CREDENTIAL_TYPE],
-    },
-    proofFormat: 'jwt',
-    save: false,
-  });
-  const validated = ingredientCredentialSchema.parse(credential) as IngredientCredential;
-  await agent.dataStoreSaveVerifiableCredential({
-    verifiableCredential: validated as VerifiableCredential,
-  });
-  return { credential: validated, credentialHash: hashIngredientCredential(validated) };
 }
 
 export async function verifyIngredientCredential(
@@ -142,7 +76,10 @@ export async function verifyIngredientCredential(
         now: now.getTime() / 1_000,
       },
     });
-    if (!verification.verified) reasons.push('INVALID_SIGNATURE');
+    // `verification.issuer` is the DID whose key verified, not the issuer the payload names.
+    if (!verification.verified || verification.issuer !== credential.issuer.id) {
+      reasons.push('INVALID_SIGNATURE');
+    }
   } catch {
     reasons.push('INVALID_SIGNATURE');
   }

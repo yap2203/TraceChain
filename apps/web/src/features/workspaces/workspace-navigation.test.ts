@@ -65,3 +65,15 @@ it('names the actual counterparties while preserving existing destination IDs', 
     ['history', 'Products received'],
   ]);
 });
+
+it('replaces Manufacturer Browse navigation and keeps old evidence links usable', async () => {
+  const { workspacePage, workspacePath } = await import('./workspace-paths');
+  const labels = workspaceNavigationGroups('manufacturer').flatMap((group) =>
+    group.items.map(([, label]) => label),
+  );
+  expect(labels).toEqual(expect.arrayContaining(['My products', 'Orders', 'Evidence Exchange']));
+  for (const retired of ['Incoming product orders', 'Sent requests', 'Browse & requests'])
+    expect(labels).not.toContain(retired);
+  expect(workspacePage('manufacturer', 'ingredient-evidence')).toBe('sent-requests');
+  expect(workspacePath('manufacturer', 'evidence')).toBe('/manufacturer/information-requests');
+});

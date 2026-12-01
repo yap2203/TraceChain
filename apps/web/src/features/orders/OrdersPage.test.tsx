@@ -16,10 +16,8 @@ vi.mock('../production-flow/production-flow.transaction', () => ({
 const holderProof = vi.hoisted(() => ({
   selective: vi.fn().mockResolvedValue('holder-selected-proof'),
 }));
-vi.mock('../didcomm/didcomm-agent', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../didcomm/didcomm-agent')>()),
-  getActiveMessagingAgent: () => ({ did: 'did:key:test-holder' }),
-  createSelectiveCompanyIdentityPresentation: holderProof.selective,
+vi.mock('../production-flow/wallet-presentation', () => ({
+  createWalletPresentation: holderProof.selective,
 }));
 import { OrdersPage } from './OrdersPage';
 const actor = '0x1000000000000000000000000000000000000001';
@@ -396,7 +394,8 @@ describe('browse and request-only UI', () => {
         ? {
             format: 'COMPANY_IDENTITY_SD_JWT',
             sdJwt: 'authority-signed-selective-material',
-            holderDid: 'did:key:test-holder',
+            holderDid: '',
+            walletContext: { holder: actor },
             audience: 'supplier',
             challenge: 'challenge',
             expiresAt: '2000000000',
@@ -423,9 +422,6 @@ describe('browse and request-only UI', () => {
     expect(screen.queryByRole('button', { name: 'Back to requests' })).toBeNull();
     await screen.findByLabelText('Share companyName');
     expect(screen.queryByLabelText('Presentation key backup password')).toBeNull();
-    expect(
-      screen.getByRole('link', { name: 'Manage legacy presentation keys' }).getAttribute('href'),
-    ).toBe('/manufacturer/credentials#legacy-presentation-signing');
     expect((screen.getByLabelText('Share role') as HTMLInputElement).disabled).toBe(true);
     expect(
       (screen.getByLabelText('Share companyRegistrationNumber') as HTMLInputElement).checked,
@@ -434,13 +430,9 @@ describe('browse and request-only UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve selected claims & send proof' }));
     await waitFor(() =>
       expect(holderProof.selective).toHaveBeenCalledWith(
-        expect.anything(),
         'authority-signed-selective-material',
-        {
-          audience: 'supplier',
-          nonce: 'challenge',
-          claims: ['id', 'walletAddress', 'role', 'companyName'],
-        },
+        ['id', 'walletAddress', 'role', 'companyName'],
+        { holder: actor },
       ),
     );
   });

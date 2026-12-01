@@ -20,7 +20,7 @@ Confirmed business content remains discoverable from chain references and encryp
 | DIDComm delivery                                                                         | Existing local JSON state remains host-local and is outside Phase 2.                                                                                                                                                                |
 | Company-agent messaging keys                                                             | Backend encrypted key store; backend DIDComm encryption/decryption stays server-managed.                                                                                                                                            |
 | SIWE sessions/nonces                                                                     | Backend memory and an HttpOnly session-ID cookie. API restart requires signing in again.                                                                                                                                            |
-| Holder presentation-signing key                                                          | Browser memory while active; separate per-company scrypt/AES-256-GCM `tracechain-presentation-keystore.json` for portable recovery. The password is not stored. Existing encrypted recovery kits remain import-compatible.          |
+| Holder presentation signing                                                              | MetaMask signs in the browser. The web app holds no separate presentation key.                                                                                                                                                      |
 
 ### Legacy Veramo migration
 
@@ -176,22 +176,12 @@ does not reissue the credential. Gateway failure does not silently fall back to 
 The normal deployed content store supports remote retrieval; legacy injected test stores may use
 their explicit encrypted-payload adapter. The identity response exposes selected fields, not raw VC JSON.
 
-## Holder: restore the key and sign a new VP
+## Holder: sign a new presentation
 
-Retrieving a VC restores access to the credential; it does **not** restore the credential-bound
-presentation-signing key. Open the **Manage legacy presentation keys** link shown on the sharing screen (it opens **Company identity → Legacy Ed25519 presentation keys**), then import the separate
-holder-signing recovery kit with its own password. Confirm its DID matches the key bound to the
-credential, then preview and explicitly approve a new challenge/recipient-bound presentation.
-
-For a new presentation key, enter and confirm the backup password, download the encrypted keystore,
-confirm that the file and password were stored separately, and only then bind the key to the company.
-Closing or refreshing before binding loses only an unbound key; it cannot leave a credential bound to
-an unbacked key.
-
-A newly generated unrelated key cannot replace the bound key merely because the same wallet logged
-in. A wrong kit password, wrong holder, changed recipient/challenge, or revoked credential must fail.
-The offline backend recovery bundle and legacy company presentation-signing keystore are different
-formats and are not interchangeable.
+Holders sign with the same MetaMask account on any device. Older Ed25519 recovery kits can no longer
+be used to sign in the web app; such a credential needs a wallet-bound replacement from its issuer.
+Presentations already signed with those keys still verify. Keep old kit files if you may need them
+with an earlier version of the app.
 
 ## Scope and verification
 

@@ -13,11 +13,9 @@ import {
   companyRoleCredentialSchema,
   createOrGetAuthorityDid,
   createOrGetSupplierIssuerDid,
-  createIngredientEvidencePresentation,
   createTraceChainAgent,
   hashIngredientCredential,
   ingredientCredentialSchema,
-  issueIngredientCredential,
   issueCompanyRoleCredential,
   SEPOLIA_CHAIN_ID,
   type TraceChainAgent,
@@ -27,9 +25,32 @@ import {
   verifyIngredientEvidencePresentation,
   walletAddressToDid,
 } from '../src/index.js';
+import {
+  createIngredientEvidencePresentation,
+  issueIngredientCredential,
+} from './helpers/legacy-ingredient.js';
 
 const TEST_KMS_SECRET = 'a'.repeat(64);
 const ADMIN_WALLET = '0x1000000000000000000000000000000000000001';
+
+/** Signs the claims of an existing JWT again with another managed DID. */
+async function resign(
+  agent: TraceChainAgent,
+  jwt: string,
+  signerDid: string,
+  claims: Record<string, unknown>,
+) {
+  const [header, payload] = jwt.split('.') as [string, string];
+  const body = { ...JSON.parse(Buffer.from(payload, 'base64url').toString()), ...claims };
+  const data = `${header}.${Buffer.from(JSON.stringify(body)).toString('base64url')}`;
+  const signer = await agent.didManagerGet({ did: signerDid });
+  const signature = await agent.keyManagerSign({
+    algorithm: 'ES256K',
+    data,
+    keyRef: signer.keys[0]!.kid,
+  });
+  return `${data}.${signature}`;
+}
 
 const localEthrResolver: DIDResolver = async (did, parsed) => {
   const identifier = parsed.id.split(':').at(-1) ?? parsed.id;
@@ -221,6 +242,18 @@ describe('TraceChain SSI foundation', () => {
       expect(result.reasons).toContain('INVALID_SIGNATURE');
     });
 
+    it('rejects a credential signed by someone other than its claimed issuer', async () => {
+      const attacker = (await createOrGetAuthorityDid(agent, 'impostor-authority')).identifier.did;
+      const forged = structuredClone(credential);
+      forged.proof.jwt = await resign(agent, credential.proof.jwt, attacker, {
+        iss: attacker,
+        issuer: credential.issuer,
+      });
+      const result = await verifyCompanyRoleCredential(agent, forged, ADMIN_WALLET, authorityDid);
+      expect(result.verified).toBe(false);
+      expect(result.reasons).toContain('INVALID_SIGNATURE');
+    });
+
     it('rejects an untrusted issuer', async () => {
       const untrustedDid = (await createOrGetAuthorityDid(agent, 'untrusted-authority')).identifier
         .did;
@@ -377,6 +410,25 @@ describe('TraceChain SSI foundation', () => {
       ).toContain('WRONG_WALLET');
     });
 
+    it('rejects an Ingredient Credential signed by someone other than its claimed issuer', async () => {
+      const attacker = (
+        await createOrGetSupplierIssuerDid(agent, '0x7000000000000000000000000000000000000007')
+      ).identifier.did;
+      const forged = structuredClone(credential);
+      forged.proof.jwt = await resign(agent, credential.proof.jwt, attacker, {
+        iss: attacker,
+        issuer: credential.issuer,
+      });
+      const result = await verifyIngredientCredential(
+        agent,
+        forged,
+        supplierWallet,
+        issuerDid,
+        new Date('2026-11-06T00:00:00.000Z'),
+      );
+      expect(result.reasons).toContain('INVALID_SIGNATURE');
+    });
+
     it('uses a distinct, reusable issuer DID for each Supplier wallet', async () => {
       const same = await createOrGetSupplierIssuerDid(agent, supplierWallet);
       const other = await createOrGetSupplierIssuerDid(
@@ -484,6 +536,65 @@ describe('TraceChain SSI foundation', () => {
         expected,
       );
       expect(invalidSignature.reasons).toContain('INVALID_PRESENTATION_SIGNATURE');
+    });
+
+    describe('presentation values must be the signed ones', () => {
+      const verifier = '0x3000000000000000000000000000000000000003';
+      const expected = () => ({
+        batchId: `0x${'11'.repeat(32)}`,
+        challenge: 'signed-challenge',
+        domain: 'tracechain.local',
+        expectedIssuerDid: issuerDid,
+        now: new Date('2026-11-07T00:00:00.000Z'),
+        purpose: 'Verify ingredient provenance',
+        requestId: `0x${'22'.repeat(32)}`,
+        supplierWallet,
+        verifier,
+      });
+      const present = () => {
+        const { expectedIssuerDid, now, ...request } = expected();
+        return createIngredientEvidencePresentation(agent, {
+          ...request,
+          credential,
+          expirationDate: new Date('2026-11-08T00:00:00.000Z'),
+          holderDid: expectedIssuerDid,
+          issuedAt: new Date('2026-11-06T08:00:00.123Z'),
+        });
+      };
+
+      it('still verifies a stored presentation after a JSON round trip', async () => {
+        const stored = JSON.parse(JSON.stringify(await present()));
+        const result = await verifyIngredientEvidencePresentation(agent, stored, expected());
+        expect(result).toMatchObject({
+          credentialHash: hashIngredientCredential(credential),
+          reasons: [],
+          verified: true,
+        });
+      });
+
+      it('rejects a binding edited outside the signed JWT', async () => {
+        const edited = JSON.parse(JSON.stringify(await present()));
+        const requestId = `0x${'99'.repeat(32)}`;
+        edited.tracechainEvidenceBinding.requestId = requestId;
+        const result = await verifyIngredientEvidencePresentation(agent, edited, {
+          ...expected(),
+          requestId,
+        });
+        expect(result.verified).toBe(false);
+      });
+
+      it('rejects another signer who claims to be the Supplier holder', async () => {
+        const attacker = (
+          await createOrGetSupplierIssuerDid(agent, '0x8000000000000000000000000000000000000008')
+        ).identifier.did;
+        const forged = JSON.parse(JSON.stringify(await present()));
+        forged.proof.jwt = await resign(agent, forged.proof.jwt, attacker, {
+          holder: issuerDid,
+          iss: attacker,
+        });
+        const result = await verifyIngredientEvidencePresentation(agent, forged, expected());
+        expect(result.verified).toBe(false);
+      });
     });
   });
 });

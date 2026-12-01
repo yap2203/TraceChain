@@ -86,7 +86,9 @@ async function setup(
   buyerRole = CompanyRole.MANUFACTURER,
   selectiveDisclosure = false,
   registrationCountry?: string,
+  signingIssuer = issuer,
 ) {
+  let trusted: string | undefined = signingIssuer === issuer ? issuer : signingIssuer;
   const buyer = '0x3000000000000000000000000000000000000003',
     seller = '0x2000000000000000000000000000000000000002';
   const buyerKey = holder();
@@ -97,7 +99,7 @@ async function setup(
     companyRegistrationNumber: 'TEST-REG',
     registrationCountry,
     expirationDate: new Date(Date.now() + 3600000),
-    issuerDid: issuer,
+    issuerDid: signingIssuer,
     issuerOperatorChainId: 31337,
     issuerOperatorWallet: seller,
     role: buyerRole,
@@ -130,6 +132,7 @@ async function setup(
       role === (buyerRole === CompanyRole.MANUFACTURER ? 3 : 5),
   };
   const service = new ProductionFlowService({
+    trustedAuthorityDid: async () => trusted!,
     agentProvider: async () => agent,
     authService: auth as any,
     gateway: gateway as any,
@@ -205,6 +208,9 @@ async function setup(
     revoke: () => {
       active = false;
     },
+    trust: (did: string | undefined) => {
+      trusted = did;
+    },
   };
 }
 describe('order-bound Company Role VP verification with real holder and authority signatures', () => {
@@ -236,6 +242,58 @@ describe('order-bound Company Role VP verification with real holder and authorit
       });
     },
   );
+  describe('configured authority', () => {
+    const impostor = async () =>
+      (await createOrGetAuthorityDid(agent, 'order-test-impostor')).identifier.did;
+
+    it('rejects a presented Company Role VC that names its own issuer', async () => {
+      const fixture = await setup();
+      const forged = await issueCompanyRoleCredential(agent, {
+        applicationReference: id('application'),
+        companyId: 'company-id',
+        companyName: 'Registered test company',
+        companyRegistrationNumber: 'TEST-REG',
+        expirationDate: new Date(Date.now() + 3600000),
+        issuerDid: await impostor(),
+        issuerOperatorChainId: 31337,
+        issuerOperatorWallet: '0x2000000000000000000000000000000000000002',
+        role: CompanyRole.MANUFACTURER,
+        subjectDid: walletAddressToDid('0x3000000000000000000000000000000000000003'),
+        walletAddress: '0x3000000000000000000000000000000000000003',
+      });
+      await expect(
+        fixture.service.validateOrderIdentityPresentation(
+          'buyer',
+          fixture.orderId,
+          await fixture.sign({
+            credential: forged.credential,
+            credentialHash: forged.credentialHash,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: 'COMPANY_CREDENTIAL_INVALID' });
+    });
+
+    it('rejects a selective proof whose source VC is from another issuer', async () => {
+      const fixture = await setup(CompanyRole.MANUFACTURER, true, 'MY', await impostor());
+      const proof = await selectiveProof(fixture, {}, fixture.buyerKey, []);
+      fixture.trust(issuer);
+      await expect(
+        fixture.service.validateOrderIdentityPresentation('buyer', fixture.orderId, proof),
+      ).rejects.toMatchObject({ code: 'COMPANY_CREDENTIAL_INVALID', status: 409 });
+      await expect(
+        fixture.service.getCompanyIdentityProofMaterial('buyer', fixture.orderId),
+      ).rejects.toMatchObject({ code: 'COMPANY_CREDENTIAL_INVALID' });
+    });
+
+    it('fails closed when the authority is not configured', async () => {
+      const fixture = await setup(CompanyRole.MANUFACTURER, true, 'MY');
+      const proof = await selectiveProof(fixture, {}, fixture.buyerKey, []);
+      fixture.trust(undefined);
+      await expect(
+        fixture.service.validateOrderIdentityPresentation('buyer', fixture.orderId, proof),
+      ).rejects.toMatchObject({ code: 'AUTHORITY_DID_UNAVAILABLE', status: 503 });
+    });
+  });
   it('does not invent country for an older signed VC and blocks a fresh request requiring it', async () => {
     const fixture = await setup(CompanyRole.MANUFACTURER, true);
     fixture.workflows.get(fixture.orderId).identityProof.requiredClaims = [

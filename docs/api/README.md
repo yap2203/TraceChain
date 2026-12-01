@@ -107,20 +107,17 @@ process, without substituting “now”. Other RPC and contract validation failu
 `present`, `verify`, `decline`, `status`. Only the assigned Distributor can request/verify Supplier
 proof; only that Supplier can retrieve/present its credential. Synthetic delivery-proof references
 bind to the actual order and current assigned carrier, with independent challenge, purpose, claims,
-expiry and encrypted DIDComm reply thread. Signature/source hash/holder/wallet/role/lifecycle checks
+expiry and encrypted on-chain response reference. Signature/source hash/holder/wallet/role/lifecycle checks
 precede an unsigned verification attestation. Proof verification never confirms physical custody.
 
-## DIDComm ciphertext relay
+## DIDComm historical records
 
-Authenticated, currently authorized Manufacturer and Supplier sessions use `/api/didcomm` for the Stage 1 secure-message proof of concept:
+Authenticated, currently authorized companies can read historical records under `/api/didcomm`:
 
-- `POST /binding/challenge` issues a short-lived wallet-bound challenge.
-- `POST /binding` verifies a `did:key` DID-JWT control proof and saves the public SIWE-wallet association.
-- `GET /directory` returns verified public messaging recipients.
-- `GET /mailbox` returns only envelopes involving the authenticated company's bound DID.
-- `POST /relay` accepts only the Manufacturer request and Supplier acknowledgement message types with role, recipient, expiry, duplicate and thread checks.
+- `GET /directory` returns known messaging identities of currently authorized participants.
+- `GET /mailbox` returns only envelopes involving the authenticated company's DID.
 
-The API stores encrypted DIDComm envelopes and routing metadata only. Participant private keys and decrypted message bodies are never accepted by these endpoints.
+Nothing creates new messaging keys or messages. Stored envelopes remain encrypted.
 
 The integrated production evidence flow also provides participant-scoped retrieval and separate
 verification/decision operations:
@@ -133,9 +130,8 @@ verification/decision operations:
 
 Private details are restricted to the exact Supplier and requesting Manufacturer or Retailer wallets
 recorded for the request. Unrelated callers receive not found so the endpoint does not disclose that
-a private record exists. The authenticated API returns the existing backend-signed VP so the Supplier
-browser can encrypt it for the verified DIDComm recipient; plaintext is not written to relay logs or
-URLs.
+a private record exists. New responses are signed by the Supplier in the browser; historical
+backend-signed presentations remain verifiable.
 
 The Express API defaults to `http://localhost:3000`. It accepts credentialed browser requests only from the configured `FRONTEND_URL` origin. All authentication responses set `Cache-Control: no-store`, and authentication request bodies are limited to 10 KB.
 
@@ -375,7 +371,7 @@ The following endpoints require a SIWE session and a fresh matching on-chain rol
 - `GET /api/production-flow/retailers` returns active verified Retailer identities as company name, role, and wallet address; the wallet remains the transaction recipient.
 - `POST /api/production-flow/distributor/transfers/prepare` rechecks Distributor authorization, product transferability, inventory, Retailer role and permission, encrypts shipment details, and returns idempotent unsigned `CustodyTransfer.createTransfer` calldata. A retry reports completion only after the on-chain record matches and is `AwaitingReceipt`.
 
-Workflow retries reuse ignored metadata under `.tracechain/issuance/production-flow.json` and reject changed inputs. The repository uses atomic replacement, preserves records across API restarts, and fails closed without overwriting a malformed file. Complete credentials, VPs, private metadata, encryption keys, and pinning credentials are never returned to the browser. The current JWT VP contains the complete Ingredient Credential; selective disclosure is not supported or claimed.
+Workflow retries reuse ignored metadata under `.tracechain/issuance/production-flow.json` and reject changed inputs. The repository uses atomic replacement, preserves records across API restarts, and fails closed without overwriting a malformed file. Complete credentials, VPs, private metadata, encryption keys, and pinning credentials are never returned to the browser. Historical full-JWT presentations contain the complete Ingredient Credential; current SD-JWT credentials disclose selected claims.
 
 ### `POST /api/custody-transfers/resolve-qr`
 
@@ -566,7 +562,7 @@ Prepared transactions contain `chainId`, `to`, `data`, and `value`. The frontend
 The former raw backend-key `POST /api/ssi/storage-key-backup` route is removed and returns 404.
 Its replacement exports only the encrypted portable Admin bundle through the authorization rules
 above. Credential issuance and authenticated IPFS retrieval/verification require an unlocked
-bundle. Company presentation-signing recovery uses a different per-company keystore.
+bundle.
 See [storage and recovery](../STORAGE_AND_RECOVERY.md).
 
 ### Role workflows (2026-11-16)

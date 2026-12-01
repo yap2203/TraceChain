@@ -43,7 +43,6 @@ import {
 import { workspacePath } from '../workspaces/workspace-paths';
 import { OrderLifecycle } from './OrderLifecycle';
 import type { WorkspaceRole } from '../workspaces/workspace-navigation';
-import { PresentationSigningSettingsLink } from '../didcomm/HolderSigningKeyPanel';
 import { getEvidenceDetails, prepareEvidenceRequest } from '../production-flow/production-flow.api';
 import { CatalogueBrowser, CatalogueSkeleton } from './CatalogueBrowser';
 import { SupplierStockSummary } from './SupplierStockSummary';
@@ -1317,9 +1316,6 @@ export function OrdersPage({
                               ([label, value]) => ({ label, value: String(value) }),
                             )}
                           />
-                        )}
-                        {identityMaterial && !identityMaterial.walletContext && (
-                          <PresentationSigningSettingsLink role={role} />
                         )}
                         {identityMaterial.format === 'COMPANY_IDENTITY_SD_JWT' &&
                           identityMaterial.requiredClaims.some(

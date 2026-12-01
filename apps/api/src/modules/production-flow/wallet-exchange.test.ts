@@ -11,8 +11,10 @@ import {
   createOrGetAuthorityDid,
   issueCompanyRoleCredential,
   issueIngredientSdJwt,
+  serializeIngredientCredential,
   type TraceChainAgent,
 } from '@tracechain/ssi';
+import { issueIngredientCredential } from '../../../../../packages/ssi/test/helpers/legacy-ingredient.js';
 import { IpfsEncryptedCredentialStore } from '../ssi/encrypted-credential.store.js';
 import { JsonProductionFlowRepository } from './production-flow.repository.js';
 import { ProductionFlowService } from './production-flow.service.js';
@@ -340,8 +342,9 @@ async function setup() {
       },
     }),
   };
-  function service(name: string, verifierAgent: TraceChainAgent) {
+  function service(name: string, verifierAgent: TraceChainAgent, trusted = issuerDid) {
     return new ProductionFlowService({
+      trustedAuthorityDid: async () => trusted,
       agentProvider: async () => verifierAgent,
       authService: auth,
       contentStore: store,
@@ -399,6 +402,9 @@ async function setup() {
     refs,
     evidence,
     store,
+    batch,
+    metadata,
+    issuerDid,
     revoked,
     credential,
     sign,
@@ -491,6 +497,91 @@ describe('Wallet exchange across independent API data directories', () => {
       .reviewEvidence(f.manufacturer.address, prepared.requestId);
     expect(view.sharedClaims).not.toHaveProperty('countryOfOrigin');
     expect(view.unmetRequirements).toEqual(['Country of origin is required.']);
+  });
+  it('lets the holder of an older full JWT credential still share it with a wallet signature', async () => {
+    const f = await setup();
+    // The helper is typed against SSI source while this agent comes from the built package.
+    const { credential } = await issueIngredientCredential(f.agentA as never, {
+      allergenInformation: 'None',
+      batchId: 'ingredient-batch',
+      category: 'cocoa',
+      certifications: [],
+      expiryDate: new Date(f.expires * 1000),
+      ingredientName: 'Actual cocoa',
+      issuanceDate: new Date((f.now - 10) * 1000),
+      issuerDid: f.issuerDid,
+      issuerOperatorChainId: 11155111,
+      origin: 'Ghana',
+      productionDate: new Date((f.now - 20) * 1000),
+      quantity: '100',
+      supplierWallet: f.supplier.address,
+      unit: 'g',
+    });
+    const signed = serializeIngredientCredential(credential);
+    const stored = await f.store.encryptAndStore(
+      JSON.stringify({ credential, metadata: f.metadata }),
+      credential.id,
+    );
+    f.batch.credentialId = id(credential.id);
+    f.batch.encryptedCid = f.credential.encryptedCid = stored.cid;
+    f.credential.credentialHash = sha(signed);
+    const a = f.service('API-A', f.agentA);
+    const prepared = await a.prepareEvidenceRequest(f.manufacturer.address, {
+      operationId: crypto.randomUUID(),
+      batchId: f.batchId,
+      dueAt: new Date((f.now + 600) * 1000),
+      claims: ['origin'],
+      requiredClaims: ['origin'],
+      reason: 'Origin check',
+    } as any);
+    f.apply(prepared.transaction);
+    const material: any = await a.prepareEvidenceResponse(f.supplier.address, prepared.requestId);
+    expect(material.state).toBe('HOLDER_SIGNATURE_REQUIRED');
+    expect(material.holderSigning.credential).toBe(signed);
+    const share = async (presentation: string) => {
+      const context = material.holderSigning.walletContext;
+      const data = walletProofData(presentation, context);
+      return JSON.stringify({
+        format: WALLET_VP_FORMAT,
+        presentation,
+        proof: {
+          context,
+          signature: await f.supplier.signTypedData(data.domain, data.types, data.value),
+        },
+      });
+    };
+    await expect(
+      a.prepareEvidenceResponse(f.supplier.address, prepared.requestId, {
+        presentation: await share(signed.replace('Ghana', 'Peru')),
+      }),
+    ).rejects.toThrow(/differs from the issued credential/);
+    const response = await a.prepareEvidenceResponse(f.supplier.address, prepared.requestId, {
+      presentation: await share(signed),
+    });
+    f.apply(response.transaction);
+    const verifier = f.service('API-B', f.agentB);
+    const checked = await verifier.verifyEvidence(f.manufacturer.address, prepared.requestId);
+    expect(checked.checks.every((check) => check.passed)).toBe(true);
+  });
+  it('refuses a response when the on-chain credential issuer is not the batch Supplier', async () => {
+    const f = await setup();
+    const a = f.service('API-A', f.agentA);
+    const prepared = await a.prepareEvidenceRequest(f.manufacturer.address, {
+      operationId: crypto.randomUUID(),
+      batchId: f.batchId,
+      dueAt: new Date((f.now + 600) * 1000),
+      claims: ['countryOfOrigin'],
+      requiredClaims: ['countryOfOrigin'],
+      reason: 'Origin check',
+      policy: { policyVersion: 2, template: 'custom', allowUnknownAllergens: false },
+    } as any);
+    f.apply(prepared.transaction);
+    const material = await a.prepareEvidenceResponse(f.supplier.address, prepared.requestId);
+    const presentation = await f.sign(material.holderSigning, f.supplier, []);
+    f.credential.issuer = f.stranger.address;
+    await expect(
+      a.prepareEvidenceResponse(f.supplier.address, prepared.requestId, { presentation }),
+    ).rejects.toMatchObject({ status: 409 });
   });
   it('opens the request and responds on empty B, then verifies on restarted A without a holder kit', async () => {
     const f = await setup();
@@ -666,6 +757,14 @@ describe('Wallet exchange across independent API data directories', () => {
       expect(await f.agentB.didManagerFind()).toHaveLength(0);
     },
   );
+  it('refuses to bind a wallet to a Company Role VC from another authority', async () => {
+    const f = await setup();
+    const a = f.service('API-A', f.agentA, 'did:ethr:sepolia:0x' + '0'.repeat(40));
+    f.setPresenter(f.manufacturer.address);
+    await expect(a.prepareCompanyWalletBinding(f.manufacturer.address)).rejects.toThrow(
+      'could not be verified',
+    );
+  });
   it('lets the requesting company reject shared company evidence with a reason', async () => {
     const f = await setup();
     const presenter = f.manufacturer,

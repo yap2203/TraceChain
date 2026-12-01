@@ -4,7 +4,6 @@ import { missingLegacyIngredientClaims } from './legacy-ingredient-claims.js';
 import { createHash, randomBytes } from 'node:crypto';
 
 import {
-  createIngredientEvidencePresentation,
   companyRoleCredentialSchema,
   ingredientCredentialSchema,
   readIngredientSdJwtClaims,
@@ -88,6 +87,8 @@ interface Dependencies {
   companyReferences?: () => CompanyProofReferences;
   validateDeliveryIdentity?: (workflow: EvidenceWorkflowRecord) => Promise<boolean>;
   agentProvider: TraceChainAgentProvider;
+  /** DID of the configured TraceChain authority: the only trusted Company Role VC issuer. */
+  trustedAuthorityDid?: () => Promise<string>;
   authService: AuthService;
   clock?: () => Date;
   contentStore: CredentialContentStore;
@@ -115,22 +116,6 @@ interface EvidenceRequestPrivatePayload {
 }
 
 export class ProductionFlowService {
-  async resolveEvidenceMessagingParticipants(requestId: string) {
-    const workflow = await this.dependencies.repository.findEvidence(requestId);
-    if (!workflow || workflow.orderContext) return undefined;
-    const chain = await this.dependencies.gateway.getEvidenceRequest(requestId);
-    if (!chain || ![1, 2, 3].includes(chain.status) || chain.dueAt <= this.nowSeconds())
-      return undefined;
-    this.assertRequestMatches(chain, workflow);
-    return {
-      requester: chain.requester,
-      supplier: chain.supplier,
-      identityRequestAllowed:
-        chain.status === 1 &&
-        workflow.identityProof?.status === 'REQUESTED' &&
-        workflow.identityProof.expiresAt > this.nowSeconds(),
-    };
-  }
   async validateOrderIdentityPresentation(
     sessionId: string | undefined,
     orderId: string,
@@ -319,6 +304,21 @@ export class ProductionFlowService {
     this.clock = dependencies.clock ?? (() => new Date());
   }
 
+  private async trustedAuthorityDid() {
+    const did = await this.dependencies.trustedAuthorityDid?.().catch((error: unknown) => {
+      const { name, code } = (error ?? {}) as { name?: string; code?: string };
+      console.warn('Authority identity lookup failed', { name, code });
+      return undefined;
+    });
+    if (!did)
+      throw new ProductionFlowApiError(
+        'AUTHORITY_DID_UNAVAILABLE',
+        'The TraceChain authority identity is not configured.',
+        503,
+      );
+    return did;
+  }
+
   private async companySource(wallet: string, expectedHash: string) {
     const reference = await this.dependencies.gateway.companyCredential?.(wallet);
     if (reference) {
@@ -402,8 +402,7 @@ export class ProductionFlowService {
     const proof = workflow.identityProof!;
     const hash = session.onChainAuthorization!.credentialHash!;
     const credential = await this.companySource(session.address, hash);
-    const issuerDid =
-      typeof credential.issuer === 'string' ? credential.issuer : credential.issuer.id;
+    const issuerDid = await this.trustedAuthorityDid();
     const verified = await verifyCompanyRoleCredential(
       await this.dependencies.agentProvider(),
       credential,
@@ -1249,7 +1248,7 @@ export class ProductionFlowService {
     if (!identity)
       throw new ProductionFlowApiError(
         'HOLDER_KEY_BINDING_REQUIRED',
-        'Create or restore the wallet-bound messaging identity before presenting company identity.',
+        'Company identity sharing requires the company proof registry.',
         409,
       );
     const authorization = session.onChainAuthorization!;
@@ -1269,8 +1268,7 @@ export class ProductionFlowService {
     );
     if (proof.selectiveDisclosure) {
       const agent = await this.dependencies.agentProvider();
-      const issuerDid =
-        typeof credential.issuer === 'string' ? credential.issuer : credential.issuer.id;
+      const issuerDid = await this.trustedAuthorityDid();
       const verified = await verifyCompanyRoleCredential(
         agent,
         credential,
@@ -2770,76 +2768,41 @@ export class ProductionFlowService {
         409,
       );
     }
-    if (this.dependencies.gateway.presentationDomain) {
-      if (!holderPresentation)
-        throw new ProductionFlowApiError(
-          'HOLDER_SIGNATURE_REQUIRED',
-          'Approve the complete legacy credential with MetaMask before sharing.',
-          409,
-        );
-      const wallet = parseWalletPresentation(holderPresentation);
-      if (!wallet || wallet.presentation !== canonical(credential))
-        throw this.recordMismatch(
-          'The full credential holder proof differs from the issued credential.',
-        );
-      verifyWalletPresentation(wallet, {
-        ...this.dependencies.gateway.presentationDomain(),
-        requestId: workflow.requestId,
-        verifier: workflow.requester,
-        holder: supplierWallet,
-        batchId: workflow.batchId,
-        purpose: request.reason!,
-        challenge: request.challenge,
-        now: this.nowSeconds(),
-        expiresAt: Math.min(workflow.dueAt, ingredient.expiresAt),
-      });
-      const stored = await this.store(holderPresentation, `${workflow.requestId}-presentation`);
-      return {
-        credentialId: ingredient.credentialId,
-        presentationCid: stored.cid,
-        presentationHash: sha256(holderPresentation),
-        presentationExpiresAt: wallet.proof.context.expiresAt,
-        presentationPayload: stored.payload,
-      };
-    }
-    const presentationExpiresAt = Math.min(ingredient.expiresAt, this.nowSeconds() + 48 * 60 * 60);
-    const presentation = await createIngredientEvidencePresentation(agent, {
-      batchId: workflow.batchId,
-      challenge: request.challenge,
-      credential,
-      domain: this.dependencies.presentationDomain ?? 'tracechain.local',
-      expirationDate: new Date(presentationExpiresAt * 1_000),
-      holderDid: ingredient.issuerDid,
-      purpose: request.reason ?? 'Ingredient evidence verification',
-      requestId: workflow.requestId,
-      supplierWallet,
-      verifier: workflow.requester,
-    });
-    const checked = await verifyIngredientEvidencePresentation(agent, presentation, {
-      batchId: workflow.batchId,
-      challenge: request.challenge,
-      domain: this.dependencies.presentationDomain ?? 'tracechain.local',
-      expectedIssuerDid: ingredient.issuerDid,
-      now: this.clock(),
-      purpose: request.reason ?? 'Ingredient evidence verification',
-      requestId: workflow.requestId,
-      supplierWallet,
-      verifier: workflow.requester,
-    });
-    if (!checked.verified)
+    // The holder signs in the browser; the API never signs a presentation on their behalf.
+    if (!this.dependencies.gateway.presentationDomain)
       throw new ProductionFlowApiError(
-        'PRESENTATION_INVALID',
-        'The generated presentation failed verification.',
-        500,
+        'PRESENTATION_DOMAIN_UNAVAILABLE',
+        'Wallet presentation signing is not configured.',
+        503,
       );
-    const serialized = canonical(presentation);
-    const presentationHash = sha256(serialized);
-    const stored = await this.store(serialized, `${workflow.requestId}-presentation`);
+    if (!holderPresentation)
+      throw new ProductionFlowApiError(
+        'HOLDER_SIGNATURE_REQUIRED',
+        'Approve the complete legacy credential with MetaMask before sharing.',
+        409,
+      );
+    const wallet = parseWalletPresentation(holderPresentation);
+    if (!wallet || wallet.presentation !== canonical(credential))
+      throw this.recordMismatch(
+        'The full credential holder proof differs from the issued credential.',
+      );
+    verifyWalletPresentation(wallet, {
+      ...this.dependencies.gateway.presentationDomain(),
+      requestId: workflow.requestId,
+      verifier: workflow.requester,
+      holder: supplierWallet,
+      batchId: workflow.batchId,
+      purpose: request.reason!,
+      challenge: request.challenge,
+      now: this.nowSeconds(),
+      expiresAt: Math.min(workflow.dueAt, ingredient.expiresAt),
+    });
+    const stored = await this.store(holderPresentation, `${workflow.requestId}-presentation`);
     return {
       credentialId: ingredient.credentialId,
       presentationCid: stored.cid,
-      presentationExpiresAt,
-      presentationHash,
+      presentationHash: sha256(holderPresentation),
+      presentationExpiresAt: wallet.proof.context.expiresAt,
       presentationPayload: stored.payload,
     };
   }
@@ -3682,6 +3645,8 @@ export class ProductionFlowService {
         'The company identity-proof request has expired.',
         409,
       );
+    // Resolved outside the try so an authority outage is not reported as an invalid proof.
+    const trustedIssuer = await this.trustedAuthorityDid();
     const walletPresentation = parseWalletPresentation(presentation);
     let jwt;
     let selectedClaims: Record<string, unknown> | undefined;
@@ -3712,8 +3677,12 @@ export class ProductionFlowService {
           String(p.sourceCredentialHash),
         );
         const sourceIssuer = typeof source.issuer === 'string' ? source.issuer : source.issuer.id;
-        if (p.iss !== sourceIssuer)
-          throw new Error('The derived proof was not issued by the original authority.');
+        if (p.iss !== sourceIssuer || sourceIssuer !== trustedIssuer)
+          throw new ProductionFlowApiError(
+            'COMPANY_CREDENTIAL_INVALID',
+            'The company proof was not issued by the configured TraceChain authority.',
+            409,
+          );
         if (
           p.policyVersion === 2 &&
           (p.sourceCredentialId !== source.id ||
@@ -3825,16 +3794,12 @@ export class ProductionFlowService {
           409,
         );
     }
-    const issuer =
-      typeof credential.data.issuer === 'string'
-        ? credential.data.issuer
-        : credential.data.issuer.id;
     const agent = await this.dependencies.agentProvider();
     const checked = await verifyCompanyRoleCredential(
       agent,
       credential.data,
       proof.presenterWallet,
-      issuer,
+      trustedIssuer,
       this.clock(),
     );
     const presentedHash = String(payload.credentialHash ?? '');
