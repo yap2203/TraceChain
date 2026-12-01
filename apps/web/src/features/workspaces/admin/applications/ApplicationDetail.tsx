@@ -63,6 +63,7 @@ export function AppDetail({
         throw new Error('The API transaction targets a different chain.');
       const transaction = await sendPreparedTransaction(signer, prepared);
       await transaction.wait();
+      setRejecting(false);
       await onChanged();
     } catch (cause) {
       setError(reportError(cause, 'Transaction failed.'));
@@ -87,6 +88,12 @@ export function AppDetail({
     workflowPending.current = true;
     setBusy(true);
     setError('');
+    // Opened before the API call so one loading dialog covers saving and both transactions.
+    const progress = beginWorkflowProgress(
+      app.status === 'pending' ? ['Approve application', 'Register credential'] : [],
+      0,
+      'Saving credential',
+    );
     try {
       const issued = await issueCompanyRoleCredential({
         applicationId: app.id,
@@ -102,23 +109,18 @@ export function AppDetail({
       ].filter((transaction): transaction is NonNullable<typeof transaction> =>
         Boolean(transaction),
       );
+      // A retry may have only the registration left.
+      if (app.status === 'pending' && transactions.length === 1) progress.advance();
       const provider = new BrowserProvider(window.ethereum);
       const signer = await provider.getSigner();
-      const progress =
-        transactions.length > 1
-          ? beginWorkflowProgress(['Approve application', 'Register credential'])
-          : undefined;
-      try {
-        for (const prepared of transactions) {
-          if (BigInt(prepared.chainId) !== targetChainId)
-            throw new Error('The API transaction targets a different chain.');
-          const transaction = await sendPreparedTransaction(signer, prepared);
-          if (!(await transaction.wait())) throw new Error('A transaction was not confirmed.');
-          progress?.advance();
-        }
-      } finally {
-        progress?.finish();
+      for (const prepared of transactions) {
+        if (BigInt(prepared.chainId) !== targetChainId)
+          throw new Error('The API transaction targets a different chain.');
+        const transaction = await sendPreparedTransaction(signer, prepared);
+        if (!(await transaction.wait())) throw new Error('A transaction was not confirmed.');
+        progress.advance('Preparing the next transaction');
       }
+      progress.finish();
       setApproving(false);
       notify(
         'Company credential approved and activated. The company can access it from Company identity.',
@@ -128,6 +130,7 @@ export function AppDetail({
     } catch (cause) {
       setError(reportError(cause, 'Credential issuance failed.'));
     } finally {
+      progress.finish();
       workflowPending.current = false;
       setBusy(false);
     }

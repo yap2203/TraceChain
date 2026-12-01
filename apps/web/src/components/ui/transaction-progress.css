@@ -14,6 +14,12 @@
   background: var(--color-surface, var(--color-background));
 }
 
+/* An open review dialog stays mounted, keeping its input, but must not show behind this one. */
+body:has(.transaction-progress[open]) .workspace-dialog,
+body:has(.transaction-progress[open]) .workspace-dialog::backdrop {
+  visibility: hidden;
+}
+
 /* Same scrim as the shared workspace dialog. */
 .transaction-progress::backdrop {
   background: rgba(0, 0, 0, 0.6);

@@ -23,7 +23,8 @@ export function TransactionProgress() {
     return () => {
       if (typeof element.close === 'function') element.close();
       else element.removeAttribute('open');
-      document.body.style.overflow = overflow;
+      // A dialog that had already locked scrolling unlocks it itself.
+      if (overflow !== 'hidden') document.body.style.overflow = overflow;
       previousFocus?.focus();
     };
   }, [active]);

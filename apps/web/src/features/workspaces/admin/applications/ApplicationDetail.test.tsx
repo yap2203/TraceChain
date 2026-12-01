@@ -2,12 +2,14 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ChainApplication } from './types';
+import { transactionProgress, workflowProgress } from '../../../blockchain/transaction-progress';
+import { TransactionProgress } from '../../../../components/ui/TransactionProgress';
 
 const mocks = vi.hoisted(() => ({ issue: vi.fn(), send: vi.fn(), notify: vi.fn() }));
 vi.mock('../../../auth/auth.api', () => ({ issueCompanyRoleCredential: mocks.issue }));
 vi.mock('../../../blockchain/blockchain.api', () => ({
   sendPreparedTransaction: mocks.send,
-  prepareApplicationRejection: vi.fn(),
+  prepareApplicationRejection: vi.fn(async () => ({ chainId: 31337 })),
 }));
 vi.mock('../../../registration/ApplicationDocumentsPanel', () => ({
   ApplicationDocumentsPanel: () => null,
@@ -39,13 +41,18 @@ it.each(['pending', 'approved'] as const)(
     const changed = vi.fn(async () => undefined);
     Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
     const prepared = { chainId: 31337, to: '0x123', data: '0x', value: '0x0' };
-    mocks.issue.mockResolvedValue({
+    let whileIssuing: string | undefined;
+    const issued = {
       issuanceState: status === 'approved' ? 'CREDENTIAL_ACTIVE' : 'CREDENTIAL_PREPARED',
       credential: { private: 'credential' },
       credentialId: 'test-id',
       ...(status === 'pending'
         ? { approvalTransaction: prepared, credentialRegistrationTransaction: prepared }
         : {}),
+    };
+    mocks.issue.mockImplementation(async () => {
+      whileIssuing = transactionProgress();
+      return issued;
     });
     mocks.send.mockResolvedValue({ wait: async () => ({ status: 1 }) });
     const app = {
@@ -62,7 +69,13 @@ it.each(['pending', 'approved'] as const)(
       encryptedProfileCid: 'cid',
       previousApplicationId: '0x0',
     } satisfies ChainApplication;
-    render(<AppDetail app={app} onBack={() => undefined} onChanged={changed} />);
+    // Same order as App.tsx: the page, then the loading dialog.
+    render(
+      <>
+        <AppDetail app={app} onBack={() => undefined} onChanged={changed} />
+        <TransactionProgress />
+      </>,
+    );
     fireEvent.click(
       screen.getByRole('button', {
         name:
@@ -82,5 +95,64 @@ it.each(['pending', 'approved'] as const)(
       'success',
     );
     expect(screen.queryByRole('dialog')).toBeNull();
+    // One loading dialog covers saving the credential and signing, then goes away.
+    expect(whileIssuing).toBe('preparing');
+    expect(transactionProgress()).toBeUndefined();
+    await waitFor(() => expect(document.body.style.overflow).toBe(''));
   },
 );
+
+it('marks approval as done when only the credential registration is left', async () => {
+  const changed = vi.fn(async () => undefined);
+  Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
+  mocks.issue.mockResolvedValue({
+    credentialRegistrationTransaction: { chainId: 31337 },
+  });
+  let completed: number | undefined;
+  mocks.send.mockImplementation(async () => {
+    completed = workflowProgress()?.completed;
+    return { wait: async () => ({ status: 1 }) };
+  });
+  const app = {
+    id: '0x123',
+    applicant: '0x1000000000000000000000000000000000000001',
+    companyName: 'Test Company',
+    companyRegistrationNumber: 'TEST-1',
+    registrationCountry: 'MY',
+    requestedRole: 'Supplier',
+    status: 'pending',
+    submittedAt: 1,
+    updatedAt: 1,
+    profileHash: 'hash',
+    encryptedProfileCid: 'cid',
+    previousApplicationId: '0x0',
+  } satisfies ChainApplication;
+  render(<AppDetail app={app} onBack={() => undefined} onChanged={changed} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Issue credential & approve' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Issue and approve' }));
+  await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+  expect(completed).toBe(1);
+});
+
+it('closes the rejection dialog once the rejection is confirmed', async () => {
+  const changed = vi.fn(async () => undefined);
+  Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
+  mocks.send.mockResolvedValue({ wait: async () => ({ status: 1 }) });
+  const app = {
+    id: '0x123',
+    applicant: '0x1000000000000000000000000000000000000001',
+    requestedRole: 'Supplier',
+    status: 'pending',
+    submittedAt: 1,
+    updatedAt: 1,
+    profileHash: 'hash',
+    encryptedProfileCid: 'cid',
+    previousApplicationId: '0x0',
+  } satisfies ChainApplication;
+  render(<AppDetail app={app} onBack={() => undefined} onChanged={changed} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Reject on-chain' }));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Missing documents' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm rejection' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(changed).toHaveBeenCalledTimes(1);
+});
