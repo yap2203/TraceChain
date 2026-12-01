@@ -134,9 +134,13 @@ function LoginPage() {
       notify(walletState.message, 'error');
   }, [walletState.phase, walletState.message]);
   const authPresentation = getLoginAuthPresentation(walletState);
-  const isWalletBusy = ['connecting', 'restoring', 'signing', 'verifying'].includes(
-    walletState.phase,
-  );
+  const isWalletBusy = [
+    'connecting',
+    'restoring',
+    'signing',
+    'signature_pending',
+    'verifying',
+  ].includes(walletState.phase);
   const connectButtonLabel = {
     authenticated: 'Wallet verified',
     connecting: 'Connecting…',
@@ -146,6 +150,7 @@ function LoginPage() {
     rejected: 'Try again',
     restoring: 'Restoring session…',
     signing: 'Waiting for signature…',
+    signature_pending: 'Check MetaMask',
     switch_required: `Switch to ${chainConfig.name}`,
     unavailable: 'MetaMask not detected',
     verifying: 'Verifying signature…',
@@ -451,7 +456,9 @@ function LoginPage() {
                           <strong>{connectButtonLabel}</strong>
                           <small>{walletState.message}</small>
                         </span>
-                        {walletState.phase === 'connecting' && (
+                        {['connecting', 'signing', 'signature_pending'].includes(
+                          walletState.phase,
+                        ) && (
                           <button
                             className="wallet-connection-cancel"
                             onClick={() => void cancelConnection()}
@@ -492,7 +499,7 @@ function LoginPage() {
                     </button>
                   </div>
                 )}
-                {walletState.phase !== 'mobile_connecting' && (
+                {walletState.phase !== 'mobile_connecting' && !isWalletBusy && (
                   <p
                     className={`wallet-auth-message wallet-auth-message--${walletState.phase}`}
                     role={walletState.phase === 'error' ? 'alert' : 'status'}

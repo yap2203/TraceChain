@@ -44,6 +44,22 @@ vi.mock('./useWalletAuthentication', () => ({
 }));
 
 describe('login wallet connection tabs', () => {
+  it('keeps a pending signature visible, disables another login and offers cancellation', () => {
+    walletMocks.state.phase = 'signature_pending';
+    walletMocks.state.message = 'A sign-in request is already open in MetaMask.';
+    render(
+      <MemoryRouter>
+        <LoginPage />
+      </MemoryRouter>,
+    );
+    const connect = screen.getByRole('button', { name: 'Check MetaMask' });
+    expect((connect as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('A sign-in request is already open in MetaMask.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(walletMocks.cancelConnection).toHaveBeenCalledOnce();
+    expect(walletMocks.connectMobile).not.toHaveBeenCalled();
+  });
+
   beforeAll(() => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,

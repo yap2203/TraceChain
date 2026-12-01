@@ -177,6 +177,22 @@ comments. Never commit `.env`, and never put a secret in a `VITE_` variable.
 | Storage   | `IPFS_UPLOAD_PROVIDER`, `IPFS_ENCRYPTION_KEY`, `IPFS_GATEWAY_URL`, `FILEBASE_*` or `IPFS_PINNING_*` |
 | Data      | `TRACECHAIN_DATA_DIR` (default `.tracechain`)                                                       |
 
+### Mobile QR login
+
+On a separate frontend service such as Render's `tracechain-web`, set `VITE_CHAIN_RPC_URL`
+to a browser-safe Sepolia RPC endpoint, then rebuild the frontend. It takes precedence over
+`CHAIN_RPC_URL` on that build service. API-only RPC settings do not configure the browser wallet.
+Restrict any browser-visible provider key; never use a privileged secret.
+
+Choose **Mobile QR**, scan the fresh code with MetaMask, then approve the connection and login
+signature. Each attempt starts a fresh phone pairing. The app allows up to three minutes;
+MetaMask controls its own QR expiry and may end it sooner. Use **Try again** after expiry.
+
+If a sign-in request is already open in MetaMask, approve or reject it there, then choose **Cancel**
+and reconnect. Cancelling here does not dismiss a wallet prompt. Duplicate signing is blocked,
+late cancelled results are ignored, and stalled transport cleanup has a five-second deadline.
+Company authorization and the five-minute SIWE nonce expiry are unchanged.
+
 ## Development
 
 | Command                               | Purpose                                              |

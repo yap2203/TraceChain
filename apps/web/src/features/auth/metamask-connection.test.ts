@@ -46,6 +46,74 @@ function setup({
 }
 
 describe('MetaMask Connect adapter', () => {
+  it('bounds stalled cleanup and never reconnects a client still closing', async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter, client } = setup();
+      vi.mocked(client.disconnect).mockReturnValue(new Promise(() => undefined));
+      const first = expect(adapter.connect({}, 'mobile')).rejects.toThrow('could not close');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await first;
+      const retry = expect(adapter.connect({}, 'mobile')).rejects.toThrow('could not close');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await retry;
+      expect(client.disconnect).toHaveBeenCalledOnce();
+      expect(client.connect).not.toHaveBeenCalled();
+      const cancelling = expect(adapter.disconnect()).rejects.toThrow('could not close');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await cancelling;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens a fresh mobile connection instead of silently reusing the last phone session', async () => {
+    const { adapter, client, factory } = setup();
+    const nextAccount = '0x2000000000000000000000000000000000000002';
+    vi.mocked(client.connect)
+      .mockResolvedValueOnce({ accounts: [ACCOUNT], chainId: TARGET_CHAIN_HEX })
+      .mockResolvedValueOnce({ accounts: [nextAccount], chainId: TARGET_CHAIN_HEX });
+    await adapter.connect({}, 'mobile');
+    const secondPhone = await adapter.connect({}, 'mobile');
+    expect(secondPhone.accounts).toEqual([nextAccount]);
+    expect(factory).toHaveBeenCalledOnce();
+    expect(client.disconnect).toHaveBeenCalledTimes(2);
+    expect(client.connect).toHaveBeenLastCalledWith({
+      chainIds: [TARGET_CHAIN_HEX],
+      forceRequest: true,
+    });
+  });
+
+  it('does not silently replace an expired QR; a manual retry starts a new session', async () => {
+    const { adapter, client } = setup();
+    vi.mocked(client.connect).mockRejectedValueOnce(new Error('WalletConnect session expired'));
+    await expect(adapter.connect({}, 'mobile')).rejects.toMatchObject({
+      code: 'CONNECTION_EXPIRED',
+    });
+    expect(client.connect).toHaveBeenCalledOnce();
+    await adapter.connect({}, 'mobile');
+    expect(client.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows three minutes for QR approval without automatically restarting expired attempts', async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter, client } = setup();
+      vi.mocked(client.connect).mockReturnValue(new Promise(() => undefined));
+      const connecting = adapter.connect({}, 'mobile');
+      const rejection = expect(connecting).rejects.toMatchObject({ code: 'CONNECTION_TIMEOUT' });
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(client.connect).toHaveBeenCalledOnce();
+      expect(client.disconnect).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(149_000);
+      await rejection;
+      expect(client.connect).toHaveBeenCalledOnce();
+      expect(client.disconnect).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['', '   ', 'undefined', '/api/rpc', 'wss://rpc.example', 'javascript:alert(1)'])(
     'reports invalid mobile RPC configuration safely: %s',
     (url) => {
