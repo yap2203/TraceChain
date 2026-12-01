@@ -9,12 +9,12 @@ const root = new URL('../../../', import.meta.url);
 const environmentPath = fileURLToPath(new URL('.env', root));
 const addressesPath = fileURLToPath(
   new URL(
-    '../ignition/deployments/tracechain-sepolia-storage-v2/deployed_addresses.json',
+    '../ignition/deployments/tracechain-v2/deployed_addresses.json',
     import.meta.url,
   ),
 );
 const journalPath = fileURLToPath(
-  new URL('../ignition/deployments/tracechain-sepolia-storage-v2/journal.jsonl', import.meta.url),
+  new URL('../ignition/deployments/tracechain-v2/journal.jsonl', import.meta.url),
 );
 const contracts = {
   StakeholderRegistry: 'STAKEHOLDER_REGISTRY_ADDRESS',
@@ -174,7 +174,7 @@ async function main() {
       CHAIN_RPC_URL: rpc,
       CHAIN_CURRENCY_SYMBOL: 'ETH',
       CHAIN_EVENT_START_BLOCK: String(receipt.blockNumber),
-      TRACECHAIN_DATA_DIR: '.tracechain/sepolia',
+      TRACECHAIN_DATA_DIR: '.tracechain',
       BOOTSTRAP_ADMIN_WALLET: administrator,
       COMPANY_PROOF_REGISTRY_ADDRESS: companyProofAddress ? getAddress(companyProofAddress) : '',
     };

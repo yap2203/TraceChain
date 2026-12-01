@@ -23,7 +23,7 @@ bytecode are preserved. Both delivery children are automatic: keep the seven top
 addresses consistent, without adding a manually configured ProductDelivery address.
 
 An updated complete suite is required. The current local dataset has newer ingredient history than
-the restricted replay helper supports; this stage has not changed it. See the [manual product flow](../testing/PRODUCT_DISTRIBUTOR_RETAILER_FLOW.md).
+the restricted replay helper supports; this stage has not changed it.
 
 ## Two-mode ingredient fulfilment
 
@@ -44,8 +44,7 @@ This requires a fresh complete-suite deployment because the immutable delivery c
 inside Orders. With the Phase 2 encrypted-content references, current compiled runtime sizes are
 Orders 24,192 and delivery 23,685 bytes; Orders creation bytecode plus five constructor addresses is
 49,114 bytes. Preserve the deployment size tests when extending this suite: only 38 bytes of initcode
-margin remain. No network was redeployed as part of this change. See
-[setup and tests](../testing/TWO_MODE_INGREDIENT_DELIVERY.md).
+margin remain. No network was redeployed as part of this change.
 
 ## Custody review and Supplier arrangement
 
@@ -64,7 +63,7 @@ warehouses, received custody positions, immediate order reservations and two roa
 settlement callback. `CustodyTransfer` adds product road metadata and stock by registered location.
 Both actual and block times are recorded. New orders cannot use legacy direct receipt/pickup to bypass
 custody. This requires a fresh full-suite deployment; old journals/records are preserved.
-See [manual and automated warehouse tests](../testing/WAREHOUSE_CUSTODY_FLOW.md).
+
 The older 48-hour per-order assignment design below remains for compatibility only.
 
 Ingredient Distributor delivery now adds an `IngredientDelivery` child created by `SupplyChainOrders`.
@@ -79,7 +78,7 @@ its acceptance rules. Full-suite redeployment is required; existing deployed con
 
 The parent uses an optimizer-runs override of 1 to remain under Ethereum's 24,576-byte runtime limit;
 other roots retain their existing configuration. Tests assert real deployed size for parent and child,
-and run with the normal size limit enabled. See [the delivery test guide](../testing/INGREDIENT_DISTRIBUTOR_DELIVERY.md).
+and run with the normal size limit enabled.
 
 `packages/contracts` contains seven top-level TraceChain registry/ledger contracts plus the automatically created ingredient-delivery module, using Solidity 0.8.34, Hardhat 3, ethers, Mocha, Hardhat Ignition, and Foundry-compatible Solidity tests. The contracts implement stakeholder authorization, credential lifecycle, ingredient evidence, ingredient/product traceability, inventory, and custody transfers.
 

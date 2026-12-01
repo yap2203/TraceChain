@@ -1,7 +1,7 @@
 # Storage and recovery
 
 Updated 2026-11-23. The API starts from protected environment secrets and existing encrypted Veramo
-files, with no Admin unlock step. See [backend startup and offline recovery](BACKEND_ENVIRONMENT_RECOVERY.md).
+files, with no Admin unlock step. See [offline issuer recovery](#backend-environment-and-offline-issuer-recovery).
 Confirmed business content remains discoverable from chain references and encrypted IPFS.
 
 ## Current storage boundaries
@@ -11,11 +11,11 @@ Confirmed business content remains discoverable from chain references and encryp
 | Roles, permissions, applications, credential status/expiry                               | Deployed registries: IDs, hashes, encrypted content references and status. New application references point to a complete encrypted manifest rather than a server-local path.                                                       |
 | Company application profile, contacts, representative, documents and optional logo       | Canonical versioned manifest plus independently encrypted attachments in the configured IPFS store. The applicant signs the full content digests and final manifest CID/hash. Local application JSON is only a legacy/cache source. |
 | Batches, ingredient links, quantities/units, orders, physical custody and receipt events | Blockchain. Contract state/events are lifecycle authority and carry the immutable private-content CID/hash references required to rebuild confirmed views.                                                                          |
-| Company/Ingredient VCs; product and ingredient metadata; evidence; receipt private data  | AES-256-GCM envelopes pinned to IPFS. Another API follows the on-chain CID, decrypts with the original backend environment key and validates hashes plus record/participant binding before use.                                      |
+| Company/Ingredient VCs; product and ingredient metadata; evidence; receipt private data  | AES-256-GCM envelopes pinned to IPFS. Another API follows the on-chain CID, decrypts with the original backend environment key and validates hashes plus record/participant binding before use.                                     |
 | Company/ingredient/product images and certification/registration documents               | Encrypted IPFS objects retain bytes, MIME type, safe original filename, size, hash and parent relationship. On-chain media/manifest references make confirmed files discoverable without copying local JSON.                        |
 | Veramo issuer/DID metadata                                                               | `.tracechain/veramo/public-data.json` contains DID/public-key metadata only.                                                                                                                                                        |
-| Veramo VC/VP/claim/message cache                                                         | `.tracechain/veramo/public-data.credentials.encrypted.json`, authenticated encryption using a domain-separated key derived from the original backend VERAMO_KMS_SECRET_KEY.                                                            |
-| Issuer private keys                                                                      | The configured data directory contains Veramo SecretBox-encrypted private-keys.json and matching public-data.json; the backend KMS environment secret opens them at startup. Back up both files and retain the original secret.         |
+| Veramo VC/VP/claim/message cache                                                         | `.tracechain/veramo/public-data.credentials.encrypted.json`, authenticated encryption using a domain-separated key derived from the original backend VERAMO_KMS_SECRET_KEY.                                                         |
+| Issuer private keys                                                                      | The configured data directory contains Veramo SecretBox-encrypted private-keys.json and matching public-data.json; the backend KMS environment secret opens them at startup. Back up both files and retain the original secret.     |
 | Workflow journals                                                                        | Existing local JSON remains cache, unfinished transaction/retry state and legacy compatibility. It is not authoritative for a confirmed Phase 2 record.                                                                             |
 | DIDComm delivery                                                                         | Existing local JSON state remains host-local and is outside Phase 2.                                                                                                                                                                |
 | Company-agent messaging keys                                                             | Backend encrypted key store; backend DIDComm encryption/decryption stays server-managed.                                                                                                                                            |
@@ -35,12 +35,31 @@ Restart an API still running older code so it cannot write through an old in-mem
 
 ## Backend environment and offline issuer recovery
 
-Runtime keys come from protected process configuration or ignored apps/api/.env.runtime/root .env.
-The API validates the original IPFS and KMS keys and matching saved Veramo files before serving requests.
-The Admin keystore page and all /api/admin/keystore endpoints are removed. Existing encrypted bundles
-are retained for offline recovery. The bundle contains private keys but does not include matching public
-DID metadata; keep both. Follow the comparison, non-destructive restore and validation procedure in
-[Backend environment recovery](BACKEND_ENVIRONMENT_RECOVERY.md). Hardhat and holder recovery are separate.
+Runtime keys come from protected process configuration, or the ignored `apps/api/.env.runtime` or
+root `.env` (in that priority order). The API validates the original IPFS and KMS keys and the matching
+saved Veramo files before serving requests. It never creates a replacement issuer.
+
+### Restore issuer files from an encrypted Admin bundle
+
+The bundle holds private keys but not the matching public DID metadata, so keep both. Stop the API
+first. The first command only compares; it writes nothing. The terminal asks for the bundle password.
+Never put passwords or keys in arguments, screenshots, logs or chat.
+
+```powershell
+npm run keys:restore -- --bundle="<path>	racechain-admin-keystore.json" --metadata="<path>public-data.json"
+```
+
+If the metadata is incomplete or does not match, stop and find the correct backup. After the
+comparison succeeds and you have confirmed it is your latest trusted backup, add `--restore`:
+
+```powershell
+npm run keys:restore -- --bundle="<path>	racechain-admin-keystore.json" --metadata="<path>public-data.json" --restore
+```
+
+Restore first backs up the current key, metadata and `.env.runtime` files under
+`TRACECHAIN_DATA_DIR/recovery/`, then writes the new files. Protect that folder like the secrets
+themselves. Afterwards start the API, sign in and open a known credential to confirm the issuer is
+unchanged. Hardhat and holder recovery are separate.
 
 ## Cross-device confirmed-record recovery
 
@@ -180,8 +199,7 @@ Live read-only testing on 2026-11-16 retrieved/decrypted **41** pinned credentia
 their issuance-journal hashes and wallets; **4** non-IPFS/unsupported references were skipped.
 The local legacy Veramo store was migrated and its public metadata file was checked to contain
 zero credential/claim/presentation/message collections. The earlier Admin export/verify UI has
-since been removed; historical backup files remain intact. Current removal validation is recorded
-in docs/PROGRESS.md.
+since been removed; historical backup files remain intact.
 
 - Storage tests retain encryption/retrieval, wrong-key, ciphertext-tampering and gateway checks.
 - Regression tests check that the retired backend-key endpoint returns 404 and audit exports
@@ -207,6 +225,6 @@ Only the confirmed applicant or current authorized Admin can list/download them.
 registrations require applicant reattachment and old media/private journals without a chain CID require
 an authorized replay; their original records and hashes remain preserved.
 
-The repository's Sepolia command uses the separate `tracechain-sepolia-storage-v2` Ignition journal.
-Its configuration step checks the new content-reference getters before updating `.env`; the older
-`tracechain-sepolia` deployment journal remains untouched.
+The repository's Sepolia commands use the `tracechain-v2` Ignition journal. The configuration step
+checks the content-reference getters before updating `.env`; older deployment journals remain
+untouched.
