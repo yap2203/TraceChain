@@ -42,7 +42,10 @@ describe('individual permissions', () => {
     const response = await request(app)
       .get(`/api/blockchain/personal-permissions/${account}`)
       .expect(200);
-    expect(response.body.permissions).toHaveLength(6);
+    expect(response.body.permissions).toHaveLength(7);
+    expect(response.body.permissions).toContainEqual(
+      expect.objectContaining({ name: 'ISSUE_PRODUCT_CREDENTIAL' }),
+    );
     expect(response.body.permissions[0]).toMatchObject({
       name: 'REGISTER_INGREDIENT',
       roleAllowed: true,
@@ -50,6 +53,16 @@ describe('individual permissions', () => {
       effective: false,
     });
     expect(gateway.getPersonalPermission).toHaveBeenCalledWith(account, id('REGISTER_INGREDIENT'));
+  });
+  it('lists the Product credential permission among the role permissions', async () => {
+    const { app } = setup();
+    const response = await request(app).get('/api/blockchain/role-permissions').expect(200);
+    expect(response.body.permissions).toContainEqual(
+      expect.objectContaining({
+        id: id('ISSUE_PRODUCT_CREDENTIAL'),
+        name: 'ISSUE_PRODUCT_CREDENTIAL',
+      }),
+    );
   });
   it('prepares only unsigned wallet-scoped changes for an authorized administrator', async () => {
     const { app, gateway } = setup();

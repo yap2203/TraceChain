@@ -1,5 +1,53 @@
 # TraceChain API
 
+## Product Credentials
+
+`orderId` is a 32-byte hex product order. POST requests take no body. Callers other than the order's
+buyer and seller receive 404. Errors use `{ "error": { "code", "message" } }`.
+
+`POST /api/product-credentials/:orderId/prepare` (Manufacturer) is safe to retry. It returns
+`{ state: "REGISTRATION_REQUIRED", credentialId, transaction: { chainId, to, data, value } }`, or
+`{ state: "REGISTERED" | "SUSPENDED" | "REVOKED", credentialId }`. After the wallet transaction is mined, call this
+or the GET to confirm.
+
+`GET /api/product-credentials/:orderId` returns
+`{ orderId, supported, status, credentialId?, orderDead, revocationRequired, verification, credential? }`.
+`status` is `NOT_ISSUED`, `PENDING`, `REGISTERED` or `REVOKED`. `verification` is `null` until
+registered, otherwise `{ verified, checks: { hashMatches, credentialValid, signedClaimsValid,
+orderActive } }`. `credential: { sdJwt, claims }` is returned to the buyer only.
+
+`POST /api/product-credentials/:orderId/revoke/prepare` (Manufacturer) returns
+`{ state: "REVOCATION_REQUIRED", credentialId, transaction }` or `{ state: "REVOKED", credentialId }`.
+
+| Status  | Codes                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400     | `INVALID_REQUEST`                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| 401/403 | `AUTHORIZATION_REQUIRED`, `MANUFACTURER_REQUIRED`, `PRODUCT_CREDENTIAL_PERMISSION_REQUIRED` and session errors                                                                                                                                                                                                                                                                                                                          |
+| 404     | `PRODUCT_CREDENTIAL_NOT_FOUND`                                                                                                                                                                                                                                                                                                                                                                                                          |
+| 409     | `PRODUCT_CREDENTIAL_UPGRADE_REQUIRED`, `ORDER_NOT_APPROVED`, `ORDER_DEAD`, `BUYER_NOT_ACTIVE`, `PRODUCT_EXPIRED`, `PRODUCT_CREDENTIAL_CONFLICT`, `CREDENTIAL_ID_CONFLICT`, `PRODUCT_CREDENTIAL_TRANSACTION_REJECTED`, `PRODUCT_METADATA_INCOMPLETE`, `PRODUCT_NOT_TRANSFERABLE`, `ORDER_STILL_ACTIVE`, `PRODUCT_CREDENTIAL_NOT_REGISTERED`, `PRODUCT_CREDENTIAL_REVOKED_BY_ADMINISTRATOR`, `PRODUCT_CREDENTIAL_ADMINISTRATOR_SUSPENDED` |
+| 503     | `ECOSYSTEM_NOT_CONFIGURED`, `PRODUCT_METADATA_UNAVAILABLE`, `ENCRYPTED_STORAGE_UNAVAILABLE`, `ISSUER_SERVICE_UNAVAILABLE`, `PRODUCT_CREDENTIAL_UNREADABLE`, `PRODUCT_CREDENTIAL_UNAVAILABLE`                                                                                                                                                                                                                                            |
+
+`GET /api/orders` rows (list, detail and workspace) carry `productCredential: { status }` for the
+buyer and seller once a local record exists. It is the last observed state, not a verification.
+`product-order-dispatch` returns 409 `PRODUCT_CREDENTIAL_REQUIRED` until registration and while the
+credential is suspended or invalid. On suites with Product Credentials, `POST /api/orders/prepare`
+also refuses a product `request` without `requestOnly` (409 `PRODUCT_REQUEST_ONLY_REQUIRED`) and the
+older product-order `dispatch` (409 `PRODUCT_ORDER_DISPATCH_UNSUPPORTED`).
+
+The detail response also has `productStatus` (`ACTIVE`, `SUSPENDED`, `RECALLED`, `NONE`) and
+`productTransferable`, which are not part of `verification.verified`. Credential `status` may also be
+`SUSPENDED`; a suspended credential is not reissued.
+
+If the registered credential is `REVOKED` and the order is not dead, `prepare` signs a replacement with
+a new `credentialId` (response `REGISTRATION_REQUIRED`); dispatch stays blocked until it registers. The
+detail response then has `replacementAvailable: true` (offer "Issue replacement"; `prepare` still
+enforces every precondition). A dead order stays `REVOKED`.
+
+A credential the administrator revoked is never replaced: `prepare` returns 409
+`PRODUCT_CREDENTIAL_REVOKED_BY_ADMINISTRATOR` and `replacementAvailable` is false. A credential the
+administrator suspended can only be revoked by the administrator: `revoke/prepare` returns 409
+`PRODUCT_CREDENTIAL_ADMINISTRATOR_SUSPENDED` and `revocationRequired` is false.
+
 ## Retailer product-order delivery
 
 `GET /api/orders` reports `productDeliverySupported`, participant-scoped `productDelivery` and

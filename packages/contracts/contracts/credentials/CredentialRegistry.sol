@@ -9,7 +9,8 @@ contract CredentialRegistry is ICredentialRegistry {
         None,
         CompanyRole,
         Ingredient,
-        EvidencePresentation
+        EvidencePresentation,
+        Product
     }
     enum CredentialStatus {
         None,
@@ -29,6 +30,10 @@ contract CredentialRegistry is ICredentialRegistry {
         uint64 updatedAt;
     }
 
+    bytes32 private constant ISSUE_INGREDIENT_CREDENTIAL =
+        keccak256('ISSUE_INGREDIENT_CREDENTIAL');
+    bytes32 private constant ISSUE_PRODUCT_CREDENTIAL = keccak256('ISSUE_PRODUCT_CREDENTIAL');
+
     error Unauthorized(address caller);
     error InvalidInput();
     error InvalidState();
@@ -36,7 +41,9 @@ contract CredentialRegistry is ICredentialRegistry {
     IStakeholderRegistry public immutable stakeholderRegistry;
     mapping(bytes32 => CredentialRecord) private credentials;
     mapping(bytes32 => bytes32) public override credentialIdByHash;
-    mapping(bytes32 => bool) private administratorSuspension;
+    mapping(bytes32 => bool) public administratorSuspension;
+    /// Set when the administrator revoked the credential; its issuer must not replace it.
+    mapping(bytes32 => bool) public administratorRevoked;
 
     event CredentialRegistered(
         bytes32 indexed credentialId,
@@ -58,6 +65,11 @@ contract CredentialRegistry is ICredentialRegistry {
     constructor(address stakeholderRegistryAddress) {
         if (stakeholderRegistryAddress == address(0)) revert InvalidInput();
         stakeholderRegistry = IStakeholderRegistry(stakeholderRegistryAddress);
+    }
+
+    /// Lets the API tell whether this deployment can register Product credentials.
+    function productCredentialPolicy() external pure returns (uint8) {
+        return 1;
     }
 
     function registerCredential(
@@ -136,9 +148,14 @@ contract CredentialRegistry is ICredentialRegistry {
     }
     function revokeCredential(bytes32 credentialId, bytes32 reasonHash) external {
         CredentialRecord storage record = _record(credentialId);
-        if (!_canManage(msg.sender, record) || record.status == CredentialStatus.Revoked)
-            revert InvalidState();
+        bool administrator = stakeholderRegistry.isAuthorized(msg.sender, 1);
+        if (
+            !_canManage(msg.sender, record) ||
+            record.status == CredentialStatus.Revoked ||
+            (administratorSuspension[credentialId] && !administrator)
+        ) revert InvalidState();
         record.status = CredentialStatus.Revoked;
+        administratorRevoked[credentialId] = administrator;
         record.updatedAt = uint64(block.timestamp);
         emit CredentialStatusChanged(credentialId, record.status, msg.sender, reasonHash);
     }
@@ -153,9 +170,10 @@ contract CredentialRegistry is ICredentialRegistry {
             return
                 stakeholderRegistry.isActive(record.subject) &&
                 stakeholderRegistry.credentialHashOf(record.subject) == record.credentialHash;
+        (, uint8 issuerRole) = _issuerPolicy(record.credentialType);
         return
             stakeholderRegistry.isActive(record.issuer) &&
-            stakeholderRegistry.isAuthorized(record.issuer, 2);
+            stakeholderRegistry.isAuthorized(record.issuer, issuerRole);
     }
     function effectiveStatus(bytes32 credentialId) external view returns (CredentialStatus) {
         CredentialRecord storage record = credentials[credentialId];
@@ -178,20 +196,36 @@ contract CredentialRegistry is ICredentialRegistry {
         record = credentials[id];
         if (record.status == CredentialStatus.None) revert InvalidInput();
     }
+    /// Issue permission and issuer role for every type except CompanyRole (administrator only).
+    function _issuerPolicy(
+        CredentialType credentialType
+    ) private pure returns (bytes32 permission, uint8 role) {
+        if (
+            credentialType == CredentialType.Ingredient ||
+            credentialType == CredentialType.EvidencePresentation
+        ) return (ISSUE_INGREDIENT_CREDENTIAL, 2);
+        if (credentialType == CredentialType.Product) return (ISSUE_PRODUCT_CREDENTIAL, 3);
+        revert InvalidInput();
+    }
     function _canIssue(address issuer, CredentialType credentialType) private view returns (bool) {
-        return
-            credentialType == CredentialType.CompanyRole
-                ? stakeholderRegistry.isAuthorized(issuer, 1)
-                : stakeholderRegistry.hasPermission(issuer, keccak256('ISSUE_INGREDIENT_CREDENTIAL'));
+        if (credentialType == CredentialType.CompanyRole)
+            return stakeholderRegistry.isAuthorized(issuer, 1);
+        (bytes32 permission, uint8 role) = _issuerPolicy(credentialType);
+        // Product only: Ingredient and EvidencePresentation keep their permission-only rule.
+        if (
+            credentialType == CredentialType.Product &&
+            !stakeholderRegistry.isAuthorized(issuer, role)
+        ) return false;
+        return stakeholderRegistry.hasPermission(issuer, permission);
     }
     function _canManage(
         address actor,
         CredentialRecord storage record
     ) private view returns (bool) {
-        return
-            stakeholderRegistry.isAuthorized(actor, 1) ||
-            (actor == record.issuer &&
-                record.credentialType != CredentialType.CompanyRole &&
-                stakeholderRegistry.hasPermission(actor, keccak256('ISSUE_INGREDIENT_CREDENTIAL')));
+        if (stakeholderRegistry.isAuthorized(actor, 1)) return true;
+        if (actor != record.issuer || record.credentialType == CredentialType.CompanyRole)
+            return false;
+        (bytes32 permission, ) = _issuerPolicy(record.credentialType);
+        return stakeholderRegistry.hasPermission(actor, permission);
     }
 }

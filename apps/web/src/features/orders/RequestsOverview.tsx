@@ -21,6 +21,7 @@ import {
 } from '../workspaces/shared/ui';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import type { OrderRecord, OrdersState, OrderListOptions } from './orders.api';
+import { ProductCredentialRowBadge } from './ProductCredentialPanel';
 
 type RequestGroup = 'attention' | 'evidence' | 'approved' | 'closed';
 type RequestFilter = 'all' | RequestGroup;
@@ -296,7 +297,8 @@ export function RequestsOverview({
                       {entry.requested} {item?.unit ?? ''}
                     </TD>
                     <TD>
-                      <Badge label={state.label} variant={state.variant} />
+                      <Badge label={state.label} variant={state.variant} />{' '}
+                      <ProductCredentialRowBadge status={entry.productCredential?.status} />
                     </TD>
                     <TD>{nextAction(entry, actor)}</TD>
                     <TD>
@@ -325,6 +327,7 @@ export function RequestsOverview({
                   <div className="requests-mobile__title">
                     <h4>{item?.name ?? 'Item name unavailable'}</h4>
                     <Badge label={state.label} variant={state.variant} />
+                    <ProductCredentialRowBadge status={entry.productCredential?.status} />
                   </div>
                   <p className="workspace-company-cell">
                     <CompanyAvatar

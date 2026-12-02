@@ -209,3 +209,27 @@ it('marks approval complete and arrangement current even when the delivery struc
   expect(m.prepare).not.toHaveBeenCalled();
   expect(m.sign).not.toHaveBeenCalled();
 });
+
+it('explains a dispatch refused until the Product Credential is registered', async () => {
+  m.prepare.mockRejectedValue(
+    Object.assign(new Error('The Manufacturer must register the Product Credential.'), {
+      code: 'PRODUCT_CREDENTIAL_REQUIRED',
+    }),
+  );
+  render(
+    <ProductDeliveryPanel
+      data={{ ...base, actor: distributor, role: 'DISTRIBUTOR' }}
+      order={{ ...order, productDelivery: { stage: 3, mode: 2, distributor } }}
+      onChanged={vi.fn()}
+    />,
+  );
+  fireEvent.change(screen.getByLabelText(/Vehicle registration/), {
+    target: { value: 'VAB 1234' },
+  });
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm product pickup & dispatch' }));
+  expect(
+    await screen.findByText('The Manufacturer must register the Product Credential.'),
+  ).toBeTruthy();
+  expect(m.sign).not.toHaveBeenCalled();
+});

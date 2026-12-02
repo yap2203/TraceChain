@@ -205,7 +205,14 @@ Frontend/API calls must use the exact Solidity enum numbers.
 
 ### Credential type and status
 
-Credential types are `None=0`, `CompanyRole=1`, `Ingredient=2`, and `EvidencePresentation=3`.
+Credential types are `None=0`, `CompanyRole=1`, `Ingredient=2`, `EvidencePresentation=3`, and `Product=4`.
+
+`CompanyRole` is issued by the System Admin. `Ingredient` and `EvidencePresentation` need
+`ISSUE_INGREDIENT_CREDENTIAL` and stay valid only while the issuer is an active Supplier. `Product` needs
+`ISSUE_PRODUCT_CREDENTIAL` (a Manufacturer default) and stays valid only while the issuer is an active
+Manufacturer; only an active Manufacturer can issue it. A deployment made before `Product` was added must be redeployed. The issuer cannot
+revoke a credential the administrator suspended; `administratorSuspension(id)` and
+`administratorRevoked(id)` expose who acted. `productCredentialPolicy()` returns 1; the API treats its absence as a suite without Product Credentials.
 
 Credential statuses are `None=0`, `Active=1`, `Suspended=2`, and `Revoked=3`.
 

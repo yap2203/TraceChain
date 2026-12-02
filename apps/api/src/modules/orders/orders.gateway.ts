@@ -8,6 +8,8 @@ import type { PreparedTransaction } from '../blockchain/blockchain-gateway.servi
 export type ChainRecord = Record<string, any>;
 export interface OrdersGateway {
   assertDeployment?(): Promise<void>;
+  /** The configured credential registry has code and belongs to the configured stakeholder registry. */
+  credentialRegistryLinked?(): Promise<boolean>;
   chainId: number;
   address: string;
   read(contract: string, method: string, args?: unknown[]): Promise<any>;
@@ -60,6 +62,12 @@ export class EthersOrdersGateway implements OrdersGateway {
       });
     }
     return this.deploymentVerification;
+  }
+  async credentialRegistryLinked() {
+    const address = this.addresses.credentials;
+    if (!address || (await this.provider.getCode(address)) === '0x') return false;
+    const stakeholders = String(await this.read('credentials', 'stakeholderRegistry'));
+    return stakeholders.toLowerCase() === this.addresses.stakeholders?.toLowerCase();
   }
   /** Explicit diagnostic recheck; normal requests share the cached promise. */
   async recheckDeployment() {

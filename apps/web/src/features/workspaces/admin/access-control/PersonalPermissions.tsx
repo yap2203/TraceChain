@@ -17,6 +17,7 @@ export const permissionLabels: Record<string, string> = {
   ISSUE_INGREDIENT_CREDENTIAL: 'Issue ingredient/evidence credentials',
   REQUEST_EVIDENCE: 'Request supplier evidence',
   REGISTER_PRODUCT: 'Register product batches',
+  ISSUE_PRODUCT_CREDENTIAL: 'Issue product credentials',
   INITIATE_TRANSFER: 'Initiate permitted custody transfers',
   RECEIVE_TRANSFER: 'Receive intended custody transfers',
 };

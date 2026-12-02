@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolve } from 'node:path';
 import { dataDirectory, dataFile } from './data-directory.js';
-import { loadTraceChainSsiEnvironment } from './ssi-env.js';
+import { loadEcosystemEnvironment, loadTraceChainSsiEnvironment } from './ssi-env.js';
 
 afterEach(() => vi.unstubAllEnvs());
 const configuration = {
@@ -51,5 +51,19 @@ describe('Sepolia configuration and isolated storage', () => {
     expect(dataFile('issuance/ingredient-batches.json')).toBe(
       resolve(sepolia, 'issuance/ingredient-batches.json'),
     );
+  });
+});
+
+describe('ecosystem configuration', () => {
+  const values = { TRACECHAIN_ECOSYSTEM_ID: ' acme-food ', TRACECHAIN_ECOSYSTEM_NAME: 'Acme Food' };
+  it('returns the trimmed ecosystem identity', () => {
+    expect(loadEcosystemEnvironment(values)).toEqual({
+      ecosystemId: 'acme-food',
+      name: 'Acme Food',
+    });
+  });
+  it.each(Object.keys(values))('rejects a missing or blank %s', (key) => {
+    expect(() => loadEcosystemEnvironment({ ...values, [key]: undefined })).toThrow();
+    expect(() => loadEcosystemEnvironment({ ...values, [key]: '  ' })).toThrow();
   });
 });

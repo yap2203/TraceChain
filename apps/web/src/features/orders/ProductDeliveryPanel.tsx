@@ -71,6 +71,7 @@ export function ProductDeliveryPanel({
     [notice, setNotice] = useState('');
   const [selectionConfirmed, setSelectionConfirmed] = useState(false);
   const [refreshRequired, setRefreshRequired] = useState(false);
+  const [credentialRequired, setCredentialRequired] = useState('');
   useEffect(() => {
     setRefreshRequired(false);
   }, [stage]);
@@ -130,6 +131,7 @@ export function ProductDeliveryPanel({
     setBusy(true);
     setError('');
     setNotice('');
+    setCredentialRequired('');
     let mined = false;
     try {
       const p = await prepareLogistics({
@@ -144,6 +146,10 @@ export function ProductDeliveryPanel({
       await onChanged();
     } catch (cause) {
       if (mined) setRefreshRequired(true);
+      if ((cause as { code?: string }).code === 'PRODUCT_CREDENTIAL_REQUIRED') {
+        setCredentialRequired((cause as Error).message);
+        return;
+      }
       setError(
         mined
           ? 'Confirmed, but refresh failed. Refresh before submitting another action.'
@@ -538,6 +544,7 @@ export function ProductDeliveryPanel({
             I confirm the full requested quantity is physically collected or dispatched on this
             route.
           </label>
+          {credentialRequired && <Alert type="warning" message={credentialRequired} />}
           <div className="action-row">
             <Btn
               icon={<Truck size={16} />}

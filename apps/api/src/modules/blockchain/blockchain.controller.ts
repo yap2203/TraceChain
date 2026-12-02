@@ -30,16 +30,17 @@ import {
   stakeholderLifecycleTransactionSchema,
 } from './blockchain.schema.js';
 
-export class BlockchainController {
-  private readonly permissionNames = [
-    'REGISTER_INGREDIENT',
-    'ISSUE_INGREDIENT_CREDENTIAL',
-    'REQUEST_EVIDENCE',
-    'REGISTER_PRODUCT',
-    'INITIATE_TRANSFER',
-    'RECEIVE_TRANSFER',
-  ];
+const PERMISSION_NAMES = [
+  'REGISTER_INGREDIENT',
+  'ISSUE_INGREDIENT_CREDENTIAL',
+  'REQUEST_EVIDENCE',
+  'REGISTER_PRODUCT',
+  'ISSUE_PRODUCT_CREDENTIAL',
+  'INITIATE_TRANSFER',
+  'RECEIVE_TRANSFER',
+];
 
+export class BlockchainController {
   listPersonalPermissions = async (request: Request, response: Response, next: NextFunction) => {
     try {
       await this.requireAdministrator(request);
@@ -54,7 +55,7 @@ export class BlockchainController {
         );
       const stakeholder = await this.gateway.getStakeholder(account);
       const permissions = await Promise.all(
-        this.permissionNames.map(async (name) => ({
+        PERMISSION_NAMES.map(async (name) => ({
           id: id(name),
           name,
           roleAllowed: await this.gateway.getRolePermission(stakeholder.role, id(name)),
@@ -72,9 +73,7 @@ export class BlockchainController {
       await this.requireAdministrator(request);
       const input = personalPermissionTransactionSchema.parse(request.body);
       if (
-        !this.permissionNames.some(
-          (name) => id(name).toLowerCase() === input.permission.toLowerCase(),
-        )
+        !PERMISSION_NAMES.some((name) => id(name).toLowerCase() === input.permission.toLowerCase())
       )
         throw new BlockchainApiError(
           'INVALID_PERMISSION',
@@ -437,16 +436,8 @@ export class BlockchainController {
   listRolePermissions = async (request: Request, response: Response, next: NextFunction) => {
     try {
       await this.requireAdministrator(request);
-      const names = [
-        'REGISTER_INGREDIENT',
-        'ISSUE_INGREDIENT_CREDENTIAL',
-        'REQUEST_EVIDENCE',
-        'REGISTER_PRODUCT',
-        'INITIATE_TRANSFER',
-        'RECEIVE_TRANSFER',
-      ];
       const permissions = await Promise.all(
-        names.map(async (name) => ({
+        PERMISSION_NAMES.map(async (name) => ({
           id: id(name),
           name,
           roles: Object.fromEntries(

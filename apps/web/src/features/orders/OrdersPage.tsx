@@ -55,6 +55,8 @@ import { ListPageHeader, ListToolbarLoading } from '../workspaces/shared/ui/List
 import { EvidenceRequestModal } from './EvidenceRequestModal';
 import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
+import { ProductCredentialPanel } from './ProductCredentialPanel';
+import { getProductCredential, registerProductCredential } from './product-credential.api';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { ManufacturerIngredientOrderDetail } from './ManufacturerIngredientOrderDetail';
 import {
@@ -780,6 +782,19 @@ export function OrdersPage({
                 {!manufacturerIngredientDetail && (
                   <p>Private note: {order.details?.note || 'No note recorded'}</p>
                 )}
+                {Number(item?.kind) === 2 &&
+                  Number(order.decision?.status) === 1 &&
+                  (seller || buyer) &&
+                  !evidenceOnly && (
+                    <ProductCredentialPanel
+                      key={order.orderId}
+                      orderId={order.orderId}
+                      actor={data.actor}
+                      seller={seller}
+                      revision={data}
+                      busy={busy}
+                    />
+                  )}
                 {Number(item?.kind) === 2 && Number(order.decision?.status) === 1 && (
                   <ProductDeliveryPanel
                     key={order.orderId}
@@ -1091,6 +1106,12 @@ export function OrdersPage({
                             ? 'Approving also releases the delivery to the Distributor. MetaMask asks once if your wallet can combine both, and may offer to upgrade it to a smart account; that is your choice. Otherwise it asks twice. No stock moves yet.'
                             : 'Records your decision. No payment or stock movement.'}
                         </p>
+                        {pendingDecision === 1 && Number(item?.kind) === 2 && (
+                          <p>
+                            Where Product Credentials are supported, MetaMask then asks once more to
+                            register this order&apos;s credential.
+                          </p>
+                        )}
                         <Input
                           label="Decision reason"
                           value={decisionReason}
@@ -1117,6 +1138,7 @@ export function OrdersPage({
                                   ? beginWorkflowProgress(['Approve request', 'Release delivery'])
                                   : undefined;
                                 let releaseFailed = false;
+                                let releaseReason = '';
                                 try {
                                   const wallet = getConnectedWalletProvider();
                                   const batch =
@@ -1156,12 +1178,51 @@ export function OrdersPage({
                                     try {
                                       await releaseDelivery(order.orderId);
                                       progress?.advance();
-                                    } catch {
+                                    } catch (cause) {
                                       releaseFailed = true;
+                                      releaseReason = (cause as Error).message;
                                     }
                                   }
                                 } finally {
                                   progress?.finish();
+                                }
+                                // A separate transaction: the server needs the approval on-chain first.
+                                let credentialFailure = '';
+                                if (pendingDecision === 1 && Number(item?.kind) === 2) {
+                                  try {
+                                    // An unreadable status still tries; the server refuses what it cannot issue.
+                                    const credential = await getProductCredential(
+                                      order.orderId,
+                                    ).catch(() => undefined);
+                                    if (
+                                      credential?.supported !== false &&
+                                      credential?.productTransferable !== false &&
+                                      [undefined, 'NOT_ISSUED', 'PENDING'].includes(
+                                        credential?.status,
+                                      )
+                                    )
+                                      await registerProductCredential(
+                                        order.orderId,
+                                        data.actor,
+                                      ).catch(async (cause) => {
+                                        // The API can lag a block; a refusal opened no prompt.
+                                        if (cause.code !== 'ORDER_NOT_APPROVED') throw cause;
+                                        await new Promise((resolve) => setTimeout(resolve, 3_000));
+                                        await registerProductCredential(order.orderId, data.actor);
+                                      });
+                                  } catch (cause) {
+                                    const failure = cause as Error & {
+                                      code?: string;
+                                      confirmationSucceeded?: boolean;
+                                    };
+                                    if (failure.confirmationSucceeded)
+                                      credentialFailure = failure.message;
+                                    else if (failure.code === 'ORDER_NOT_APPROVED')
+                                      credentialFailure =
+                                        'Request approved. The approval is still being confirmed; use Retry under Product Credential shortly.';
+                                    else if (failure.code !== 'PRODUCT_CREDENTIAL_UPGRADE_REQUIRED')
+                                      credentialFailure = `Request approved, but the Product Credential is not registered. Retry it under Product Credential; do not approve again. ${failure.message}`;
+                                  }
                                 }
                                 try {
                                   await load();
@@ -1172,8 +1233,9 @@ export function OrdersPage({
                                 }
                                 if (releaseFailed)
                                   throw new Error(
-                                    'Request approved, but the delivery was not released. Choose "Release delivery to Distributor" to retry.',
+                                    `Request approved, but the delivery was not released. Choose "Release delivery to Distributor" to retry. ${releaseReason}`,
                                   );
+                                if (credentialFailure) throw new Error(credentialFailure);
                                 setNotice('Decision recorded. Dispatch is separate.');
                               })
                             }

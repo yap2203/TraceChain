@@ -3,13 +3,26 @@
 Local setup is in the [README](../README.md#set-up-tracechain). This guide covers contracts, providers and
 hosting. Never paste keys into source files, chat or `VITE_` variables.
 
+## Setup order for one organisation
+
+1. Set `TRACECHAIN_ECOSYSTEM_ID` and `TRACECHAIN_ECOSYSTEM_NAME` in `.env`. Choose the ID once.
+2. Deploy the contracts (`npm run deploy:sepolia`). The deploying wallet becomes the Ecosystem Authority.
+3. Configure. Deploy runs this automatically, but only for the ID `tracechain-v3`; after changing the
+   ID, run the explicit command in the note below.
+4. For a new data directory only, create the issuer with `npm run ssi:bootstrap-admin`.
+
+Product credentials need contracts that include the `Product` type. A suite deployed from earlier code
+must be redeployed under a new deployment ID (see below); `tracechain-v3` stops at reconciliation.
+
 ## Contracts on Sepolia
 
 > `deploy:sepolia` and `configure:sepolia` use the Ignition deployment ID `tracechain-v3`. Running
 > deploy again **resumes** it: with unchanged contracts it deploys nothing, and with changed contracts
 > Ignition stops at reconciliation. For a new suite, back up `.env`, change the ID in
 > `packages/contracts/package.json`, deploy, then run
-> `npm run configure:sepolia -- --deployment-id=<id>`. Never copy addresses into `.env` by hand. A
+> `npm run configure:sepolia --workspace @tracechain/contracts -- --deployment-id=<id>`. The automatic
+> configure step after deploy passes no ID, so it reads `tracechain-v3`; this command must follow it. The
+> root `npm run configure:sepolia -- --deployment-id=<id>` form drops the option. Never copy addresses into `.env` by hand. A
 > working suite already configured in `.env` needs no deployment.
 
 1. Store a funded, dedicated deployment key in Hardhat's encrypted keystore.

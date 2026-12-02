@@ -653,6 +653,7 @@ contract StakeholderRegistry is IStakeholderRegistry {
         rolePermissions[Role.Manufacturer][keccak256('REQUEST_EVIDENCE')] = true;
         rolePermissions[Role.Retailer][keccak256('REQUEST_EVIDENCE')] = true;
         rolePermissions[Role.Manufacturer][keccak256('REGISTER_PRODUCT')] = true;
+        rolePermissions[Role.Manufacturer][keccak256('ISSUE_PRODUCT_CREDENTIAL')] = true;
         rolePermissions[Role.Manufacturer][keccak256('INITIATE_TRANSFER')] = true;
         rolePermissions[Role.Distributor][keccak256('INITIATE_TRANSFER')] = true;
         rolePermissions[Role.Distributor][keccak256('RECEIVE_TRANSFER')] = true;

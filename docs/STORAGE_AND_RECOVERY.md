@@ -120,6 +120,9 @@ The active `TRACECHAIN_DATA_DIR` still contains or may create:
   compatibility cache; confirmed batch metadata and referenced certification files are recoverable.
 - `issuance/production-flow.json`: unfinished transaction/retry state and compatibility cache;
   confirmed product/evidence content with chain CIDs is recoverable.
+- `issuance/product-credentials.json`: Product Credential records, including the random credential ID
+  and encrypted SD-JWT. **Back it up.** The API does not rebuild it from the chain: without it,
+  verification shows `NOT_ISSUED` and product dispatch stays blocked for that order.
 - `issuance/custody-receipts.json`: unfinished receipt preparation/retry state and compatibility cache;
   confirmed CID-backed receipt evidence is recoverable.
 - `orders/*.json` or equivalent order/private-record journals: unfinished operations, idempotency and

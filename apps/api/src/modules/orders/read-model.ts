@@ -152,6 +152,9 @@ export class ReadModelGateway implements OrdersGateway {
       scope = current;
     }
   }
+  async credentialRegistryLinked() {
+    return (await this.inner.credentialRegistryLinked?.()) ?? false;
+  }
   get chainId() {
     return this.inner.chainId;
   }

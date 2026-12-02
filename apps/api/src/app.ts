@@ -79,6 +79,11 @@ import {
   type IngredientBatchWorkflowRepository,
 } from './modules/ingredient-batches/ingredient-batch.repository.js';
 import { createIngredientBatchRouter } from './modules/ingredient-batches/ingredient-batch.routes.js';
+import { loadEcosystemEnvironment } from './config/ssi-env.js';
+import { ProductCredentialGateway } from './modules/product-credentials/product-credential.gateway.js';
+import { JsonProductCredentialRepository } from './modules/product-credentials/product-credential.repository.js';
+import { createProductCredentialRouter } from './modules/product-credentials/product-credential.routes.js';
+import { ProductCredentialService } from './modules/product-credentials/product-credential.service.js';
 import { IngredientBatchService } from './modules/ingredient-batches/ingredient-batch.service.js';
 import { ProductionFlowController } from './modules/production-flow/production-flow.controller.js';
 import {
@@ -458,28 +463,46 @@ export function createApp({
       ),
     env.AUTH_COOKIE_NAME,
   );
+  let ordersGateway: ReadModelGateway | undefined;
+  const resolveOrdersGateway = () => {
+    if (!ordersGateway) {
+      const chain = loadBlockchainEnvironment();
+      if (!process.env.SUPPLY_ORDERS_ADDRESS) throw new Error('Order registry is not configured.');
+      ordersGateway = new ReadModelGateway(
+        new EthersOrdersGateway(
+          env.CHAIN_ID,
+          process.env.SUPPLY_ORDERS_ADDRESS,
+          chain.CHAIN_RPC_URL,
+          {
+            stakeholders: chain.STAKEHOLDER_REGISTRY_ADDRESS,
+            credentials: chain.CREDENTIAL_REGISTRY_ADDRESS,
+            ingredients: chain.INGREDIENT_REGISTRY_ADDRESS,
+            products: chain.PRODUCT_REGISTRY_ADDRESS,
+            evidence: chain.EVIDENCE_REGISTRY_ADDRESS,
+            custody: chain.CUSTODY_TRANSFER_ADDRESS,
+          },
+        ),
+      );
+    }
+    return ordersGateway;
+  };
+  let productCredentialGateway: ProductCredentialGateway | undefined;
+  const productCredentialService = new ProductCredentialService({
+    agentProvider: defaultSsi.agentProvider,
+    authService: resolvedAuthService,
+    contentStore: lazyCredentialContentStore,
+    ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
+    gateway: () =>
+      (productCredentialGateway ??= new ProductCredentialGateway(resolveOrdersGateway())),
+    products: new JsonProductionFlowRepository(didCommStorage.productionWorkflowStorePath),
+    repository: new JsonProductCredentialRepository(dataFile('issuance/product-credentials.json')),
+  });
   let ordersService: OrdersService | undefined;
   resolveOrders = () => {
     if (!ordersService) {
-      const chain = loadBlockchainEnvironment();
-      if (!process.env.SUPPLY_ORDERS_ADDRESS) throw new Error('Order registry is not configured.');
       ordersService = new OrdersService(
         resolvedAuthService,
-        new ReadModelGateway(
-          new EthersOrdersGateway(
-            env.CHAIN_ID,
-            process.env.SUPPLY_ORDERS_ADDRESS,
-            chain.CHAIN_RPC_URL,
-            {
-              stakeholders: chain.STAKEHOLDER_REGISTRY_ADDRESS,
-              credentials: chain.CREDENTIAL_REGISTRY_ADDRESS,
-              ingredients: chain.INGREDIENT_REGISTRY_ADDRESS,
-              products: chain.PRODUCT_REGISTRY_ADDRESS,
-              evidence: chain.EVIDENCE_REGISTRY_ADDRESS,
-              custody: chain.CUSTODY_TRANSFER_ADDRESS,
-            },
-          ),
-        ),
+        resolveOrdersGateway(),
         lazyCredentialContentStore,
         new JsonProductionFlowRepository(didCommStorage.productionWorkflowStorePath),
         resolvedProductionFlowService,
@@ -514,6 +537,7 @@ export function createApp({
             }
           },
         },
+        productCredentialService,
       );
     }
     return ordersService;
@@ -679,6 +703,11 @@ export function createApp({
   );
   app.use('/api/ssi', express.json({ limit: '256kb' }), createSsiRouter(ssiController));
   app.use('/api/orders', express.json({ limit: '4mb' }), ordersRouter);
+  app.use(
+    '/api/product-credentials',
+    express.json({ limit: '1kb' }),
+    createProductCredentialRouter(() => productCredentialService, env.AUTH_COOKIE_NAME),
+  );
   app.use('/api/ingredients', createDocumentExtractionRouter(documentExtractionController));
   app.use('/api/ingredient-batches', createIngredientBatchRouter(ingredientBatchController));
   app.use(

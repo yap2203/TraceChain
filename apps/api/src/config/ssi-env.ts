@@ -69,3 +69,14 @@ export function loadSsiBootstrapEnvironment(environment: NodeJS.ProcessEnv = pro
     adminWalletAddress: getAddress(parsed.BOOTSTRAP_ADMIN_WALLET),
   };
 }
+
+const ecosystemEnvironmentSchema = z.object({
+  TRACECHAIN_ECOSYSTEM_ID: z.string().trim().min(1).max(64),
+  TRACECHAIN_ECOSYSTEM_NAME: z.string().trim().min(1).max(120),
+});
+
+/** Validated only on call, so a missing value never blocks API startup. */
+export function loadEcosystemEnvironment(environment: NodeJS.ProcessEnv = process.env) {
+  const parsed = ecosystemEnvironmentSchema.parse(environment);
+  return { ecosystemId: parsed.TRACECHAIN_ECOSYSTEM_ID, name: parsed.TRACECHAIN_ECOSYSTEM_NAME };
+}

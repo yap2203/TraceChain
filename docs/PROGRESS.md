@@ -1,5 +1,38 @@
 # Project Progress
 
+## 2026-12-02 - Product Credential web screens
+
+- Approving a product order now asks MetaMask a second time to register the Product Credential. Retry lives on the order detail, survives reload and never repeats the approval.
+- Order detail shows credential status; the Manufacturer can revoke when required; the Retailer sees the four checks and signed details (never the SD-JWT). Older deployments show nothing.
+- `SUSPENDED` and unknown credential statuses are shown with no action. Product status and transferability are shown apart from verification; the Manufacturer can issue a replacement for a revoked credential on a live order.
+- A dispatch refused with `PRODUCT_CREDENTIAL_REQUIRED` is explained beside the dispatch button.
+- Order list rows show the credential status they already carry; no per-row detail request.
+- Not built: presentation to other stakeholders, Distributor view, quality inputs.
+- Not tested in a browser, with MetaMask or against a live API.
+
+## 2026-12-02 - Product Credential backend (plan days 2-3)
+
+- Manufacturer-issued Product SD-JWT (`urn:tracechain:credential:product:sd-jwt:v1`) bound to the buyer wallet, with selective disclosure and EIP-712 presentation verification in `@tracechain/ssi`.
+- New `/api/product-credentials` endpoints: prepare (retry-safe), detail with verification, revoke preparation. Orders carry `productCredential.status` from the local record.
+- Product dispatch preparation is refused (`PRODUCT_CREDENTIAL_REQUIRED`) until registration, only on suites that report `CredentialRegistry.productCredentialPolicy()`. Older deployments are unchanged.
+- Issuance needs the ecosystem settings and a redeployed `CredentialRegistry`. Nothing was deployed.
+- Suspended credentials block dispatch and are not reissued.
+- A revoked credential on a live order can be replaced (old ID kept as history).
+- Administrator-revoked credentials are never replaced; issuers cannot revoke administrator-suspended credentials (`PRODUCT_CREDENTIAL_REVOKED_BY_ADMINISTRATOR`, `PRODUCT_CREDENTIAL_ADMINISTRATOR_SUSPENDED`).
+- Local checks: product credential 33, order API 244, contract 79, SSI 45, SSI API 13, blockchain 154 and web 818 tests passed; typecheck and build passed.
+- Suites with Product Credentials refuse non-request-only product orders and the older product dispatch.
+- Issuance refuses non-transferable products.
+- Not built: Distributor access, a presentation endpoint, product quality or certification inputs.
+- Local checks: contracts 78 passing; SSI, order, product-credential and API suites and typecheck passed. Not tested with MetaMask or live storage.
+
+## 2026-12-02 - Product credential type and ecosystem settings (plan day 1)
+
+- `CredentialRegistry` adds type `Product = 4`: issued with `ISSUE_PRODUCT_CREDENTIAL` (new Manufacturer default) and issued and valid only while the issuer is an active Manufacturer. Existing type values are unchanged. One rule change for all issuer types (days 2-3 review fix): an issuer can no longer revoke a credential the administrator suspended.
+- `TRACECHAIN_ECOSYSTEM_ID` and `TRACECHAIN_ECOSYSTEM_NAME` have a validated loader; the API (`app.ts`) now calls it for Product Credentials.
+- Existing deployments need redeployment. Nothing was deployed.
+- Not built: Product credential issuance, verification or API/web flows.
+- Local checks: contract tests 76 passing, 0 failing (two stale metadata fixtures in `SupplyChainOrders.ts`, failing before this change, were updated; no service change); typecheck passed.
+
 ## 2026-12-02 - Faster status after a confirmed transaction
 
 - Cause (from code and measurement: 13.1 s Sepolia blocks, 265 ms per RPC call): order pages served saved records until the event index saw the change at 2 confirmations, and most pages did not reload again.

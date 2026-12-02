@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect } from 'chai';
 import { network } from 'hardhat';
 import type { BaseContract, ContractRunner } from 'ethers';
@@ -7,7 +11,46 @@ function signed<T extends BaseContract>(contract: T, actor: ContractRunner): T {
   return contract.connect(actor) as unknown as T;
 }
 
+// OrdersService only accepts retrieved metadata that matches the on-chain hash and batch binding.
+const sha256 = (value: string) => `0x${createHash('sha256').update(value).digest('hex')}`;
+const productPayload = JSON.stringify({
+  batchReference: 'finished-product',
+  productName: 'Finished product',
+});
+
 describe('Orders, physical ingredient inventory and downstream recall links', function () {
+  // Metadata is served as local records; other private records stay unmigrated placeholders.
+  function localMetadata(supplierWallet: string, manufacturerWallet: string) {
+    const ingredient = JSON.stringify({ metadata: ingredientMetadata(supplierWallet) });
+    return {
+      store: { decrypt: async (payload: string) => payload },
+      repository: {
+        findPrivate: async (_kind: string, recordId: string) =>
+          recordId === ethers.id('finished-product')
+            ? {
+                owner: manufacturerWallet,
+                contentHash: sha256(productPayload),
+                cid: 'encrypted-product-metadata',
+                payload: productPayload,
+              }
+            : undefined,
+      },
+      ingredientRecords: {
+        find: async (batchId: string) =>
+          batchId === ethers.id('ingredient-grams')
+            ? {
+                supplierWallet,
+                metadataHash: sha256(JSON.stringify(ingredientMetadata(supplierWallet))),
+                encryptedCid: 'encrypted-ingredient-metadata',
+                encryptedPayload: ingredient,
+              }
+            : undefined,
+      },
+    };
+  }
+  function ingredientMetadata(supplierWallet: string) {
+    return { batchId: 'ingredient-grams', supplierWallet };
+  }
   async function warehouseFixture() {
     const f = await buildFixture(7 * 86400);
     const delivery = await ethers.getContractAt(
@@ -1330,6 +1373,7 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       },
     );
     Object.defineProperty(gateway, 'provider', { value: ethers.provider });
+    const metadata = localMetadata(f.supplier.address, f.manufacturer.address);
     const service = new OrdersService(
       {
         getSession: async () => ({
@@ -1340,12 +1384,12 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
         }),
       } as any,
       gateway,
-      {
-        decrypt: async () => {
-          throw new Error('No private payload is configured.');
-        },
-      } as any,
-      { findPrivate: async () => undefined } as any,
+      metadata.store as any,
+      metadata.repository as any,
+      undefined,
+      undefined,
+      undefined,
+      metadata.ingredientRecords as any,
     );
     const state = await service.state('carrier');
     expect(state.productDeliverySupported).to.equal(true);
@@ -1382,6 +1426,187 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     await expect(
       signed(f.delivery, f.distributor).dispatch(f.orderId, await f.transport('again')),
     ).to.revert(ethers);
+  });
+  it('prepares product dispatch only after the Product Credential is registered and verified', async function () {
+    const f = await networkHelpers.loadFixture(productDeliveryFixture);
+    const intake = ethers.id('credential-intake');
+    await signed(f.custody, f.manufacturer).createRoadTransfer(
+      intake,
+      f.productId,
+      f.distributor.address,
+      20,
+      f.expiry - 1,
+      ethers.id('intake'),
+      '',
+      f.destination,
+      f.transit,
+      await networkHelpers.time.latest(),
+      'VAB 1234',
+    );
+    await signed(f.custody, f.distributor).confirmReceiptWithMissing(
+      intake,
+      20,
+      0,
+      0,
+      0,
+      await networkHelpers.time.latest(),
+      ethers.id('intake-receipt'),
+      '',
+    );
+    await signed(f.delivery, f.manufacturer).select(
+      f.orderId,
+      2,
+      f.distributor.address,
+      f.transit,
+      f.shop,
+    );
+    const load = (path: string) => import(new URL(`../../../${path}`, import.meta.url).href);
+    const { EthersOrdersGateway } = await load('apps/api/src/modules/orders/orders.gateway.ts');
+    const { OrdersService } = await load('apps/api/src/modules/orders/orders.service.ts');
+    const { ProductCredentialService } = await load(
+      'apps/api/src/modules/product-credentials/product-credential.service.ts',
+    );
+    const { ProductCredentialGateway } = await load(
+      'apps/api/src/modules/product-credentials/product-credential.gateway.ts',
+    );
+    const { JsonProductCredentialRepository } = await load(
+      'apps/api/src/modules/product-credentials/product-credential.repository.ts',
+    );
+    const { createTraceChainAgent } = await load('packages/ssi/dist/index.js');
+    const gateway = new EthersOrdersGateway(
+      31337,
+      await f.orders.getAddress(),
+      'http://127.0.0.1:1',
+      {
+        ingredients: await f.ingredients.getAddress(),
+        products: await f.products.getAddress(),
+        custody: await f.custody.getAddress(),
+        evidence: await f.evidence.getAddress(),
+        stakeholders: await f.stakeholders.getAddress(),
+        credentials: await f.credentials.getAddress(),
+      },
+    );
+    Object.defineProperty(gateway, 'provider', { value: ethers.provider });
+    expect(await gateway.credentialRegistryLinked()).to.equal(true);
+    // An address without code answers 0x like an older registry, and must not count as one.
+    const misconfigured = new EthersOrdersGateway(
+      31337,
+      await f.orders.getAddress(),
+      'http://127.0.0.1:1',
+      { credentials: f.stranger.address, stakeholders: await f.stakeholders.getAddress() },
+    );
+    Object.defineProperty(misconfigured, 'provider', { value: ethers.provider });
+    expect(await misconfigured.credentialRegistryLinked()).to.equal(false);
+    const unconfirmed = await new ProductCredentialGateway(misconfigured).supported().then(
+      () => 'ungated',
+      () => 'refused',
+    );
+    expect(unconfirmed).to.equal('refused');
+    const registry = new ProductCredentialGateway(gateway);
+    expect(await registry.administratorRevoked(ethers.id('none'))).to.equal(false);
+    expect(await registry.administratorSuspended(ethers.id('none'))).to.equal(false);
+    const directory = await mkdtemp(join(tmpdir(), 'tc-product-vc-chain-'));
+    const wallNow = Date.now;
+    try {
+      const agent = await createTraceChainAgent({
+        chainId: 11155111,
+        networkName: 'sepolia',
+        rpcUrl: 'https://example.invalid',
+        kmsSecretKey: '6'.repeat(64),
+        publicStorePath: join(directory, 'metadata.json'),
+        privateKeyStorePath: join(directory, 'keys.json'),
+      });
+      const auth = {
+        getSession: async (sessionId: string) => {
+          const [actor, role] =
+            sessionId === 'manufacturer'
+              ? [f.manufacturer, CompanyRole.MANUFACTURER]
+              : sessionId === 'retailer'
+                ? [f.retailer, CompanyRole.RETAILER]
+                : [f.distributor, CompanyRole.DISTRIBUTOR];
+          return {
+            authenticated: true,
+            authorizationReady: true,
+            address: actor.address,
+            role,
+          };
+        },
+      } as any;
+      const metadata = localMetadata(f.supplier.address, f.manufacturer.address);
+      const store = {
+        ...metadata.store,
+        encryptAndStore: async (payload: string) => ({ cid: 'encrypted-product-vc', payload }),
+      };
+      // Hardhat block time runs ahead of the wall clock after many automined blocks.
+      const chainNow = (await networkHelpers.time.latest()) + 1;
+      Date.now = () => chainNow * 1000;
+      const productCredentials = new ProductCredentialService({
+        agentProvider: async () => agent,
+        authService: auth,
+        contentStore: store,
+        ecosystemId: () => 'test-ecosystem',
+        gateway: () => new ProductCredentialGateway(gateway),
+        products: metadata.repository,
+        repository: new JsonProductCredentialRepository(join(directory, 'records.json')),
+        clock: () => new Date(chainNow * 1000),
+      });
+      const orders = new OrdersService(
+        auth,
+        gateway,
+        store as any,
+        metadata.repository as any,
+        undefined,
+        undefined,
+        undefined,
+        metadata.ingredientRecords as any,
+        undefined,
+        undefined,
+        productCredentials,
+      );
+      const dispatchInput = {
+        action: 'product-order-dispatch',
+        operationId: '00000000-0000-4000-8000-000000000009',
+        orderId: f.orderId,
+        occurredAt: chainNow,
+        expectedAt: f.expiry - 1,
+        vehicle: 'VAB 1234',
+      };
+      const refused = () =>
+        orders.prepareLogistics('distributor', dispatchInput).then(
+          () => undefined,
+          (error: { code: string }) => error.code,
+        );
+      expect(await refused()).to.equal('PRODUCT_CREDENTIAL_REQUIRED');
+
+      const prepared = await productCredentials.prepare('manufacturer', f.orderId);
+      expect(prepared.state).to.equal('REGISTRATION_REQUIRED');
+      // Saved but not yet registered is still blocked.
+      expect(await refused()).to.equal('PRODUCT_CREDENTIAL_REQUIRED');
+      await f.manufacturer.sendTransaction({
+        to: prepared.transaction.to,
+        data: prepared.transaction.data,
+      });
+
+      const verified = await productCredentials.detail('retailer', f.orderId);
+      expect(verified.verification.verified).to.equal(true);
+      expect(verified.credential.claims.ingredientBatchIds).to.deep.equal([f.batchId]);
+      expect(verified.credential.claims.quantity).to.equal('10');
+      const state = await orders.state('manufacturer');
+      expect(
+        state.orders.find((o: any) => o.orderId === f.orderId).productCredential,
+      ).to.deep.equal({ status: 'REGISTERED' });
+
+      const allowed = await orders.prepareLogistics('distributor', dispatchInput);
+      await f.distributor.sendTransaction({
+        to: allowed.transaction.to,
+        data: allowed.transaction.data,
+      });
+      expect((await f.delivery.get(f.orderId)).stage).to.equal(4n);
+      expect((await productCredentials.detail('retailer', f.orderId)).orderDead).to.equal(false);
+    } finally {
+      Date.now = wallNow;
+      await rm(directory, { recursive: true, force: true });
+    }
   });
   it('reserves received product custody at Manufacturer selection and settles Retailer receipt without double deduction', async function () {
     const f = await networkHelpers.loadFixture(productDeliveryFixture);
@@ -1693,8 +1918,8 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     );
     await signed(ingredients, supplier).registerBatch(
       batchId,
-      ethers.id('metadata'),
-      'encrypted',
+      sha256(JSON.stringify(ingredientMetadata(supplier.address))),
+      'encrypted-ingredient-metadata',
       credentialId,
       200000,
       ethers.encodeBytes32String('g'),
@@ -1966,8 +2191,8 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     const productId = ethers.id('finished-product');
     await signed(system.products, system.manufacturer).createProductAt(
       productId,
-      ethers.id('product-metadata'),
-      'encrypted',
+      sha256(productPayload),
+      'encrypted-product-metadata',
       60,
       ethers.encodeBytes32String('each'),
       await networkHelpers.time.latest(),
@@ -2394,6 +2619,7 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       },
     );
     Object.defineProperty(gateway, 'provider', { value: ethers.provider });
+    const metadata = localMetadata(system.supplier.address, system.manufacturer.address);
     const service = new OrdersService(
       {
         getSession: async () => ({
@@ -2404,12 +2630,12 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
         }),
       } as any,
       gateway,
-      {
-        decrypt: async () => {
-          throw new Error('No private content is configured in this isolated integration test.');
-        },
-      } as any,
-      { findPrivate: async () => undefined } as any,
+      metadata.store as any,
+      metadata.repository as any,
+      undefined,
+      undefined,
+      undefined,
+      metadata.ingredientRecords as any,
     );
     const traced = (await service.recall('supplier', system.batchId)) as {
       products: Array<{ productBatchId: string }>;

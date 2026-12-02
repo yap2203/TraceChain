@@ -84,6 +84,11 @@ Then change these lines:
 | `FILEBASE_IPFS_BUCKET`       | Your IPFS bucket name                                                       |
 | `IPFS_GATEWAY_URL`           | `https://ipfs.filebase.io/ipfs`                                             |
 
+Also set `TRACECHAIN_ECOSYSTEM_ID` (a short permanent identifier, at most 64 characters) and
+`TRACECHAIN_ECOSYSTEM_NAME` (at most 120). Each deployment serves one organisation. The ID is signed
+into Product Credentials. The API starts without these, but cannot issue or verify Product
+Credentials until both are set.
+
 Leave the contract addresses and `BOOTSTRAP_ADMIN_WALLET` as they are; step 5 writes them.
 
 ### 4. Build
@@ -174,6 +179,7 @@ comments. Never commit `.env`, and never put a secret in a `VITE_` variable.
 | Chain     | `CHAIN_ID`, `CHAIN_NAME`, `CHAIN_CURRENCY_SYMBOL`, `CHAIN_RPC_URL` (visible to the browser)         |
 | Contracts | the `*_ADDRESS` variables, including `COMPANY_PROOF_REGISTRY_ADDRESS`                               |
 | Identity  | `VERAMO_KMS_SECRET_KEY`, `TRACECHAIN_AUTHORITY_DID_ALIAS`, `BOOTSTRAP_ADMIN_WALLET`                 |
+| Ecosystem | `TRACECHAIN_ECOSYSTEM_ID`, `TRACECHAIN_ECOSYSTEM_NAME`                                              |
 | Storage   | `IPFS_UPLOAD_PROVIDER`, `IPFS_ENCRYPTION_KEY`, `IPFS_GATEWAY_URL`, `FILEBASE_*` or `IPFS_PINNING_*` |
 | Data      | `TRACECHAIN_DATA_DIR` (default `.tracechain`)                                                       |
 
@@ -231,12 +237,31 @@ Other focused `test:*` commands are listed in [`package.json`](package.json).
 Pages within each workspace are defined in
 [`workspace-navigation.ts`](apps/web/src/features/workspaces/workspace-navigation.ts).
 
+## Product Credentials
+
+After approving a Retailer's product order, the Manufacturer registers a Product Credential
+(SD-JWT) bound to the Retailer's wallet. The API refuses to prepare product dispatch until it is
+registered. A revoked credential on a live order can be replaced unless the administrator revoked it; a suspended one
+blocks dispatch. Source ingredients appear only as batch IDs. Records are kept in
+`issuance/product-credentials.json` under the data directory; back it up with the other issuance
+files. The order detail page lets the Manufacturer register, replace and revoke the credential and
+shows the Retailer its verification checks and signed details. Presenting it to other
+stakeholders is not built.
+
+| Method and path                                         | Caller                      | Purpose                                  |
+| ------------------------------------------------------- | --------------------------- | ---------------------------------------- |
+| `GET /api/product-credentials/:orderId`                 | The order's seller or buyer | Status, verification, buyer's credential |
+| `POST /api/product-credentials/:orderId/prepare`        | Manufacturer (seller)       | Issue or retry; returns the transaction  |
+| `POST /api/product-credentials/:orderId/revoke/prepare` | Manufacturer (seller)       | Revoke after the order is dead           |
+
 ## Smart contracts
 
 Sepolia uses ten contracts: `StakeholderRegistry`, `CredentialRegistry`, `CompanyProofRegistry`,
 `EvidenceRegistry`, `IngredientRegistry`, `ProductRegistry`, `CustodyTransfer` and
 `SupplyChainOrders`, plus `IngredientDelivery` and `ProductDelivery`, which are created automatically.
-Changing a contract requires a new deployment. See the [contract reference](packages/contracts/README.md).
+Changing a contract requires a new deployment. Product credential support changed `CredentialRegistry`
+and the `StakeholderRegistry` defaults, so suites deployed from earlier code must be redeployed to use it.
+See the [contract reference](packages/contracts/README.md).
 
 ## Repository structure
 

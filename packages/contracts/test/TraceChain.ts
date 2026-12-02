@@ -680,4 +680,171 @@ describe('TraceChain integration', function () {
       ),
     ).to.be.revertedWithCustomError(system.custody, 'InvalidState');
   });
+
+  describe('Product credentials', function () {
+    async function productCredentialFixture() {
+      const system = await deployFixture();
+      await onboard(system, system.supplier, 2);
+      await onboard(system, system.manufacturer, 3);
+      await onboard(system, system.newCompany, 3);
+      const expiry = (await networkHelpers.time.latest()) + 86_400;
+      const register = (signer: typeof system.manufacturer, label: string, type: number) =>
+        asSigner(system.credentials, signer).registerCredential(
+          ethers.id(label),
+          ethers.id(`hash:${label}`),
+          'encrypted-cid',
+          system.retailer.address,
+          type,
+          expiry,
+        );
+      return { ...system, register };
+    }
+    const permission = ethers.id('ISSUE_PRODUCT_CREDENTIAL');
+
+    it('advertises Product credential support to the API', async function () {
+      const { credentials } = await networkHelpers.loadFixture(productCredentialFixture);
+      expect(await credentials.productCredentialPolicy()).to.equal(1n);
+    });
+
+    it('accepts each credential type only from the permitted issuer role', async function () {
+      const system = await networkHelpers.loadFixture(productCredentialFixture);
+      const { credentials, supplier, manufacturer, stranger, register } = system;
+      await register(manufacturer, 'product', 4);
+      expect(await credentials.isCredentialValid(ethers.id('product'))).to.equal(true);
+      expect(await credentials.credentialTypeOf(ethers.id('product'))).to.equal(4n);
+      await register(supplier, 'evidence', 3);
+      expect(await credentials.isCredentialValid(ethers.id('evidence'))).to.equal(true);
+      for (const [signer, type] of [
+        [supplier, 4],
+        [stranger, 4],
+        [manufacturer, 2],
+        [manufacturer, 3],
+      ] as const)
+        await expect(register(signer, 'refused', type)).to.be.revertedWithCustomError(
+          credentials,
+          'Unauthorized',
+        );
+    });
+
+    it('blocks a denied or suspended Manufacturer and invalidates its credential on suspension', async function () {
+      const system = await networkHelpers.loadFixture(productCredentialFixture);
+      const { credentials, stakeholders, manufacturer, register } = system;
+      await register(manufacturer, 'product', 4);
+      await stakeholders.setPersonalPermission(manufacturer.address, permission, 2);
+      await expect(register(manufacturer, 'denied', 4)).to.be.revertedWithCustomError(
+        credentials,
+        'Unauthorized',
+      );
+      await stakeholders.setPersonalPermission(manufacturer.address, permission, 0);
+      await stakeholders.suspendStakeholder(manufacturer.address, ethers.id('review'));
+      await expect(register(manufacturer, 'suspended', 4)).to.be.revertedWithCustomError(
+        credentials,
+        'Unauthorized',
+      );
+      expect(await credentials.isCredentialValid(ethers.id('product'))).to.equal(false);
+    });
+
+    it('lets only the permitted issuer manage its Product credential', async function () {
+      const system = await networkHelpers.loadFixture(productCredentialFixture);
+      const { credentials, stakeholders, manufacturer, newCompany, register } = system;
+      await register(manufacturer, 'product', 4);
+      const revoke = (signer: typeof manufacturer) =>
+        asSigner(credentials, signer).revokeCredential(ethers.id('product'), ethers.id('reason'));
+      await expect(revoke(newCompany)).to.be.revertedWithCustomError(credentials, 'InvalidState');
+      // The ingredient permission must not stand in for the product permission.
+      await stakeholders.setPersonalPermission(
+        manufacturer.address,
+        ethers.id('ISSUE_INGREDIENT_CREDENTIAL'),
+        1,
+      );
+      await stakeholders.setPersonalPermission(manufacturer.address, permission, 2);
+      await expect(revoke(manufacturer)).to.be.revertedWithCustomError(credentials, 'InvalidState');
+      await stakeholders.setPersonalPermission(manufacturer.address, permission, 0);
+      await revoke(manufacturer);
+      expect(await credentials.isCredentialValid(ethers.id('product'))).to.equal(false);
+    });
+
+    it('refuses a wallet that holds the permission without the Manufacturer role', async function () {
+      const system = await networkHelpers.loadFixture(productCredentialFixture);
+      const { credentials, stakeholders, admin, supplier, register } = system;
+      await stakeholders.setPersonalPermission(supplier.address, permission, 1);
+      for (const signer of [admin, supplier])
+        await expect(register(signer, 'refused', 4)).to.be.revertedWithCustomError(
+          credentials,
+          'Unauthorized',
+        );
+    });
+
+    it('keeps an administrator suspension and revocation out of the issuer control', async function () {
+      const system = await networkHelpers.loadFixture(productCredentialFixture);
+      const { credentials, manufacturer, register } = system;
+      await register(manufacturer, 'product', 4);
+      const id = ethers.id('product');
+      await credentials.suspendCredential(id, ethers.id('review'));
+      expect(await credentials.isCredentialValid(id)).to.equal(false);
+      await expect(
+        asSigner(credentials, manufacturer).reactivateCredential(id),
+      ).to.be.revertedWithCustomError(credentials, 'InvalidState');
+      await credentials.revokeCredential(id, ethers.id('reason'));
+      expect((await credentials.getCredential(id)).status).to.equal(3n);
+    });
+
+    it('keeps the issuer from revoking past an administrator suspension and records who revoked', async function () {
+      const system = await networkHelpers.loadFixture(productCredentialFixture);
+      const { credentials, stakeholders, manufacturer, supplier, register } = system;
+      const reason = ethers.id('reason');
+      // Product (type 4) and Ingredient (type 2) share the rule.
+      await stakeholders.setPersonalPermission(
+        supplier.address,
+        ethers.id('ISSUE_INGREDIENT_CREDENTIAL'),
+        1,
+      );
+      for (const [issuer, name, type] of [
+        [manufacturer, 'product', 4],
+        [supplier, 'ingredient', 2],
+      ] as const) {
+        await register(issuer, name, type);
+        const id = ethers.id(name);
+        await credentials.suspendCredential(id, reason);
+        await expect(
+          asSigner(credentials, issuer).revokeCredential(id, reason),
+        ).to.be.revertedWithCustomError(credentials, 'InvalidState');
+        await credentials.revokeCredential(id, reason);
+        expect(await credentials.administratorRevoked(id)).to.equal(true);
+      }
+      await register(manufacturer, 'own', 4);
+      const own = ethers.id('own');
+      await asSigner(credentials, manufacturer).suspendCredential(own, reason);
+      await asSigner(credentials, manufacturer).revokeCredential(own, reason);
+      expect(await credentials.administratorRevoked(own)).to.equal(false);
+      await register(manufacturer, 'direct', 4);
+      await credentials.revokeCredential(ethers.id('direct'), reason);
+      expect(await credentials.administratorRevoked(ethers.id('direct'))).to.equal(true);
+    });
+
+    it('reads a Product credential as invalid after its issuer is suspended or changes role', async function () {
+      const system = await networkHelpers.loadFixture(productCredentialFixture);
+      const { credentials, stakeholders, manufacturer, register } = system;
+      await register(manufacturer, 'product', 4);
+      const id = ethers.id('product');
+      await stakeholders.suspendStakeholder(manufacturer.address, ethers.id('review'));
+      expect(await credentials.isCredentialValid(id)).to.equal(false);
+      await stakeholders.reactivateStakeholder(manufacturer.address);
+      expect(await credentials.isCredentialValid(id)).to.equal(true);
+      const requestId = ethers.id('manufacturer-role-change');
+      await asSigner(stakeholders, manufacturer).submitRoleChange(
+        requestId,
+        4,
+        ethers.id('evidence'),
+        'cid',
+      );
+      await stakeholders.approveRoleChange(
+        requestId,
+        ethers.id('replacement'),
+        'cid',
+        (await networkHelpers.time.latest()) + 3600,
+      );
+      expect(await credentials.isCredentialValid(id)).to.equal(false);
+    });
+  });
 });

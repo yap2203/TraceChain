@@ -66,3 +66,17 @@ export {
   COMPANY_IDENTITY_BINDING_CLAIMS,
 } from './credentials/company-identity-sd-jwt.js';
 export * from './credentials/ingredient-details.js';
+export {
+  createOrGetManufacturerIssuerDid,
+  findManufacturerIssuerDid,
+} from './did/manufacturer-issuer-did.service.js';
+export {
+  PRODUCT_SD_JWT_VCT,
+  issueProductSdJwt,
+  verifyIssuedProductSdJwt,
+  verifyProductSdJwtPresentation,
+} from './credentials/product-sd-jwt.js';
+export type {
+  ProductCredentialClaims,
+  DisclosedProductClaims,
+} from './credentials/product-sd-jwt.js';

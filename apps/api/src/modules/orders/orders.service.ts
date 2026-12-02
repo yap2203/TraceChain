@@ -72,6 +72,16 @@ export interface ApplicationLogoSource {
   >;
 }
 const same = (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase();
+export interface ProductCredentialReader {
+  /** False only on a verified older deployment; throws when that cannot be established. */
+  supported(): Promise<boolean>;
+  dispatchState(
+    orderId: string,
+    order: { seller: string; buyer: string },
+  ): Promise<'ALLOWED' | 'REQUIRED' | 'SUSPENDED'>;
+  /** Local records only, so order lists add no chain reads. */
+  statuses(orderIds: string[]): Promise<Map<string, string>>;
+}
 export class OrdersService {
   private summaryReader?: OrderSummaryReader;
   private displaySnapshots = new DisplaySnapshots<ChainRecord & { shipments: ChainRecord[] }>();
@@ -105,7 +115,29 @@ export class OrdersService {
         batchReference: summary.batchReference,
       };
     });
-    return this.summaryReader.list(session.address, session.role, query);
+    return this.withProductCredentials(
+      await this.summaryReader.list(session.address, session.role, query),
+    );
+  }
+  /** Added after any display cache, for the order's buyer and seller only. */
+  private async withProductCredentials<T extends { actor: string; orders: ChainRecord[] }>(
+    result: T,
+  ): Promise<T> {
+    if (!this.productCredentials) return result;
+    const own = new Set(
+      result.orders.filter(
+        (order) => same(order.buyer, result.actor) || same(order.seller, result.actor),
+      ),
+    );
+    if (!own.size) return result;
+    const statuses = await this.productCredentials.statuses([...own].map((order) => order.orderId));
+    return {
+      ...result,
+      orders: result.orders.map((order) => {
+        const status = own.has(order) ? statuses.get(order.orderId) : undefined;
+        return status ? { ...order, productCredential: { status } } : order;
+      }),
+    };
   }
   private custodyOfferService?: CustodyOffers;
   private offers() {
@@ -891,6 +923,18 @@ export class OrdersService {
           'PRODUCT_DELIVERY_NOT_READY',
           'Accept the direct carrier request, or wait for Manufacturer custody arrangement.',
         );
+      // Covers both modes: ProductDelivery.dispatch is the only path into custody dispatch.
+      const credential = await this.productCredentials?.dispatchState(input.orderId, {
+        seller: order.seller,
+        buyer: order.buyer,
+      });
+      if (credential && credential !== 'ALLOWED')
+        throw new OrdersError(
+          'PRODUCT_CREDENTIAL_REQUIRED',
+          credential === 'SUSPENDED'
+            ? 'The Product Credential for this order is suspended, so it cannot be dispatched.'
+            : 'The Manufacturer must register a valid Product Credential before this order can be dispatched.',
+        );
       if (Number(delivery.mode) === 1) {
         try {
           decodeShipmentQr(input.qrPayload ?? '', {
@@ -1181,6 +1225,7 @@ export class OrdersService {
     private ingredientRecords?: IngredientBatchWorkflowRepository,
     private applicationMetadata?: ApplicationMetadataRepository,
     private applicationLogos?: ApplicationLogoSource,
+    private productCredentials?: ProductCredentialReader,
   ) {}
   async traceability(
     sessionId: string | undefined,
@@ -2472,9 +2517,14 @@ export class OrdersService {
           ),
         refresh,
       );
-      return { ...snapshot.value, readModel: snapshot.readModel };
+      return this.withProductCredentials({
+        ...(snapshot.value as Awaited<ReturnType<OrdersService['buildState']>>),
+        readModel: snapshot.readModel,
+      });
     }
-    return display(() => this.buildState(session, scope, detailOrderId));
+    return this.withProductCredentials(
+      await display(() => this.buildState(session, scope, detailOrderId)),
+    );
   }
 
   private async custodyInventory(session: Awaited<ReturnType<OrdersService['session']>>) {
@@ -3551,6 +3601,12 @@ export class OrdersService {
           'Only a Manufacturer can request ingredients; only a Retailer can request finished products.',
           403,
         );
+      // Only request-only orders record the approval a Product Credential is issued against.
+      if (kind === 2 && !input.requestOnly && (await this.productCredentials?.supported()))
+        throw new OrdersError(
+          'PRODUCT_REQUEST_ONLY_REQUIRED',
+          'Finished products must be ordered through an approval request.',
+        );
       if (input.location)
         this.requireResourceOwner(
           await this.gateway.read('orders', 'locationOwner', [input.location]),
@@ -4219,6 +4275,11 @@ export class OrdersService {
         throw new OrdersError('INVALID_EVENT_TIME', 'Enter the actual dispatch time.', 400);
       const item = await this.gateway.read('orders', 'getItem', [order.itemId]);
       const ingredient = Number(item.kind) === 1;
+      if (!ingredient && (await this.productCredentials?.supported()))
+        throw new OrdersError(
+          'PRODUCT_ORDER_DISPATCH_UNSUPPORTED',
+          'Finished-product orders are dispatched through product delivery, after the Product Credential is registered.',
+        );
       if (
         !(await this.gateway.read('stakeholders', 'hasPermission', [
           session.address,
