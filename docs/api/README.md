@@ -48,6 +48,100 @@ A credential the administrator revoked is never replaced: `prepare` returns 409
 administrator suspended can only be revoked by the administrator: `revoke/prepare` returns 409
 `PRODUCT_CREDENTIAL_ADMINISTRATOR_SUSPENDED` and `revocationRequired` is false.
 
+### Presenting Product Credential fields
+
+Uses the unchanged `CompanyProofRegistry`. Base path `/api/product-credentials/presentation-requests`;
+session and origin rules as above. Any active company may ask an active Retailer.
+
+| Method and path            | Caller    | Body and result                                                                                                                                                                                         |
+| -------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /`                   | Requester | `{ retailerWallet, productBatchId, requiredClaims, optionalClaims, purpose?, expiresAt? }` returns `{ requestId, expiresAt, transaction }`. Deadline in Unix seconds, default 24 hours, at most 7 days. |
+| `GET /:requestId`          | Both      | `{ requestId, status, productBatchId, retailerWallet, requesterWallet, purpose, requiredClaims, optionalClaims, expiresAt }`                                                                            |
+| `GET /:requestId/material` | Retailer  | The same plus `credentials: [{ orderId, credentialId, sdJwt, claims, walletContext }]`                                                                                                                  |
+| `POST /:requestId/present` | Retailer  | `{ presentation }` (EIP-712 wallet presentation, 64 KB limit) returns `{ state: "TRANSACTION_REQUIRED", transaction }` or `{ state: "COMPLETE" }`                                                       |
+| `POST /:requestId/verify`  | Requester | Status fields, `verified`, `checks`, `productStatus`, `productTransferable`, and `claims` and the accept `transaction` only when verified                                                               |
+| `POST /:requestId/decline` | Retailer  | `{ transaction }`                                                                                                                                                                                       |
+| `POST /:requestId/reject`  | Requester | `{ reason }` returns `{ transaction }`                                                                                                                                                                  |
+
+`status` is `REQUESTED`, `PRESENTED`, `VERIFIED` (accepted), `DECLINED`, `REJECTED` or `EXPIRED`.
+`checks` has `signedClaimsValid`, `credentialCurrent`, `matchesRegisteredCopy`, `credentialValid` and
+`orderActive` and `disclosureMatchesRequest`. The create body limit is 4 KB. Selectable fields are the Product Credential's selectively disclosed claims.
+
+Errors: 400 `INVALID_REQUEST`, `PRESENTATION_DEADLINE_INVALID`; 403 `AUTHORIZATION_REQUIRED`; 404
+`PRESENTATION_REQUEST_NOT_FOUND`; 409 `PRODUCT_CREDENTIAL_UPGRADE_REQUIRED`, `PRESENTER_NOT_RETAILER`,
+`PRESENTATION_REQUEST_ANSWERED`, `PRESENTATION_REQUEST_EXPIRED`, `PRESENTATION_NOT_RECEIVED`,
+`PRODUCT_PRESENTATION_INVALID`, `PRODUCT_CREDENTIAL_SUPERSEDED`, `PRODUCT_CREDENTIAL_NOT_VALID`,
+`REQUIRED_CLAIM_MISSING`, `UNREQUESTED_CLAIM_DISCLOSED`; 413 for an oversized body; 503
+`COMPANY_PROOF_REGISTRY_REQUIRED`, `PRESENTATION_CONTENT_UNAVAILABLE`, `PRODUCT_CREDENTIAL_UNAVAILABLE`.
+
+`GET /api/orders/information-requests` also returns rows with `context: "product"` (with
+`productBatchId`) and `context: "unavailable"` (status `UNAVAILABLE`) for shared requests that could not
+be read, plus `unavailableCount`. A request whose content
+could not be fetched yet (storage busy, limited, unreachable or timed out) is instead
+`context: "retry"`, `status: "RETRYABLE"`, counted in `retryableCount`. Loading shared requests has a 15-second
+overall limit; anything not fetched by then is also returned as `retry`.
+
+The credential detail response has `replacementBlockedReason`: `null`, `ADMINISTRATOR_REVOKED`,
+`ORDER_DEAD`, `ORDER_NOT_APPROVED`, `PRODUCT_NOT_TRANSFERABLE` or `UNAVAILABLE`. A revoked credential's
+claims are not returned to anyone. `verify` returns no claims after a rejection or after the
+request's `expiresAt`, even for an accepted request; it still returns the status, `verified` and
+`checks`.
+`material` lists records it could not read or check in `skippedCredentials: [{ orderId, credentialId }]`.
+Presentation endpoints can also return 503 `ECOSYSTEM_NOT_CONFIGURED`.
+
+Product creation accepts an optional `quality: { status, tests }` (at most 10 tests, each with `id`
+UUID, `laboratoryName`, `reportNumber`, `testDate`, `sampleReference`, `testedBatchReference`,
+`results`; no documents; the serialized object at most 24,000 UTF-8 bytes). It leaves the API only inside the Product Credential.
+
+## Per-order Ingredient Credentials
+
+The Supplier (order seller) issues one SD-JWT (`urn:tracechain:credential:ingredient-order:sd-jwt:v1`)
+to the Manufacturer (order buyer) for each approved ingredient order. The batch Ingredient Credential
+is unchanged. There is no presentation to third parties. Requests take no body (any field is 400).
+
+`POST /api/ingredient-credentials/:orderId/prepare` (Supplier) is retry-safe. Call it only after the
+approval transaction is confirmed. It returns `{ state: "REGISTRATION_REQUIRED", credentialId,
+transaction: { chainId, to, data, value } }`, or `{ state: "REGISTERED" | "SUSPENDED" | "REVOKED",
+credentialId }`.
+
+On suites without Product Credentials the detail response has `supported: false` and omits the batch fields (`productStatus`, `productTransferable`, `ingredientSourceValid`).
+
+`GET /api/ingredient-credentials/:orderId` (seller or buyer) returns `{ orderId, supported, status,
+credentialId?, orderDead, revocationRequired, ingredientSourceValid, replacementAvailable,
+replacementBlockedReason, verification, credential? }`. `status` is `NOT_ISSUED`, `PENDING`,
+`REGISTERED`, `SUSPENDED` or `REVOKED`. `verification` is `null` or `{ verified, checks: {
+hashMatches, credentialValid, signedClaimsValid, orderActive } }`. `credential` is `{ sdJwt, claims }`
+and goes to the Manufacturer only, never when revoked. `replacementBlockedReason` is `null`,
+`ADMINISTRATOR_REVOKED`, `ORDER_DEAD`, `ORDER_NOT_APPROVED`, `INGREDIENT_NOT_USABLE` or `UNAVAILABLE`.
+
+`POST /api/ingredient-credentials/:orderId/revoke/prepare` (Supplier) returns
+`{ state: "REVOCATION_REQUIRED", credentialId, transaction }` or `{ state: "REVOKED", credentialId }`.
+
+Claims: only `credentialId` and `ecosystemId` are always visible, with `iss`, `vct`, `cnf`, `iat`,
+`exp`. Selectively disclosable: `orderId`, `batchId`, `supplierWallet` (full verification here still
+requires all three and matches them to the chain), `batchCredentialId`, `batchReference`,
+`ingredientName`, `category?`, `manufacturerWallet`, `allocatedQuantity`, `unit`, `origin`,
+`productionDate`, `expiryDate`, `certificationEntries?` (without documents),
+`certificationDetails?`, `quality?`.
+
+Errors use `{ error: { code, message } }`: 403 `AUTHORIZATION_REQUIRED`, `SUPPLIER_REQUIRED`,
+`INGREDIENT_CREDENTIAL_PERMISSION_REQUIRED`; 404 `INGREDIENT_CREDENTIAL_NOT_FOUND`; 409
+`INGREDIENT_CREDENTIAL_UPGRADE_REQUIRED`, `ORDER_NOT_APPROVED`, `ORDER_DEAD`, `BUYER_NOT_ACTIVE`,
+`INGREDIENT_NOT_USABLE`, `INGREDIENT_EXPIRED`, `INGREDIENT_METADATA_INCOMPLETE`,
+`INGREDIENT_CREDENTIAL_CONFLICT`, `CREDENTIAL_ID_CONFLICT`, `ORDER_STILL_ACTIVE`,
+`INGREDIENT_CREDENTIAL_NOT_REGISTERED`, `INGREDIENT_CREDENTIAL_REVOKED_BY_ADMINISTRATOR`,
+`INGREDIENT_CREDENTIAL_ADMINISTRATOR_SUSPENDED`, `INGREDIENT_CREDENTIAL_TRANSACTION_REJECTED`; 503
+`INGREDIENT_METADATA_UNAVAILABLE` (retry), `ECOSYSTEM_NOT_CONFIGURED`,
+`ENCRYPTED_STORAGE_UNAVAILABLE`, `ISSUER_SERVICE_UNAVAILABLE`, `INGREDIENT_CREDENTIAL_UNREADABLE`,
+`INGREDIENT_CREDENTIAL_UNAVAILABLE`.
+
+Only on suites reporting `productCredentialPolicy()`: `delivery-pickup`,
+`approved-receipt` without delivery (`POST /api/orders/prepare`) and `order-dispatch`
+(`POST /api/orders/logistics/prepare`) return 409 `INGREDIENT_CREDENTIAL_REQUIRED` until a valid
+credential is registered, and an ingredient `request` that is neither request-only nor a custody
+stock order returns 409 `INGREDIENT_REQUEST_ONLY_REQUIRED`. Older suites are unchanged. Order lists
+add `ingredientCredential: { status }` for the buyer and seller once a record exists.
+
 ## Retailer product-order delivery
 
 `GET /api/orders` reports `productDeliverySupported`, participant-scoped `productDelivery` and
@@ -377,6 +471,12 @@ The request contains the batch reference, ingredient name, category, origin, pro
 - `CREDENTIAL_REGISTRATION_REQUIRED` with unsigned `CredentialRegistry.registerCredential` calldata;
 - `BATCH_REGISTRATION_REQUIRED` with unsigned `IngredientRegistry.registerBatch` calldata, only after the credential record is re-read and matched;
 - `COMPLETE`, only after the batch record is re-read and matched.
+
+The request also accepts an optional `quality: { status, tests }`, with the same shape and limits as
+product quality (at most 10 tests, no documents, 24,000 UTF-8 bytes). It is kept in the encrypted
+batch metadata covered by the on-chain metadata hash, is not part of the batch credential, and is
+signed only into per-order Ingredient Credentials. A retry must send the same value; draft recovery
+returns it.
 
 Retries reuse the persisted workflow under `.tracechain/issuance/ingredient-batches.json` and resume from the first incomplete on-chain stage. The API never signs or broadcasts either transaction and never returns the full credential, encryption key, or plaintext private metadata.
 

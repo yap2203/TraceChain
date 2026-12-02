@@ -309,3 +309,16 @@ describe('Product Credential on the order detail', () => {
     expect(screen.queryByRole('button', { name: /registration|Register Product/ })).toBeNull();
   });
 });
+
+it('explains a blocked replacement and shows no claims or checks for a revoked credential', async () => {
+  server = detail({
+    status: 'REVOKED',
+    credentialId: 'credential',
+    replacementBlockedReason: 'ADMINISTRATOR_REVOKED',
+    verification: { verified: false, checks: {} },
+  });
+  open('retailer', 1);
+  expect(await screen.findByText(/administrator revoked this credential/)).toBeTruthy();
+  expect(screen.queryByText('Checks failed')).toBeNull();
+  expect(screen.queryByText('Issuer DID')).toBeNull();
+});

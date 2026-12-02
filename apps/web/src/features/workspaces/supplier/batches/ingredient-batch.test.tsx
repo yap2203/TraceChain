@@ -52,6 +52,37 @@ describe('Supplier ingredient batch workflow', () => {
     expect(prepareWorkflow.mock.calls[0][0].description).toBe('Natural cocoa for baking.');
   });
 
+  it('sends optional quality details and resends the same value on retry', async () => {
+    const prepareWorkflow = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...BASE_WORKFLOW,
+        state: 'CREDENTIAL_REGISTRATION_REQUIRED',
+        transaction: TRANSACTION,
+      })
+      .mockResolvedValue({ ...BASE_WORKFLOW, state: 'COMPLETE' });
+    const submitTransaction = vi.fn().mockImplementationOnce(async (_t, _w, stage) => {
+      stage('submitted');
+      throw new Error('Connection lost.');
+    });
+    render(
+      <RegisterBatch
+        onBack={vi.fn()}
+        prepareWorkflow={prepareWorkflow}
+        submitTransaction={submitTransaction}
+      />,
+    );
+    completeForm();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit quality' }));
+    fireEvent.change(screen.getByLabelText(/Quality status/), { target: { value: ' Passed ' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save and return to review/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Register with MetaMask' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Retry registration/ }));
+    await waitFor(() => expect(prepareWorkflow).toHaveBeenCalledTimes(2));
+    expect(prepareWorkflow.mock.calls[0][0].quality).toEqual({ status: 'Passed', tests: [] });
+    expect(prepareWorkflow.mock.calls[1][0].quality).toEqual({ status: 'Passed', tests: [] });
+  });
+
   it('stops when the second approval is rejected and resumes only the remaining batch transaction', async () => {
     const prepareWorkflow = vi
       .fn()
@@ -326,6 +357,18 @@ describe('Supplier ingredient batch workflow', () => {
     expect((screen.getByLabelText(/Ingredient name/) as HTMLInputElement).value).toBe(
       'Cocoa Powder',
     );
+  });
+  it('shows a future production date error on the production field only', () => {
+    render(<RegisterBatch onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Enter information manually' }));
+    fillBatch();
+    fireEvent.change(screen.getByLabelText(/Production date/), {
+      target: { value: '2029-01-01' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(screen.getByText('Production date cannot be in the future.')).toBeTruthy();
+    expect(screen.getByLabelText(/Production date/).getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByLabelText(/Expiry date/).getAttribute('aria-invalid')).not.toBe('true');
   });
   it('keeps values between three short steps and focuses invalid fields', async () => {
     render(<RegisterBatch onBack={vi.fn()} />);

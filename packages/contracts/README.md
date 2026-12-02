@@ -337,7 +337,7 @@ Actors: authorized Supplier and System Admin/Supplier credential issuer.
 3. Supplier calls `IngredientRegistry.registerBatch` with:
    - Unique batch ID.
    - Metadata hash and encrypted CID.
-   - Active Ingredient Credential ID.
+   - Active Ingredient Credential ID, whose issuer and subject are both the caller.
    - Positive quantity and nonzero unit.
    - Production time not in the future.
    - Expiry time in the future.

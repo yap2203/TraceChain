@@ -318,6 +318,38 @@ describe('TraceChain integration', function () {
     );
   });
 
+  it('refuses a batch backed by a credential another company issued to the caller', async function () {
+    const system = await networkHelpers.loadFixture(ingredientFixture);
+    await system.stakeholders.setPersonalPermission(
+      system.manufacturer.address,
+      ethers.id('REGISTER_INGREDIENT'),
+      1,
+    );
+    const now = await networkHelpers.time.latest();
+    // The shape of a per-order Ingredient Credential: type 2, Supplier issuer, Manufacturer subject.
+    const credentialId = ethers.id('per-order-ingredient-credential');
+    await asSigner(system.credentials, system.supplier).registerCredential(
+      credentialId,
+      ethers.id('per-order-ingredient-jwt'),
+      'cid',
+      system.manufacturer.address,
+      2,
+      now + 3_600,
+    );
+    await expect(
+      asSigner(system.ingredients, system.manufacturer).registerBatch(
+        ethers.id('borrowed-credential-batch'),
+        ethers.id('metadata'),
+        'cid',
+        credentialId,
+        10,
+        ethers.id('kg'),
+        now,
+        now + 3_600,
+      ),
+    ).to.be.revertedWithCustomError(system.ingredients, 'InvalidInput');
+  });
+
   it('enforces personal denial on the real ingredient write contract and resets exceptions after a role change', async function () {
     const system = await networkHelpers.loadFixture(ingredientFixture);
     const permission = ethers.id('REGISTER_INGREDIENT');

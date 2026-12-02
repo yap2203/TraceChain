@@ -1,4 +1,9 @@
 import { isRpcUnavailableError } from '../blockchain/rpc-provider.js';
+import {
+  parseProductRequest,
+  PRODUCT_PROOF_KIND,
+  type ProductProofRequest,
+} from '../product-credentials/product-presentation.request.js';
 import { decodeCertificationFile } from '../ingredient-batches/certification-documents.js';
 import { missingLegacyIngredientClaims } from './legacy-ingredient-claims.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -39,7 +44,7 @@ import { Resolver } from 'did-resolver';
 import { verifyJWT } from 'did-jwt';
 import { ZeroHash, decodeBytes32String, encodeBase58, getAddress, id } from 'ethers';
 import { getResolver } from 'key-did-resolver';
-import type { CompanyProofReferences } from './company-proof.gateway.js';
+import type { CompanyProofReference, CompanyProofReferences } from './company-proof.gateway.js';
 
 import type { AuthService } from '../auth/auth.service.js';
 import type { SessionRecord } from '../auth/auth.types.js';
@@ -85,6 +90,8 @@ export class ProductionFlowApiError extends Error {
 
 interface Dependencies {
   walletCompanyExchange?: boolean;
+  /** Overall time for loading shared requests; anything unfetched by then is retryable. */
+  sharedListDeadlineMs?: number;
   companyReferences?: () => CompanyProofReferences;
   validateDeliveryIdentity?: (workflow: EvidenceWorkflowRecord) => Promise<boolean>;
   agentProvider: TraceChainAgentProvider;
@@ -124,6 +131,26 @@ function issuerIdentity(did: unknown, name?: string) {
 function supplierIssuer(did: unknown, recorded: string | undefined, name: string | undefined) {
   const matches = typeof did === 'string' && did.toLowerCase() === recorded?.toLowerCase();
   return issuerIdentity(did, matches ? (name ?? 'Supplier (company name unavailable)') : undefined);
+}
+
+/** Storage busy, limited, unreachable or timed out, as opposed to content that is wrong. */
+function isTransientRetrieval(error: unknown) {
+  const cause = (error as { cause?: unknown })?.cause;
+  return (
+    cause instanceof CredentialRetrievalError ||
+    (cause instanceof Error &&
+      (['TimeoutError', 'AbortError'].includes(cause.name) || cause.message === 'terminated'))
+  );
+}
+
+/** Company endpoints never serve a product request; the list reads it from here. */
+class SharedProductRequest extends ProductionFlowApiError {
+  constructor(
+    readonly reference: CompanyProofReference,
+    readonly content: unknown,
+  ) {
+    super('REQUEST_NOT_FOUND', 'This is not a company proof request.', 404);
+  }
 }
 
 export class ProductionFlowService {
@@ -399,13 +426,100 @@ export class ProductionFlowService {
     ]);
   }
 
+  /**
+   * Everything the shared registry holds for this wallet. Product requests are returned apart. A
+   * request that cannot be read is reported, never failing or shrinking the list: `unavailable` when
+   * the failure is permanent, `retryable` when the content could not be fetched yet.
+   */
   async listSharedCompanyRequests(sessionId?: string) {
-    if (!this.dependencies.companyReferences) return [];
+    type Reference = { requestId: string; reference?: CompanyProofReference };
+    const records: EvidenceWorkflowRecord[] = [];
+    const products: Array<{
+      requestId: string;
+      reference: CompanyProofReference;
+      request: ProductProofRequest;
+    }> = [];
+    const unavailable: Reference[] = [];
+    const retryable: Reference[] = [];
+    const result = { records, products, unavailable, retryable };
+    if (!this.dependencies.companyReferences) return result;
     const session = await this.dependencies.authService.requireSession(sessionId);
     const references = this.sharedCompanyReferences()!;
     const ids = await references.list(session.address);
-    // shortcut: unbounded parallel IPFS reads; add a concurrency limit or cache if lists grow large.
-    return Promise.all(ids.map((requestId) => this.requireWorkflow(requestId, session.address)));
+    const load = async (requestId: string) => {
+      try {
+        const record = await this.requireWorkflow(requestId, session.address);
+        return () => records.push(record);
+      } catch (error) {
+        // A chain outage is not an unreadable request: let the whole list report it.
+        if (error instanceof ProductionFlowApiError && error.code === 'BLOCKCHAIN_UNAVAILABLE')
+          throw error;
+        let failure = error;
+        if (error instanceof SharedProductRequest)
+          try {
+            const product = {
+              requestId,
+              reference: error.reference,
+              request: parseProductRequest(
+                error.content,
+                requestId,
+                error.reference,
+                references.domain,
+              ),
+            };
+            return () => products.push(product);
+          } catch (cause) {
+            failure = cause;
+          }
+        const entry = {
+          requestId,
+          reference:
+            error instanceof SharedProductRequest
+              ? error.reference
+              : await references.get(requestId),
+        };
+        const target = isTransientRetrieval(failure) ? retryable : unavailable;
+        console.warn('A shared proof request could not be read', {
+          requestId,
+          retryable: target === retryable,
+          name: (failure as Error)?.name,
+          code: (failure as { code?: string })?.code,
+        });
+        return () => target.push(entry);
+      }
+    };
+    // Two at a time, the content store's download limit, so a cold list never waits in its queue.
+    const loaded: Array<() => unknown> = new Array(ids.length);
+    let next = 0;
+    let expired = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const workers = Promise.all(
+      [0, 1].map(async () => {
+        while (!expired && next < ids.length) {
+          const index = next++;
+          loaded[index] = await load(ids[index]!);
+        }
+      }),
+    );
+    // Downloads already running finish in the background and warm the cache for the retry.
+    await Promise.race([
+      workers,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, this.dependencies.sharedListDeadlineMs ?? 15_000);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    expired = true;
+    const finished = [...loaded];
+    const late = await Promise.all(
+      ids.map(async (requestId, index) =>
+        finished[index] ? undefined : { requestId, reference: await references.get(requestId) },
+      ),
+    );
+    ids.forEach((_requestId, index) => {
+      if (finished[index]) finished[index]();
+      else retryable.push(late[index]!);
+    });
+    return result;
   }
 
   private async walletCompanyMaterial(session: SessionRecord, workflow: EvidenceWorkflowRecord) {
@@ -2074,6 +2188,7 @@ export class ProductionFlowService {
     const metadata = canonical({
       batchReference: input.batchReference,
       ...(input.category ? { category: input.category } : {}),
+      ...(input.quality ? { quality: input.quality } : {}),
       ...(input.origin ? { origin: input.origin } : {}),
       ...(input.description ? { description: input.description } : {}),
       privateMetadata: input.privateMetadata,
@@ -3162,6 +3277,7 @@ export class ProductionFlowService {
       if (sha256(serialized).toLowerCase() !== reference.requestHash.toLowerCase())
         throw this.recordMismatch('Company request hash mismatch.');
       const value = JSON.parse(serialized);
+      if (value.kind === PRODUCT_PROOF_KIND) throw new SharedProductRequest(reference, value);
       const refs = this.sharedCompanyReferences()!;
       if (
         value.version !== 1 ||
@@ -3179,7 +3295,7 @@ export class ProductionFlowService {
           'The shared company request context differs from its chain reference.',
         );
       const evidence = !value.orderContext
-        ? await this.dependencies.gateway.getEvidenceRequest(requestId)
+        ? await this.safeGateway(() => this.dependencies.gateway.getEvidenceRequest(requestId))
         : undefined;
       return {
         ...value,
@@ -3338,12 +3454,15 @@ export class ProductionFlowService {
     try {
       return await this.dependencies.contentStore.retrieveAndDecrypt(cid);
     } catch (error) {
-      throw new ProductionFlowApiError(
-        'ENCRYPTED_RECORD_UNAVAILABLE',
-        error instanceof CredentialRetrievalError
-          ? error.message
-          : `${label} could not be downloaded or decrypted.`,
-        503,
+      throw Object.assign(
+        new ProductionFlowApiError(
+          'ENCRYPTED_RECORD_UNAVAILABLE',
+          error instanceof CredentialRetrievalError
+            ? error.message
+            : `${label} could not be downloaded or decrypted.`,
+          503,
+        ),
+        { cause: error },
       );
     }
   }

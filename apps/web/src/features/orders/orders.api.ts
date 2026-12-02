@@ -262,7 +262,8 @@ export interface CompanyProofRequestRow {
   sharedReference?: boolean;
   requestId: string;
   referenceId: string;
-  context: 'delivery' | 'order' | 'ingredient' | 'custody';
+  context: 'delivery' | 'order' | 'ingredient' | 'custody' | 'product' | 'unavailable' | 'retry';
+  productBatchId?: string;
   direction: 'sent' | 'received';
   company: string;
   counterpartyWallet?: string;
@@ -280,7 +281,12 @@ export interface CompanyProofRequestRow {
   status: string;
 }
 export const getInformationRequests = () =>
-  request<{ requests: CompanyProofRequestRow[]; actor?: string }>('/information-requests');
+  request<{
+    requests: CompanyProofRequestRow[];
+    actor?: string;
+    unavailableCount?: number;
+    retryableCount?: number;
+  }>('/information-requests');
 export const prepareOrder = (input: Record<string, unknown>) =>
   request<{
     resultId: string;

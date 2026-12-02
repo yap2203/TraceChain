@@ -4,6 +4,7 @@ import {
   ingredientOriginSchema,
   ingredientAllergenSchema,
   ingredientCertificationSchema,
+  productQualitySchema,
 } from '@tracechain/ssi';
 import { requestDateSchema } from '../../config/input-validation.js';
 
@@ -45,6 +46,7 @@ export const ingredientBatchRequestSchema = z
       .regex(/^[A-Z]{3}$/)
       .default('MYR'),
     allergenInformation: z.string().trim().max(500).default(''),
+    quality: productQualitySchema.optional(),
     batchReference: z
       .string()
       .trim()

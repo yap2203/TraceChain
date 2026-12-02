@@ -80,10 +80,15 @@ import {
 } from './modules/ingredient-batches/ingredient-batch.repository.js';
 import { createIngredientBatchRouter } from './modules/ingredient-batches/ingredient-batch.routes.js';
 import { loadEcosystemEnvironment } from './config/ssi-env.js';
+import { IngredientCredentialGateway } from './modules/ingredient-credentials/ingredient-credential.gateway.js';
+import { JsonIngredientCredentialRepository } from './modules/ingredient-credentials/ingredient-credential.repository.js';
+import { createIngredientCredentialRouter } from './modules/ingredient-credentials/ingredient-credential.routes.js';
+import { IngredientCredentialService } from './modules/ingredient-credentials/ingredient-credential.service.js';
 import { ProductCredentialGateway } from './modules/product-credentials/product-credential.gateway.js';
 import { JsonProductCredentialRepository } from './modules/product-credentials/product-credential.repository.js';
 import { createProductCredentialRouter } from './modules/product-credentials/product-credential.routes.js';
 import { ProductCredentialService } from './modules/product-credentials/product-credential.service.js';
+import { ProductPresentationService } from './modules/product-credentials/product-presentation.service.js';
 import { IngredientBatchService } from './modules/ingredient-batches/ingredient-batch.service.js';
 import { ProductionFlowController } from './modules/production-flow/production-flow.controller.js';
 import {
@@ -142,6 +147,19 @@ interface CreateAppOptions {
     agentProvider: TraceChainAgentProvider;
     authorityDidAlias: string;
     clock?: () => Date;
+  };
+}
+
+function companyProofReferences() {
+  if (!process.env.COMPANY_PROOF_REGISTRY_ADDRESS) return undefined;
+  return () => {
+    const blockchain = loadBlockchainEnvironment();
+    return new EthersCompanyProofReferences(
+      env.CHAIN_ID,
+      blockchain.CHAIN_RPC_URL,
+      process.env.COMPANY_PROOF_REGISTRY_ADDRESS!,
+      blockchain.STAKEHOLDER_REGISTRY_ADDRESS,
+    );
   };
 }
 
@@ -487,6 +505,19 @@ export function createApp({
     return ordersGateway;
   };
   let productCredentialGateway: ProductCredentialGateway | undefined;
+  const productCredentialRepository = new JsonProductCredentialRepository(
+    dataFile('issuance/product-credentials.json'),
+  );
+  const productPresentationService = new ProductPresentationService({
+    agentProvider: defaultSsi.agentProvider,
+    authService: resolvedAuthService,
+    contentStore: lazyCredentialContentStore,
+    ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
+    gateway: () =>
+      (productCredentialGateway ??= new ProductCredentialGateway(resolveOrdersGateway())),
+    references: companyProofReferences(),
+    repository: productCredentialRepository,
+  });
   const productCredentialService = new ProductCredentialService({
     agentProvider: defaultSsi.agentProvider,
     authService: resolvedAuthService,
@@ -495,7 +526,22 @@ export function createApp({
     gateway: () =>
       (productCredentialGateway ??= new ProductCredentialGateway(resolveOrdersGateway())),
     products: new JsonProductionFlowRepository(didCommStorage.productionWorkflowStorePath),
-    repository: new JsonProductCredentialRepository(dataFile('issuance/product-credentials.json')),
+    repository: productCredentialRepository,
+  });
+  let ingredientCredentialGateway: IngredientCredentialGateway | undefined;
+  const ingredientCredentialService = new IngredientCredentialService({
+    agentProvider: defaultSsi.agentProvider,
+    authService: resolvedAuthService,
+    batches: new JsonIngredientBatchWorkflowRepository(
+      dataFile('issuance/ingredient-batches.json'),
+    ),
+    contentStore: lazyCredentialContentStore,
+    ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
+    gateway: () =>
+      (ingredientCredentialGateway ??= new IngredientCredentialGateway(resolveOrdersGateway())),
+    repository: new JsonIngredientCredentialRepository(
+      dataFile('issuance/ingredient-order-credentials.json'),
+    ),
   });
   let ordersService: OrdersService | undefined;
   resolveOrders = () => {
@@ -538,6 +584,7 @@ export function createApp({
           },
         },
         productCredentialService,
+        ingredientCredentialService,
       );
     }
     return ordersService;
@@ -703,10 +750,25 @@ export function createApp({
   );
   app.use('/api/ssi', express.json({ limit: '256kb' }), createSsiRouter(ssiController));
   app.use('/api/orders', express.json({ limit: '4mb' }), ordersRouter);
+  // A request with every field and a non-Latin purpose can pass 1 KB; a presentation is larger still.
+  app.post('/api/product-credentials/presentation-requests', express.json({ limit: '4kb' }));
+  app.post(
+    '/api/product-credentials/presentation-requests/:requestId/present',
+    express.json({ limit: '64kb' }),
+  );
   app.use(
     '/api/product-credentials',
     express.json({ limit: '1kb' }),
-    createProductCredentialRouter(() => productCredentialService, env.AUTH_COOKIE_NAME),
+    createProductCredentialRouter(
+      () => productCredentialService,
+      env.AUTH_COOKIE_NAME,
+      () => productPresentationService,
+    ),
+  );
+  app.use(
+    '/api/ingredient-credentials',
+    express.json({ limit: '1kb' }),
+    createIngredientCredentialRouter(() => ingredientCredentialService, env.AUTH_COOKIE_NAME),
   );
   app.use('/api/ingredients', createDocumentExtractionRouter(documentExtractionController));
   app.use('/api/ingredient-batches', createIngredientBatchRouter(ingredientBatchController));
@@ -1159,17 +1221,7 @@ function createDefaultProductionFlowService(
   };
   return new ProductionFlowService({
     walletCompanyExchange: true,
-    companyReferences: process.env.COMPANY_PROOF_REGISTRY_ADDRESS
-      ? () => {
-          const blockchain = loadBlockchainEnvironment();
-          return new EthersCompanyProofReferences(
-            env.CHAIN_ID,
-            blockchain.CHAIN_RPC_URL,
-            process.env.COMPANY_PROOF_REGISTRY_ADDRESS!,
-            blockchain.STAKEHOLDER_REGISTRY_ADDRESS,
-          );
-        }
-      : undefined,
+    companyReferences: companyProofReferences(),
     validateDeliveryIdentity,
     agentProvider,
     trustedAuthorityDid,

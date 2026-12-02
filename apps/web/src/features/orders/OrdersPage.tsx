@@ -55,7 +55,8 @@ import { ListPageHeader, ListToolbarLoading } from '../workspaces/shared/ui/List
 import { EvidenceRequestModal } from './EvidenceRequestModal';
 import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
-import { ProductCredentialPanel } from './ProductCredentialPanel';
+import { IngredientCredentialPanel, ProductCredentialPanel } from './ProductCredentialPanel';
+import { getIngredientCredential, registerIngredientCredential } from './ingredient-credential.api';
 import { getProductCredential, registerProductCredential } from './product-credential.api';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { ManufacturerIngredientOrderDetail } from './ManufacturerIngredientOrderDetail';
@@ -111,6 +112,12 @@ export function OrdersPage({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  // The approval succeeded but its credential did not: a warning, never a failed approval.
+  const [credentialWarning, setCredentialWarning] = useState<{
+    orderId: string;
+    message: string;
+    retry: boolean;
+  }>();
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [tab, setTab] = useState(
@@ -145,6 +152,7 @@ export function OrdersPage({
   useEffect(() => {
     setReceiptConfirmed(false);
     setCompanyRequestOpen(false);
+    setCredentialWarning(undefined);
   }, [selected]);
   const [form, setForm] = useState<Record<string, string>>({
     quantity: '',
@@ -239,6 +247,7 @@ export function OrdersPage({
     setBusy(true);
     setError('');
     setNotice('');
+    setCredentialWarning(undefined);
     try {
       await operation();
     } catch (cause) {
@@ -315,6 +324,23 @@ export function OrdersPage({
     buyer &&
     !evidenceOnly &&
     Number(item?.kind ?? 1) === 1;
+  const ingredientCredential = order &&
+    data &&
+    Number(item?.kind) === 1 &&
+    Number(order.decision?.status) === 1 &&
+    (seller || buyer) &&
+    !evidenceOnly && (
+      <IngredientCredentialPanel
+        key={order.orderId}
+        orderId={order.orderId}
+        actor={data.actor}
+        seller={seller}
+        revision={data}
+        busy={busy}
+        onDone={() => setCredentialWarning(undefined)}
+        retry={!!credentialWarning?.retry && credentialWarning.orderId === order.orderId}
+      />
+    );
   // The contracts need a second seller transaction before the Distributor can dispatch.
   const releasesIngredient =
     !!order?.custodyOrder && !order.custodyOrder.arranged && !!data?.shipmentReviewSupported;
@@ -511,6 +537,7 @@ export function OrdersPage({
           />
         )}
       {notice && <Alert type="success" message={notice} />}
+      {credentialWarning && <Alert type="warning" message={credentialWarning.message} />}
       {!data &&
         !error &&
         (tab === 'orders' ? (
@@ -652,6 +679,7 @@ export function OrdersPage({
                     data={data}
                     order={order}
                     item={item}
+                    credential={ingredientCredential}
                     shipment={orderShipment}
                     busy={busy}
                     onBack={() => setSelected('')}
@@ -782,12 +810,14 @@ export function OrdersPage({
                 {!manufacturerIngredientDetail && (
                   <p>Private note: {order.details?.note || 'No note recorded'}</p>
                 )}
+                {!manufacturerIngredientDetail && ingredientCredential}
                 {Number(item?.kind) === 2 &&
                   Number(order.decision?.status) === 1 &&
                   (seller || buyer) &&
                   !evidenceOnly && (
                     <ProductCredentialPanel
                       key={order.orderId}
+                      onDone={() => setCredentialWarning(undefined)}
                       orderId={order.orderId}
                       actor={data.actor}
                       seller={seller}
@@ -1106,10 +1136,11 @@ export function OrdersPage({
                             ? 'Approving also releases the delivery to the Distributor. MetaMask asks once if your wallet can combine both, and may offer to upgrade it to a smart account; that is your choice. Otherwise it asks twice. No stock moves yet.'
                             : 'Records your decision. No payment or stock movement.'}
                         </p>
-                        {pendingDecision === 1 && Number(item?.kind) === 2 && (
+                        {pendingDecision === 1 && [1, 2].includes(Number(item?.kind)) && (
                           <p>
-                            Where Product Credentials are supported, MetaMask then asks once more to
-                            register this order&apos;s credential.
+                            Where {Number(item?.kind) === 1 ? 'Ingredient' : 'Product'} Credentials
+                            are supported, MetaMask then asks once more to register this
+                            order&apos;s credential.
                           </p>
                         )}
                         <Input
@@ -1188,28 +1219,38 @@ export function OrdersPage({
                                 }
                                 // A separate transaction: the server needs the approval on-chain first.
                                 let credentialFailure = '';
-                                if (pendingDecision === 1 && Number(item?.kind) === 2) {
+                                let credentialRetry = false;
+                                if (pendingDecision === 1 && [1, 2].includes(Number(item?.kind))) {
+                                  const ingredient = Number(item?.kind) === 1;
+                                  const name = ingredient
+                                    ? 'Ingredient Credential'
+                                    : 'Product Credential';
+                                  const register = ingredient
+                                    ? registerIngredientCredential
+                                    : registerProductCredential;
                                   try {
                                     // An unreadable status still tries; the server refuses what it cannot issue.
-                                    const credential = await getProductCredential(
-                                      order.orderId,
-                                    ).catch(() => undefined);
+                                    const credential = await (
+                                      ingredient ? getIngredientCredential : getProductCredential
+                                    )(order.orderId).catch(() => undefined);
                                     if (
                                       credential?.supported !== false &&
                                       credential?.productTransferable !== false &&
+                                      credential?.ingredientSourceValid !== false &&
                                       [undefined, 'NOT_ISSUED', 'PENDING'].includes(
                                         credential?.status,
                                       )
                                     )
-                                      await registerProductCredential(
-                                        order.orderId,
-                                        data.actor,
-                                      ).catch(async (cause) => {
-                                        // The API can lag a block; a refusal opened no prompt.
-                                        if (cause.code !== 'ORDER_NOT_APPROVED') throw cause;
-                                        await new Promise((resolve) => setTimeout(resolve, 3_000));
-                                        await registerProductCredential(order.orderId, data.actor);
-                                      });
+                                      await register(order.orderId, data.actor).catch(
+                                        async (cause) => {
+                                          // The API can lag a block; a refusal opened no prompt.
+                                          if (cause.code !== 'ORDER_NOT_APPROVED') throw cause;
+                                          await new Promise((resolve) =>
+                                            setTimeout(resolve, 3_000),
+                                          );
+                                          await register(order.orderId, data.actor);
+                                        },
+                                      );
                                   } catch (cause) {
                                     const failure = cause as Error & {
                                       code?: string;
@@ -1218,12 +1259,20 @@ export function OrdersPage({
                                     if (failure.confirmationSucceeded)
                                       credentialFailure = failure.message;
                                     else if (failure.code === 'ORDER_NOT_APPROVED')
-                                      credentialFailure =
-                                        'Request approved. The approval is still being confirmed; use Retry under Product Credential shortly.';
-                                    else if (failure.code !== 'PRODUCT_CREDENTIAL_UPGRADE_REQUIRED')
-                                      credentialFailure = `Request approved, but the Product Credential is not registered. Retry it under Product Credential; do not approve again. ${failure.message}`;
+                                      credentialFailure = `Request approved. The approval is still being confirmed; use Retry under ${name} shortly.`;
+                                    else if (
+                                      !failure.code?.endsWith('_CREDENTIAL_UPGRADE_REQUIRED')
+                                    )
+                                      credentialFailure = `Request approved, but the ${name} is not registered. Retry it under ${name}; do not approve again. ${failure.message}`;
+                                    credentialRetry = !failure.confirmationSucceeded;
                                   }
                                 }
+                                if (credentialFailure)
+                                  setCredentialWarning({
+                                    orderId: order.orderId,
+                                    message: credentialFailure,
+                                    retry: credentialRetry,
+                                  });
                                 try {
                                   await load();
                                 } catch {
@@ -1235,7 +1284,6 @@ export function OrdersPage({
                                   throw new Error(
                                     `Request approved, but the delivery was not released. Choose "Release delivery to Distributor" to retry. ${releaseReason}`,
                                   );
-                                if (credentialFailure) throw new Error(credentialFailure);
                                 setNotice('Decision recorded. Dispatch is separate.');
                               })
                             }

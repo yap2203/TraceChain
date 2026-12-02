@@ -1,5 +1,42 @@
 # Project Progress
 
+## 2026-12-02 - Batch date error placement
+
+- Ingredient and product batch forms show a date error under the date it is about; a future production date no longer appears under Expiry date.
+
+## 2026-12-02 - Per-order Ingredient Credential web screens
+
+- Approving an ingredient order asks MetaMask again to register the Ingredient Credential; a failure shows a warning with Retry and never repeats the approval.
+- Ingredient order detail shows status, retry, replacement and revocation (Supplier) and checks and signed details (Manufacturer). Hidden when unsupported. Order rows show the status.
+- Ingredient batch registration takes optional quality details. The web has no draft-recovery screen.
+- Web tests, typecheck and build pass. Not tested in a browser, with MetaMask or against a live API.
+
+## 2026-12-02 - Batch credential issuer check (contract)
+
+- `IngredientRegistry.registerBatch` now requires the credential issuer to be the caller. Before, a company granted `REGISTER_INGREDIENT` could back its own batch with a Supplier's per-order Ingredient Credential.
+- Adds `credentialIssuer` to `CredentialRegistry` and `ICredentialRegistry`. No API ABI change. Needs the planned redeploy; the current deployment keeps the old rule. Nothing was deployed.
+- Compiles with solc 0.8.34 wasm. The new contract test has NOT been run: Windows Application Control blocked Hardhat's EVM binary.
+
+## 2026-12-02 - Per-order Ingredient Credential backend (plan day 4)
+
+- Supplier-issued per-order SD-JWT (`urn:tracechain:credential:ingredient-order:sd-jwt:v1`) held by the Manufacturer; `/api/ingredient-credentials` prepare, detail and revoke preparation; retry-safe, with product replacement rules.
+- Product and ingredient lifecycles now share `modules/order-credentials`. Product behavior and stored records are unchanged.
+- Pickup, warehouse order dispatch and receipt without delivery are gated, and new non-request-only ingredient orders refused, only on suites with Product Credentials.
+- Ingredient batch registration accepts optional quality (hashed metadata, per-order credential only).
+- Checked product orders: they cannot reach approved receipt, and delivered ones stay valid after expiry on every delivery path.
+- The backend itself needs no contract change; nothing deployed. Not tested with MetaMask, a browser or live storage.
+- `orderId`, `batchId` and `supplierWallet` are holder-selectable (user-confirmed 2026-12-02); full verification still requires them.
+
+## 2026-12-02 - Product Credential presentation and quality screens
+
+- Evidence Exchange: any company can request Product Credential fields from a Retailer; the Retailer chooses optional fields (none preselected), reviews and shares or declines; the requester verifies, then separately accepts or rejects. Values are hidden after the deadline or rejection.
+- Product and unreadable inbox rows are labelled apart from company requests. A revoked credential shows its status and why it cannot be replaced.
+- Product creation takes optional quality details (up to 10 tests); they cannot be added later.
+- Shared requests that cannot be fetched yet show as retryable, and unreadable credentials are skipped and reported.
+- Presented claims are hidden after rejection or the deadline.
+- Product quality is limited to 24,000 bytes.
+- Web tests, typecheck and build pass. Not tested in a browser, with MetaMask or against a live API.
+
 ## 2026-12-02 - Product Credential web screens
 
 - Approving a product order now asks MetaMask a second time to register the Product Credential. Retry lives on the order detail, survives reload and never repeats the approval.

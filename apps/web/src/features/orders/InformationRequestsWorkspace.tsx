@@ -31,6 +31,8 @@ import {
   proofStatusVariant,
 } from './DeliveryIdentityPanel';
 import { OrdersPage } from './OrdersPage';
+import { ProductPresentationDetail, ProductRequestForm } from './ProductPresentation';
+import { productClaimLabel } from './product-claims';
 import { CompanyIdentityProofAction } from '../production-flow/CompanyIdentityProofAction';
 import {
   getCompanyIdentityProofStatus,
@@ -91,6 +93,8 @@ export function InformationRequestsWorkspace({
   const [rows, setRows] = useState<CompanyProofRequestRow[]>([]),
     [data, setData] = useState<OrdersState>(),
     [error, setError] = useState(''),
+    [unreadable, setUnreadable] = useState(0),
+    [retryable, setRetryable] = useState(0),
     [loading, setLoading] = useState(true),
     [search, setSearch] = useListState('InformationRequestsWorkspace.search', ''),
     [status, setStatus] = useListState<EvidenceStatusFilter>(
@@ -113,7 +117,16 @@ export function InformationRequestsWorkspace({
     try {
       const requests = await getInformationRequests();
       setRows(requests.requests);
-      if (requests.actor && (!reference || requests.requests.every((row) => row.sharedReference)))
+      setUnreadable(requests.unavailableCount ?? 0);
+      setRetryable(requests.retryableCount ?? 0);
+      if (
+        requests.actor &&
+        (!reference ||
+          context === 'product' ||
+          context === 'unavailable' ||
+          context === 'retry' ||
+          requests.requests.every((row) => row.sharedReference))
+      )
         setData({
           actor: requests.actor,
           role,
@@ -213,6 +226,26 @@ export function InformationRequestsWorkspace({
     (row) => requestGroup(row, direction) === 'action',
   ).length;
 
+  if (params.get('new') === 'product' && role !== 'admin')
+    return (
+      <div className="information-requests-page is-detail">
+        <BackNavigation to={`${workspacePath(role, 'requests')}?direction=sent`}>
+          Back to evidence requests
+        </BackNavigation>
+        {error && <Alert type="error" message={error} />}
+        {data ? (
+          <ProductRequestForm
+            actor={data.actor}
+            onCreated={(requestId) => {
+              setParams({ context: 'product', referenceId: requestId });
+            }}
+          />
+        ) : (
+          !error && <LoadingIndicator page layout="detail" label="Loading…" />
+        )}
+      </div>
+    );
+
   if (requestDetail)
     return (
       <div className="information-requests-page is-detail">
@@ -226,20 +259,26 @@ export function InformationRequestsWorkspace({
           <EvidenceSummaryCard
             icon={Building2}
             title={
-              !selected
-                ? detailTitle(selected, custodyDetail)
-                : selected.direction === 'received'
-                  ? 'Your company'
-                  : selected.company
+              context === 'product' && !selected
+                ? 'Product Credential fields'
+                : !selected
+                  ? detailTitle(selected, custodyDetail)
+                  : selected.direction === 'received'
+                    ? 'Your company'
+                    : selected.company
             }
             subtitle={
               selected?.direction === 'received'
                 ? `Requested by ${selected.company}`
                 : formatRole(selected?.counterpartyRole) || undefined
             }
-            context={`Company identity evidence · ${contextLabel(
-              context as CompanyProofRequestRow['context'],
-            )}`}
+            context={
+              context === 'product' || context === 'unavailable' || context === 'retry'
+                ? contextLabel(context)
+                : `Company identity evidence · ${contextLabel(
+                    context as CompanyProofRequestRow['context'],
+                  )}`
+            }
             badges={
               selected && (
                 <>
@@ -263,6 +302,31 @@ export function InformationRequestsWorkspace({
           />
           {loading && !data ? (
             <LoadingIndicator page layout="detail" label="Loading request…" />
+          ) : context === 'retry' ? (
+            <EvidenceNextStep
+              message="This request could not be loaded yet. Refresh to try again."
+              action={
+                <Btn variant="outline" loading={loading} onClick={() => void load()}>
+                  Refresh
+                </Btn>
+              }
+            />
+          ) : context === 'unavailable' ? (
+            <EvidenceNextStep
+              tone="closed"
+              message="This request could not be read, so its details and actions are unavailable. Refresh to try again."
+            />
+          ) : context === 'product' ? (
+            data && (
+              <ProductPresentationDetail
+                key={reference}
+                requestId={reference}
+                actor={data.actor}
+                company={selected?.company}
+                revision={rows}
+                onChanged={load}
+              />
+            )
           ) : selected?.status === 'UNAVAILABLE' ? (
             <EvidenceNextStep
               tone="closed"
@@ -311,6 +375,15 @@ export function InformationRequestsWorkspace({
         status={<ReadModelStatus state={data} refreshing={loading} failed={!!error} />}
         refreshDisabled={loading}
         onRefresh={() => void load()}
+        actions={
+          !showEvidence &&
+          direction === 'sent' &&
+          role !== 'admin' && (
+            <Btn variant="outline" onClick={() => setParams({ new: 'product' })}>
+              Request product fields
+            </Btn>
+          )
+        }
       />
       {children && (
         <ParentListNavigation>
@@ -406,6 +479,18 @@ export function InformationRequestsWorkspace({
         />
       )}
       {error && <Alert type="error" message={error} />}
+      {!showEvidence && unreadable > 0 && (
+        <Alert
+          type="warning"
+          message={`${unreadable} shared ${unreadable === 1 ? 'request' : 'requests'} could not be read. Refresh to try again.`}
+        />
+      )}
+      {!showEvidence && retryable > 0 && (
+        <Alert
+          type="warning"
+          message={`${retryable} shared ${retryable === 1 ? 'request is' : 'requests are'} not loaded yet. Refresh to try again.`}
+        />
+      )}
       {showEvidence ? (
         <Fragment key={ingredientMount}>{children}</Fragment>
       ) : loading && !data ? (
@@ -496,7 +581,10 @@ function EvidenceRequestRow({
       <td>
         <span className="evidence-table__stack">
           <strong>{contextLabel(row.context)}</strong>
-          <small title={row.purpose}>{row.subject ?? row.purpose}</small>
+          <small title={row.purpose}>
+            {row.subject ??
+              (row.productBatchId ? `Batch ${shortWallet(row.productBatchId)}` : row.purpose)}
+          </small>
         </span>
       </td>
       <td>
@@ -562,7 +650,7 @@ function RequestDetails({ row, actor }: { row: CompanyProofRequestRow; actor?: s
       purpose={row.purpose}
       requested={[...required, ...optional].map((claim) => ({
         claim,
-        label: friendlyClaim(claim),
+        label: row.context === 'product' ? productClaimLabel(claim) : friendlyClaim(claim),
         required: required.includes(claim),
         state: 'requested' as const,
       }))}
@@ -599,6 +687,9 @@ function contextLabel(context: CompanyProofRequestRow['context']) {
   if (context === 'custody') return 'Custody offer';
   if (context === 'delivery') return 'Delivery';
   if (context === 'order') return 'Order';
+  if (context === 'product') return 'Product Credential fields';
+  if (context === 'unavailable') return 'Unreadable request';
+  if (context === 'retry') return 'Request not loaded yet';
   return 'Ingredient information';
 }
 

@@ -1052,6 +1052,26 @@ describe('production flow service', () => {
       productName: 'Chocolate',
     });
   });
+  it('records product quality in the hashed metadata only when it is given', async () => {
+    gateway.getReceivedAvailable = vi.fn().mockResolvedValue('500');
+    await service.prepareProduct('session', {
+      ...productInput(),
+      productionLocation: id('factory'),
+    });
+    expect(JSON.parse(encryptedWrites.at(-1)!)).not.toHaveProperty('quality');
+    const quality = { status: 'Released', tests: [] };
+    await service.prepareProduct('session', {
+      ...productInput(),
+      batchReference: 'PRODUCT-QUALITY',
+      productionLocation: id('factory'),
+      quality,
+    });
+    const stored = encryptedWrites.at(-1)!;
+    expect(JSON.parse(stored).quality).toEqual(quality);
+    expect(vi.mocked(gateway.prepareProduct).mock.calls.at(-1)![0].metadataHash).toBe(
+      `0x${createHash('sha256').update(stored).digest('hex')}`,
+    );
+  });
   it('reads back an exactly consumed product without requiring positive ingredient stock', async () => {
     const privateRecords = new Map<
       string,

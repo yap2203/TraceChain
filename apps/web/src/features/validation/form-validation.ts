@@ -36,6 +36,13 @@ export function productionDateError(produced: string, expires: string, now = new
   if (end <= start) return 'Expiry date must follow production date.';
   return '';
 }
+/** The same message, placed under the date it is about. */
+export function batchDateErrors(produced: string, expires: string, now = new Date()) {
+  const message = productionDateError(produced, expires, now);
+  const start = calendarDate(produced);
+  const wrongStart = !Number.isFinite(start) || start > now.getTime();
+  return { produced: wrongStart ? message : '', expiry: wrongStart ? '' : message };
+}
 export function referenceError(value: string, label = 'Batch reference') {
   return (
     textError(value, label, 120) ||

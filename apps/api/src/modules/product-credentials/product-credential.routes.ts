@@ -1,61 +1,84 @@
-import { Router, type Request, type Response } from 'express';
-import { z, ZodError } from 'zod';
+import { PRODUCT_SELECTIVE_CLAIMS } from '@tracechain/ssi';
+import type { Request } from 'express';
+import { z } from 'zod';
 
-import { AuthError } from '../auth/auth.service.js';
 import {
-  ProductCredentialError,
-  type ProductCredentialService,
-} from './product-credential.service.js';
+  createOrderCredentialRouter,
+  noBody,
+  orderCredentialReference as reference,
+} from '../order-credentials/order-credential.routes.js';
+import type { ProductCredentialService } from './product-credential.service.js';
+import type { ProductPresentationService } from './product-presentation.service.js';
 
-const orderId = z.string().regex(/^0x[0-9a-fA-F]{64}$/, 'A 32-byte order reference is required.');
-
+const claims = z
+  .array(z.enum(PRODUCT_SELECTIVE_CLAIMS as [string, ...string[]]))
+  .max(PRODUCT_SELECTIVE_CLAIMS.length)
+  .default([]);
+const createRequest = z
+  .object({
+    retailerWallet: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
+    productBatchId: reference,
+    purpose: z.string().trim().min(1).max(200).optional(),
+    expiresAt: z.number().int().positive().optional(),
+    requiredClaims: claims,
+    optionalClaims: claims,
+  })
+  .strict()
+  .refine(
+    ({ requiredClaims, optionalClaims }) => {
+      const all = [...requiredClaims, ...optionalClaims];
+      return all.length > 0 && new Set(all).size === all.length;
+    },
+    { message: 'Choose at least one field, each once, as required or optional.' },
+  );
 export function createProductCredentialRouter(
   resolve: () => ProductCredentialService,
   cookieName: string,
+  presentations?: () => ProductPresentationService,
 ) {
-  const router = Router();
-  router.use((_request, response, next) => {
-    response.setHeader('Cache-Control', 'no-store');
-    next();
-  });
-  const handle =
-    (operation: 'detail' | 'prepare' | 'prepareRevocation') =>
-    async (request: Request, response: Response) => {
-      try {
-        // These actions take no body; any submitted value is refused.
-        z.object({})
-          .strict()
-          .parse(request.body ?? {});
-        response.json(
-          await resolve()[operation](
-            request.cookies?.[cookieName],
-            orderId.parse(request.params.orderId),
-          ),
-        );
-      } catch (error) {
-        if (error instanceof ZodError) {
-          response
-            .status(400)
-            .json({ error: { code: 'INVALID_REQUEST', message: error.issues[0]?.message } });
-          return;
-        }
-        if (error instanceof ProductCredentialError || error instanceof AuthError) {
-          response
-            .status(error.status)
-            .json({ error: { code: error.code, message: error.message } });
-          return;
-        }
-        // No RPC URLs, calldata or private documents are reflected to clients.
-        response.status(503).json({
-          error: {
-            code: 'PRODUCT_CREDENTIAL_UNAVAILABLE',
-            message: 'The Product Credential service is unavailable. Retry.',
-          },
+  const unavailable = {
+    code: 'PRODUCT_CREDENTIAL_UNAVAILABLE',
+    message: 'The Product Credential service is unavailable. Retry.',
+  };
+  return createOrderCredentialRouter(resolve, cookieName, unavailable, (router, handle) => {
+    if (presentations) {
+      const base = '/presentation-requests';
+      const key = (request: Request) => reference.parse(request.params.requestId);
+      const bodiless = (operation: 'status' | 'material' | 'verify' | 'decline') =>
+        handle((request, session) => {
+          noBody.parse(request.body ?? {});
+          return presentations()[operation](session, key(request));
         });
-      }
-    };
-  router.get('/:orderId', handle('detail'));
-  router.post('/:orderId/prepare', handle('prepare'));
-  router.post('/:orderId/revoke/prepare', handle('prepareRevocation'));
-  return router;
+      router.post(
+        base,
+        handle((request, session) =>
+          presentations().create(session, createRequest.parse(request.body)),
+        ),
+      );
+      router.get(`${base}/:requestId`, bodiless('status'));
+      router.get(`${base}/:requestId/material`, bodiless('material'));
+      router.post(
+        `${base}/:requestId/present`,
+        handle((request, session) => {
+          const body = z
+            .object({ presentation: z.string().min(1).max(60_000) })
+            .strict()
+            .parse(request.body);
+          return presentations().present(session, key(request), body.presentation);
+        }),
+      );
+      router.post(`${base}/:requestId/verify`, bodiless('verify'));
+      router.post(`${base}/:requestId/decline`, bodiless('decline'));
+      router.post(
+        `${base}/:requestId/reject`,
+        handle((request, session) => {
+          const body = z
+            .object({ reason: z.string().trim().min(1).max(200) })
+            .strict()
+            .parse(request.body);
+          return presentations().reject(session, key(request), body.reason);
+        }),
+      );
+    }
+  });
 }

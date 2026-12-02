@@ -1,10 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ingredientBatchRequestSchema } from './ingredient-batch.schema.js';
-import { certificationClaim, certificationDocumentsClaim } from '@tracechain/shared';
+import {
+  certificationClaim,
+  certificationDocumentsClaim,
+  visibleIngredientClaims,
+} from '@tracechain/shared';
 import {
   verifyIngredientSdJwtPresentation,
   readIngredientSdJwtClaims,
   issueIngredientSdJwt,
+  canonicalIngredientMetadata,
 } from '@tracechain/ssi';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -477,6 +482,49 @@ describe('Supplier ingredient-batch API', () => {
     ])
       expect(ingredientBatchRequestSchema.safeParse({ ...modern, ...removed }).success).toBe(false);
   });
+  it('accepts one optional quality group, without documents, and covers it with the hash', () => {
+    const modern = {
+      ...BODY,
+      operationId: randomUUID(),
+      originDetails: { countryCode: 'GH', countryName: 'Ghana' },
+      allergen: { kind: 'unknown' },
+    };
+    const entry = {
+      id: randomUUID(),
+      laboratoryName: 'Lab',
+      reportNumber: 'R-1',
+      testDate: '2026-10-01',
+      sampleReference: 'S-1',
+      testedBatchReference: 'B-1',
+      results: 'Pass',
+    };
+    const parse = (quality: unknown) =>
+      ingredientBatchRequestSchema.safeParse({ ...modern, quality }).success;
+    expect(parse({ status: 'Released', tests: [entry] })).toBe(true);
+    expect(parse({ status: 'Released', tests: Array(11).fill(entry) })).toBe(false);
+    expect(parse({ status: 'Released', tests: [{ ...entry, documents: [] }] })).toBe(false);
+    expect(
+      parse({ status: 'x', tests: Array(10).fill({ ...entry, results: 'é'.repeat(4000) }) }),
+    ).toBe(false);
+    const base = {
+      allergenInformation: '',
+      batchId: 'B-1',
+      category: 'cocoa',
+      certifications: [],
+      expiryDate: new Date(0),
+      ingredientName: 'Cocoa',
+      origin: 'Ghana',
+      productionDate: new Date(0),
+      quantity: '1',
+      supplierWallet: SUPPLIER,
+      unit: 'kg',
+    };
+    const quality = { status: 'Released', tests: [] };
+    const hashed = canonicalIngredientMetadata({ ...base, quality });
+    expect(JSON.parse(hashed).quality).toEqual(quality);
+    expect(JSON.parse(canonicalIngredientMetadata(base))).not.toHaveProperty('quality');
+    expect(visibleIngredientClaims(JSON.parse(hashed)).quality).toEqual(quality);
+  });
   it('loads legacy metadata while omitting retired fields from the ingredient response', async () => {
     const batchId = `0x${'71'.repeat(32)}`;
     const credentialId = `0x${'72'.repeat(32)}`;
@@ -882,6 +930,23 @@ describe('Supplier ingredient-batch API', () => {
     });
     expect((await reader.list('session')).batches).toEqual([]);
     expect(decrypt).not.toHaveBeenCalled();
+  });
+
+  it('stores quality in the hashed metadata and keeps it out of the batch credential', async () => {
+    const quality = { status: 'Released', tests: [] };
+    await service.prepare('session', {
+      ...BODY,
+      quality,
+      productionDate: new Date(BODY.productionDate),
+      expiryDate: new Date(BODY.expiryDate),
+    });
+    const envelope = JSON.parse(serialized);
+    expect(envelope.metadata.quality).toEqual(quality);
+    const record = await dependencies.repository.find(id(BODY.batchReference));
+    expect(record!.metadataHash).toBe(
+      `0x${createHash('sha256').update(JSON.stringify(envelope.metadata)).digest('hex')}`,
+    );
+    expect(await readIngredientSdJwtClaims(envelope.sdJwt)).not.toHaveProperty('quality');
   });
 
   it('does not decrypt another Supplier stored metadata when a batch ID is reused on chain', async () => {

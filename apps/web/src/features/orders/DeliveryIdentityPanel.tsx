@@ -623,6 +623,7 @@ export function proofStatusLabel(status?: string) {
       REJECTED: 'Rejected',
       EXPIRED: 'Expired',
       UNAVAILABLE: 'Unavailable',
+      RETRYABLE: 'Not loaded yet',
     }[status ?? 'NOT_REQUESTED'] ?? 'Status unavailable'
   );
 }
@@ -633,7 +634,7 @@ export function proofStatusVariant(status?: string): BadgeVariant {
   if (['DECLINED', 'REJECTED', 'EXPIRED'].includes(status ?? '')) return 'rejected';
   if (status === 'UNAVAILABLE') return 'expired';
   if (['PRESENTED', 'SHARED'].includes(status ?? '')) return 'shared';
-  if (['REQUESTED', 'PENDING'].includes(status ?? '')) return 'pending';
+  if (['REQUESTED', 'PENDING', 'RETRYABLE'].includes(status ?? '')) return 'pending';
   return 'default';
 }
 

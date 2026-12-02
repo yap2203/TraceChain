@@ -7,6 +7,7 @@ import {
 } from '../ssi/encrypted-credential.store.js';
 import { ingredientBatchRequestSchema } from '../ingredient-batches/ingredient-batch.schema.js';
 import { productRequestSchema } from '../production-flow/production-flow.schema.js';
+import { RepositoryTraceabilityMetadataReader } from '../product-traceability/product-traceability.metadata.js';
 import express from 'express';
 import request from 'supertest';
 import { CompanyRole, encodeIngredientDeliveryQr, encodeShipmentQr } from '@tracechain/shared';
@@ -631,9 +632,11 @@ describe('private custody and company proof inbox', () => {
     const outcome = vi.fn();
     Object.assign(f.service, {
       flow: {
-        listSharedCompanyRequests: vi
-          .fn()
-          .mockResolvedValue([shared('a', 'VERIFIED'), shared('b', 'PRESENTED')]),
+        listSharedCompanyRequests: vi.fn().mockResolvedValue({
+          records: [shared('a', 'VERIFIED'), shared('b', 'PRESENTED')],
+          products: [],
+          unavailable: [],
+        }),
         companyIdentityProofOutcome: outcome,
       },
     });
@@ -644,6 +647,112 @@ describe('private custody and company proof inbox', () => {
       ['b', 'PRESENTED'],
     ]);
     expect(outcome).not.toHaveBeenCalled();
+  });
+  it('never puts product quality in a catalogue or traceability summary', async () => {
+    const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    const serialized = JSON.stringify({
+      batchReference: 'Q-1',
+      productName: 'Bar',
+      quality: { status: 'secret-quality', tests: [] },
+    });
+    const contentHash = `0x${createHash('sha256').update(serialized).digest('hex')}`;
+    const record = { owner: seller, cid: 'cid', contentHash, payload: serialized };
+    Object.assign(f.repository, { findPrivate: vi.fn().mockResolvedValue(record) });
+    Object.assign((f.service as any).store, { decrypt: vi.fn().mockResolvedValue(serialized) });
+    const catalogue = await (f.service as any).discoverBatch(2, id('Q-1'), {
+      manufacturer: seller,
+      metadataHash: contentHash,
+      publicCid: 'cid',
+    });
+    const trace = await new RepositoryTraceabilityMetadataReader(
+      { findPrivate: async () => record } as never,
+      {} as never,
+      { decrypt: async () => serialized } as never,
+    ).product(id('Q-1'));
+    for (const summary of [catalogue, trace]) {
+      expect(summary.name).toBe('Bar');
+      expect(JSON.stringify(summary)).not.toContain('quality');
+    }
+  });
+  it.each([
+    ['retryable', 'RETRYABLE'],
+    ['unavailable', 'UNAVAILABLE'],
+  ] as const)(
+    'shows one %s row and never reloads the local copy of that request',
+    async (kind, status) => {
+      const f = fixture(seller, true, CompanyRole.SUPPLIER);
+      const requestId = id('order-identity');
+      Object.assign(f.repository, {
+        listEvidence: vi.fn().mockResolvedValue([
+          {
+            requestId,
+            requester: buyer,
+            supplier: seller,
+            orderContext: true,
+            identityProof: { purpose: 'Local copy', expiresAt: 2000000000, status: 'REQUESTED' },
+          },
+        ]),
+      });
+      const reference = { verifier: seller, presenter: buyer, expiresAt: 2000000000, status: 1 };
+      const outcome = vi.fn().mockRejectedValue(Object.assign(new Error('busy'), { status: 503 }));
+      Object.assign(f.service, {
+        flow: {
+          companyIdentityProofOutcome: outcome,
+          listSharedCompanyRequests: vi.fn().mockResolvedValue({
+            records: [],
+            products: [],
+            unavailable: [],
+            retryable: [],
+            [kind]: [{ requestId, reference }],
+          }),
+        },
+      });
+      const { requests } = await f.service.informationRequests('session');
+      expect(requests).toMatchObject([{ requestId, status }]);
+      expect(requests).toHaveLength(1);
+      expect(outcome).not.toHaveBeenCalled();
+    },
+  );
+  it('shows product requests and unreadable ones as their own rows', async () => {
+    const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    Object.assign(f.repository, { listEvidence: vi.fn().mockResolvedValue([]) });
+    const reference = { verifier: seller, presenter: buyer, expiresAt: 2000000000, status: 2 };
+    Object.assign(f.service, {
+      flow: {
+        listSharedCompanyRequests: vi.fn().mockResolvedValue({
+          records: [],
+          products: [
+            {
+              requestId: id('p'),
+              reference,
+              request: {
+                purpose: 'Fields',
+                productBatchId: id('batch'),
+                requiredClaims: ['productName'],
+                optionalClaims: ['quantity'],
+              },
+            },
+          ],
+          unavailable: [{ requestId: id('u'), reference }],
+          retryable: [{ requestId: id('r'), reference }],
+        }),
+      },
+    });
+    const result = await f.service.informationRequests('session');
+    expect(result.unavailableCount).toBe(1);
+    expect(result.retryableCount).toBe(1);
+    expect(result.requests).toMatchObject([
+      {
+        context: 'product',
+        status: 'PRESENTED',
+        direction: 'sent',
+        requestedFieldsCount: 2,
+        requiredFieldsCount: 1,
+        productBatchId: id('batch'),
+      },
+      { context: 'unavailable', status: 'UNAVAILABLE', referenceId: id('u') },
+      { context: 'retry', status: 'RETRYABLE', referenceId: id('r') },
+    ]);
   });
   it.each([
     [outsider, CompanyRole.DISTRIBUTOR, 1, 1],
@@ -1656,6 +1765,28 @@ describe('order API and private metadata', () => {
         occurredAt: 1,
       }),
     ).rejects.toMatchObject({ code: 'DELIVERY_QR_INVALID' });
+  });
+  it('refuses to prepare pickup until the Ingredient Credential is registered', async () => {
+    const carrier = deliveryFixture(outsider, CompanyRole.DISTRIBUTOR, 3);
+    const dispatchState = vi.fn(async () => 'REQUIRED');
+    Object.assign(carrier.service, {
+      ingredientCredentials: { dispatchState },
+      pickupPlan: async () => ({ plan: {} }),
+      assertDeliveryQr: () => undefined,
+    });
+    const pickup = () =>
+      carrier.service.prepare('session', {
+        action: 'delivery-pickup',
+        orderId,
+        operationId,
+        occurredAt: 1,
+        qrPayload: 'scanned',
+      });
+    await expect(pickup()).rejects.toMatchObject({ code: 'INGREDIENT_CREDENTIAL_REQUIRED' });
+    expect(carrier.gateway.prepare).not.toHaveBeenCalled();
+    dispatchState.mockResolvedValue('ALLOWED');
+    await pickup();
+    expect(carrier.gateway.prepare).toHaveBeenCalled();
   });
   it('uses reserved transit stock at receipt instead of requiring the same stock still available at the Supplier', async () => {
     const f = deliveryFixture(buyer, CompanyRole.MANUFACTURER, 4),

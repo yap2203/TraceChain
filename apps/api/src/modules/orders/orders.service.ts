@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { productRequestStatus } from '../product-credentials/product-presentation.request.js';
 import {
   decodeBytes32String,
   encodeBytes32String,
@@ -72,13 +73,14 @@ export interface ApplicationLogoSource {
   >;
 }
 const same = (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase();
+/** One reader per item kind: Product Credentials and per-order Ingredient Credentials. */
 export interface ProductCredentialReader {
   /** False only on a verified older deployment; throws when that cannot be established. */
   supported(): Promise<boolean>;
   dispatchState(
     orderId: string,
     order: { seller: string; buyer: string },
-  ): Promise<'ALLOWED' | 'REQUIRED' | 'SUSPENDED'>;
+  ): Promise<'ALLOWED' | 'REQUIRED' | 'SUSPENDED' | 'ADMINISTRATOR_REVOKED'>;
   /** Local records only, so order lists add no chain reads. */
   statuses(orderIds: string[]): Promise<Map<string, string>>;
 }
@@ -123,19 +125,31 @@ export class OrdersService {
   private async withProductCredentials<T extends { actor: string; orders: ChainRecord[] }>(
     result: T,
   ): Promise<T> {
-    if (!this.productCredentials) return result;
+    const readers = [
+      ['productCredential', this.productCredentials],
+      ['ingredientCredential', this.ingredientCredentials],
+    ] as const;
+    if (!readers.some(([, reader]) => reader)) return result;
     const own = new Set(
       result.orders.filter(
         (order) => same(order.buyer, result.actor) || same(order.seller, result.actor),
       ),
     );
     if (!own.size) return result;
-    const statuses = await this.productCredentials.statuses([...own].map((order) => order.orderId));
+    const ids = [...own].map((order) => order.orderId);
+    const found = await Promise.all(
+      readers.map(async ([field, reader]) => [field, await reader?.statuses(ids)] as const),
+    );
     return {
       ...result,
       orders: result.orders.map((order) => {
-        const status = own.has(order) ? statuses.get(order.orderId) : undefined;
-        return status ? { ...order, productCredential: { status } } : order;
+        if (!own.has(order)) return order;
+        let next = order;
+        for (const [field, statuses] of found) {
+          const status = statuses?.get(order.orderId);
+          if (status) next = { ...next, [field]: { status } };
+        }
+        return next;
       }),
     };
   }
@@ -281,7 +295,8 @@ export class OrdersService {
         503,
       );
     const flow = this.flow;
-    const sharedRecords = (await flow.listSharedCompanyRequests?.(sessionId)) ?? [];
+    const shared = await flow.listSharedCompanyRequests?.(sessionId);
+    const sharedRecords = shared?.records ?? [];
     // Shared records were just loaded and hash-checked against the registry; reloading them
     // for their status repeated the same chain read, IPFS fetch and decryption.
     const sharedIds = new Set(sharedRecords.map((record) => record.requestId));
@@ -291,6 +306,10 @@ export class OrdersService {
     });
     const records = new Map(localRecords.map((record) => [record.requestId, record]));
     for (const record of sharedRecords) records.set(record.requestId, record);
+    // A request whose shared copy could not be loaded gets only that row: re-reading its local copy
+    // would repeat the failed fetch, fail the whole list or show it twice.
+    for (const entry of [...(shared?.unavailable ?? []), ...(shared?.retryable ?? [])])
+      if (entry.reference) records.delete(entry.requestId);
     // Rows are independent; chain reads batch through multicall when issued together.
     const rows = await Promise.all(
       [...records.values()].map(async (record): Promise<ChainRecord | undefined> => {
@@ -380,8 +399,56 @@ export class OrdersService {
         };
       }),
     );
+    // Product and unreadable rows come from what the list already read: no verification here.
+    const others = await Promise.all(
+      [
+        ...(shared?.products ?? []),
+        ...(shared?.unavailable ?? []).map((entry) => ({ ...entry, request: undefined })),
+        ...(shared?.retryable ?? []).map((entry) => ({
+          ...entry,
+          request: undefined,
+          retry: true,
+        })),
+      ].map(async (entry) => {
+        if (!entry.reference) return undefined;
+        const { reference, requestId } = entry;
+        const sent = same(reference.verifier, session.address);
+        const counterparty = sent ? reference.presenter : reference.verifier;
+        const company = await this.directory?.resolve(counterparty);
+        const request = entry.request;
+        const retry = 'retry' in entry;
+        const required = request?.requiredClaims ?? [];
+        const optional = request?.optionalClaims ?? [];
+        return {
+          sharedReference: true,
+          requestId,
+          referenceId: requestId,
+          context: request ? 'product' : retry ? 'retry' : 'unavailable',
+          counterpartyWallet: counterparty,
+          counterpartyRole: company?.role,
+          productBatchId: request?.productBatchId,
+          requiredClaims: required,
+          optionalClaims: optional,
+          direction: sent ? 'sent' : 'received',
+          company: company?.companyName ?? counterparty,
+          purpose:
+            request?.purpose ??
+            (retry ? 'Request details could not be loaded yet' : 'Request details are unavailable'),
+          requestedFieldsCount: new Set([...required, ...optional]).size,
+          requiredFieldsCount: required.length,
+          expiresAt: reference.expiresAt,
+          status: request
+            ? productRequestStatus(reference, Math.floor(Date.now() / 1000))
+            : retry
+              ? 'RETRYABLE'
+              : 'UNAVAILABLE',
+        } as ChainRecord;
+      }),
+    );
     return {
-      requests: rows.filter((row): row is ChainRecord => row !== undefined),
+      requests: [...rows, ...others].filter((row): row is ChainRecord => row !== undefined),
+      unavailableCount: shared?.unavailable.length ?? 0,
+      retryableCount: shared?.retryable?.length ?? 0,
       actor: session.address,
     };
   }
@@ -719,6 +786,7 @@ export class OrdersService {
           const order = await this.gateway.read('delivery', 'custodyOrders', [input.orderId]);
           const stock = await this.gateway.read('delivery', 'getPosition', [order.positionId]);
           this.requireResourceOwner(stock.position?.distributor, session.address);
+          await this.requireIngredientCredential(input.orderId);
         }
         this.requireResourceOwner(
           await this.gateway.read('orders', 'locationOwner', [input.fromLocation]),
@@ -933,7 +1001,9 @@ export class OrdersService {
           'PRODUCT_CREDENTIAL_REQUIRED',
           credential === 'SUSPENDED'
             ? 'The Product Credential for this order is suspended, so it cannot be dispatched.'
-            : 'The Manufacturer must register a valid Product Credential before this order can be dispatched.',
+            : credential === 'ADMINISTRATOR_REVOKED'
+              ? 'The administrator revoked a Product Credential for this order, so it cannot be dispatched.'
+              : 'The Manufacturer must register a valid Product Credential before this order can be dispatched.',
         );
       if (Number(delivery.mode) === 1) {
         try {
@@ -1226,7 +1296,26 @@ export class OrdersService {
     private applicationMetadata?: ApplicationMetadataRepository,
     private applicationLogos?: ApplicationLogoSource,
     private productCredentials?: ProductCredentialReader,
+    private ingredientCredentials?: ProductCredentialReader,
   ) {}
+  /** Allows older deployments, where the reader reports ALLOWED. */
+  private async requireIngredientCredential(
+    orderId: string,
+    order?: { seller: string; buyer: string },
+  ) {
+    if (!this.ingredientCredentials) return;
+    const { seller, buyer } = order ?? (await this.gateway.read('orders', 'getOrder', [orderId]));
+    const credential = await this.ingredientCredentials.dispatchState(orderId, { seller, buyer });
+    if (credential !== 'ALLOWED')
+      throw new OrdersError(
+        'INGREDIENT_CREDENTIAL_REQUIRED',
+        credential === 'SUSPENDED'
+          ? 'The Ingredient Credential for this order is suspended, so the goods cannot move.'
+          : credential === 'ADMINISTRATOR_REVOKED'
+            ? 'The administrator revoked an Ingredient Credential for this order, so the goods cannot move.'
+            : 'The Supplier must register a valid Ingredient Credential before the goods can move.',
+      );
+  }
   async traceability(
     sessionId: string | undefined,
     selection: { kind?: string; batchId?: string },
@@ -3607,6 +3696,17 @@ export class OrdersService {
           'PRODUCT_REQUEST_ONLY_REQUIRED',
           'Finished products must be ordered through an approval request.',
         );
+      // A custody stock order (positionId) is request-only on chain.
+      if (
+        kind === 1 &&
+        !input.requestOnly &&
+        !(input.kind === 1 && input.positionId) &&
+        (await this.ingredientCredentials?.supported())
+      )
+        throw new OrdersError(
+          'INGREDIENT_REQUEST_ONLY_REQUIRED',
+          'Ingredients must be ordered through an approval request.',
+        );
       if (input.location)
         this.requireResourceOwner(
           await this.gateway.read('orders', 'locationOwner', [input.location]),
@@ -3743,6 +3843,7 @@ export class OrdersService {
             'PICKUP_PLAN_REQUIRED',
             'Arrange a pickup time before recording physical collection.',
           );
+        await this.requireIngredientCredential(input.orderId, order);
         contract = 'delivery';
         method = 'act';
         args = deliveryArgs(session.address, 6, input.orderId, { occurredAt: input.occurredAt });
@@ -3830,6 +3931,8 @@ export class OrdersService {
           'INSUFFICIENT_SUPPLIER_STOCK',
           'The Supplier batch is invalid or has insufficient remaining stock for this receipt.',
         );
+      // A routed delivery was already gated at pickup.
+      if (!routed) await this.requireIngredientCredential(input.orderId, order);
       method = 'confirmApprovedIngredientReceipt';
       args = [operationKey, input.orderId, input.quantity, input.location, input.occurredAt];
     } else if (input.action === 'ingredient-update' || input.action === 'ingredient-archive') {

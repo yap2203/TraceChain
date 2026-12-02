@@ -109,7 +109,9 @@ export function EvidenceDecision({
   disabled = false,
   verification,
   onVerify,
+  reasonMaxLength = 500,
 }: {
+  reasonMaxLength?: number;
   verification?: EvidenceVerification;
   onVerify?: () => void;
   /** Which action is running: 'verify', 'accept', 'reject' or ''. */
@@ -129,7 +131,7 @@ export function EvidenceDecision({
           label="Rejection reason"
           value={reason}
           onChange={setReason}
-          maxLength={500}
+          maxLength={reasonMaxLength}
           required
           placeholder={`Tell ${recipient} why the evidence is rejected`}
         />

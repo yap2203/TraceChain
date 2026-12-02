@@ -709,6 +709,7 @@ export class IngredientBatchService {
       ...(input.certificationEntries ? { certificationEntries: input.certificationEntries } : {}),
       ...(input.priceBasis ? { priceBasis: input.priceBasis } : {}),
       ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.quality ? { quality: input.quality } : {}),
       allergenInformation: input.allergenInformation,
       batchId: input.batchReference,
       category: input.category,

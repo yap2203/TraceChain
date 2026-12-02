@@ -317,6 +317,18 @@ export const prepareProduct = (input: {
   privateMetadata: Record<string, string>;
   producedAt: string;
   productName: string;
+  quality?: {
+    status: string;
+    tests: Array<{
+      id: string;
+      laboratoryName: string;
+      reportNumber: string;
+      testDate: string;
+      sampleReference: string;
+      testedBatchReference: string;
+      results: string;
+    }>;
+  };
   quantity: string;
   unit: string;
 }) =>

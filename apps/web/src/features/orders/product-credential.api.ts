@@ -1,93 +1,94 @@
-import { apiErrorMessage } from '../../components/ui/feedback';
+import type { WalletProofContext } from '@tracechain/shared';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
-import { completePreparedWorkflow } from '../production-flow/production-flow.transaction';
+import {
+  apiBase as base,
+  failRequest as fail,
+  orderCredentialApi,
+  type OrderCredentialDetail,
+} from './order-credential.api';
 
-export interface ProductCredentialDetail {
-  orderId: string;
-  supported: boolean;
-  /** The server may add statuses; any not listed here gets no action. */
-  status: 'NOT_ISSUED' | 'PENDING' | 'REGISTERED' | 'REVOKED' | 'SUSPENDED';
-  credentialId?: string;
-  orderDead: boolean;
-  revocationRequired: boolean;
-  /** Both omitted when the order has no batch. */
-  productStatus?: 'NONE' | 'ACTIVE' | 'SUSPENDED' | 'RECALLED';
-  productTransferable?: boolean;
-  /** A revoked credential on a live order; the same prepare call issues the new one. */
-  replacementAvailable?: boolean;
-  verification: null | {
-    verified: boolean;
-    checks: Record<
-      'hashMatches' | 'credentialValid' | 'signedClaimsValid' | 'orderActive',
-      boolean
-    >;
-  };
-  /** Buyer only. The SD-JWT is never displayed. */
-  credential?: { sdJwt: string; claims: Record<string, unknown> };
+export type ProductCredentialDetail = OrderCredentialDetail;
+
+export const {
+  get: getProductCredential,
+  register: registerProductCredential,
+  revoke: revokeProductCredential,
+  awaitingConfirmation,
+} = orderCredentialApi('product-credentials', 'Product Credential');
+
+export interface ProductPresentationRequest {
+  requestId: string;
+  status: 'REQUESTED' | 'PRESENTED' | 'VERIFIED' | 'DECLINED' | 'REJECTED' | 'EXPIRED';
+  productBatchId: string;
+  retailerWallet: string;
+  requesterWallet: string;
+  purpose: string;
+  requiredClaims: string[];
+  optionalClaims: string[];
+  expiresAt: number;
 }
-interface Prepared {
-  state: 'REGISTRATION_REQUIRED' | 'REVOCATION_REQUIRED' | 'REGISTERED' | 'REVOKED';
+export interface ProductPresentationCredential {
+  orderId: string;
   credentialId: string;
+  sdJwt: string;
+  claims: Record<string, unknown>;
+  walletContext: WalletProofContext;
+}
+export interface ProductPresentationVerification extends ProductPresentationRequest {
+  verified: boolean;
+  checks: Record<string, boolean>;
+  productStatus?: ProductCredentialDetail['productStatus'];
+  productTransferable?: boolean;
+  /** Absent unless verified, and never after rejection or the deadline. */
+  claims?: Record<string, unknown>;
   transaction?: PreparedTransaction;
 }
 
-const base = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '');
-async function request<T>(orderId: string, path = '', method = 'GET'): Promise<T> {
-  const response = await fetch(
-    `${base}/api/product-credentials/${encodeURIComponent(orderId)}${path}`,
-    {
-      method,
-      credentials: 'include',
-      ...(method === 'POST' ? { headers: { 'Content-Type': 'application/json' }, body: '{}' } : {}),
-    },
-  );
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    throw Object.assign(
-      new Error(
-        apiErrorMessage(error.error?.message, 'The Product Credential service is unavailable.'),
-      ),
-      { code: error.error?.code as string | undefined },
-    );
-  }
+async function presentation<T>(path: string, method = 'POST', body: object = {}): Promise<T> {
+  const response = await fetch(`${base}/api/product-credentials/presentation-requests${path}`, {
+    method,
+    credentials: 'include',
+    ...(method === 'POST'
+      ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      : {}),
+  });
+  if (!response.ok) await fail(response, 'The product field request service is unavailable.');
   return response.json();
 }
+const one = (requestId: string, action = '') => `/${encodeURIComponent(requestId)}${action}`;
 
-export const getProductCredential = (orderId: string) => request<ProductCredentialDetail>(orderId);
-
-// Mined but not yet visible to the API: these must not be offered for signing again.
-const mined = new Set<string>();
-export function awaitingConfirmation(orderId: string, status: ProductCredentialDetail['status']) {
-  // Forget a mark once the server shows its result, so a later replacement is not blocked by it.
-  if (status === 'REGISTERED') mined.delete(`${orderId}/prepare`);
-  if (status === 'REVOKED') mined.delete(`${orderId}/revoke/prepare`);
-  return mined.has(`${orderId}${status === 'REGISTERED' ? '/revoke' : ''}/prepare`);
-}
-
-/** At most one wallet request; the second prepare call only confirms it. */
-async function complete(
-  orderId: string,
-  path: string,
-  actorWallet: string,
-  done: Prepared['state'][],
-) {
-  try {
-    await completePreparedWorkflow(async () => {
-      const result = await request<Prepared>(orderId, path, 'POST');
-      return {
-        actorWallet,
-        transaction: result.transaction,
-        state: done.includes(result.state) ? 'COMPLETE' : result.state,
-      };
-    });
-  } catch (cause) {
-    if ((cause as { confirmationSucceeded?: boolean }).confirmationSucceeded)
-      mined.add(`${orderId}${path}`);
-    throw cause;
-  }
-}
-
-export const registerProductCredential = (orderId: string, actorWallet: string) =>
-  complete(orderId, '/prepare', actorWallet, ['REGISTERED', 'REVOKED']);
-export const revokeProductCredential = (orderId: string, actorWallet: string) =>
-  complete(orderId, '/revoke/prepare', actorWallet, ['REVOKED']);
+export const createProductPresentationRequest = (input: {
+  retailerWallet: string;
+  productBatchId: string;
+  requiredClaims: string[];
+  optionalClaims: string[];
+  purpose?: string;
+  expiresAt?: number;
+}) =>
+  presentation<{ requestId: string; expiresAt: number; transaction: PreparedTransaction }>(
+    '',
+    'POST',
+    input,
+  );
+export const getProductPresentationRequest = (requestId: string) =>
+  presentation<ProductPresentationRequest>(one(requestId), 'GET');
+export const getProductPresentationMaterial = (requestId: string) =>
+  presentation<
+    ProductPresentationRequest & {
+      credentials: ProductPresentationCredential[];
+      /** Credentials the server could not read. */
+      skippedCredentials?: Array<{ orderId: string; credentialId: string }>;
+    }
+  >(one(requestId, '/material'), 'GET');
+export const presentProductFields = (requestId: string, signed: string) =>
+  presentation<{ state: 'TRANSACTION_REQUIRED' | 'COMPLETE'; transaction?: PreparedTransaction }>(
+    one(requestId, '/present'),
+    'POST',
+    { presentation: signed },
+  );
+export const verifyProductPresentation = (requestId: string) =>
+  presentation<ProductPresentationVerification>(one(requestId, '/verify'));
+export const declineProductPresentation = (requestId: string) =>
+  presentation<{ transaction: PreparedTransaction }>(one(requestId, '/decline'));
+export const rejectProductPresentation = (requestId: string, reason: string) =>
+  presentation<{ transaction: PreparedTransaction }>(one(requestId, '/reject'), 'POST', { reason });

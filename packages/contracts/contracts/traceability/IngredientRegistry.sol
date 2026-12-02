@@ -156,6 +156,8 @@ contract IngredientRegistry is IIngredientRegistry {
             batches[batchId].status != Status.None ||
             !credentials.isCredentialValid(credentialId) ||
             credentials.credentialSubject(credentialId) != msg.sender ||
+            // A per-order credential is also type 2 but is issued by another company.
+            credentials.credentialIssuer(credentialId) != msg.sender ||
             credentials.credentialTypeOf(credentialId) != 2
         ) revert InvalidInput();
         batches[batchId] = Batch(

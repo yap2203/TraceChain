@@ -45,7 +45,10 @@ export {
   verifyIngredientCredential,
 } from './credentials/ingredient-credential.service.js';
 export type { IssueIngredientCredentialInput } from './credentials/ingredient-credential.service.js';
-export { createOrGetSupplierIssuerDid } from './did/supplier-issuer-did.service.js';
+export {
+  createOrGetSupplierIssuerDid,
+  findSupplierIssuerDid,
+} from './did/supplier-issuer-did.service.js';
 export { verifyIngredientEvidencePresentation } from './presentations/ingredient-evidence-presentation.js';
 export {
   INGREDIENT_SD_JWT_VCT,
@@ -72,6 +75,9 @@ export {
 } from './did/manufacturer-issuer-did.service.js';
 export {
   PRODUCT_SD_JWT_VCT,
+  PRODUCT_SELECTIVE_CLAIMS,
+  productQualitySchema,
+  PRODUCT_QUALITY_MAX_BYTES,
   issueProductSdJwt,
   verifyIssuedProductSdJwt,
   verifyProductSdJwtPresentation,
@@ -80,3 +86,13 @@ export type {
   ProductCredentialClaims,
   DisclosedProductClaims,
 } from './credentials/product-sd-jwt.js';
+export {
+  INGREDIENT_ORDER_SD_JWT_VCT,
+  INGREDIENT_ORDER_SELECTIVE_CLAIMS,
+  issueIngredientOrderSdJwt,
+  verifyIssuedIngredientOrderSdJwt,
+} from './credentials/ingredient-order-sd-jwt.js';
+export type {
+  IngredientOrderCredentialClaims,
+  DisclosedIngredientOrderClaims,
+} from './credentials/ingredient-order-sd-jwt.js';

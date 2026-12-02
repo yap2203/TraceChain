@@ -5,6 +5,7 @@ import {
   calendarDate,
   futureDateError,
   productionDateError,
+  batchDateErrors,
   quantityError,
   referenceError,
   textError,
@@ -33,6 +34,14 @@ describe('form validation', () => {
     expect(productionDateError('2026-11-12', '2026-12-01', now)).toContain('future');
     expect(productionDateError('2026-11-10', '2026-11-09', now)).not.toBe('');
     expect(productionDateError('2026-11-01', '2026-12-01', now)).toBe('');
+    expect(batchDateErrors('2026-11-12', '2026-12-01', now)).toEqual({
+      produced: 'Production date cannot be in the future.',
+      expiry: '',
+    });
+    expect(batchDateErrors('2026-11-01', '2026-11-05', now)).toEqual({
+      produced: '',
+      expiry: 'Expiry date must be in the future.',
+    });
   });
   it('rejects empty, oversized and unsupported uploads', () => {
     const validate = (file: File) =>

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { COMPANY_EVIDENCE_CLAIM_IDS, CURRENT_INGREDIENT_REQUEST_CLAIMS } from '@tracechain/shared';
+import { productQualitySchema } from '@tracechain/ssi';
 import { requestDateSchema } from '../../config/input-validation.js';
 
 const bytes32 = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
@@ -64,9 +65,17 @@ export const evidenceRequestSchema = z
   .strict()
   .superRefine((input, ctx) => {
     if (new Set(input.claims).size !== input.claims.length)
-      ctx.addIssue({ code: 'custom', path: ['claims'], message: 'Claim identifiers must be unique.' });
+      ctx.addIssue({
+        code: 'custom',
+        path: ['claims'],
+        message: 'Claim identifiers must be unique.',
+      });
     if (new Set(input.requiredClaims).size !== input.requiredClaims.length)
-      ctx.addIssue({ code: 'custom', path: ['requiredClaims'], message: 'Required claim identifiers must be unique.' });
+      ctx.addIssue({
+        code: 'custom',
+        path: ['requiredClaims'],
+        message: 'Required claim identifiers must be unique.',
+      });
     if (
       input.claims.some(
         (key) => !CURRENT_INGREDIENT_REQUEST_CLAIMS.some(([claim]) => claim === key),
@@ -114,6 +123,8 @@ export const productRequestSchema = z
     privateMetadata: z.record(z.string(), z.string().max(500)).default({}),
     producedAt: requestDateSchema,
     productName: z.string().trim().min(1).max(160),
+    /** Leaves the API only inside a Product Credential, as a selectively disclosed field. */
+    quality: productQualitySchema.optional(),
     quantity: positiveInteger,
     unit: z
       .string()

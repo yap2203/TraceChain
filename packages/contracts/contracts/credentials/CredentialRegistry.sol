@@ -185,6 +185,9 @@ contract CredentialRegistry is ICredentialRegistry {
     function credentialSubject(bytes32 credentialId) external view override returns (address) {
         return credentials[credentialId].subject;
     }
+    function credentialIssuer(bytes32 credentialId) external view override returns (address) {
+        return credentials[credentialId].issuer;
+    }
     function credentialTypeOf(bytes32 credentialId) external view override returns (uint8) {
         return uint8(credentials[credentialId].credentialType);
     }

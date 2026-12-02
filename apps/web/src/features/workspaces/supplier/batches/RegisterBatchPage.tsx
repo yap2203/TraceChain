@@ -32,17 +32,19 @@ import {
 } from './ingredient-batch.api';
 import { submitIngredientBatchTransaction } from './ingredient-batch-transaction';
 import { imageFilePayload, uploadIngredientCatalogueImage } from '../../../orders/orders.api';
-import {
-  textError,
-  referenceError,
-  productionDateError,
-} from '../../../validation/form-validation';
+import { textError, referenceError, batchDateErrors } from '../../../validation/form-validation';
 import {
   CertificationEditor,
   certificationError,
   certificationEntries,
   type CertificationDraft,
 } from './CertificationEditor';
+import {
+  ProductQualityFields,
+  qualityIssue,
+  qualityPayload,
+  type QualityDraft,
+} from '../../manufacturer/batches/ProductQualityFields';
 const names = new Intl.DisplayNames(['en'], { type: 'region' });
 function OriginCountryFlag({ country, label }: { country?: Country; label: string }) {
   const Flag = country ? flags[country] : undefined;
@@ -105,6 +107,7 @@ export function RegisterBatch({
   const [entries, setEntries] = useState<CertificationDraft[]>([]),
     [legacyCerts, setLegacyCerts] = useState<string[]>([]),
     [legacyOrigin, setLegacyOrigin] = useState('');
+  const [quality, setQuality] = useState<QualityDraft>({ status: '', tests: [] });
   const [extraction, setExtraction] = useState<IngredientDocumentExtraction>(),
     [sourceFile, setSourceFile] = useState<File>(),
     [extracting, setExtracting] = useState(false),
@@ -180,6 +183,7 @@ export function RegisterBatch({
           : `${allergen.kind === 'mayContain' ? 'May contain' : 'Contains'}: ${draft.allergenDetails}`,
     certifications: legacyCerts,
     certificationEntries: certificationEntries(entries, draft.reference.trim()),
+    ...qualityPayload(quality),
     ...(draft.description.trim() ? { description: draft.description.trim() } : {}),
     ...(draft.price
       ? { price: draft.price, currency: draft.currency, priceBasis: draft.priceBasis }
@@ -199,8 +203,9 @@ export function RegisterBatch({
       } catch (cause) {
         put('quantity', (cause as Error).message);
       }
-      put('expiry', productionDateError(draft.produced, draft.expiry));
-      if (!draft.produced) put('produced', 'Production date is required.');
+      const dates = batchDateErrors(draft.produced, draft.expiry);
+      put('produced', draft.produced ? dates.produced : 'Production date is required.');
+      put('expiry', draft.expiry ? dates.expiry : 'Expiry date is required.');
     }
     if (which === 1) {
       for (const [key, label, max] of [
@@ -217,6 +222,7 @@ export function RegisterBatch({
       if (['contains', 'mayContain'].includes(draft.allergenKind))
         put('allergenDetails', textError(draft.allergenDetails, 'Allergen details', 500));
       put('certifications', certificationError(entries));
+      put('quality', qualityIssue(quality)[1]);
     }
     if (which === 2) {
       if (draft.description) put('description', textError(draft.description, 'Description', 1000));
@@ -742,6 +748,21 @@ export function RegisterBatch({
                         </p>
                       )}
                     </div>
+                    <div data-error={Boolean(errors.quality)}>
+                      <ProductQualityFields
+                        value={quality}
+                        onChange={(value) => {
+                          setQuality(value);
+                          setErrors((old) => ({ ...old, quality: '' }));
+                        }}
+                        disabled={busy || started}
+                      />
+                      {errors.quality && (
+                        <p role="alert" className="text-ws-red">
+                          {errors.quality}
+                        </p>
+                      )}
+                    </div>
                   </fieldset>
                 )}
                 {step === 2 && (
@@ -852,6 +873,30 @@ export function RegisterBatch({
                         operationId={operationId}
                         readOnly
                       />
+                    </section>
+                    <section
+                      className="ingredient-review-section"
+                      aria-labelledby="quality-review-heading"
+                    >
+                      <header className="ingredient-review-heading">
+                        <h3 id="quality-review-heading">Quality</h3>
+                        <Btn
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy || started}
+                          onClick={() => {
+                            setFromReview(true);
+                            editStep(1);
+                          }}
+                        >
+                          Edit quality
+                        </Btn>
+                      </header>
+                      <p>
+                        {qualityPayload(quality).quality
+                          ? `${quality.status.trim()} · ${quality.tests.length} test(s)`
+                          : 'Not provided'}
+                      </p>
                     </section>
                     <section
                       className="ingredient-review-section"
@@ -1055,6 +1100,7 @@ export function RegisterBatch({
                         Register the credential, then the batch. Continue opens each transaction.
                         Adding a photo is a separate transaction. Private documents stay encrypted.
                       </li>
+                      <li>Quality details cannot be added or changed after registration.</li>
                       <li>Certifications stay marked as supplier-provided, not verified.</li>
                     </ul>
                   </section>

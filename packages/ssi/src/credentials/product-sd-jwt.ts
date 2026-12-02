@@ -19,13 +19,29 @@ const text = (maximum: number) => z.string().trim().min(1).max(maximum);
 const bytes32 = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
 const wallet = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 // Product certifications carry no documents; the shared entry rules are applied with an empty list.
-const certification = z
+export const certificationWithoutDocuments = z
   .record(z.string(), z.unknown())
   .refine(
     (entry) =>
       !('documents' in entry) &&
       ingredientCertificationSchema.safeParse({ ...entry, documents: [] }).success,
-    'Invalid product certification entry.',
+    'Invalid certification entry.',
+  );
+
+/**
+ * UTF-8 bytes of the serialized quality. With every other claim disclosed, the presentation stays
+ * inside the API's 60,000-character limit.
+ */
+export const PRODUCT_QUALITY_MAX_BYTES = 24_000;
+export const productQualitySchema = z
+  .object({
+    status: text(120),
+    tests: z.array(ingredientQualityTestSchema.omit({ documents: true })).max(10),
+  })
+  .strict()
+  .refine(
+    (value) => new TextEncoder().encode(JSON.stringify(value)).length <= PRODUCT_QUALITY_MAX_BYTES,
+    { message: `Quality details exceed ${PRODUCT_QUALITY_MAX_BYTES} bytes.` },
   );
 
 const alwaysVisible = {
@@ -46,15 +62,10 @@ const selective = {
   ingredientBatchIds: z.array(bytes32).min(1).max(50),
   productionLocationName: text(160).optional(),
   category: text(100).optional(),
-  quality: z
-    .object({
-      status: text(120),
-      tests: z.array(ingredientQualityTestSchema.omit({ documents: true })).max(10),
-    })
-    .strict()
-    .optional(),
-  certifications: z.array(certification).min(1).max(20).optional(),
+  quality: productQualitySchema.optional(),
+  certifications: z.array(certificationWithoutDocuments).min(1).max(20).optional(),
 };
+export const PRODUCT_SELECTIVE_CLAIMS = Object.keys(selective) as Array<keyof typeof selective>;
 const claimsSchema = z.object({ ...alwaysVisible, ...selective }).strict();
 const disclosedSchema = z
   .object({

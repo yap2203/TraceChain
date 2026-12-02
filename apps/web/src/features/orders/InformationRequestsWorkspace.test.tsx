@@ -51,6 +51,12 @@ vi.mock('./OrdersPage', () => ({ OrdersPage: () => <p>Order proof manager</p> })
 vi.mock('../production-flow/CompanyIdentityProofAction', () => ({
   CompanyIdentityProofAction: () => <p>Company presenter</p>,
 }));
+vi.mock('./ProductPresentation', () => ({
+  ProductPresentationDetail: ({ requestId }: { requestId: string }) => (
+    <p>Product presenter {requestId}</p>
+  ),
+  ProductRequestForm: () => null,
+}));
 import { InformationRequestsWorkspace } from './InformationRequestsWorkspace';
 it('keeps unavailable evidence distinct from an empty request list', async () => {
   api.requests.mockRejectedValueOnce(new Error('Evidence service unavailable'));
@@ -383,3 +389,76 @@ it('shows a compact custody-offer context strip and collapsed technical details'
   expect(technical?.hasAttribute('open')).toBe(false);
   expect(screen.queryByRole('button', { name: 'Back to company requests' })).toBeNull();
 });
+
+it('labels product and unreadable rows and keeps company rows on the company flow', async () => {
+  const row = (id: string, context: string, company: string, status = 'REQUESTED') => ({
+    sharedReference: true,
+    direction: 'sent',
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    purpose: 'Audit',
+    requestId: id,
+    referenceId: id,
+    context,
+    company,
+    status,
+  });
+  api.requests.mockResolvedValue({
+    actor: 'me',
+    unavailableCount: 1,
+    retryableCount: 1,
+    requests: [
+      row('p', 'product', 'Shop'),
+      row('u', 'unavailable', 'Lost', 'UNAVAILABLE'),
+      row('c', 'order', 'Firm'),
+      row('r', 'retry', 'Later', 'RETRYABLE'),
+    ],
+  });
+  api.proofStatus.mockResolvedValue({ status: 'REQUESTED' });
+  cleanup();
+  render(
+    <MemoryRouter>
+      <InformationRequestsWorkspace role="supplier" initialDirection="sent" />
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText('Product Credential fields')).toBeTruthy();
+  expect(screen.getByText('Unreadable request')).toBeTruthy();
+  expect(screen.queryByText('Ingredient information')).toBeNull();
+  expect(screen.getByText('Request not loaded yet')).toBeTruthy();
+  expect(screen.getByText(/1 shared request is not loaded yet/)).toBeTruthy();
+  expect(screen.getByText(/1 shared request could not be read/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /request from Firm/ }));
+  expect(await screen.findByText('Waiting for Firm to respond.')).toBeTruthy();
+  expect(api.proofStatus).toHaveBeenCalledWith('c');
+});
+
+it.each(['sent', 'received'] as const)(
+  'routes a %s product row to the product view, not the company proof',
+  async (direction) => {
+    cleanup();
+    api.proofStatus.mockClear();
+    api.requests.mockResolvedValue({
+      actor: 'me',
+      requests: [
+        {
+          sharedReference: true,
+          direction,
+          requestId: 'p',
+          referenceId: 'p',
+          context: 'product',
+          company: 'Shop',
+          status: 'REQUESTED',
+          purpose: 'Audit',
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        },
+      ],
+    });
+    render(
+      <MemoryRouter>
+        <InformationRequestsWorkspace role="supplier" initialDirection={direction} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /request from Shop/ }));
+    expect(await screen.findByText('Product presenter p')).toBeTruthy();
+    expect(api.proofStatus).not.toHaveBeenCalled();
+  },
+);

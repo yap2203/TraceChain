@@ -179,4 +179,111 @@ describe('Company proof shared references', () => {
     expect((await f.proofs.get(request)).status).to.equal(5);
     await expect(f.proofs.connect(f.supplier).review(request, false)).to.revert(ethers);
   });
+
+  it('carries the product request flow and a company request side by side, unchanged', async () => {
+    const f = await networkHelpers.loadFixture(fixture);
+    const load = (path: string) => import(new URL(`../../../${path}`, import.meta.url).href);
+    const { EthersCompanyProofReferences } = await load(
+      'apps/api/src/modules/production-flow/company-proof.gateway.ts',
+    );
+    const { ProductionFlowService } = await load(
+      'apps/api/src/modules/production-flow/production-flow.service.ts',
+    );
+    const { productRequestStatus } = await load(
+      'apps/api/src/modules/product-credentials/product-presentation.request.ts',
+    );
+    const address = await f.proofs.getAddress();
+    const refs = new EthersCompanyProofReferences(
+      31337,
+      'http://127.0.0.1:1',
+      address,
+      await f.stakeholders.getAddress(),
+    );
+    // Real encoding and reads, over the in-process chain; events are queried directly.
+    Object.defineProperty(refs, 'contract', { value: f.proofs });
+    const keys: string[] = [];
+    refs.list = async () => keys;
+    const send = async (signer: typeof f.supplier, method: string, args: unknown[]) => {
+      const { to, data } = refs.prepare(method, args);
+      await (await signer.sendTransaction({ to, data })).wait();
+    };
+    const contents = new Map<string, string>();
+    const sha = (value: string) => ethers.sha256(ethers.toUtf8Bytes(value));
+    const open = async (name: string, content: Record<string, unknown>) => {
+      const key = ethers.id(name);
+      const serialized = JSON.stringify({ ...content, requestId: key });
+      contents.set(name, serialized);
+      keys.push(key);
+      await send(f.supplier, 'request', [
+        key,
+        f.retailer.address,
+        ethers.id('nonce'),
+        f.expiry,
+        sha(serialized),
+        name,
+      ]);
+      return key;
+    };
+    const shared = {
+      version: 1,
+      chainId: 31337,
+      registry: address,
+      expiresAt: f.expiry,
+    };
+    const company = await open('company', {
+      ...shared,
+      orderContext: true,
+      requester: f.retailer.address,
+      supplier: f.supplier.address,
+      identityProof: {
+        challenge: 'nonce',
+        expiresAt: f.expiry,
+        presenterWallet: f.retailer.address,
+        audience: f.supplier.address,
+      },
+    });
+    const product = {
+      ...shared,
+      kind: 'product-credential',
+      presenter: f.retailer.address,
+      verifier: f.supplier.address,
+      productBatchId: ethers.id('batch'),
+      ecosystemId: 'acme',
+      purpose: 'Fields',
+      requiredClaims: ['productName'],
+      optionalClaims: [],
+      challenge: 'nonce',
+    };
+    const [accepted, rejected, declined, expired] = [
+      await open('accepted', product),
+      await open('rejected', product),
+      await open('declined', product),
+      await open('expired', product),
+    ];
+    for (const key of [accepted, rejected])
+      await send(f.retailer, 'respond', [key, ethers.id('nonce'), ethers.id('vp'), 'ipfs:vp']);
+    await send(f.supplier, 'review', [accepted, false]);
+    await send(f.supplier, 'reject', [rejected, ethers.id('reason')]);
+    await send(f.retailer, 'review', [declined, true]);
+
+    const service = new ProductionFlowService({
+      authService: { requireSession: async () => ({ address: f.supplier.address }) },
+      contentStore: { retrieveAndDecrypt: async (cid: string) => contents.get(cid) },
+      companyReferences: () => refs,
+    });
+    const listed = await service.listSharedCompanyRequests('session');
+    expect(listed.records.map((record: { requestId: string }) => record.requestId)).to.deep.equal([
+      company,
+    ]);
+    expect(listed.products).to.have.length(4);
+    expect(listed.unavailable).to.have.length(0);
+    await networkHelpers.time.increaseTo(f.expiry);
+    await expect(
+      f.proofs.connect(f.retailer).respond(expired, ethers.id('nonce'), ethers.id('vp'), 'x'),
+    ).to.revert(ethers);
+    const statuses = [];
+    for (const key of [accepted, rejected, declined, expired])
+      statuses.push(productRequestStatus((await refs.get(key))!, f.expiry));
+    expect(statuses).to.deep.equal(['VERIFIED', 'REJECTED', 'DECLINED', 'EXPIRED']);
+  });
 });

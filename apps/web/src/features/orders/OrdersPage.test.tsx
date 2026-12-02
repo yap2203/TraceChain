@@ -11,6 +11,11 @@ const api = vi.hoisted(() => ({
   prepareOrderEvidence: vi.fn(),
 }));
 vi.mock('./orders.api', () => api);
+vi.mock('./ingredient-credential.api', () => ({
+  getIngredientCredential: vi.fn().mockResolvedValue({ supported: false }),
+  registerIngredientCredential: vi.fn(),
+  revokeIngredientCredential: vi.fn(),
+}));
 vi.mock('./product-credential.api', () => ({
   getProductCredential: vi.fn().mockResolvedValue({ supported: false }),
   registerProductCredential: vi.fn(),

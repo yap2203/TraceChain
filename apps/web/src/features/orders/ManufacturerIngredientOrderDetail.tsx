@@ -31,6 +31,7 @@ export function ManufacturerIngredientOrderDetail({
   onRefresh,
   onOpenShipment,
   onRespondEvidence,
+  credential,
 }: {
   data: OrdersState;
   order: OrderRecord;
@@ -41,6 +42,7 @@ export function ManufacturerIngredientOrderDetail({
   onRefresh: () => void;
   onOpenShipment: () => void;
   onRespondEvidence: () => void;
+  credential?: ReactNode;
 }) {
   const batchId =
     order.requestedBatch ?? order.custodyOrder?.batchId ?? item?.batches?.[0] ?? order.batchId;
@@ -224,6 +226,8 @@ export function ManufacturerIngredientOrderDetail({
           </Btn>
         )}
       </section>
+
+      {credential}
 
       <Card>
         <div className="manufacturer-order-summary">

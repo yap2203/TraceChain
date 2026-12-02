@@ -245,14 +245,35 @@ registered. A revoked credential on a live order can be replaced unless the admi
 blocks dispatch. Source ingredients appear only as batch IDs. Records are kept in
 `issuance/product-credentials.json` under the data directory; back it up with the other issuance
 files. The order detail page lets the Manufacturer register, replace and revoke the credential and
-shows the Retailer its verification checks and signed details. Presenting it to other
-stakeholders is not built.
+shows the Retailer its verification checks and signed details.
+
+In Evidence Exchange, a company can request selected fields from a Retailer. The Retailer chooses
+which optional fields to share; the requester verifies and then accepts or rejects. The requester can
+read values only until the request deadline and not after rejecting. Order ID, product batch ID,
+Manufacturer wallet and holder wallet are always shared.
 
 | Method and path                                         | Caller                      | Purpose                                  |
 | ------------------------------------------------------- | --------------------------- | ---------------------------------------- |
 | `GET /api/product-credentials/:orderId`                 | The order's seller or buyer | Status, verification, buyer's credential |
 | `POST /api/product-credentials/:orderId/prepare`        | Manufacturer (seller)       | Issue or retry; returns the transaction  |
 | `POST /api/product-credentials/:orderId/revoke/prepare` | Manufacturer (seller)       | Revoke after the order is dead           |
+
+## Per-order Ingredient Credentials
+
+After approving a Manufacturer's ingredient order, the Supplier registers an Ingredient Credential for
+that order (SD-JWT, bound to the Manufacturer's wallet). On suites with Product Credentials the API
+will not prepare pickup, dispatch or receipt without delivery until it is registered. Ingredient batch
+registration accepts optional quality details, which appear only in this credential. Records are kept
+in `issuance/ingredient-order-credentials.json` under the data directory; back it up with the other
+issuance files. No new environment variable is needed. The web offers it on the ingredient order detail.
+
+| Method and path                                            | Caller                      | Purpose                                  |
+| ---------------------------------------------------------- | --------------------------- | ---------------------------------------- |
+| `GET /api/ingredient-credentials/:orderId`                 | The order's seller or buyer | Status, verification, buyer's credential |
+| `POST /api/ingredient-credentials/:orderId/prepare`        | Supplier (seller)           | Issue or retry; returns the transaction  |
+| `POST /api/ingredient-credentials/:orderId/revoke/prepare` | Supplier (seller)           | Revoke after the order is dead           |
+
+Run its tests with `npm run test:ingredient-credentials`.
 
 ## Smart contracts
 

@@ -19,6 +19,8 @@ export interface IssueIngredientCredentialInput {
   allergen?: IngredientAllergen;
   certificationEntries?: IngredientCertification[];
   priceBasis?: string;
+  /** Held in the hashed batch metadata; signed into per-order credentials only. */
+  quality?: { status: string; tests: unknown[] };
   price?: string;
   currency?: string;
   allergenInformation: string;
@@ -109,6 +111,7 @@ export function canonicalIngredientMetadata(
   return JSON.stringify(
     sortJson({
       ...(input.qualityTests ? { qualityTests: input.qualityTests } : {}),
+      ...(input.quality ? { quality: input.quality } : {}),
       ...(input.internalQualityRemarks
         ? { internalQualityRemarks: input.internalQualityRemarks }
         : {}),

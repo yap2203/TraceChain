@@ -15,7 +15,10 @@ import {
   type TraceChainAgent,
 } from '@tracechain/ssi';
 import { issueIngredientCredential } from '../../../../../packages/ssi/test/helpers/legacy-ingredient.js';
-import { IpfsEncryptedCredentialStore } from '../ssi/encrypted-credential.store.js';
+import {
+  CredentialRetrievalError,
+  IpfsEncryptedCredentialStore,
+} from '../ssi/encrypted-credential.store.js';
 import { JsonProductionFlowRepository } from './production-flow.repository.js';
 import { ProductionFlowService } from './production-flow.service.js';
 import express from 'express';
@@ -342,7 +345,12 @@ async function setup() {
       },
     }),
   };
-  function service(name: string, verifierAgent: TraceChainAgent, trusted = issuerDid) {
+  function service(
+    name: string,
+    verifierAgent: TraceChainAgent,
+    trusted = issuerDid,
+    sharedListDeadlineMs?: number,
+  ) {
     return new ProductionFlowService({
       trustedAuthorityDid: async () => trusted,
       agentProvider: async () => verifierAgent,
@@ -358,6 +366,7 @@ async function setup() {
       companyReferences: () => refs,
       walletCompanyExchange: true,
       validateDeliveryIdentity: async () => true,
+      sharedListDeadlineMs,
     });
   }
   async function sign(material: any, signer: Wallet, selected: string[]) {
@@ -702,8 +711,86 @@ describe('Wallet exchange across independent API data directories', () => {
       await new Promise<void>((resolve) => stoppedA.close(() => resolve()));
       a = undefined;
       const b = f.service('API-B', f.agentB);
-      expect(await b.listSharedCompanyRequests(presenter.address)).toHaveLength(1);
+      expect((await b.listSharedCompanyRequests(presenter.address)).records).toHaveLength(1);
+      // A product request and an unreadable one share the registry with the company request.
+      const product = {
+        version: 1,
+        kind: 'product-credential',
+        chainId: f.refs.domain.chainId,
+        registry: f.refs.domain.verifyingContract,
+        requestId: id('product-request'),
+        presenter: presenter.address,
+        verifier: verifier.address,
+        productBatchId: f.batchId,
+        ecosystemId: 'acme',
+        purpose: 'Product fields',
+        requiredClaims: ['productName'],
+        optionalClaims: [],
+        challenge: 'nonce',
+        expiresAt: f.now + 600,
+      };
+      const serialized = JSON.stringify(product);
+      const stored = await f.store.encryptAndStore(serialized, 'product-request');
+      for (const [key, hash, cid] of [
+        [id('not-fetched'), id('wrong'), 'b' + 'y'.repeat(24)],
+        [
+          product.requestId,
+          `0x${createHash('sha256').update(serialized).digest('hex')}`,
+          stored.cid,
+        ],
+        [id('unreadable'), id('wrong'), stored.cid],
+      ])
+        f.apply(
+          f.refs.prepare('request', [key, presenter.address, id('nonce'), f.now + 600, hash, cid]),
+        );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const listed = await b.listSharedCompanyRequests(presenter.address);
+      expect(listed.records.map((record) => record.requestId)).toEqual([requestId]);
+      expect(listed.products.map((entry) => entry.requestId)).toEqual([product.requestId]);
+      expect(listed.unavailable.map((entry) => entry.requestId)).toEqual([id('unreadable')]);
+      expect(listed.retryable.map((entry) => entry.requestId)).toEqual([id('not-fetched')]);
+      // Busy storage is retryable for every row and never reported as permanent.
+      const busy = vi
+        .spyOn(f.store, 'retrieveAndDecrypt')
+        .mockRejectedValue(new CredentialRetrievalError('IPFS_BUSY', 'Busy.', 503));
+      const later = await b.listSharedCompanyRequests(presenter.address);
+      expect(later.unavailable).toEqual([]);
+      expect(later.retryable).toHaveLength(4);
+      busy.mockRestore();
+      // Never more than the store's two concurrent downloads.
+      let active = 0;
+      let peak = 0;
+      const original = f.store.retrieveAndDecrypt.bind(f.store);
+      const counted = vi.spyOn(f.store, 'retrieveAndDecrypt').mockImplementation(async (cid) => {
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        try {
+          return await original(cid);
+        } finally {
+          active -= 1;
+        }
+      });
+      await b.listSharedCompanyRequests(presenter.address);
+      expect(peak).toBe(2);
+      counted.mockRestore();
+      // Content that never arrives cannot hold the list past its overall deadline.
+      const hanging = vi
+        .spyOn(f.store, 'retrieveAndDecrypt')
+        .mockImplementation(() => new Promise<string>(() => undefined));
+      const bounded = await f
+        .service('API-B', f.agentB, f.issuerDid, 20)
+        .listSharedCompanyRequests(presenter.address);
+      expect(bounded.retryable).toHaveLength(4);
+      expect(bounded.retryable.every((entry) => entry.reference)).toBe(true);
+      expect(bounded.unavailable).toEqual([]);
+      hanging.mockRestore();
+      expect(warn).toHaveBeenCalled();
+      warn.mockRestore();
       const httpB = await serve(b);
+      await request(httpB)
+        .get(`/api/production-flow/evidence-requests/${product.requestId}/company-identity`)
+        .set('Cookie', `test-session=${presenter.address}`)
+        .expect(404);
       const base = `/api/production-flow/evidence-requests/${requestId}/company-identity`;
       const decrypt = vi.spyOn(f.store, 'decrypt');
       decrypt.mockClear();

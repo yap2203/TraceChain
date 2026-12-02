@@ -31,6 +31,7 @@
     "test:document-extraction": "npm run build --workspace @tracechain/shared && npm run build --workspace @tracechain/ssi && npm run test:document-extraction --workspace @tracechain/api",
     "test:production-flow": "npm run build --workspace @tracechain/shared && npm run build --workspace @tracechain/ssi && npm run test:production-flow --workspace @tracechain/api",
     "test:product-credentials": "npm run build --workspace @tracechain/shared && npm run build --workspace @tracechain/ssi && npm run test:product-credentials --workspace @tracechain/api",
+    "test:ingredient-credentials": "npm run build --workspace @tracechain/shared && npm run build --workspace @tracechain/ssi && npm run test:ingredient-credentials --workspace @tracechain/api",
     "test:product-traceability": "npm run build --workspace @tracechain/shared && npm run test:product-traceability --workspace @tracechain/api",
     "test:stakeholder-directory": "npm run build --workspace @tracechain/shared && npm run test:stakeholder-directory --workspace @tracechain/api",
     "test:qr": "npm run test --workspace @tracechain/shared",

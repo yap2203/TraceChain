@@ -298,7 +298,9 @@ export function RequestsOverview({
                     </TD>
                     <TD>
                       <Badge label={state.label} variant={state.variant} />{' '}
-                      <ProductCredentialRowBadge status={entry.productCredential?.status} />
+                      <ProductCredentialRowBadge
+                        status={(entry.productCredential ?? entry.ingredientCredential)?.status}
+                      />
                     </TD>
                     <TD>{nextAction(entry, actor)}</TD>
                     <TD>
@@ -327,7 +329,9 @@ export function RequestsOverview({
                   <div className="requests-mobile__title">
                     <h4>{item?.name ?? 'Item name unavailable'}</h4>
                     <Badge label={state.label} variant={state.variant} />
-                    <ProductCredentialRowBadge status={entry.productCredential?.status} />
+                    <ProductCredentialRowBadge
+                      status={(entry.productCredential ?? entry.ingredientCredential)?.status}
+                    />
                   </div>
                   <p className="workspace-company-cell">
                     <CompanyAvatar
@@ -417,6 +421,7 @@ function SupplierRequestCard({
         </dl>
         <div className="supplier-request-state">
           <Badge label={state.label} variant={state.variant} />
+          <ProductCredentialRowBadge status={entry.ingredientCredential?.status} />
           <p>{nextAction(entry, entry.seller)}</p>
           <strong className={deadlineClass(entry.expiresAt)}>
             {deadlineText(entry.expiresAt)}

@@ -440,3 +440,27 @@ describe('multi-ingredient production', () => {
     expect(mocks.uploadImage).not.toHaveBeenCalled();
   });
 });
+
+it('omits empty quality and gives each filled quality test a generated id', async () => {
+  const { qualityPayload, qualityIssue } = await import('./ProductQualityFields');
+  expect(qualityPayload({ status: ' ', tests: [] })).toEqual({});
+  render(<CreateProductBatch onBack={mocks.back} onViewProduct={mocks.view} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Add quality test' }));
+  expect(screen.getByLabelText(/^Test 1 laboratory name/)).toBeTruthy();
+  const test = {
+    id: crypto.randomUUID(),
+    laboratoryName: 'Lab',
+    reportNumber: 'R1',
+    testDate: '2026-01-01',
+    sampleReference: 'S1',
+    testedBatchReference: 'B1',
+    results: ' Passed ',
+  };
+  expect(qualityIssue({ status: '', tests: [test] })[0]).toBe('Quality status');
+  expect(qualityPayload({ status: 'Passed', tests: [test] }).quality?.tests[0]).toEqual({
+    ...test,
+    results: 'Passed',
+  });
+  const long = { ...test, results: 'x'.repeat(4000) };
+  expect(qualityIssue({ status: 'Passed', tests: Array(7).fill(long) })[1]).toMatch(/too long/);
+});
