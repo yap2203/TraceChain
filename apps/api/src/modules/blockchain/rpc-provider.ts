@@ -141,30 +141,12 @@ export async function validateBlockchainRpcStartup(
       await provider.validate(contractAddresses);
       return;
     }
-    const [actualChain, block] = await Promise.all([
-      provider.send('eth_chainId', []),
-      provider.send('eth_blockNumber', []),
-    ]);
-    if (Number(BigInt(String(actualChain))) !== chainId)
-      throw new Error(
-        'RPC_STARTUP_FAILED: The primary endpoint is configured for the wrong chain.',
-      );
-    const latest = Number(BigInt(String(block)));
-    for (const address of contractAddresses)
-      if ((await provider.getCode(address, latest)) === '0x')
-        throw new Error('RPC_STARTUP_FAILED: Required contract bytecode is missing.');
-    if (contractAddresses[0])
-      await provider.send('eth_getLogs', [
-        {
-          address: contractAddresses[0],
-          fromBlock: `0x${latest.toString(16)}`,
-          toBlock: `0x${latest.toString(16)}`,
-        },
-      ]);
+    await validateRpcEndpoint(provider, 'primary', chainId, contractAddresses, true);
   } catch (cause) {
     if (cause instanceof Error && cause.message.startsWith('RPC_')) throw cause;
     throw new Error(
       'RPC_STARTUP_FAILED: The configured RPC endpoints could not be validated. Check provider availability, chain ID and deployed contract addresses.',
+      { cause },
     );
   }
 }
@@ -463,6 +445,182 @@ export class ApiRpcProvider extends JsonRpcProvider {
 
 type EndpointLabel = 'primary' | 'secondary' | 'emergency' | 'logs-primary' | 'logs-fallback';
 
+type StartupOperation =
+  'chain-id' | 'block-number' | 'contract-bytecode' | 'eth_getLogs' | 'stale-block';
+
+/** Whitelist diagnostic fields; never serialize an ethers error, message, URL or request. */
+function logStartupFailure(
+  endpoint: EndpointLabel,
+  operation: StartupOperation,
+  cause: unknown,
+  address?: string,
+) {
+  const pending: unknown[] = [cause];
+  const seen = new Set<unknown>();
+  const codes: (string | number)[] = [];
+  const statuses: number[] = [];
+  const messages: string[] = [];
+  const allowedCodes = new Set([
+    'SERVER_ERROR',
+    'NETWORK_ERROR',
+    'TIMEOUT',
+    'BAD_DATA',
+    'CALL_EXCEPTION',
+    'UNKNOWN_ERROR',
+    'INVALID_ARGUMENT',
+    'UNSUPPORTED_OPERATION',
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'ETIMEDOUT',
+    'UND_ERR_CONNECT_TIMEOUT',
+    'UND_ERR_SOCKET',
+    'RPC_CHAIN_MISMATCH',
+    'RPC_BYTECODE_MISSING',
+    'RPC_STALE_BLOCK',
+  ]);
+  for (let count = 0; pending.length && count < 20; count++) {
+    const value = pending.shift();
+    if (!value || typeof value !== 'object' || seen.has(value)) continue;
+    seen.add(value);
+    const error = value as Record<string, unknown>;
+    if (
+      (typeof error.code === 'number' && Number.isSafeInteger(error.code)) ||
+      (typeof error.code === 'string' && allowedCodes.has(error.code))
+    )
+      codes.push(error.code);
+    for (const status of [error.status, error.statusCode, error.responseStatus]) {
+      const parsed =
+        typeof status === 'string' ? Number(status.match(/^\d{3}(?:\s|$)/)?.[0].trim()) : status;
+      if (typeof parsed === 'number' && Number.isInteger(parsed) && parsed >= 100 && parsed <= 599)
+        statuses.push(parsed);
+    }
+    if (typeof error.message === 'string') messages.push(error.message.slice(0, 2000));
+    pending.push(error.cause, error.error, error.info, error.response);
+  }
+  const text = messages.join(' ');
+  let category = 'unknown';
+  if (codes.includes('RPC_CHAIN_MISMATCH')) category = 'wrong-chain';
+  else if (codes.includes('RPC_BYTECODE_MISSING')) category = 'missing-bytecode';
+  else if (codes.includes('RPC_STALE_BLOCK')) category = 'stale-block';
+  else if (
+    statuses.some((status) => status === 401 || status === 403) ||
+    /unauthori[sz]ed|forbidden|invalid api.?key|authentication/i.test(text)
+  )
+    category = 'authentication';
+  else if (statuses.includes(429) || codes.includes(429)) category = 'rate-limit';
+  else if (/block range|too many results|response size|more than \d+ results/i.test(text))
+    category = 'range-limit';
+  else if (codes.includes(-32005) || /rate.?limit|too many requests|\b429\b/i.test(text))
+    category = 'rate-limit';
+  else if (
+    codes.some((code) =>
+      ['TIMEOUT', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(String(code)),
+    ) ||
+    /timed?\s*out|timeout/i.test(text)
+  )
+    category = 'timeout';
+  else if (
+    codes.includes('CALL_EXCEPTION') ||
+    codes.includes(3) ||
+    /execution reverted/i.test(text)
+  )
+    category = 'contract-revert';
+  else if (
+    codes.includes('BAD_DATA') ||
+    cause instanceof SyntaxError ||
+    /invalid json|decode|malformed/i.test(text)
+  )
+    category = 'invalid-response';
+  else if (codes.includes('UNSUPPORTED_OPERATION') || codes.includes(-32601))
+    category = 'unsupported-operation';
+  else if (
+    codes.some((code) =>
+      [
+        'NETWORK_ERROR',
+        'ECONNRESET',
+        'ECONNREFUSED',
+        'ENOTFOUND',
+        'EAI_AGAIN',
+        'UND_ERR_SOCKET',
+      ].includes(String(code)),
+    ) ||
+    statuses.some((status) => status >= 500)
+  )
+    category = 'network';
+  console.error('[rpc-startup-validation]', {
+    endpoint,
+    operation,
+    category,
+    errorCode: codes[0],
+    rpcCode: codes.find((code) => typeof code === 'number'),
+    httpStatus: statuses[0],
+    ...(category === 'missing-bytecode' && /^0x[0-9a-f]{40}$/i.test(address ?? '')
+      ? { contractAddress: address }
+      : {}),
+  });
+}
+
+async function startupRead<T>(
+  endpoint: EndpointLabel,
+  operation: StartupOperation,
+  read: () => Promise<T>,
+  address?: string,
+): Promise<T> {
+  try {
+    return await read();
+  } catch (cause) {
+    logStartupFailure(endpoint, operation, cause, address);
+    throw cause;
+  }
+}
+
+async function validateRpcEndpoint(
+  provider: JsonRpcProvider,
+  label: EndpointLabel,
+  chainId: number,
+  addresses: string[],
+  checkLogs: boolean,
+) {
+  const [, latest] = await Promise.all([
+    startupRead(label, 'chain-id', async () => {
+      if (Number(BigInt(String(await provider.send('eth_chainId', [])))) !== chainId)
+        throw Object.assign(
+          new Error('RPC_STARTUP_FAILED: Endpoint is configured for the wrong chain.'),
+          { code: 'RPC_CHAIN_MISMATCH' },
+        );
+    }),
+    startupRead(label, 'block-number', async () =>
+      Number(BigInt(String(await provider.send('eth_blockNumber', [])))),
+    ),
+  ]);
+  for (const address of addresses)
+    await startupRead(
+      label,
+      'contract-bytecode',
+      async () => {
+        if ((await provider.getCode(address, latest)) === '0x')
+          throw Object.assign(
+            new Error('RPC_STARTUP_FAILED: Required contract bytecode is missing.'),
+            { code: 'RPC_BYTECODE_MISSING' },
+          );
+      },
+      address,
+    );
+  if (checkLogs && addresses[0])
+    await startupRead(label, 'eth_getLogs', () =>
+      provider.send('eth_getLogs', [
+        {
+          address: addresses[0],
+          fromBlock: `0x${latest.toString(16)}`,
+          toBlock: `0x${latest.toString(16)}`,
+        },
+      ]),
+    );
+  return latest;
+}
+
 interface RpcEndpointConfiguration {
   primary: string;
   secondary?: string;
@@ -613,29 +771,15 @@ export class MultiRpcProvider extends JsonRpcProvider {
     const observations = await Promise.all(
       unique.map(async (endpoint) => {
         try {
-          const [chain, block] = await Promise.all([
-            endpoint.provider.send('eth_chainId', []),
-            endpoint.provider.send('eth_blockNumber', []),
-          ]);
-          if (Number(BigInt(String(chain))) !== this.expectedChainId)
-            throw new Error('wrong chain');
-          const latest = Number(BigInt(String(block)));
+          const latest = await validateRpcEndpoint(
+            endpoint.provider,
+            endpoint.label,
+            this.expectedChainId,
+            contractAddresses,
+            endpoint.label.startsWith('logs-') || this.logs === this.ordinary,
+          );
           endpoint.lastObservedBlock = latest;
           endpointMetrics(endpoint.label).lastObservedBlock = latest;
-          for (const address of contractAddresses)
-            if ((await endpoint.provider.getCode(address, latest)) === '0x')
-              throw new Error('required contract bytecode is missing');
-          if (
-            (endpoint.label.startsWith('logs-') || this.logs === this.ordinary) &&
-            contractAddresses[0]
-          )
-            await endpoint.provider.send('eth_getLogs', [
-              {
-                address: contractAddresses[0],
-                fromBlock: `0x${latest.toString(16)}`,
-                toBlock: `0x${latest.toString(16)}`,
-              },
-            ]);
           return { endpoint, latest, usable: true };
         } catch (cause) {
           this.openCircuit(endpoint, cause, true);
@@ -646,6 +790,7 @@ export class MultiRpcProvider extends JsonRpcProvider {
     const best = Math.max(...observations.map((entry) => entry.latest));
     for (const observation of observations)
       if (observation.usable && best - observation.latest > 5) {
+        logStartupFailure(observation.endpoint.label, 'stale-block', { code: 'RPC_STALE_BLOCK' });
         this.openCircuit(observation.endpoint, new Error('stale endpoint'), true);
         observation.usable = false;
       }

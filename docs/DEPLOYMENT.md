@@ -112,6 +112,25 @@ sends no authentication header.
 
 ## Troubleshooting
 
+### RPC startup diagnostics
+
+For `RPC_LOG_STARTUP_FAILED`, collect the preceding API log entries tagged
+`[rpc-startup-validation]` from the same startup. Each reports only the endpoint label,
+failed operation, failure category, recognized error/RPC codes and HTTP status when available.
+Missing bytecode also includes the public contract address. URLs, headers, provider messages
+and raw error/request objects are omitted.
+
+Operations are `chain-id`, `block-number`, `contract-bytecode`, `eth_getLogs` and `stale-block`.
+Categories distinguish authentication, rate limits, range limits, timeout/network failure,
+wrong chain, missing code and stale blocks. For example, `logs-primary / eth_getLogs /
+authentication / httpStatus: 401` identifies a rejected provider credential rather than a
+contract failure. Share these diagnostic entries, not RPC URLs or secrets.
+
+With `CHAIN_LOG_RPC_URL`, only that endpoint and the explicitly configured
+`CHAIN_LOG_FALLBACK_URL` serve logs. A healthy ordinary-read primary does not replace a failed
+dedicated log pool. Without a dedicated log URL, ordinary endpoints are checked for log support.
+Startup still refuses to run when no validated log provider is available.
+
 | Problem                                         | Fix                                                                        |
 | ----------------------------------------------- | -------------------------------------------------------------------------- |
 | `ERR_MODULE_NOT_FOUND` at API start             | Run `npm install`, then start again                                        |
