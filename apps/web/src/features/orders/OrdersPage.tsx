@@ -18,7 +18,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ClipboardList, RefreshCw } from 'lucide-react';
+import { BrowserProvider, Contract } from 'ethers';
 import { targetChainId } from '../../config/chain';
+import { canSendBatch, sendPreparedBatch } from '../blockchain/wallet-batch';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { beginWorkflowProgress } from '../blockchain/transaction-progress';
@@ -77,6 +79,17 @@ const orderError = (cause: unknown) => {
     return 'The order service is unavailable. Try again shortly.';
   return message;
 };
+/** Chain check for a batched approval; approval and release are atomic, so one answer covers both. */
+async function isApproved(ordersAddress: string, orderId: string) {
+  const orders = new Contract(
+    ordersAddress,
+    ['function requestDecision(bytes32) view returns (uint8, bytes32, string, uint64)'],
+    new BrowserProvider(getConnectedWalletProvider()!),
+  );
+  const decision = await orders.getFunction('requestDecision')(orderId);
+  return Number(decision[0]) === 1;
+}
+
 export function OrdersPage({
   role,
   initialOrderId = '',
@@ -1075,7 +1088,7 @@ export function OrdersPage({
                         {error && <Alert type="error" announce={false} message={error} />}
                         <p>
                           {pendingDecision === 1 && releasesDelivery
-                            ? 'Confirm two MetaMask requests: approve, then release the delivery to the Distributor. No stock moves yet.'
+                            ? 'Approving also releases the delivery to the Distributor. MetaMask asks once if your wallet can combine both, and may offer to upgrade it to a smart account; that is your choice. Otherwise it asks twice. No stock moves yet.'
                             : 'Records your decision. No payment or stock movement.'}
                         </p>
                         <Input
@@ -1105,24 +1118,41 @@ export function OrdersPage({
                                   : undefined;
                                 let releaseFailed = false;
                                 try {
+                                  const wallet = getConnectedWalletProvider();
+                                  const batch =
+                                    release && !!wallet && (await canSendBatch(wallet, data.actor));
                                   const prepared = await prepareOrder({
                                     action: 'decide-request',
                                     operationId: crypto.randomUUID(),
                                     orderId: order.orderId,
                                     decision: pendingDecision,
                                     reason: decisionReason.trim(),
+                                    ...(batch ? { withRelease: true } : {}),
                                   });
-                                  await submitProductionTransaction(
-                                    prepared.transaction,
-                                    data.actor,
-                                  );
+                                  const batched =
+                                    batch &&
+                                    !!prepared.releaseTransaction &&
+                                    (await sendPreparedBatch(
+                                      wallet!,
+                                      data.actor,
+                                      [prepared.transaction, prepared.releaseTransaction],
+                                      () => isApproved(prepared.transaction.to, order.orderId),
+                                    )) === 'confirmed';
+                                  // Asked and got none: the server says this order needs no release.
+                                  const noRelease = batch && !prepared.releaseTransaction;
+                                  if (!batched)
+                                    await submitProductionTransaction(
+                                      prepared.transaction,
+                                      data.actor,
+                                    );
                                   progress?.advance();
+                                  if (batched || noRelease) progress?.advance();
                                   setConfirmedDecision({
                                     orderId: order.orderId,
                                     status: pendingDecision,
                                   });
                                   setPendingDecision(undefined);
-                                  if (release) {
+                                  if (release && !batched && !noRelease) {
                                     try {
                                       await releaseDelivery(order.orderId);
                                       progress?.advance();

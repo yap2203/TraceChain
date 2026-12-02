@@ -1,5 +1,19 @@
 # Project Progress
 
+## 2026-12-02 - Faster status after a confirmed transaction
+
+- Cause (from code and measurement: 13.1 s Sepolia blocks, 265 ms per RPC call): order pages served saved records until the event index saw the change at 2 confirmations, and most pages did not reload again.
+- The first read of each view after a confirmed transaction now requests fresh data, and a forced server snapshot no longer joins a build already running. The loading box shows "Updating the page" until that reload ends (at most 20 seconds), then ticks. Operational data follows the same rule.
+- Still delayed: newly created requests, shipments and handoffs come from the event index and wait for 2 confirmations. Pages with their own reads are unchanged.
+- Not measured: the refresh duration on Render, or an RPC node lagging the wallet's. No contract or setting changed.
+
+## 2026-12-02 - One-confirmation approval (wallet batching)
+
+- When the seller's wallet reports EIP-5792 atomic support, approving a custody request sends the approval and the delivery release as one batch (`wallet_sendCalls`). The API prepares both (`decide-request` with `withRelease`), simulating the approval and only encoding the release, whose ownership, route and stock checks match the separate action.
+- Without support, after a declined smart account upgrade, or on a capability timeout, the two-confirmation flow is used. A user cancellation stops. A batch the wallet accepted is never sent again.
+- Atomic: if the release would revert, the approval reverts too. No contract change or redeployment.
+- Not verified: a real MetaMask batch or account upgrade, the mobile QR connection, and sign-in after upgrading.
+
 ## 2026-12-01 - Custody-only requests and visible unreleased deliveries
 
 - Manufacturers (ingredients) and Retailers (products) request only Distributor warehouse stock. The API rejects a new request without it with `CUSTODY_STOCK_REQUIRED` when the custody contracts are present; the contracts still accept direct calls. Existing seller-stock orders remain readable and can complete.

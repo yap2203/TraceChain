@@ -10,20 +10,54 @@ let resultTimer: ReturnType<typeof setTimeout> | undefined;
 let confirmed = 0;
 export const transactionResult = () => result;
 const publish = () => listeners.forEach((listener) => listener());
+/** Count of confirmed transactions; data read before the latest one is out of date. */
+let writes = 0;
+export const confirmedWrites = () => writes;
+/** Set between the confirmation and the page showing it; keeps the finished step names. */
+let update: { steps: string[] } | undefined;
+export const pageUpdate = () => update;
+let refreshes = 0;
+let graceTimer: ReturnType<typeof setTimeout> | undefined;
+let limitTimer: ReturnType<typeof setTimeout> | undefined;
+/** Time for the page to start reloading, and the longest the dialog waits for it. */
+export const UPDATE_GRACE_MS = 500;
+export const UPDATE_LIMIT_MS = 20_000;
 function clearResult() {
   clearTimeout(resultTimer);
+  clearTimeout(graceTimer);
+  clearTimeout(limitTimer);
   result = undefined;
+  update = undefined;
+}
+function showSuccess() {
+  clearResult();
+  result = { status: 'success' };
+  resultTimer = setTimeout(dismissTransactionResult, SUCCESS_MS);
+  publish();
+}
+/** A reload of page data that follows a confirmed transaction. */
+export function trackPageRefresh(request: Promise<unknown>) {
+  refreshes += 1;
+  void request
+    .catch(() => undefined) // the page reports its own load failure
+    .then(() => {
+      refreshes -= 1;
+      if (!refreshes && update) showSuccess();
+    });
 }
 export function dismissTransactionResult() {
   clearResult();
   publish();
 }
-/** The success tick is shown briefly, and only when nothing is left to do. */
-function showSuccessWhenIdle() {
+/** Only when nothing is left to sign: wait for the page to reload, then tick briefly. */
+function showSuccessWhenIdle(steps: string[] = []) {
   if (!confirmed || pending.size || flow || result) return;
   confirmed = 0;
-  result = { status: 'success' };
-  resultTimer = setTimeout(dismissTransactionResult, SUCCESS_MS);
+  update = { steps };
+  graceTimer = setTimeout(() => {
+    if (!refreshes) showSuccess();
+  }, UPDATE_GRACE_MS);
+  limitTimer = setTimeout(showSuccess, UPDATE_LIMIT_MS);
 }
 export const SUCCESS_MS = 1500;
 /**
@@ -62,8 +96,9 @@ export function beginWorkflowProgress(
       if (flow?.token !== token) return;
       // A workflow that stopped early did not succeed, even though its last transaction did.
       if (Math.max(confirmed, flow.completed) < flow.steps.length) confirmed = 0;
+      const { steps } = flow;
       flow = undefined;
-      showSuccessWhenIdle();
+      showSuccessWhenIdle(steps);
       notify();
     },
   };
@@ -105,6 +140,7 @@ export function beginTransaction() {
     succeed: () =>
       settle(() => {
         confirmed += 1;
+        writes += 1;
         showSuccessWhenIdle();
       }),
     fail: (reason: string) =>

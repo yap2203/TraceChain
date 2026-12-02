@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-vi.mock('../../../blockchain/transaction-progress', () => ({
+vi.mock('../../../blockchain/transaction-progress', async (original) => ({
+  ...(await original<typeof import('../../../blockchain/transaction-progress')>()),
   beginWorkflowProgress: vi.fn(() => ({ advance: vi.fn(), finish: vi.fn() })),
 }));
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';

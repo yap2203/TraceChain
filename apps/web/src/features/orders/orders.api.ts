@@ -1,3 +1,4 @@
+import { confirmedWrites, trackPageRefresh } from '../blockchain/transaction-progress';
 import { beginNavigationData, observeNavigationData } from '../workspaces/action-counts';
 import { apiErrorMessage } from '../../components/ui/feedback';
 import { authRequestScope } from '../auth/auth-request-scope';
@@ -94,6 +95,7 @@ export interface OrderListOptions {
   sort?: 'newest' | 'oldest' | 'deadline' | 'updated';
   refresh?: boolean;
 }
+const freshViews = new Map<string, number>();
 export const getOrders = (
   scope?:
     | 'supplier-inventory'
@@ -106,20 +108,28 @@ export const getOrders = (
 ) => {
   const query = new URLSearchParams(scope ? { scope } : {});
   for (const [key, value] of Object.entries(options))
-    if (value !== undefined) query.set(key, key === 'refresh' ? (value ? '1' : '') : String(value));
-  if (!options.refresh) query.delete('refresh');
-  const path = query.size ? `?${query}` : '';
+    if (value !== undefined && key !== 'refresh') query.set(key, String(value));
   const scopeKey = authRequestScope();
-  const key = `${scopeKey}:${path}`;
+  // Saved server records lag a confirmed transaction, so each view reads fresh once after one.
+  // Paging, search and filters share a view: the server rebuilds all of them together.
+  const view = `${scopeKey}:${scope ?? ''}:${options.orderId ?? ''}`;
+  const writes = confirmedWrites();
+  const outdated = (freshViews.get(view) ?? 0) < writes;
+  if (options.refresh || outdated) query.set('refresh', '1');
+  const path = query.size ? `?${query}` : '';
+  // A request started before the latest transaction is never reused.
+  const key = `${scopeKey}:${writes}:${path}`;
   const existing = ordersRequests.get(key);
   if (existing) return existing;
   const pending = request<OrdersState>(path, undefined, 'GET', AbortSignal.timeout(60_000)).then(
     (result) => {
       if (scopeKey !== authRequestScope())
         throw new Error('The wallet session changed. Reload your requests.');
+      freshViews.set(view, writes);
       return result;
     },
   );
+  if (writes) trackPageRefresh(pending);
   ordersRequests.set(key, pending);
   const clear = () => {
     if (ordersRequests.get(key) === pending) ordersRequests.delete(key);
@@ -272,7 +282,12 @@ export interface CompanyProofRequestRow {
 export const getInformationRequests = () =>
   request<{ requests: CompanyProofRequestRow[]; actor?: string }>('/information-requests');
 export const prepareOrder = (input: Record<string, unknown>) =>
-  request<{ resultId: string; transaction: PreparedTransaction }>('/prepare', input);
+  request<{
+    resultId: string;
+    transaction: PreparedTransaction;
+    /** Present when an approval asked for the delivery release to batch with it. */
+    releaseTransaction?: PreparedTransaction;
+  }>('/prepare', input);
 export const orderIdentity = (orderId: string, input: Record<string, unknown>) =>
   request<any>(`/${orderId}/identity`, input);
 export const deliveryIdentity = (orderId: string, input: Record<string, unknown>) =>

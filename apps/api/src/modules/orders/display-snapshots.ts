@@ -60,6 +60,8 @@ export class DisplaySnapshots<T> {
       }
       return entry.pending;
     };
+    // A forced read must not join a build that began before the caller's change.
+    if (force && entry.pending) await entry.pending.catch(() => undefined);
     if (force || !usable) await start();
     else if (age >= this.freshMs && (entry.retryAt ?? 0) <= Date.now()) void start();
     return {

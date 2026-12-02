@@ -334,3 +334,74 @@ it('shows the validated Manufacturer balance for the selected production pickup 
   );
   expect(api.create).not.toHaveBeenCalled();
 });
+
+it('shows Supplier and Manufacturer handovers once each, including ones with no saved offer', async () => {
+  const supplierWallet = sender,
+    manufacturer = '0x3000000000000000000000000000000000000003';
+  const shipment = (shipmentId: string, extra: Record<string, unknown>) => ({
+    shipmentId,
+    quantity: '40',
+    unit: 'kg',
+    dispatchedAt: 1_790_000_000,
+    receivedAt: 1_790_000_100,
+    recipient: distributor,
+    ...extra,
+  });
+  api.list.mockResolvedValue({
+    offers: [
+      {
+        ...offer,
+        kind: 2,
+        sender: manufacturer,
+        senderName: 'Actual Manufacturer',
+        itemName: 'Actual product',
+        shipmentId: 'product-handover',
+        status: 'RECEIVED',
+      },
+    ],
+  });
+  api.orders.mockResolvedValue({
+    actor: distributor,
+    role: 'DISTRIBUTOR',
+    orders: [],
+    catalogue: [],
+    locations: [],
+    shipments: [],
+    logistics: {
+      warehouses: [],
+      positions: [],
+      shipments: [
+        shipment('product-handover', { kind: 'product', sender: manufacturer, status: 2 }),
+        shipment('ingredient-handover', {
+          kind: 'ingredient',
+          leg: 1,
+          sender: supplierWallet,
+          senderName: 'Actual Supplier',
+          itemName: 'Chain ingredient',
+          status: 3,
+        }),
+        shipment('onward', { kind: 'ingredient', leg: 2, itemName: 'Onward leg', status: 3 }),
+        shipment('to-retailer', {
+          kind: 'product',
+          sender: distributor,
+          recipient: manufacturer,
+          itemName: 'Retailer goods',
+          status: 2,
+        }),
+      ],
+    },
+  });
+  render(
+    <MemoryRouter>
+      <CustodyOffersWorkspace role="distributor" receiver />
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /History\s*2/ }));
+  expect(screen.getByText('Chain ingredient')).toBeTruthy();
+  expect(screen.getByText('Actual product')).toBeTruthy();
+  expect(screen.getByText('Supplier')).toBeTruthy();
+  expect(screen.getByText('Manufacturer')).toBeTruthy();
+  expect(screen.queryByText('Onward leg')).toBeNull();
+  expect(screen.queryByText('Retailer goods')).toBeNull();
+  expect(screen.getByRole('table').textContent).not.toContain('0x');
+});

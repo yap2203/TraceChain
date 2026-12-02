@@ -5855,52 +5855,54 @@
   .distributor-dispatch__columns {
     grid-template-columns: minmax(320px, 0.82fr) minmax(0, 1.18fr);
   }
-  .distributor-dispatch__company-flow {
-    @apply min-w-0 pb-[14px];
-    border-bottom: 1px solid var(--c-border);
+  /* The rule above outranks the shared collapse, so it needs its own. */
+  @container workspace (max-width: 900px) {
+    .distributor-dispatch__columns {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
-  .distributor-dispatch__company-flow .workspace-status-timeline--route {
-    @apply mb-0;
+  .distributor-dispatch__stops {
+    @apply grid m-0 p-0 list-none min-w-0;
   }
-  .distributor-dispatch__company-flow .workspace-status-timeline__copy {
-    @apply min-w-0;
+  .distributor-dispatch__stops li {
+    @apply relative grid items-start gap-[12px] min-w-0 pb-[16px];
+    grid-template-columns: auto minmax(0, 1fr);
   }
-  .distributor-dispatch__company {
-    @apply flex items-center gap-[7px] min-w-0 mt-[2px];
+  .distributor-dispatch__stops li:last-child {
+    @apply pb-0;
   }
-  .distributor-dispatch__company > span:last-child {
-    @apply text-[12px] font-semibold leading-snug;
+  /* Connector from one company avatar down to the next. */
+  .distributor-dispatch__stops li:not(:last-child)::before {
+    content: '';
+    position: absolute;
+    top: 40px;
+    bottom: 4px;
+    left: 17px;
+    width: 2px;
+    background: var(--c-border);
+  }
+  .distributor-dispatch__stops li > div {
+    @apply grid gap-[4px] min-w-0;
+  }
+  .distributor-dispatch__stops li > div > span {
+    @apply text-[length:var(--text-label,13px)];
+    color: var(--c-text2);
+  }
+  .distributor-dispatch__stops strong {
+    @apply text-[length:var(--text-value,15px)] leading-snug;
     color: var(--c-text);
     overflow-wrap: anywhere;
   }
-  .distributor-dispatch__route {
-    @apply grid items-center gap-[12px] min-w-0 p-[14px] rounded-[10px];
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  .distributor-dispatch__stops p {
+    @apply flex items-start gap-[8px] m-0 mt-[4px] p-[12px] rounded-[10px] text-[length:var(--text-body,14px)] leading-snug;
+    color: var(--c-text);
     border: 1px solid var(--c-border);
     background: var(--c-surface2);
-  }
-  .distributor-dispatch__route > div {
-    @apply grid gap-[3px] min-w-0;
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-  .distributor-dispatch__route > div:last-child {
-    text-align: right;
-  }
-  .distributor-dispatch__route svg {
-    @apply shrink-0;
-    color: var(--c-teal);
-    grid-row: 1 / 3;
-  }
-  .distributor-dispatch__route > div:last-child svg {
-    justify-self: end;
-  }
-  .distributor-dispatch__route span {
-    @apply text-[12px];
-    color: var(--c-text2);
-  }
-  .distributor-dispatch__route strong {
-    @apply text-[13px] leading-snug;
     overflow-wrap: anywhere;
+  }
+  .distributor-dispatch__stops p svg {
+    @apply shrink-0 mt-[2px];
+    color: var(--c-teal);
   }
   .distributor-dispatch__form-grid {
     @apply grid grid-cols-2 gap-[12px] min-w-0;
@@ -6075,19 +6077,8 @@
       border-left: 0;
       border-top: 1px solid var(--c-border);
     }
-    .distributor-dispatch__form-grid,
-    .distributor-dispatch__route {
+    .distributor-dispatch__form-grid {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .distributor-dispatch__route > svg {
-      transform: rotate(90deg);
-      justify-self: center;
-    }
-    .distributor-dispatch__route > div:last-child {
-      text-align: left;
-    }
-    .distributor-dispatch__route > div:last-child svg {
-      justify-self: start;
     }
     .distributor-dispatch__actions {
       @apply grid;

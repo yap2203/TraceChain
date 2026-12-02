@@ -48,12 +48,14 @@ import {
   Table,
   TD,
   TR,
+  StatusTabs,
   TechnicalDetails,
 } from '../workspaces/shared/ui';
 import type { WorkspaceRole } from '../workspaces/workspace-navigation';
 import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { proofStatusLabel, proofStatusVariant } from './DeliveryIdentityPanel';
+import { custodyRows } from './custody-rows';
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const local = (offset = 0) => {
   const date = new Date(Date.now() + offset);
@@ -513,6 +515,10 @@ export function CustodyOffersWorkspace({
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
   const [search, setSearch] = useListState('CustodyOffersWorkspace.search', '');
+  const [tab, setTab] = useListState<'current' | 'history'>(
+    'CustodyOffersWorkspace.tab',
+    'current',
+  );
   const [batch, setBatch] = useState(''),
     [from, setFrom] = useState(''),
     [warehouse, setWarehouse] = useState(''),
@@ -599,6 +605,17 @@ export function CustodyOffersWorkspace({
         (Date.parse(b.createdAt ?? '') || b.expiresAt * 1000) -
         (Date.parse(a.createdAt ?? '') || a.expiresAt * 1000),
     );
+  // The receiving Distributor also sees every handover recorded on chain, saved offer or not.
+  const needle = search.trim().toLocaleLowerCase();
+  const received = receiver && data ? custodyRows(data, offers) : [];
+  const matching = received.filter((row) =>
+    [row.itemName, row.company, row.companyRole, row.offer?.offerId]
+      .join(' ')
+      .toLocaleLowerCase()
+      .includes(needle),
+  );
+  const shownRows = matching.filter((row) => row.history === (tab === 'history'));
+  const resultCount = receiver ? shownRows.length : visible.length;
   const stockOptions: EntityOption[] = stock.map((item) => {
     const detail = item.batchDetails?.find((entry: { batchId?: string }) =>
       same(entry.batchId, item.batchId),
@@ -743,9 +760,9 @@ export function CustodyOffersWorkspace({
           />
           {(!error || data) && (
             <ListResultCount
-              count={data ? visible.length : undefined}
-              singular="offer"
-              plural="offers"
+              count={data ? resultCount : undefined}
+              singular={receiver ? 'record' : 'offer'}
+              plural={receiver ? 'records' : 'offers'}
             />
           )}
         </>
@@ -944,68 +961,177 @@ export function CustodyOffersWorkspace({
               )}
             </Card>
           )}
+          {receiver && (
+            <StatusTabs
+              label="Custody records"
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                {
+                  value: 'current',
+                  label: 'Current',
+                  count: matching.filter((row) => !row.history).length,
+                },
+                {
+                  value: 'history',
+                  label: 'History',
+                  count: matching.filter((row) => row.history).length,
+                },
+              ]}
+            />
+          )}
           <Card padding="0">
-            <PaginatedRecords records={visible} resetKey={search} label="Custody offer pages">
-              {(page) => (
-                <>
-                  {!visible.length ? (
+            {receiver ? (
+              <PaginatedRecords
+                records={shownRows}
+                resetKey={`${tab}:${search}`}
+                label="Custody record pages"
+              >
+                {(page) =>
+                  !shownRows.length ? (
                     <EmptyState
-                      icon={receiver ? <Inbox size={38} /> : <Package size={38} />}
-                      title="No custody offers"
+                      icon={<Inbox size={38} />}
+                      title={
+                        tab === 'history' ? 'No custody history' : 'No current custody records'
+                      }
                       sub={
-                        receiver
-                          ? 'Offers from Suppliers and Manufacturers will appear here.'
-                          : 'Your custody offers and their pickup stages will appear here.'
+                        tab === 'history'
+                          ? 'Stock received from Suppliers and Manufacturers will appear here.'
+                          : 'Offers from Suppliers and Manufacturers will appear here.'
                       }
                     />
                   ) : (
-                    <Table paginate={false} headers={['Stock', 'Company', 'Quantity', 'Stage', '']}>
-                      {page.map((offer) => (
-                        <TR
-                          key={offer.offerId}
-                          onClick={() => {
+                    <Table
+                      paginate={false}
+                      headers={['Stock', 'From', 'Quantity', 'Stage', 'Date', '']}
+                    >
+                      {page.map((row) => {
+                        const offer = row.offer;
+                        const handedOver = !!row.stage || (!!offer && inShipment(offer));
+                        const open = () => {
+                          if (offer) {
                             setParams({ offerId: offer.offerId });
                             setPickup('');
-                          }}
-                        >
-                          <TD bold>{offer.itemName}</TD>
-                          <TD>{receiver ? offer.senderName : offer.distributorName}</TD>
-                          <TD>
-                            {offer.quantity} {offer.unit}
-                          </TD>
-                          <TD>
-                            <Badge
-                              label={statusLabel[offer.status]}
-                              variant={statusVariant[offer.status]}
-                            />
-                          </TD>
-                          <TD>
-                            <Btn
-                              variant={isMyTurn(offer, receiver) ? 'primary' : 'outline'}
-                              size="sm"
-                              onClick={(event) => {
-                                event?.stopPropagation();
-                                if (inShipment(offer)) navigate(custodyShipmentPath(role, offer));
-                                else {
-                                  setParams({ offerId: offer.offerId });
-                                  setPickup('');
-                                }
-                              }}
-                            >
-                              {isMyTurn(offer, receiver)
-                                ? 'Take action'
-                                : inShipment(offer)
-                                  ? 'Open shipment'
-                                  : 'View offer'}
-                            </Btn>
-                          </TD>
-                        </TR>
-                      ))}
+                          } else
+                            navigate(
+                              workspacePath(role, 'arrivals') +
+                                '?shipmentId=' +
+                                encodeURIComponent(row.shipmentId!),
+                            );
+                        };
+                        return (
+                          <TR key={row.key} onClick={open}>
+                            <TD bold>{row.itemName}</TD>
+                            <TD>
+                              {row.company}
+                              <br />
+                              <small>{row.companyRole}</small>
+                            </TD>
+                            <TD>
+                              {row.quantity} {row.unit}
+                            </TD>
+                            <TD>
+                              <Badge
+                                label={row.stage?.label ?? statusLabel[offer!.status]}
+                                variant={row.stage?.variant ?? statusVariant[offer!.status]}
+                              />
+                            </TD>
+                            <TD>
+                              {row.date
+                                ? new Date(row.date * 1000).toLocaleDateString()
+                                : 'Not recorded'}
+                            </TD>
+                            <TD>
+                              <Btn
+                                variant={offer && isMyTurn(offer, true) ? 'primary' : 'outline'}
+                                size="sm"
+                                onClick={(event) => {
+                                  event?.stopPropagation();
+                                  if (offer && inShipment(offer))
+                                    navigate(custodyShipmentPath(role, offer));
+                                  else open();
+                                }}
+                              >
+                                {offer && isMyTurn(offer, true)
+                                  ? 'Take action'
+                                  : handedOver
+                                    ? 'Open shipment'
+                                    : 'View offer'}
+                              </Btn>
+                            </TD>
+                          </TR>
+                        );
+                      })}
                     </Table>
-                  )}
-                </>
-              )}
-            </PaginatedRecords>
+                  )
+                }
+              </PaginatedRecords>
+            ) : (
+              <PaginatedRecords records={visible} resetKey={search} label="Custody offer pages">
+                {(page) => (
+                  <>
+                    {!visible.length ? (
+                      <EmptyState
+                        icon={receiver ? <Inbox size={38} /> : <Package size={38} />}
+                        title="No custody offers"
+                        sub={
+                          receiver
+                            ? 'Offers from Suppliers and Manufacturers will appear here.'
+                            : 'Your custody offers and their pickup stages will appear here.'
+                        }
+                      />
+                    ) : (
+                      <Table
+                        paginate={false}
+                        headers={['Stock', 'Company', 'Quantity', 'Stage', '']}
+                      >
+                        {page.map((offer) => (
+                          <TR
+                            key={offer.offerId}
+                            onClick={() => {
+                              setParams({ offerId: offer.offerId });
+                              setPickup('');
+                            }}
+                          >
+                            <TD bold>{offer.itemName}</TD>
+                            <TD>{receiver ? offer.senderName : offer.distributorName}</TD>
+                            <TD>
+                              {offer.quantity} {offer.unit}
+                            </TD>
+                            <TD>
+                              <Badge
+                                label={statusLabel[offer.status]}
+                                variant={statusVariant[offer.status]}
+                              />
+                            </TD>
+                            <TD>
+                              <Btn
+                                variant={isMyTurn(offer, receiver) ? 'primary' : 'outline'}
+                                size="sm"
+                                onClick={(event) => {
+                                  event?.stopPropagation();
+                                  if (inShipment(offer)) navigate(custodyShipmentPath(role, offer));
+                                  else {
+                                    setParams({ offerId: offer.offerId });
+                                    setPickup('');
+                                  }
+                                }}
+                              >
+                                {isMyTurn(offer, receiver)
+                                  ? 'Take action'
+                                  : inShipment(offer)
+                                    ? 'Open shipment'
+                                    : 'View offer'}
+                              </Btn>
+                            </TD>
+                          </TR>
+                        ))}
+                      </Table>
+                    )}
+                  </>
+                )}
+              </PaginatedRecords>
+            )}
           </Card>
         </>
       )}

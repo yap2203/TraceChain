@@ -3,6 +3,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { Button } from './Button';
 import {
   dismissTransactionResult,
+  pageUpdate,
   subscribeTransactionProgress,
   transactionProgress,
   transactionResult,
@@ -28,8 +29,9 @@ export function TransactionProgress() {
   const stage = useSyncExternalStore(subscribeTransactionProgress, transactionProgress);
   const flow = useSyncExternalStore(subscribeTransactionProgress, workflowProgress);
   const result = useSyncExternalStore(subscribeTransactionProgress, transactionResult);
+  const update = useSyncExternalStore(subscribeTransactionProgress, pageUpdate);
   const failed = result?.status === 'failed';
-  const active = Boolean(stage || result);
+  const active = Boolean(stage || result || update);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (!active || !dialog.current) return;
@@ -48,13 +50,13 @@ export function TransactionProgress() {
     };
   }, [active]);
   if (!active) return null;
-  const rows = progressRows(stage, flow, result);
+  const rows = progressRows(stage, flow, result, update);
   return (
     <dialog
       ref={dialog}
       className="transaction-progress"
       aria-label={failed ? 'Transaction failed' : 'Transaction in progress'}
-      aria-busy={Boolean(stage) && !failed}
+      aria-busy={Boolean(stage || update) && !failed}
       onCancel={(event) => {
         event.preventDefault();
         if (failed) dismissTransactionResult();
@@ -104,7 +106,18 @@ function progressRows(
   stage: ReturnType<typeof transactionProgress>,
   flow: ReturnType<typeof workflowProgress>,
   result: ReturnType<typeof transactionResult>,
+  update: ReturnType<typeof pageUpdate>,
 ): Row[] {
+  if (update && !stage && !result)
+    return [
+      ...update.steps.map((title): Row => ({ state: 'done', title })),
+      {
+        state: 'active',
+        title: 'Updating the page',
+        detail:
+          'Your transaction is confirmed. New records can take about half a minute to appear.',
+      },
+    ];
   if (result?.status === 'failed')
     return [{ state: 'failed', title: 'Transaction was not completed', detail: result.reason }];
   if (result)

@@ -21,6 +21,8 @@ export interface OrdersGateway {
     args: unknown[],
     signal?: AbortSignal,
   ): Promise<PreparedTransaction>;
+  /** Calldata only, for a call that cannot be simulated until an earlier one in its batch ran. */
+  encode(name: string, method: string, args: unknown[]): Promise<PreparedTransaction>;
 }
 const artifactNames: Record<string, string> = {
   orders: 'traceability/SupplyChainOrders',
@@ -161,6 +163,15 @@ export class EthersOrdersGateway implements OrdersGateway {
   async syncEvents() {
     await Promise.all([...this.contracts.values()].map((contract) => syncContractEvents(contract)));
   }
+  async encode(name: string, method: string, args: unknown[]) {
+    const contract = await this.contract(name);
+    return {
+      chainId: this.chainId,
+      to: String(contract.target),
+      data: contract.interface.encodeFunctionData(method, args),
+      value: '0x0' as const,
+    };
+  }
   async prepare(
     actor: string,
     name: string,
@@ -201,10 +212,7 @@ export class EthersOrdersGateway implements OrdersGateway {
               .map((f) => f.format('full')),
           }
         : {}),
-      chainId: this.chainId,
-      to: String(contract.target),
-      data: contract.interface.encodeFunctionData(method, args),
-      value: '0x0' as const,
+      ...(await this.encode(name, method, args)),
     };
   }
 }

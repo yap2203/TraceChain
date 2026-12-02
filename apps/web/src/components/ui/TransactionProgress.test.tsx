@@ -5,6 +5,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { TransactionProgress } from './TransactionProgress';
 import {
   SUCCESS_MS,
+  UPDATE_GRACE_MS,
+  UPDATE_LIMIT_MS,
+  trackPageRefresh,
   beginTransaction,
   beginWorkflowProgress,
   transactionProgress,
@@ -99,6 +102,8 @@ it('ticks a confirmed transaction and then closes by itself', () => {
   vi.useFakeTimers();
   render(<TransactionProgress />);
   act(() => beginTransaction().succeed());
+  expect(screen.getByText('Updating the page')).toBeTruthy();
+  act(() => vi.advanceTimersByTime(UPDATE_GRACE_MS));
   expect(screen.getByText('Transaction confirmed')).toBeTruthy();
   act(() => vi.advanceTimersByTime(SUCCESS_MS));
   expect(screen.queryByRole('dialog')).toBeNull();
@@ -128,4 +133,38 @@ it('shows no success for a workflow that stopped after its first transaction', (
     flow.finish();
   });
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('ticks only after the page has reloaded, keeping the finished step names', async () => {
+  vi.useFakeTimers();
+  render(<TransactionProgress />);
+  let loaded!: () => void;
+  act(() => {
+    const flow = beginWorkflowProgress(['Approve request', 'Release delivery']);
+    beginTransaction().succeed();
+    flow.advance();
+    beginTransaction().succeed();
+    flow.advance();
+    flow.finish();
+    trackPageRefresh(new Promise<void>((resolve) => (loaded = resolve)));
+  });
+  act(() => vi.advanceTimersByTime(UPDATE_GRACE_MS * 4));
+  expect(screen.getByText('Updating the page')).toBeTruthy();
+  expect(screen.getByText('Release delivery')).toBeTruthy();
+  expect(screen.queryByText('Transaction confirmed')).toBeNull();
+  await act(async () => loaded());
+  expect(screen.getByText('Transaction confirmed')).toBeTruthy();
+});
+
+it('stops waiting for a reload that never finishes', async () => {
+  vi.useFakeTimers();
+  render(<TransactionProgress />);
+  let release!: () => void;
+  act(() => {
+    beginTransaction().succeed();
+    trackPageRefresh(new Promise<void>((resolve) => (release = resolve)));
+  });
+  act(() => vi.advanceTimersByTime(UPDATE_LIMIT_MS));
+  expect(screen.getByText('Transaction confirmed')).toBeTruthy();
+  await act(async () => release());
 });

@@ -1,11 +1,9 @@
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import type { ReactNode } from 'react';
 import {
-  ArrowRight,
   Building2,
   CalendarClock,
   ClipboardCheck,
-  Factory,
   MapPin,
   PackageCheck,
   RefreshCw,
@@ -118,43 +116,46 @@ export function DistributorIngredientDispatchForm({
       state: 'pending' as const,
     },
   ];
-  const companyRoute = [
+  // The latest receipt of the Supplier's stock into the holding this order draws on.
+  const arrival = (data.logistics?.shipments ?? [])
+    .filter(
+      (shipment) =>
+        Number(shipment.leg) === 1 &&
+        shipment.positionId === order.custodyOrder.positionId &&
+        Number(shipment.received) > 0,
+    )
+    .sort((left, right) => Number(right.receivedAt) - Number(left.receivedAt))[0];
+  // One stop per company, top to bottom, each with its record.
+  const stops = [
     {
-      actor: (
-        <span className="distributor-dispatch__company">
-          <CompanyAvatar
-            name={supplierName}
-            logoPath={order.sellerLogoPath ?? item?.sellerLogoPath}
-            size="sm"
-          />
-          <span>{supplierName}</span>
-        </span>
-      ),
-      icon: <Building2 size={18} />,
-      label: 'Supplier',
-      state: 'complete' as const,
+      role: 'Supplier',
+      note: 'Ingredient owner',
+      name: supplierName,
+      logoPath: order.sellerLogoPath ?? item?.sellerLogoPath,
+      place: arrival
+        ? `${arrival.received} ${unit} received at this warehouse${
+            Number(arrival.receivedAt) > 0
+              ? ` on ${new Date(Number(arrival.receivedAt) * 1000).toLocaleString()}`
+              : ''
+          }`
+        : undefined,
+      icon: <PackageCheck size={16} aria-hidden="true" />,
     },
     {
-      actor: (
-        <span className="distributor-dispatch__company">
-          <CompanyAvatar name={distributorName} logoPath={distributorLogoPath} size="sm" />
-          <span>{distributorName}</span>
-        </span>
-      ),
-      icon: <Truck size={18} />,
-      label: 'Distributor',
-      state: 'current' as const,
+      role: 'Distributor',
+      note: 'Pickup from',
+      name: distributorName,
+      logoPath: distributorLogoPath,
+      place: originName,
+      icon: <MapPin size={16} aria-hidden="true" />,
     },
     {
-      actor: (
-        <span className="distributor-dispatch__company">
-          <CompanyAvatar name={manufacturerName} logoPath={order.buyerLogoPath} size="sm" />
-          <span>{manufacturerName}</span>
-        </span>
-      ),
-      icon: <Factory size={18} />,
-      label: 'Manufacturer',
-      state: 'pending' as const,
+      role: 'Manufacturer',
+      note: 'Deliver to',
+      name: manufacturerName,
+      logoPath: order.buyerLogoPath,
+      place: destinationName,
+      icon: <Warehouse size={16} aria-hidden="true" />,
     },
   ];
 
@@ -236,23 +237,25 @@ export function DistributorIngredientDispatchForm({
             <MapPin size={20} aria-hidden="true" /> Dispatch route
           </h3>
 
-          <div className="distributor-dispatch__company-flow">
-            <StatusTimeline label="Dispatch company route" steps={companyRoute} variant="route" />
-          </div>
-
-          <div className="distributor-dispatch__route" aria-label="Dispatch route">
-            <div>
-              <MapPin size={18} aria-hidden="true" />
-              <span>Pickup location</span>
-              <strong>{originName}</strong>
-            </div>
-            <ArrowRight size={20} aria-hidden="true" />
-            <div>
-              <Warehouse size={18} aria-hidden="true" />
-              <span>Receiving location</span>
-              <strong>{destinationName}</strong>
-            </div>
-          </div>
+          <ol className="distributor-dispatch__stops" aria-label="Dispatch company route">
+            {stops.map((stop) => (
+              <li key={stop.role}>
+                <CompanyAvatar name={stop.name} logoPath={stop.logoPath} size="sm" />
+                <div>
+                  <span>
+                    <b>{stop.role}</b> · {stop.note}
+                  </span>
+                  <strong>{stop.name}</strong>
+                  {stop.place && (
+                    <p>
+                      {stop.icon}
+                      <span>{stop.place}</span>
+                    </p>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
 
           <div className="distributor-dispatch__actions">
             <a className="workspace-custody-detail__evidence-link" href={evidenceHref}>

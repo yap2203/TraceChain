@@ -70,6 +70,8 @@ export const orderActionSchema = z.discriminatedUnion('action', [
       orderId: hash,
       decision: z.union([z.literal(1), z.literal(2)]),
       reason: z.string().trim().min(1).max(1000),
+      /** Also return the delivery release, to be sent in the same wallet batch. */
+      withRelease: z.boolean().optional(),
     })
     .strict(),
   z

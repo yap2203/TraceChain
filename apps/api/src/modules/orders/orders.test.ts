@@ -298,6 +298,93 @@ describe('Supplier-selected direct or custody fulfilment', () => {
     expect(f.gateway.prepare).not.toHaveBeenCalled();
   });
 });
+describe('approval prepared with its delivery release', () => {
+  const approve = (decision: 1 | 2, withRelease = true) => ({
+    action: 'decide-request' as const,
+    operationId,
+    orderId,
+    decision,
+    reason: 'Checked',
+    withRelease,
+  });
+  function approvalFixture(
+    role: CompanyRole,
+    overrides: Record<string, unknown> = {},
+    actor = seller,
+  ) {
+    const f = fixture(actor, true, role),
+      read = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (c: string, m: string) => {
+      if (m in overrides) return overrides[m];
+      if (m === 'supplierManagementPolicy' || m === 'requestOnly') return 1;
+      if (m === 'requestDecision') return { status: 0 };
+      return read(c, m);
+    });
+    return f;
+  }
+  const custody = {
+    reviewPolicy: 1,
+    custodyOrders: { quantity: '10' },
+    deliveryArranged: false,
+  };
+
+  it('simulates the approval and only encodes the Supplier release', async () => {
+    const f = approvalFixture(CompanyRole.SUPPLIER, custody);
+    const prepared = await f.service.prepare('session', approve(1));
+    expect(f.gateway.prepare).toHaveBeenCalledTimes(1);
+    expect(f.gateway.encode).toHaveBeenCalledWith('delivery', 'arrangeDelivery', [orderId]);
+    expect(prepared).toHaveProperty('releaseTransaction');
+  });
+  it.each([
+    ['a rejection', custody, approve(2)],
+    ['a request that did not ask for it', custody, approve(1, false)],
+    ['an already released order', { ...custody, deliveryArranged: true }, approve(1)],
+    [
+      'an order without custody stock',
+      { ...custody, custodyOrders: { quantity: '0' } },
+      approve(1),
+    ],
+  ])('returns no release for %s', async (_name, reads, input) => {
+    const f = approvalFixture(CompanyRole.SUPPLIER, reads);
+    expect(await f.service.prepare('session', input)).not.toHaveProperty('releaseTransaction');
+    expect(f.gateway.encode).not.toHaveBeenCalled();
+  });
+  it('takes the product route from the stored Retailer request', async () => {
+    const f = approvalFixture(CompanyRole.MANUFACTURER),
+      read = f.gateway.read.getMockImplementation()!,
+      warehouse = id('warehouse'),
+      shop = id('shop');
+    f.gateway.read.mockImplementation(async (c: string, m: string, args?: unknown[]) => {
+      if (m === 'productDeliveryPolicy') return 1;
+      if (c === 'productDelivery' && m === 'get') return { mode: '0' };
+      if (m === 'requestedBatch') return batchId;
+      if (m === 'getProduct') return { manufacturer: seller };
+      if (m === 'locationOwner') return args?.[0] === warehouse ? outsider : buyer;
+      if (m === 'getInventory') return { available: '1000000000' };
+      if (m === 'locationStock') return '1000000000';
+      return (read as (...input: unknown[]) => unknown)(c, m, args);
+    });
+    vi.spyOn(f.service as any, 'readOptionalPrivateRecord').mockResolvedValue({
+      custodySource: { distributor: outsider, location: warehouse },
+      receivingLocation: shop,
+    });
+    await f.service.prepare('session', approve(1));
+    expect(f.gateway.encode).toHaveBeenCalledWith('productDelivery', 'select', [
+      orderId,
+      2,
+      outsider,
+      warehouse,
+      shop,
+    ]);
+  });
+  it('rejects another company before encoding anything', async () => {
+    const f = approvalFixture(CompanyRole.SUPPLIER, custody, outsider);
+    await expect(f.service.prepare('session', approve(1))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(f.gateway.encode).not.toHaveBeenCalled();
+  });
+});
 describe('custody-only product requests', () => {
   it('rejects a Retailer request that names no Distributor warehouse stock', async () => {
     const f = fixture(buyer, true, CompanyRole.RETAILER),
@@ -987,6 +1074,12 @@ function fixture(
   const gateway = {
     chainId: 31337,
     address: seller,
+    encode: vi.fn(async (_contract: string, _method: string, _args: unknown[]) => ({
+      chainId: 31337,
+      to: seller,
+      data: '0x02',
+      value: '0x0',
+    })),
     events: vi.fn(async (_contract: string, name: string) =>
       name === 'ItemListed'
         ? [{ itemId, batchId }]

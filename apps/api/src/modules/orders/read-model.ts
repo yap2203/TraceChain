@@ -170,6 +170,10 @@ export class ReadModelGateway implements OrdersGateway {
       : this.inner.prepare(actor, contract, method, args);
   }
 
+  encode(contract: string, method: string, args: unknown[]) {
+    return this.inner.encode(contract, method, args);
+  }
+
   async display<T>(build: () => Promise<T>, refresh = false): Promise<T> {
     try {
       await this.sync();

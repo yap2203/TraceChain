@@ -14,6 +14,15 @@ vi.mock('./orders.api', () => api);
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: vi.fn().mockResolvedValue({}),
 }));
+const batch = vi.hoisted(() => ({ supported: vi.fn(), send: vi.fn() }));
+vi.mock('../blockchain/wallet-batch', () => ({
+  canSendBatch: batch.supported,
+  sendPreparedBatch: batch.send,
+}));
+vi.mock('../auth/metamask-connection', async (original) => ({
+  ...(await original<typeof import('../auth/metamask-connection')>()),
+  getConnectedWalletProvider: () => ({ request: vi.fn() }),
+}));
 const holderProof = vi.hoisted(() => ({
   selective: vi.fn().mockResolvedValue('holder-selected-proof'),
 }));
@@ -174,6 +183,8 @@ describe('browse and request-only UI', () => {
     expect(api.getOrders.mock.calls.at(-1)).toEqual(['order-detail', { orderId: 'summary-order' }]);
   });
   beforeEach(() => {
+    batch.supported.mockReset();
+    batch.send.mockReset();
     vi.clearAllMocks();
     api.getOrders.mockResolvedValue(state);
   });
@@ -994,6 +1005,50 @@ describe('browse and request-only UI', () => {
             toLocation: 'shop',
           }),
         );
+    },
+  );
+  it.each([
+    ['confirmed', true, 1, 0],
+    ['unsupported', true, 1, 1],
+    ['no release needed', false, 0, 0],
+  ])(
+    'approves a custody request as one batch and falls back as needed: %s',
+    async (outcome, hasRelease, batches, separateReleases) => {
+      batch.supported.mockResolvedValue(true);
+      batch.send.mockReset().mockResolvedValue(outcome);
+      api.prepareLogistics.mockReset();
+      api.getOrders.mockResolvedValue({
+        ...state,
+        shipmentReviewSupported: true,
+        catalogue: [{ itemId: 'item', name: 'Cocoa', kind: 1, unit: 'g', batches: ['batch'] }],
+        orders: [
+          {
+            ...order,
+            seller: actor,
+            buyer: distributor,
+            isRequestOnly: true,
+            decision: { status: 0 },
+            custodyOrder: { arranged: false, dispatched: '0', received: '0' },
+          },
+        ],
+      });
+      const transaction = { chainId: 31337, to: actor, data: '0x01', value: '0x0' };
+      api.prepareOrder.mockReset().mockResolvedValue({
+        transaction,
+        ...(hasRelease ? { releaseTransaction: transaction } : {}),
+      });
+      api.prepareLogistics.mockResolvedValue({ transaction });
+      render(
+        <MemoryRouter>
+          <OrdersPage role="supplier" mode="manage" initialOrderId="request" />
+        </MemoryRouter>,
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
+      await waitFor(() => expect(api.getOrders.mock.calls.length).toBeGreaterThan(1));
+      expect(api.prepareOrder).toHaveBeenCalledWith(expect.objectContaining({ withRelease: true }));
+      expect(batch.send).toHaveBeenCalledTimes(batches);
+      expect(api.prepareLogistics).toHaveBeenCalledTimes(separateReleases);
     },
   );
   it('keeps a confirmed approval separate from delivery arrangement, even during stale readback', async () => {

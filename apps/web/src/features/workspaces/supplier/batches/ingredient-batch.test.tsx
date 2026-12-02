@@ -7,7 +7,8 @@ import type { PreparedTransaction } from '../../../blockchain/blockchain.api';
 import { IngredientBatches } from './IngredientBatchesPage';
 import { RegisterBatch } from './RegisterBatchPage';
 import * as batchApi from './ingredient-batch.api';
-vi.mock('../../../blockchain/transaction-progress', () => ({
+vi.mock('../../../blockchain/transaction-progress', async (original) => ({
+  ...(await original<typeof import('../../../blockchain/transaction-progress')>()),
   beginWorkflowProgress: vi.fn(() => ({ advance: vi.fn(), finish: vi.fn() })),
 }));
 import type { IngredientBatchWorkflow, IngredientDocumentExtraction } from './ingredient-batch.api';

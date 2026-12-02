@@ -65,3 +65,14 @@ it('labels background failures, backs off, and stops serving expired snapshots',
   clock.mockReturnValue(122000);
   await expect(cache.get('a', fail)).rejects.toThrow('RPC busy');
 });
+
+it('rebuilds a forced read instead of joining one already running', async () => {
+  const snapshots = new DisplaySnapshots<string>();
+  let finish!: (value: string) => void;
+  const first = snapshots.get('view', () => new Promise<string>((resolve) => (finish = resolve)));
+  await Promise.resolve();
+  const forced = snapshots.get('view', async () => 'after the change', true);
+  finish('before the change');
+  await first;
+  expect((await forced).value).toBe('after the change');
+});

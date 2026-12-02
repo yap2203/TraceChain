@@ -1,7 +1,8 @@
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import type { ReactElement } from 'react';
 // @vitest-environment jsdom
-vi.mock('../blockchain/transaction-progress', () => ({
+vi.mock('../blockchain/transaction-progress', async (original) => ({
+  ...(await original<typeof import('../blockchain/transaction-progress')>()),
   beginWorkflowProgress: vi.fn(() => ({ advance: vi.fn(), finish: vi.fn() })),
 }));
 import {
@@ -839,7 +840,6 @@ describe('unified warehouse shipments', () => {
     expect(screen.getByText('Road dispatch details')).toBeTruthy();
     expect(screen.getByText('Actual quantity dispatched (kg)')).toBeTruthy();
     const companyRoute = screen.getByRole('list', { name: 'Dispatch company route' });
-    expect(companyRoute.classList.contains('workspace-status-timeline--route')).toBe(true);
     expect(companyRoute.querySelectorAll('li')).toHaveLength(3);
     for (const participant of ['Supplier', 'Distributor', 'Manufacturer'])
       expect(within(companyRoute).getByText(participant)).toBeTruthy();
@@ -859,6 +859,33 @@ describe('unified warehouse shipments', () => {
     expect(screen.getByText('Technical details').closest('details')?.open).toBe(false);
     expect(mocks.prepare).not.toHaveBeenCalled();
     expect(mocks.sign).not.toHaveBeenCalled();
+  });
+  it('shows when the Supplier stock arrived at this warehouse, without raw identifiers', async () => {
+    const next = arrangedDeliveryState();
+    next.orders[0]!.custodyOrder.positionId = hash('8');
+    next.logistics!.shipments = [
+      {
+        shipmentId: hash('9'),
+        kind: 'ingredient',
+        leg: 1,
+        positionId: hash('8'),
+        sender: supplier,
+        recipient: carrier,
+        quantity: '40',
+        received: '40',
+        receivedAt: now - 3_600,
+        dispatchedAt: now - 7_200,
+        status: 3,
+        unit: 'kg',
+        batchId,
+      },
+    ];
+    mocks.get.mockResolvedValue(next);
+    render(<ShipmentsWorkspace role="distributor" section="deliveries" initialKind="ingredient" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Record dispatch' }));
+    const route = await screen.findByRole('list', { name: 'Dispatch company route' });
+    expect(within(route).getByText(/40 kg received at this warehouse on /)).toBeTruthy();
+    expect(route.textContent).not.toContain('0x');
   });
   it('offers location setup only when the delivery route is incomplete', async () => {
     const next = arrangedDeliveryState();

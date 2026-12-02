@@ -88,10 +88,10 @@ All company roles also have **Company identity** (your credential), **Profile & 
 2. Each company adds its locations in its profile page.
 3. Supplier registers an ingredient batch.
 4. Supplier sends stock to a Distributor warehouse. Distributor accepts, collects and confirms arrival.
-5. Manufacturer requests that ingredient. Supplier approves with two MetaMask requests, which also releases the delivery to the Distributor.
+5. Manufacturer requests that ingredient. Supplier approves, which also releases the delivery to the Distributor. MetaMask asks once if the wallet can combine both (it may offer a smart account upgrade first), otherwise twice.
 6. Distributor delivers. Manufacturer scans and confirms receipt.
 7. Manufacturer creates a product batch from the received stock and prints its product QR code.
-8. Retailer requests the product from Distributor warehouse stock. Manufacturer approves with two MetaMask requests, which also releases the delivery to the Distributor.
+8. Retailer requests the product from Distributor warehouse stock. Manufacturer approves, which also releases the delivery to the Distributor, with the same one or two MetaMask requests.
 9. Distributor dispatches. Retailer scans and confirms receipt.
 10. Anyone scans the product QR code to see the history.
 

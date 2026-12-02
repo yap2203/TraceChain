@@ -718,6 +718,118 @@ export class OrdersService {
       ),
     };
   }
+  /** Ownership, requested-warehouse and stock checks for assigning a product delivery. */
+  private async productSelectArgs(
+    actor: string,
+    order: ChainRecord,
+    input: {
+      orderId: string;
+      mode: 1 | 2;
+      distributor: string;
+      fromLocation: string;
+      toLocation: string;
+    },
+  ) {
+    const batchId = await this.gateway.read('orders', 'requestedBatch', [input.orderId]);
+    const requestRecord = await this.repository.findPrivate('products', input.orderId);
+    if (
+      requestRecord &&
+      same(requestRecord.owner, order.buyer) &&
+      same(requestRecord.contentHash, order.detailsHash) &&
+      requestRecord.cid === order.detailsCid
+    ) {
+      const details = JSON.parse(await this.store.decrypt(requestRecord.payload));
+      const source = details.custodySource;
+      if (
+        source &&
+        (input.mode !== 2 ||
+          !same(input.distributor, source.distributor) ||
+          !same(input.fromLocation, source.location))
+      )
+        throw new OrdersError(
+          'REQUESTED_CUSTODY_REQUIRED',
+          'Use the Distributor warehouse selected on this Retailer request.',
+        );
+    }
+    this.requireResourceOwner(
+      (await this.gateway.read('products', 'getProduct', [batchId])).manufacturer,
+      actor,
+    );
+    this.requireResourceOwner(
+      await this.gateway.read('orders', 'locationOwner', [input.fromLocation]),
+      input.mode === 1 ? actor : input.distributor,
+    );
+    this.requireResourceOwner(
+      await this.gateway.read('orders', 'locationOwner', [input.toLocation]),
+      order.buyer,
+    );
+    if (input.mode === 2) {
+      const [stock, located] = await Promise.all([
+        this.gateway.read('custody', 'getInventory', [batchId, input.distributor]),
+        this.gateway.read('custody', 'locationStock', [
+          batchId,
+          input.distributor,
+          input.fromLocation,
+        ]),
+      ]);
+      if (
+        BigInt(stock.available ?? '0') < BigInt(order.requested) ||
+        BigInt(located) < BigInt(order.requested)
+      )
+        throw new OrdersError(
+          'INSUFFICIENT_PRODUCT_CUSTODY',
+          'This Distributor location has insufficient unreserved received stock for the full order.',
+        );
+    }
+    return [input.orderId, input.mode, input.distributor, input.fromLocation, input.toLocation];
+  }
+  /**
+   * The seller's second transaction after approval, derived from chain and the stored request.
+   * Undefined when this order needs none. Simulation is impossible before the approval is mined.
+   */
+  private async releaseAfterApproval(
+    session: Awaited<ReturnType<OrdersService['session']>>,
+    orderId: string,
+    order: ChainRecord,
+  ) {
+    if (
+      session.role === CompanyRole.SUPPLIER &&
+      Number(await this.optionalRead('delivery', 'reviewPolicy')) === 1
+    ) {
+      const custody = await this.gateway.read('delivery', 'custodyOrders', [orderId]);
+      if (
+        BigInt(custody.quantity ?? 0) === 0n ||
+        (await this.gateway.read('delivery', 'deliveryArranged', [orderId]))
+      )
+        return undefined;
+      return this.gateway.encode('delivery', 'arrangeDelivery', [orderId]);
+    }
+    if (
+      session.role !== CompanyRole.MANUFACTURER ||
+      Number(await this.optionalRead('custody', 'productDeliveryPolicy')) !== 1 ||
+      Number((await this.gateway.read('productDelivery', 'get', [orderId])).mode) > 0
+    )
+      return undefined;
+    const details = await this.readOptionalPrivateRecord({
+      cid: order.detailsCid,
+      contentHash: order.detailsHash,
+      id: orderId,
+      owner: order.buyer,
+    });
+    const source = details?.custodySource as
+      { distributor?: string; location?: string } | undefined;
+    const toLocation = details?.receivingLocation;
+    if (!source?.distributor || !source.location || typeof toLocation !== 'string')
+      return undefined;
+    const args = await this.productSelectArgs(session.address, order, {
+      orderId,
+      mode: 2,
+      distributor: source.distributor,
+      fromLocation: source.location,
+      toLocation,
+    });
+    return this.gateway.encode('productDelivery', 'select', args);
+  }
   private async prepareProductDelivery(
     session: Awaited<ReturnType<OrdersService['session']>>,
     input: LogisticsAction,
@@ -753,59 +865,8 @@ export class OrdersService {
           'Only this product Manufacturer selects fulfilment.',
           403,
         );
-      const batchId = await this.gateway.read('orders', 'requestedBatch', [input.orderId]);
-      const requestRecord = await this.repository.findPrivate('products', input.orderId);
-      if (
-        requestRecord &&
-        same(requestRecord.owner, order.buyer) &&
-        same(requestRecord.contentHash, order.detailsHash) &&
-        requestRecord.cid === order.detailsCid
-      ) {
-        const details = JSON.parse(await this.store.decrypt(requestRecord.payload));
-        const source = details.custodySource;
-        if (
-          source &&
-          (input.mode !== 2 ||
-            !same(input.distributor, source.distributor) ||
-            !same(input.fromLocation, source.location))
-        )
-          throw new OrdersError(
-            'REQUESTED_CUSTODY_REQUIRED',
-            'Use the Distributor warehouse selected on this Retailer request.',
-          );
-      }
-      this.requireResourceOwner(
-        (await this.gateway.read('products', 'getProduct', [batchId])).manufacturer,
-        session.address,
-      );
-      this.requireResourceOwner(
-        await this.gateway.read('orders', 'locationOwner', [input.fromLocation]),
-        input.mode === 1 ? session.address : input.distributor,
-      );
-      this.requireResourceOwner(
-        await this.gateway.read('orders', 'locationOwner', [input.toLocation]),
-        order.buyer,
-      );
-      if (input.mode === 2) {
-        const [stock, located] = await Promise.all([
-          this.gateway.read('custody', 'getInventory', [batchId, input.distributor]),
-          this.gateway.read('custody', 'locationStock', [
-            batchId,
-            input.distributor,
-            input.fromLocation,
-          ]),
-        ]);
-        if (
-          BigInt(stock.available ?? '0') < BigInt(order.requested) ||
-          BigInt(located) < BigInt(order.requested)
-        )
-          throw new OrdersError(
-            'INSUFFICIENT_PRODUCT_CUSTODY',
-            'This Distributor location has insufficient unreserved received stock for the full order.',
-          );
-      }
       method = 'select';
-      args = [input.orderId, input.mode, input.distributor, input.fromLocation, input.toLocation];
+      args = await this.productSelectArgs(session.address, order, input);
     } else if (input.action === 'product-order-respond') {
       if (!isCarrier)
         throw new OrdersError(
@@ -3557,6 +3618,7 @@ export class OrdersService {
         ),
       };
     }
+    let releaseTransaction: Awaited<ReturnType<OrdersGateway['encode']>> | undefined;
     let method: string;
     let args: unknown[];
     let contract = 'orders';
@@ -3803,6 +3865,9 @@ export class OrdersService {
           'REQUEST_ALREADY_DECIDED',
           'A final decision is already recorded. Refresh this request.',
         );
+      // Checked first, so a release that cannot go ahead stores no decision record.
+      if (input.withRelease && input.decision === 1)
+        releaseTransaction = await this.releaseAfterApproval(session, input.orderId, order);
       const details = { requestId: input.orderId, decision: input.decision, reason: input.reason };
       const stored = await this.privateRecord(
         id(`request-decision:${input.orderId.toLowerCase()}`),
@@ -4360,6 +4425,7 @@ export class OrdersService {
       return {
         resultId,
         transaction: await this.gateway.prepare(session.address, contract, method, args),
+        ...(releaseTransaction ? { releaseTransaction } : {}),
       };
     } catch {
       throw new OrdersError(

@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { chainConfig } from '../../config/network';
 import { getOperationalData, type OperationalData } from './blockchain.api';
+import { confirmedWrites, trackPageRefresh } from './transaction-progress';
 
 const emptyData: OperationalData = {
   evidenceRequests: [],
@@ -31,6 +32,8 @@ interface CacheEntry extends QueryState {
   listeners: Set<(state: QueryState) => void>;
   pending?: Promise<OperationalData>;
   updatedAt: number;
+  /** Confirmed transactions at the time of the latest request. */
+  writes?: number;
 }
 
 const queries = new Map<string, CacheEntry>();
@@ -70,12 +73,16 @@ export function useOperationalData() {
   const load = useCallback(
     async (force = false) => {
       const entry = cacheEntry(scope);
-      if (force) entry.updatedAt = 0;
+      const writes = confirmedWrites();
+      // Neither saved data nor a request from before the latest transaction is reused.
+      const outdated = (entry.writes ?? 0) < writes;
+      if (force || outdated) entry.updatedAt = 0;
       if (!force && entry.updatedAt && Date.now() - entry.updatedAt < CACHE_TTL_MS) {
         setState(publicState(entry));
         return entry.data;
       }
-      if (entry.pending) return entry.pending;
+      if (entry.pending && !outdated) return entry.pending;
+      entry.writes = writes;
       entry.loading = true;
       entry.error = '';
       publish(entry);
@@ -101,6 +108,7 @@ export function useOperationalData() {
           publish(entry);
         });
       entry.pending = pending;
+      if (writes) trackPageRefresh(pending);
       return pending;
     },
     [scope],
