@@ -8,10 +8,49 @@ import {
   resetRpcPerformanceMetrics,
   isRpcRateLimitError,
   isRpcUnavailableError,
+  blockchainProvider,
+  validateBlockchainRpcStartup,
   type RpcTransportConfiguration,
 } from './rpc-provider.js';
 
 describe('Shared API RPC transport', () => {
+  it('logs safe single-provider startup diagnostics and preserves the internal cause', async () => {
+    for (const name of [
+      'CHAIN_RPC_PRIMARY_URL',
+      'CHAIN_RPC_SECONDARY_URL',
+      'CHAIN_RPC_EMERGENCY_URL',
+      'CHAIN_LOG_RPC_URL',
+      'CHAIN_LOG_FALLBACK_URL',
+    ])
+      vi.stubEnv(name, undefined);
+    const url = 'https://single-startup.invalid/private-key';
+    const failure = Object.assign(new Error(`Unauthorized ${url}`), {
+      code: 'SERVER_ERROR',
+      response: { statusCode: 403, headers: { authorization: 'private-token' } },
+    });
+    const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(ApiRpcProvider.prototype, 'send').mockRejectedValue(failure);
+    try {
+      await expect(validateBlockchainRpcStartup(url, 11155111, [])).rejects.toMatchObject({
+        cause: failure,
+      });
+      expect(output).toHaveBeenCalledWith(
+        '[rpc-startup-validation]',
+        expect.objectContaining({
+          endpoint: 'primary',
+          operation: 'chain-id',
+          category: 'authentication',
+          errorCode: 'SERVER_ERROR',
+          httpStatus: 403,
+        }),
+      );
+      expect(JSON.stringify(output.mock.calls)).not.toContain('private');
+    } finally {
+      blockchainProvider(url, 11155111).destroy();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('classifies wrapped provider outages without treating contract reverts as outages', () => {
     expect(
       isRpcUnavailableError({
@@ -429,6 +468,7 @@ describe('Multi-RPC routing', () => {
     requestTimeoutMs: 1_000,
   };
   beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.useFakeTimers();
     resetRpcPerformanceMetrics();
     vi.stubEnv('CHAIN_EVENT_CONFIRMATIONS', '0');
@@ -456,6 +496,196 @@ describe('Multi-RPC routing', () => {
     created.push(provider);
     return provider;
   }
+  const startupAddress = '0x1000000000000000000000000000000000000001';
+  function startupMocks(failure?: (label: string, method: string) => unknown) {
+    const send = vi
+      .spyOn(ApiRpcProvider.prototype, 'send')
+      .mockImplementation(async function (method) {
+        const error = failure?.(this.endpointLabel, method);
+        if (error) throw error;
+        return method === 'eth_chainId' ? '0xaa36a7' : method === 'eth_blockNumber' ? '0x64' : [];
+      });
+    vi.spyOn(ApiRpcProvider.prototype, 'getCode').mockResolvedValue('0x1234');
+    return send;
+  }
+
+  it('reports log authentication and fallback rate limits without leaking nested secrets', async () => {
+    const secret = 'DO_NOT_LOG_THIS_KEY';
+    startupMocks((label, method) =>
+      method === 'eth_getLogs'
+        ? {
+            code: 'SERVER_ERROR',
+            message: `https://rpc.example/${secret}`,
+            request: { headers: { Authorization: `Bearer ${secret}` } },
+            info: {
+              responseStatus:
+                label === 'logs-primary' ? '401 Unauthorized' : '429 Too Many Requests',
+              error: { code: label === 'logs-primary' ? -32600 : -32005, message: secret },
+            },
+          }
+        : undefined,
+    );
+    await expect(pool(true).validate([startupAddress])).rejects.toThrow('RPC_LOG_STARTUP_FAILED');
+    expect(console.error).toHaveBeenCalledWith(
+      '[rpc-startup-validation]',
+      expect.objectContaining({
+        endpoint: 'logs-primary',
+        operation: 'eth_getLogs',
+        category: 'authentication',
+        errorCode: 'SERVER_ERROR',
+        rpcCode: -32600,
+        httpStatus: 401,
+      }),
+    );
+    expect(console.error).toHaveBeenCalledWith(
+      '[rpc-startup-validation]',
+      expect.objectContaining({
+        endpoint: 'logs-fallback',
+        operation: 'eth_getLogs',
+        category: 'rate-limit',
+        httpStatus: 429,
+      }),
+    );
+    const output = JSON.stringify(vi.mocked(console.error).mock.calls);
+    expect(output).not.toContain(secret);
+    expect(output).not.toContain('https://');
+    expect(output).not.toContain('Authorization');
+  });
+
+  it('reports a log range limit separately from rate limiting, including RPC code -32005', async () => {
+    startupMocks((_label, method) =>
+      method === 'eth_getLogs' ? { code: -32005, message: 'block range exceeds limit' } : undefined,
+    );
+    await expect(pool(true).validate([startupAddress])).rejects.toThrow('RPC_LOG_STARTUP_FAILED');
+    expect(console.error).toHaveBeenCalledWith(
+      '[rpc-startup-validation]',
+      expect.objectContaining({
+        endpoint: 'logs-primary',
+        operation: 'eth_getLogs',
+        category: 'range-limit',
+        rpcCode: -32005,
+      }),
+    );
+  });
+
+  it('omits arbitrary error codes, private messages and raw nested objects', async () => {
+    const error: Record<string, unknown> = {
+      code: 'PRIVATE_KEY_DO_NOT_LOG',
+      message: 'private information',
+      error: { code: 'BAD_DATA' },
+    };
+    startupMocks((_label, method) => (method === 'eth_chainId' ? error : undefined));
+    await expect(pool().validate()).rejects.toThrow('RPC_STARTUP_FAILED');
+    expect(console.error).toHaveBeenCalledWith(
+      '[rpc-startup-validation]',
+      expect.objectContaining({
+        endpoint: 'primary',
+        operation: 'chain-id',
+        category: 'invalid-response',
+        errorCode: 'BAD_DATA',
+      }),
+    );
+    const output = JSON.stringify(vi.mocked(console.error).mock.calls);
+    expect(output).not.toContain('PRIVATE_KEY');
+    expect(output).not.toContain('private information');
+  });
+
+  it('starts with a valid dedicated log fallback even if logs-primary fails', async () => {
+    const send = startupMocks((label, method) =>
+      label === 'logs-primary' && method === 'eth_getLogs' ? { code: 'TIMEOUT' } : undefined,
+    );
+    await pool(true).validate([startupAddress]);
+    expect(
+      send.mock.contexts.filter(
+        (endpoint, index) =>
+          endpoint.endpointLabel === 'logs-fallback' && send.mock.calls[index][0] === 'eth_getLogs',
+      ),
+    ).toHaveLength(1);
+    expect(console.error).toHaveBeenCalledWith(
+      '[rpc-startup-validation]',
+      expect.objectContaining({
+        endpoint: 'logs-primary',
+        operation: 'eth_getLogs',
+        category: 'timeout',
+      }),
+    );
+  });
+
+  it('does not silently use ordinary providers when both dedicated log endpoints fail', async () => {
+    const send = startupMocks((_label, method) =>
+      method === 'eth_getLogs' ? { code: 'ECONNRESET' } : undefined,
+    );
+    await expect(pool(true).validate([startupAddress])).rejects.toThrow('RPC_LOG_STARTUP_FAILED');
+    const logLabels = send.mock.contexts
+      .filter((_endpoint, index) => send.mock.calls[index][0] === 'eth_getLogs')
+      .map((endpoint) => endpoint.endpointLabel);
+    expect(logLabels.sort()).toEqual(['logs-fallback', 'logs-primary']);
+  });
+
+  it('validates ordinary endpoints for logs when no dedicated log endpoint is configured', async () => {
+    const send = startupMocks();
+    await pool().validate([startupAddress]);
+    const logLabels = send.mock.contexts
+      .filter((_endpoint, index) => send.mock.calls[index][0] === 'eth_getLogs')
+      .map((endpoint) => endpoint.endpointLabel);
+    expect(logLabels.sort()).toEqual(['primary', 'secondary']);
+  });
+
+  it('identifies missing contract bytecode with its public address', async () => {
+    startupMocks();
+    vi.mocked(ApiRpcProvider.prototype.getCode).mockResolvedValue('0x');
+    await expect(pool(true).validate([startupAddress])).rejects.toThrow('RPC_STARTUP_FAILED');
+    expect(console.error).toHaveBeenCalledWith(
+      '[rpc-startup-validation]',
+      expect.objectContaining({
+        endpoint: 'logs-primary',
+        operation: 'contract-bytecode',
+        category: 'missing-bytecode',
+        contractAddress: startupAddress,
+      }),
+    );
+  });
+
+  it('distinguishes a failed block-number request from a failed chain-ID request', async () => {
+    startupMocks((_label, method) =>
+      method === 'eth_blockNumber'
+        ? { cause: { code: 'ENOTFOUND', message: 'hidden private host' } }
+        : undefined,
+    );
+    await expect(pool().validate()).rejects.toThrow('RPC_STARTUP_FAILED');
+    expect(console.error).toHaveBeenCalledWith(
+      '[rpc-startup-validation]',
+      expect.objectContaining({
+        endpoint: 'primary',
+        operation: 'block-number',
+        category: 'network',
+        errorCode: 'ENOTFOUND',
+      }),
+    );
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private host');
+  });
+
+  it('identifies a stale log provider without bypassing the five-block check', async () => {
+    startupMocks();
+    vi.mocked(ApiRpcProvider.prototype.send).mockImplementation(async function (method) {
+      return method === 'eth_chainId'
+        ? '0xaa36a7'
+        : method === 'eth_blockNumber'
+          ? this.endpointLabel.startsWith('logs-')
+            ? '0x5e'
+            : '0x64'
+          : [];
+    });
+    await expect(pool(true).validate([startupAddress])).rejects.toThrow('RPC_LOG_STARTUP_FAILED');
+    expect(console.error).toHaveBeenCalledWith(
+      '[rpc-startup-validation]',
+      expect.objectContaining({
+        endpoint: 'logs-fallback',
+        operation: 'stale-block',
+        category: 'stale-block',
+      }),
+    );
+  });
   const call = (id = 1, method = 'eth_getBalance'): JsonRpcPayload => ({
     jsonrpc: '2.0',
     id,
@@ -683,5 +913,14 @@ describe('Multi-RPC routing', () => {
     await vi.runAllTimersAsync();
     await rejected;
     expect(JSON.stringify(getRpcPerformanceMetrics())).not.toContain('primary.invalid');
+    expect(console.error).toHaveBeenCalledWith(
+      '[rpc-startup-validation]',
+      expect.objectContaining({
+        endpoint: 'primary',
+        operation: 'chain-id',
+        category: 'wrong-chain',
+        errorCode: 'RPC_CHAIN_MISMATCH',
+      }),
+    );
   });
 });
