@@ -68,3 +68,27 @@ it('does not upload or record a presentation after wallet rejection', async () =
   expect(api.present).not.toHaveBeenCalled();
   expect(api.submit).not.toHaveBeenCalled();
 });
+it('locks only name and role on v4 material and shares nothing optional silently', async () => {
+  const v4 = {
+    ...material,
+    lockedClaims: ['companyName', 'role'],
+    ecosystemId: 'acme-food',
+    policyVersion: 3,
+    // businessAddress is requested but not signed, so it must never be presented.
+    claims: { companyName: 'Acme', role: 'MANUFACTURER', walletAddress: '0xabc' },
+  };
+  api.material.mockResolvedValue(v4);
+  render(<CompanyIdentityProofAction requestId="request" role="manufacturer" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Review request' }));
+  const wallet = await screen.findByRole('switch', { name: 'Share Wallet address' });
+  expect(wallet.getAttribute('aria-checked')).toBe('false');
+  expect(wallet).toHaveProperty('disabled', false);
+  expect(screen.getByRole('switch', { name: 'Share Company role' })).toHaveProperty(
+    'disabled',
+    true,
+  );
+  expect(screen.getByText(/ecosystem acme-food/)).toBeTruthy();
+  expect(screen.getByText(/choose Decline instead of signing/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Sign and share' }));
+  await waitFor(() => expect(api.sign).toHaveBeenCalledWith(v4, ['companyName', 'role']));
+});

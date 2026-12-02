@@ -7,6 +7,7 @@ export const COMPANY_ROLE_CREDENTIAL_TYPE = 'CompanyRoleCredential';
 export const TRACECHAIN_CREDENTIAL_STATUS_TYPE = 'TraceChainCredentialStatus';
 export const COMPANY_ROLE_CREDENTIAL_SCHEMA_ID = 'urn:tracechain:schema:company-role:v1';
 export const COMPANY_ROLE_CREDENTIAL_SCHEMA_V2 = 'urn:tracechain:schema:company-role:v2';
+export const COMPANY_ROLE_CREDENTIAL_SCHEMA_V3 = 'urn:tracechain:schema:company-role:v3';
 export const TRACECHAIN_DEMO_AUTHORITY_NAME = 'TraceChain Demo Authority';
 
 export enum CompanyRoleCredentialStatus {
@@ -35,10 +36,16 @@ export const companyRoleCredentialSchema = z
       type: z.literal(TRACECHAIN_CREDENTIAL_STATUS_TYPE),
     }),
     credentialSchema: z.object({
-      id: z.enum([COMPANY_ROLE_CREDENTIAL_SCHEMA_ID, COMPANY_ROLE_CREDENTIAL_SCHEMA_V2]),
+      id: z.enum([
+        COMPANY_ROLE_CREDENTIAL_SCHEMA_ID,
+        COMPANY_ROLE_CREDENTIAL_SCHEMA_V2,
+        COMPANY_ROLE_CREDENTIAL_SCHEMA_V3,
+      ]),
       type: z.literal('JsonSchema'),
     }),
     credentialSubject: z.object({
+      businessAddress: z.string().min(1).max(1000).optional(),
+      ecosystemId: z.string().min(1).max(64).optional(),
       applicationReference: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
       companyId: z.string().min(1),
       companyName: z.string().min(1),
@@ -78,15 +85,19 @@ export const companyRoleCredentialSchema = z
     }, 'CompanyRoleCredential and VerifiableCredential types are required'),
   })
   .superRefine((credential, ctx) => {
-    if (
-      credential.credentialSchema.id === COMPANY_ROLE_CREDENTIAL_SCHEMA_V2 &&
-      !credential.credentialSubject.registrationCountry
-    )
-      ctx.addIssue({
-        code: 'custom',
-        path: ['credentialSubject', 'registrationCountry'],
-        message: 'Version 2 requires a signed registration country.',
-      });
+    const requiredFields =
+      credential.credentialSchema.id === COMPANY_ROLE_CREDENTIAL_SCHEMA_V3
+        ? (['registrationCountry', 'businessAddress', 'ecosystemId'] as const)
+        : credential.credentialSchema.id === COMPANY_ROLE_CREDENTIAL_SCHEMA_V2
+          ? (['registrationCountry'] as const)
+          : [];
+    for (const field of requiredFields)
+      if (!credential.credentialSubject[field])
+        ctx.addIssue({
+          code: 'custom',
+          path: ['credentialSubject', field],
+          message: `This credential version requires a signed ${field}.`,
+        });
   });
 
 export type CompanyRoleCredential = z.infer<typeof companyRoleCredentialSchema> &

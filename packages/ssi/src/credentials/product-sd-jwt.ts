@@ -177,3 +177,15 @@ export async function verifyProductSdJwtPresentation(
   });
   return claims;
 }
+
+/** The issuer-signed credential with only these disclosures and no holder proof. */
+export function presentProductSdJwt(
+  agent: TraceChainAgent,
+  sdJwt: string,
+  claims: readonly string[],
+) {
+  return verifierInstance(agent).present(
+    sdJwt,
+    Object.fromEntries(claims.map((claim) => [claim, true])) as never,
+  );
+}

@@ -128,7 +128,15 @@ export function AppDetail({
       );
       await onChanged();
     } catch (cause) {
-      setError(reportError(cause, 'Credential issuance failed.'));
+      const message = reportError(cause, 'Credential issuance failed.');
+      const code = (cause as { code?: string }).code;
+      setError(
+        code === 'BUSINESS_ADDRESS_REQUIRED'
+          ? 'This application has no verified business address, so no credential can be issued. The company must submit a new application.'
+          : code === 'ECOSYSTEM_NOT_CONFIGURED'
+            ? 'Credentials cannot be issued until the ecosystem is configured on the server. Fix the server configuration, then retry.'
+            : message,
+      );
     } finally {
       progress.finish();
       workflowPending.current = false;
@@ -303,6 +311,7 @@ export function AppDetail({
               type="date"
               required
             />
+            {error && <Alert type="error" announce={false} message={error} />}
             <div style={{ marginTop: 4 }} className="action-row">
               <Btn onClick={() => setApproving(false)} variant="outline">
                 Cancel

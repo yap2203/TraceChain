@@ -232,7 +232,12 @@ export function EvidenceFieldList({
   selectable,
   onToggle,
   onToggleAll,
+  locked: lockedClaims = COMPANY_ALWAYS_CLAIMS,
+  ecosystemId,
 }: {
+  /** Claims the holder cannot withhold; older attestations lock the binding fields. */
+  locked?: readonly string[];
+  ecosystemId?: string;
   values: Record<string, unknown>;
   required: string[];
   selected: string[];
@@ -247,10 +252,9 @@ export function EvidenceFieldList({
   ];
   const optional = names.filter((claim) => !required.includes(claim));
   const sharing = names.filter((claim) => selected.includes(claim)).length;
-  const always = COMPANY_ALWAYS_CLAIMS as readonly string[];
-  // Required is a label: the holder may withhold it, except the identity-binding fields.
+  // Required is a label: the holder may withhold it, except the locked fields.
   const withheld = selectable
-    ? required.filter((claim) => !always.includes(claim) && !selected.includes(claim))
+    ? required.filter((claim) => !lockedClaims.includes(claim) && !selected.includes(claim))
     : [];
   return (
     <section className="evidence-fields" aria-labelledby="evidence-fields-title">
@@ -278,20 +282,14 @@ export function EvidenceFieldList({
       <div className="evidence-fields__list">
         {ordered.map((claim) => {
           const isRequired = required.includes(claim);
-          // The server lists the binding fields as required; only those stay locked.
-          const locked = !selectable || (isRequired && always.includes(claim));
+          const fixed = isRequired && lockedClaims.includes(claim);
+          const locked = !selectable || fixed;
           return (
             <ClaimRow
               key={claim}
               label={friendlyClaim(claim)}
               value={displayClaimValue(claim, values[claim])}
-              requirement={
-                (COMPANY_ALWAYS_CLAIMS as readonly string[]).includes(claim)
-                  ? 'always'
-                  : isRequired
-                    ? 'required'
-                    : 'optional'
-              }
+              requirement={fixed ? 'always' : isRequired ? 'required' : 'optional'}
               included={locked || selected.includes(claim)}
               locked={locked}
               technical={technicalClaim(claim)}
@@ -300,6 +298,7 @@ export function EvidenceFieldList({
           );
         })}
       </div>
+      {ecosystemId && <CompanyAlwaysVisible ecosystemId={ecosystemId} />}
       {withheld.length > 0 && (
         <Alert
           type="warning"
@@ -307,6 +306,22 @@ export function EvidenceFieldList({
         />
       )}
     </section>
+  );
+}
+
+/** Shown before signing a v4 proof, where only these facts cannot be withheld. */
+export function CompanyAlwaysVisible({ ecosystemId }: { ecosystemId: string }) {
+  return (
+    <div>
+      <p>
+        <strong>Always visible:</strong> ecosystem {ecosystemId}, issuer, credential type, validity,
+        status and your signing wallet (even if you do not share the wallet address field).
+      </p>
+      <p>
+        Company name and company role must be shared to answer this request. To withhold them,
+        choose Decline instead of signing.
+      </p>
+    </div>
   );
 }
 
@@ -361,6 +376,8 @@ export function friendlyClaim(claim: string) {
       companyRegistrationNumber: 'Registration number',
       registrationCountry: 'Registration country',
       walletAddress: 'Wallet address',
+      businessAddress: 'Business address',
+      ecosystemId: 'Ecosystem',
       applicationReference: 'Application reference',
       role: 'Company role',
       id: 'Decentralized identity',

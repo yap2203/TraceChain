@@ -144,6 +144,8 @@ export function StakeholderCredentialPage({
         org={identity.companyName || 'Unavailable'}
         registrationNumber={identity.companyRegistrationNumber || 'Unavailable'}
         role={role}
+        businessAddress={identity.businessAddress}
+        ecosystemId={identity.ecosystemId}
         status={identity.lifecycleStatus}
         subjectDid={identity.subjectDid}
         wallet={identity.associatedWallet}

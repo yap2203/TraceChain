@@ -9,6 +9,8 @@ export interface CredentialCardProps {
   issuer: string;
   org: string;
   registrationNumber: string;
+  businessAddress?: string;
+  ecosystemId?: string;
   role: string;
   status: string;
   subjectDid: string;
@@ -20,6 +22,9 @@ export function CredentialCard(props: CredentialCardProps) {
   const fields = [
     { label: 'Registration number', value: props.registrationNumber },
     { label: 'Approved role', value: props.role },
+    // Only newer credentials sign these two.
+    ...(props.businessAddress ? [{ label: 'Business address', value: props.businessAddress }] : []),
+    ...(props.ecosystemId ? [{ label: 'Ecosystem', value: props.ecosystemId }] : []),
     { label: 'Issuer', value: props.issuer },
     { label: 'Issue date', value: props.issue },
     { label: 'Expiry date', value: props.expiry },

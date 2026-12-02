@@ -2,14 +2,14 @@
 import { useState } from 'react';
 import { afterEach, it, expect } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
-import { COMPANY_ALWAYS_CLAIMS, type IngredientRequestPolicy } from '@tracechain/shared';
+import { COMPANY_REQUIRED_CLAIMS, type IngredientRequestPolicy } from '@tracechain/shared';
 import { CompanyRequestFields } from './CompanyRequestFields';
 import { IngredientRequestPolicyFields } from './IngredientRequestPolicyFields';
 import { IngredientClaimValue } from './IngredientClaimValue';
 afterEach(cleanup);
 it('uses a per-field request choice and keeps grouped registration claims together', () => {
   function Form() {
-    const [r, setR] = useState<string[]>([...COMPANY_ALWAYS_CLAIMS]);
+    const [r, setR] = useState<string[]>([...COMPANY_REQUIRED_CLAIMS]);
     const [o, setO] = useState<string[]>([]);
     return (
       <>
@@ -27,6 +27,9 @@ it('uses a per-field request choice and keeps grouped registration claims togeth
     );
   }
   render(<Form />);
+  for (const name of ['Associated wallet address request', 'Subject DID request'])
+    expect((screen.getByRole('combobox', { name }) as HTMLSelectElement).value).toBe('unselected');
+  expect(screen.queryByRole('combobox', { name: 'Company name request' })).toBeNull();
   fireEvent.change(screen.getByRole('combobox', { name: 'Company registration number request' }), {
     target: { value: 'optional' },
   });

@@ -10,6 +10,7 @@ import {
   COMPANY_ROLE_CREDENTIAL_CONTEXT,
   COMPANY_ROLE_CREDENTIAL_SCHEMA_ID,
   COMPANY_ROLE_CREDENTIAL_SCHEMA_V2,
+  COMPANY_ROLE_CREDENTIAL_SCHEMA_V3,
   COMPANY_ROLE_CREDENTIAL_TYPE,
   CompanyRoleCredentialStatus,
   TRACECHAIN_CREDENTIAL_STATUS_TYPE,
@@ -24,6 +25,9 @@ export interface IssueCompanyRoleCredentialInput {
   companyName: string;
   companyRegistrationNumber: string;
   registrationCountry?: string;
+  /** Version 3: supply both together with the registration country. */
+  businessAddress?: string;
+  ecosystemId?: string;
   expirationDate: Date;
   issuanceDate?: Date;
   issuerDid: string;
@@ -48,6 +52,11 @@ export async function issueCompanyRoleCredential(
     throw new Error('Subject DID does not match the supplied wallet address');
   }
 
+  const version3 = Boolean(input.businessAddress || input.ecosystemId);
+  if (version3 && !(input.businessAddress && input.ecosystemId && input.registrationCountry))
+    throw new Error(
+      'Company Role version 3 needs the registration country, business address and ecosystem ID.',
+    );
   const credentialId = `urn:uuid:${randomUUID()}`;
   const credential = await agent.createVerifiableCredential({
     credential: {
@@ -58,9 +67,11 @@ export async function issueCompanyRoleCredential(
         type: TRACECHAIN_CREDENTIAL_STATUS_TYPE,
       },
       credentialSchema: {
-        id: input.registrationCountry
-          ? COMPANY_ROLE_CREDENTIAL_SCHEMA_V2
-          : COMPANY_ROLE_CREDENTIAL_SCHEMA_ID,
+        id: version3
+          ? COMPANY_ROLE_CREDENTIAL_SCHEMA_V3
+          : input.registrationCountry
+            ? COMPANY_ROLE_CREDENTIAL_SCHEMA_V2
+            : COMPANY_ROLE_CREDENTIAL_SCHEMA_ID,
         type: 'JsonSchema',
       },
       credentialSubject: {
@@ -69,6 +80,9 @@ export async function issueCompanyRoleCredential(
         companyName: input.companyName,
         companyRegistrationNumber: input.companyRegistrationNumber,
         ...(input.registrationCountry ? { registrationCountry: input.registrationCountry } : {}),
+        ...(version3
+          ? { businessAddress: input.businessAddress, ecosystemId: input.ecosystemId }
+          : {}),
         id: expectedSubjectDid,
         role: input.role,
         walletAddress,

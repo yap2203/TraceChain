@@ -6,12 +6,19 @@ import {
   verifyWalletPresentation,
 } from '@tracechain/shared';
 import type { TraceChainAgent } from '../agent/tracechain-agent.js';
-import { COMPANY_ALWAYS_CLAIMS, companyDisclosureGroup } from '@tracechain/shared';
+import {
+  COMPANY_ALWAYS_CLAIMS,
+  COMPANY_DISCLOSURE_POLICY_VERSION,
+  COMPANY_V4_VISIBLE_CLAIMS,
+  companyDisclosureGroup,
+} from '@tracechain/shared';
 import { holderPublicJwk, issuerInstance, verifierInstance } from './ingredient-sd-jwt.js';
 
 export const COMPANY_IDENTITY_SD_VCT_V3 = 'urn:tracechain:company-identity-proof:sd-jwt:v3';
 export const COMPANY_IDENTITY_SD_VCT = 'urn:tracechain:company-identity-proof:sd-jwt:v1';
 export const COMPANY_IDENTITY_SD_VCT_V2 = 'urn:tracechain:company-identity-proof:sd-jwt:v2';
+/** Every business claim is selectable; the holder is bound through cnf.wallet. */
+export const COMPANY_IDENTITY_SD_VCT_V4 = 'urn:tracechain:company-identity-proof:sd-jwt:v4';
 export const COMPANY_IDENTITY_BINDING_CLAIMS = ['id', 'walletAddress', 'role'] as const;
 
 /** Authority-signed selective attestation derived from a verified existing VC. Not a replacement VC. */
@@ -42,9 +49,13 @@ export async function issueCompanyIdentitySdJwt(
   const issuer = await agent.didManagerGet({ did: input.issuerDid });
   const key = issuer.keys.find((candidate) => candidate.type === 'Secp256k1');
   if (!key) throw new Error('The original Company Role issuer signing key is unavailable.');
+  // A source credential without a signed ecosystem keeps the older format: nothing is invented.
+  const version4 = Boolean(input.holderWallet && input.claims.ecosystemId);
   const claims = Object.fromEntries(
     Object.entries(input.claims).filter(([name]) =>
       [
+        ...(version4 ? COMPANY_V4_VISIBLE_CLAIMS : []),
+        'businessAddress',
         'companyId',
         'companyName',
         'companyRegistrationNumber',
@@ -66,8 +77,12 @@ export async function issueCompanyIdentitySdJwt(
   return issuerInstance(agent, key.kid).issue(
     {
       iss: input.issuerDid,
-      vct: input.holderWallet ? COMPANY_IDENTITY_SD_VCT_V3 : COMPANY_IDENTITY_SD_VCT_V2,
-      policyVersion: 2,
+      vct: version4
+        ? COMPANY_IDENTITY_SD_VCT_V4
+        : input.holderWallet
+          ? COMPANY_IDENTITY_SD_VCT_V3
+          : COMPANY_IDENTITY_SD_VCT_V2,
+      policyVersion: version4 ? COMPANY_DISCLOSURE_POLICY_VERSION : 2,
       cnf: input.holderWallet
         ? { wallet: getAddress(input.holderWallet), proof: WALLET_HOLDER_BINDING }
         : { jwk: await holderPublicJwk(input.holderDid!) },
@@ -89,7 +104,12 @@ export async function issueCompanyIdentitySdJwt(
       ...claims,
     },
     {
-      _sd: Object.keys(claims).filter((name) => !COMPANY_ALWAYS_CLAIMS.includes(name as never)),
+      _sd: Object.keys(claims).filter(
+        (name) =>
+          !(
+            (version4 ? COMPANY_V4_VISIBLE_CLAIMS : COMPANY_ALWAYS_CLAIMS) as readonly string[]
+          ).includes(name),
+      ),
     } as never,
     { header: { kid: key.kid, typ: 'dc+sd-jwt' } },
   );
@@ -103,7 +123,7 @@ export async function verifyIssuedCompanyWalletAttestation(
 ) {
   return verifierInstance(agent).verify(credential, {
     allowedIssuerAlgorithms: ['ES256K'],
-    expectedVct: COMPANY_IDENTITY_SD_VCT_V3,
+    expectedVct: [COMPANY_IDENTITY_SD_VCT_V3, COMPANY_IDENTITY_SD_VCT_V4],
     currentDate: now,
     requiredClaimKeys: [
       'iss',
@@ -147,20 +167,28 @@ export async function verifyCompanyIdentitySdJwt(
           ...(input.expiresAt === undefined ? { keyBindingMaxAgeSeconds: 300 } : {}),
         }
       : {}),
-    expectedVct: [COMPANY_IDENTITY_SD_VCT, COMPANY_IDENTITY_SD_VCT_V2, COMPANY_IDENTITY_SD_VCT_V3],
-    currentDate: input.now,
-    requiredClaimKeys: [
-      'iss',
-      'vct',
-      'cnf',
-      'sourceCredentialHash',
-      ...COMPANY_IDENTITY_BINDING_CLAIMS,
-      ...input.requiredClaims,
+    expectedVct: [
+      COMPANY_IDENTITY_SD_VCT,
+      COMPANY_IDENTITY_SD_VCT_V2,
+      COMPANY_IDENTITY_SD_VCT_V3,
+      COMPANY_IDENTITY_SD_VCT_V4,
     ],
+    currentDate: input.now,
+    requiredClaimKeys: ['iss', 'vct', 'cnf', 'sourceCredentialHash', ...input.requiredClaims],
   });
   const p = result.payload;
-  if ([COMPANY_IDENTITY_SD_VCT_V2, COMPANY_IDENTITY_SD_VCT_V3].includes(String(p.vct))) {
-    for (const key of [...COMPANY_ALWAYS_CLAIMS, ...companyDisclosureGroup(input.requiredClaims)])
+  const version4 = p.vct === COMPANY_IDENTITY_SD_VCT_V4;
+  if (!version4)
+    for (const key of COMPANY_IDENTITY_BINDING_CLAIMS)
+      if (!(key in p)) throw new Error(`Missing company binding claim: ${key}`);
+  if (
+    version4 ||
+    [COMPANY_IDENTITY_SD_VCT_V2, COMPANY_IDENTITY_SD_VCT_V3].includes(String(p.vct))
+  ) {
+    for (const key of [
+      ...(version4 ? COMPANY_V4_VISIBLE_CLAIMS : COMPANY_ALWAYS_CLAIMS),
+      ...companyDisclosureGroup(input.requiredClaims),
+    ])
       if (!p[key])
         throw new Error(
           `Required signed company claim is unavailable: ${key}. Authorized replacement may be needed.`,
@@ -171,13 +199,15 @@ export async function verifyCompanyIdentitySdJwt(
   if (wallet) {
     const binding = p.cnf as { wallet?: string; proof?: string };
     if (
-      p.vct !== COMPANY_IDENTITY_SD_VCT_V3 ||
+      (!version4 && p.vct !== COMPANY_IDENTITY_SD_VCT_V3) ||
       binding.proof !== WALLET_HOLDER_BINDING ||
       !binding.wallet ||
       !input.wallet ||
       !input.walletDomain ||
       getAddress(binding.wallet) !== getAddress(input.wallet) ||
-      getAddress(String(p.walletAddress)) !== getAddress(input.wallet)
+      // v4 may withhold the address claim; cnf.wallet above is the holder binding.
+      ((!version4 || p.walletAddress !== undefined) &&
+        getAddress(String(p.walletAddress)) !== getAddress(input.wallet))
     )
       throw new Error('The issuer did not authorize this wallet binding.');
     verifyWalletPresentation(wallet, {
@@ -193,7 +223,8 @@ export async function verifyCompanyIdentitySdJwt(
     });
     return result;
   }
-  if (p.vct === COMPANY_IDENTITY_SD_VCT_V3) throw new Error('A wallet holder proof is required.');
+  if (version4 || p.vct === COMPANY_IDENTITY_SD_VCT_V3)
+    throw new Error('A wallet holder proof is required.');
   const expectedJwk = await holderPublicJwk(String(p.holderDid ?? ''));
   const jwk = (p.cnf as { jwk?: { x?: string; crv?: string; kty?: string } } | undefined)?.jwk;
   if (jwk?.x !== expectedJwk.x || jwk?.crv !== expectedJwk.crv || jwk?.kty !== expectedJwk.kty)

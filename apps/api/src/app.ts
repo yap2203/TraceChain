@@ -84,6 +84,7 @@ import { IngredientCredentialGateway } from './modules/ingredient-credentials/in
 import { JsonIngredientCredentialRepository } from './modules/ingredient-credentials/ingredient-credential.repository.js';
 import { createIngredientCredentialRouter } from './modules/ingredient-credentials/ingredient-credential.routes.js';
 import { IngredientCredentialService } from './modules/ingredient-credentials/ingredient-credential.service.js';
+import { JsonProductAccessRepository } from './modules/product-credentials/product-access.repository.js';
 import { ProductCredentialGateway } from './modules/product-credentials/product-credential.gateway.js';
 import { JsonProductCredentialRepository } from './modules/product-credentials/product-credential.repository.js';
 import { createProductCredentialRouter } from './modules/product-credentials/product-credential.routes.js';
@@ -527,6 +528,7 @@ export function createApp({
       (productCredentialGateway ??= new ProductCredentialGateway(resolveOrdersGateway())),
     products: new JsonProductionFlowRepository(didCommStorage.productionWorkflowStorePath),
     repository: productCredentialRepository,
+    grants: new JsonProductAccessRepository(dataFile('issuance/access-grants.json')),
   });
   let ingredientCredentialGateway: IngredientCredentialGateway | undefined;
   const ingredientCredentialService = new IngredientCredentialService({
@@ -601,6 +603,7 @@ export function createApp({
       clock: 'clock' in defaultSsi ? defaultSsi.clock : undefined,
       credentialContentStore: lazyCredentialContentStore,
       issuanceRepository: lazyIssuanceRepository,
+      ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
       applicationProfile: async (applicationId) => {
         const application = (await lazyGateway.listApplications()).find(
           (record) => record.id.toLowerCase() === applicationId.toLowerCase(),
@@ -1225,6 +1228,7 @@ function createDefaultProductionFlowService(
     validateDeliveryIdentity,
     agentProvider,
     trustedAuthorityDid,
+    ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
     authService,
     companyRoleRepository,
     contentStore,

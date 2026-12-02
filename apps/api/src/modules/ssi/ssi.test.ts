@@ -279,6 +279,13 @@ describe('Company Role Credential presentation API', () => {
       clock: () => new Date(NOW),
       credentialContentStore: contentStore,
       issuanceRepository: repository,
+      ecosystemId: () => 'test-ecosystem',
+      applicationProfile: async () => ({
+        companyName: 'Persistent Supplier',
+        companyRegistrationNumber: 'REG-PERSIST-001',
+        registrationCountry: 'MY',
+        businessAddress: '1 Test Street',
+      }),
     };
     const input = {
       applicationId,
@@ -302,6 +309,23 @@ describe('Company Role Credential presentation API', () => {
     expect(pinCount).toBe(0);
     await rm(journalPath);
 
+    // Version 3 fails closed: no silent downgrade when a signed claim is unavailable.
+    await expect(
+      new CompanyRoleSsiService({
+        ...dependencies,
+        ecosystemId: () => {
+          throw new Error('unset');
+        },
+      }).issueCredentialForApplication('admin-session', input),
+    ).rejects.toMatchObject({ code: 'ECOSYSTEM_NOT_CONFIGURED', status: 503 });
+    await expect(
+      new CompanyRoleSsiService({
+        ...dependencies,
+        applicationProfile: undefined,
+      }).issueCredentialForApplication('admin-session', input),
+    ).rejects.toMatchObject({ code: 'BUSINESS_ADDRESS_REQUIRED', status: 409 });
+    expect(pinCount).toBe(0);
+
     vi.spyOn(gateway, 'getCredentialState').mockRejectedValueOnce(
       new Error('Credential Registry lookup unavailable'),
     );
@@ -321,7 +345,21 @@ describe('Company Role Credential presentation API', () => {
     expect(duplicate.credentialId).toBe(first.credentialId);
     expect(duplicate.encryptedCredentialCid).toBe(first.encryptedCredentialCid);
     expect(pinCount).toBe(1);
+    expect(first.credential.credentialSchema.id).toBe('urn:tracechain:schema:company-role:v3');
+    const profile = await dependencies.applicationProfile();
+    for (const changed of [
+      { ecosystemId: () => 'other-ecosystem' },
+      { applicationProfile: async () => ({ ...profile, businessAddress: '2 Other Street' }) },
+    ])
+      await expect(
+        new CompanyRoleSsiService({ ...dependencies, ...changed }).issueCredentialForApplication(
+          'admin-session',
+          input,
+        ),
+      ).rejects.toMatchObject({ code: 'ISSUANCE_CONFLICT' });
     expect(first.credential.credentialSubject).toMatchObject({
+      businessAddress: '1 Test Street',
+      ecosystemId: 'test-ecosystem',
       applicationReference: applicationId,
       companyRegistrationNumber: input.companyRegistrationNumber,
       role: CompanyRole.SUPPLIER,
@@ -345,6 +383,90 @@ describe('Company Role Credential presentation API', () => {
     expect(active.issuanceState).toBe('CREDENTIAL_ACTIVE');
     expect(active.approvalTransaction).toBeUndefined();
     expect(active.credentialRegistrationTransaction).toBeUndefined();
+  });
+
+  it('keeps a pending version 2 issuance on version 2 without the new settings', async () => {
+    const administrator = Wallet.createRandom();
+    const applicant = Wallet.createRandom();
+    const applicationId = `0x${'7'.repeat(64)}`;
+    const expirationDate = new Date('2030-01-01T00:00:00.000Z');
+    const issued = await issueCompanyRoleCredential(agent, {
+      applicationReference: applicationId,
+      companyId: 'urn:tracechain:company:REG-V2',
+      companyName: 'Pending Supplier',
+      companyRegistrationNumber: 'REG-V2',
+      registrationCountry: 'MY',
+      expirationDate,
+      issuanceDate: NOW,
+      issuerDid: authorityDid,
+      issuerOperatorChainId: CHAIN_ID,
+      issuerOperatorWallet: administrator.address,
+      role: CompanyRole.SUPPLIER,
+      subjectDid: walletAddressToDid(applicant.address),
+      walletAddress: applicant.address,
+    });
+    const record = {
+      applicantWallet: applicant.address,
+      applicationId,
+      companyName: 'Pending Supplier',
+      companyRegistrationNumber: 'REG-V2',
+      registrationCountry: 'MY',
+      credentialHash: `0x${issued.credentialHash}`,
+      credentialId: `0x${'6'.repeat(64)}`,
+      encryptedCredentialCid: 'bafy-pending-v2',
+      encryptedPayload: {} as CompanyRoleIssuanceRecord['encryptedPayload'],
+      expiresAt: expirationDate.getTime() / 1_000,
+      issuedAt: issued.credential.issuanceDate,
+      role: CompanyRole.SUPPLIER,
+    };
+    const service = new CompanyRoleSsiService({
+      agentProvider: async () => agent,
+      authService: {
+        requireSession: async () => ({
+          address: administrator.address,
+          onChainAuthorization: { status: 'AUTHORIZED', role: CompanyRole.SYSTEM_ADMIN },
+        }),
+      } as unknown as AuthService,
+      authorityDidAlias: AUTHORITY_ALIAS,
+      blockchainGateway: {
+        getAdministrator: async () => administrator.address,
+        getApplicationForIssuance: async () => ({
+          applicant: applicant.address,
+          requestedRole: 2,
+          status: 1,
+        }),
+        getCredentialState: async () => ({ status: 1 }),
+        prepareApplicationApproval: () => ({}),
+      } as unknown as BlockchainGateway,
+      chainId: CHAIN_ID,
+      clock: () => new Date(NOW),
+      credentialContentStore: {
+        decrypt: async () => JSON.stringify(issued.credential),
+        encryptAndStore: async () => {
+          throw new Error('must not reissue');
+        },
+      },
+      issuanceRepository: {
+        find: async () => record,
+        list: async () => [record],
+        save: async () => {
+          throw new Error('must not save');
+        },
+      },
+      ecosystemId: () => {
+        throw new Error('unset');
+      },
+    });
+    const retried = await service.issueCredentialForApplication('admin', {
+      applicationId,
+      approvedRole: 2,
+      companyName: 'Pending Supplier',
+      companyRegistrationNumber: 'REG-V2',
+      registrationCountry: 'MY',
+      expirationDate,
+    });
+    expect(retried.credentialId).toBe(record.credentialId);
+    expect(retried.credential.credentialSchema.id).toBe('urn:tracechain:schema:company-role:v2');
   });
 
   it('returns and verifies only the authenticated wallet company identity', async () => {

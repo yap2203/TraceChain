@@ -8,12 +8,14 @@ import {
 import {
   COMPANY_ALWAYS_CLAIMS,
   COMPANY_EVIDENCE_CLAIMS,
+  COMPANY_REQUIRED_CLAIMS,
   toggleCompanyDisclosure,
 } from '@tracechain/shared';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { formatLocationLabel } from './location-format';
 import { reportError } from '../../components/ui/feedback';
 import { IssuerCard } from './EvidenceIdentity';
+import { CompanyAlwaysVisible } from './EvidenceParts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -163,12 +165,7 @@ export function OrdersPage({
   const [optionalIdentityClaims, setOptionalIdentityClaims] = useState<string[]>([]);
   const [identitySelectedClaims, setIdentitySelectedClaims] = useState<string[]>([]);
   const [identityStatus, setIdentityStatus] = useState<any>();
-  const [requiredClaims, setRequiredClaims] = useState<string[]>([
-    'companyName',
-    'role',
-    'walletAddress',
-    'id',
-  ]);
+  const [requiredClaims, setRequiredClaims] = useState<string[]>([...COMPANY_REQUIRED_CLAIMS]);
   const navigate = useNavigate();
   const change = (field: string) => (value: string) =>
     setForm((current) => ({ ...current, [field]: value }));
@@ -1320,8 +1317,8 @@ export function OrdersPage({
                     <p>
                       Request necessary company claims. The presenter chooses optional claims in an
                       authority-signed selective proof linked to its current Company Role
-                      Credential. Wallet, role and subject binding stay visible. This does not grant
-                      access to ingredient evidence.
+                      Credential. Company name and role are always requested; other fields are
+                      shared only if requested. This does not grant access to ingredient evidence.
                     </p>
                     {seller && (
                       <>
@@ -1420,7 +1417,12 @@ export function OrdersPage({
                               const material = await orderIdentity(order.orderId, {
                                 action: 'material',
                               });
-                              setIdentitySelectedClaims(material.requiredClaims ?? []);
+                              setIdentitySelectedClaims([
+                                ...new Set<string>([
+                                  ...(material.requiredClaims ?? []),
+                                  ...(material.lockedClaims ?? []),
+                                ]),
+                              ]);
                               setIdentityMaterial(material);
                             })
                           }
@@ -1455,7 +1457,7 @@ export function OrdersPage({
                           type="warning"
                           message={
                             identityMaterial.format === 'COMPANY_IDENTITY_SD_JWT'
-                              ? 'Select optional claims to share. Required claims and cryptographic binding remain visible. This authority-derived proof references your existing credential; it does not alter that credential.'
+                              ? 'Select the claims to share. Locked claims and the cryptographic binding remain visible. This authority-derived proof references your existing credential; it does not alter that credential.'
                               : 'Full disclosure: this legacy request shares the entire signed Company Role Credential. Optional fields cannot be hidden in this format.'
                           }
                         />
@@ -1477,14 +1479,19 @@ export function OrdersPage({
                                     type="checkbox"
                                     aria-label={`Share ${key}`}
                                     checked={identitySelectedClaims.includes(key)}
-                                    disabled={identityMaterial.requiredClaims.includes(key)}
+                                    disabled={(
+                                      identityMaterial.lockedClaims ??
+                                      identityMaterial.requiredClaims
+                                    ).includes(key)}
                                     onChange={(event) =>
                                       setIdentitySelectedClaims((current) =>
                                         toggleCompanyDisclosure(current, key, event.target.checked),
                                       )
                                     }
                                   />
-                                  {(COMPANY_ALWAYS_CLAIMS as readonly string[]).includes(key)
+                                  {(
+                                    identityMaterial.lockedClaims ?? COMPANY_ALWAYS_CLAIMS
+                                  ).includes(key)
                                     ? 'Always included'
                                     : identityMaterial.requiredClaims.includes(key)
                                       ? 'Required by this request'
@@ -1495,6 +1502,20 @@ export function OrdersPage({
                             </div>
                           ))}
                         </dl>
+                        {identityMaterial.format === 'COMPANY_IDENTITY_SD_JWT' &&
+                          identityMaterial.requiredClaims.some(
+                            (key: string) =>
+                              identityMaterial.claims?.[key] &&
+                              !identitySelectedClaims.includes(key),
+                          ) && (
+                            <Alert
+                              type="warning"
+                              message="You are not sharing every required field. The requester will see the proof as incomplete and may reject it."
+                            />
+                          )}
+                        {identityMaterial.ecosystemId && (
+                          <CompanyAlwaysVisible ecosystemId={identityMaterial.ecosystemId} />
+                        )}
                         {identityMaterial.binding && (
                           <TechnicalDetails
                             fields={Object.entries(identityMaterial.binding).map(
@@ -1517,7 +1538,11 @@ export function OrdersPage({
                             void run(async () => {
                               const presentation = await signCompanyPresentation(
                                 identityMaterial,
-                                identitySelectedClaims,
+                                // Only claims in the previewed material may be presented.
+                                identitySelectedClaims.filter(
+                                  (key) =>
+                                    !identityMaterial.claims || key in identityMaterial.claims,
+                                ),
                               );
                               const result = await orderIdentity(order.orderId, {
                                 action: 'present',
@@ -1563,6 +1588,7 @@ export function OrdersPage({
           recipientRole={data.companies?.find((company) => same(company.wallet, order.buyer))?.role}
           reference={order.orderId}
           catalogue={COMPANY_EVIDENCE_CLAIMS}
+          configuration={<p>Company name and approved role are always required.</p>}
           required={requiredClaims}
           optional={optionalIdentityClaims}
           purpose={form.purpose ?? ''}

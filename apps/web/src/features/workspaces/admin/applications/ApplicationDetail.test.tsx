@@ -18,6 +18,7 @@ vi.mock('../../../orders/CatalogueMedia', () => ({ CompanyAvatar: () => null }))
 vi.mock('../../../../components/ui/feedback', () => ({
   notify: mocks.notify,
   reportError: () => 'Issuance failed.',
+  readableError: (value: string) => value,
 }));
 vi.mock('ethers', async (original) => ({
   ...(await original<typeof import('ethers')>()),
@@ -155,4 +156,31 @@ it('closes the rejection dialog once the rejection is confirmed', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Confirm rejection' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(changed).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['BUSINESS_ADDRESS_REQUIRED', /must submit a new application/],
+  ['ECOSYSTEM_NOT_CONFIGURED', /ecosystem is configured on the server/],
+])('explains %s inside the issuance dialog', async (code, text) => {
+  Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
+  mocks.issue.mockRejectedValue(Object.assign(new Error('refused'), { code }));
+  const app = {
+    id: '0x123',
+    applicant: '0x1000000000000000000000000000000000000001',
+    companyName: 'Test Company',
+    companyRegistrationNumber: 'TEST-1',
+    registrationCountry: 'MY',
+    requestedRole: 'Supplier',
+    status: 'pending',
+    submittedAt: 1,
+    updatedAt: 1,
+    profileHash: 'hash',
+    encryptedProfileCid: 'cid',
+    previousApplicationId: '0x0',
+  } satisfies ChainApplication;
+  render(<AppDetail app={app} onBack={() => undefined} onChanged={async () => undefined} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Issue credential & approve' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Issue and approve' }));
+  const dialog = await screen.findByRole('dialog');
+  await waitFor(() => expect(dialog.textContent).toMatch(text));
 });

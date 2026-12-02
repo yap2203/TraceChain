@@ -1,5 +1,14 @@
 # Project Progress
 
+## 2026-12-03 - Access Grants and Company credential v3 (plan day 5)
+
+- Manufacturer chooses which Product Credential fields the assigned Distributor sees; the API enforces it on every read and sends only those disclosures.
+- Company Role VC v3 and all-field disclosure (v4 attestation). Older formats keep their rules.
+- No contract change, new dependency or deployment.
+- Typecheck, build, 800 API/shared, 57 SSI and 856 web tests pass. Contract tests did not start (Hardhat native binary). Not tested in a browser, with MetaMask, live storage or Sepolia.
+- Known gap: a decline and re-selection of the same Distributor, both unconfirmed, leaves the old grant active until confirmation. Accepted limitation: the plan allows no `ProductDelivery` change (bytecode limit).
+- Not built: Supplier ingredient grant (no ungated resource found). Grants are session-authenticated, not signed.
+
 ## 2026-12-02 - Batch date error placement
 
 - Ingredient and product batch forms show a date error under the date it is about; a future production date no longer appears under Expiry date.

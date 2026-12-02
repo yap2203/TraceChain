@@ -3,6 +3,7 @@ import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import {
   COMPANY_ALWAYS_CLAIMS,
   COMPANY_EVIDENCE_CLAIMS,
+  COMPANY_REQUIRED_CLAIMS,
   toggleCompanyDisclosure,
 } from '@tracechain/shared';
 import { reportError } from '../../components/ui/feedback';
@@ -13,6 +14,7 @@ import { RefreshCw } from 'lucide-react';
 import { deliveryIdentity, type OrderRecord, type OrdersState } from './orders.api';
 import { Alert, Badge, Btn, Modal, TechnicalDetails } from '../workspaces/shared/ui';
 import {
+  CompanyAlwaysVisible,
   EvidenceDecision,
   EvidenceVerificationSummary,
   evidenceVerificationFailure,
@@ -64,7 +66,7 @@ export function DeliveryIdentityPanel({
   const [requestFields, setRequestFields] = useState<Record<string, ClaimClassification>>(() =>
     classifyEvidenceClaims(
       COMPANY_EVIDENCE_CLAIMS.map((claim) => claim.id),
-      COMPANY_ALWAYS_CLAIMS,
+      COMPANY_REQUIRED_CLAIMS,
       [],
     ),
   );
@@ -91,7 +93,7 @@ export function DeliveryIdentityPanel({
             setRequestFields(
               classifyEvidenceClaims(
                 COMPANY_EVIDENCE_CLAIMS.map((claim) => claim.id),
-                result.requiredClaims ?? COMPANY_ALWAYS_CLAIMS,
+                result.requiredClaims ?? COMPANY_REQUIRED_CLAIMS,
                 result.optionalClaims ?? [],
               ),
             );
@@ -177,7 +179,7 @@ export function DeliveryIdentityPanel({
       setMaterial(value);
       setSelected(
         value.format === 'COMPANY_IDENTITY_SD_JWT'
-          ? [...new Set<string>(value.requiredClaims ?? [])]
+          ? [...new Set<string>([...(value.requiredClaims ?? []), ...(value.lockedClaims ?? [])])]
           : names,
       );
     }, 'review');
@@ -210,6 +212,7 @@ export function DeliveryIdentityPanel({
       recipientRole={formatRole(holderRole)}
       reference={order.orderId}
       catalogue={COMPANY_EVIDENCE_CLAIMS}
+      configuration={<p>Company name and approved role are always required.</p>}
       required={requestClaims.required}
       optional={requestClaims.optional}
       purpose={purpose}
@@ -222,7 +225,7 @@ export function DeliveryIdentityPanel({
         setRequestFields(
           classifyEvidenceClaims(
             COMPANY_EVIDENCE_CLAIMS.map((claim) => claim.id),
-            [...COMPANY_ALWAYS_CLAIMS, ...value.required],
+            [...COMPANY_REQUIRED_CLAIMS, ...value.required],
             value.optional,
           ),
         );
@@ -441,6 +444,8 @@ export function DeliveryIdentityPanel({
             selectable={material.format === 'COMPANY_IDENTITY_SD_JWT'}
             onToggle={toggleClaim}
             onToggleAll={toggleAllOptional}
+            locked={material.lockedClaims}
+            ecosystemId={material.ecosystemId}
           />
           {!requiredAvailable && (
             <Alert
@@ -517,6 +522,7 @@ export function DeliveryIdentityPanel({
                   <li key={claim}>{friendlyClaim(claim)}</li>
                 ))}
               </ul>
+              {material.ecosystemId && <CompanyAlwaysVisible ecosystemId={material.ecosystemId} />}
             </div>
             <div className="company-evidence-review__actions action-row">
               <p>Sign the proof first; publication requires a separate MetaMask transaction.</p>

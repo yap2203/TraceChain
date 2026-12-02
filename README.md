@@ -257,6 +257,19 @@ Manufacturer wallet and holder wallet are always shared.
 | `GET /api/product-credentials/:orderId`                 | The order's seller or buyer | Status, verification, buyer's credential |
 | `POST /api/product-credentials/:orderId/prepare`        | Manufacturer (seller)       | Issue or retry; returns the transaction  |
 | `POST /api/product-credentials/:orderId/revoke/prepare` | Manufacturer (seller)       | Revoke after the order is dead           |
+| `GET /api/product-credentials/:orderId/access-grant`    | Manufacturer (seller)       | Current carrier access                   |
+| `POST /api/product-credentials/:orderId/access-grant`   | Manufacturer (seller)       | Choose the fields the carrier sees       |
+| `POST .../:orderId/access-grant/revoke`                 | Manufacturer (seller)       | End carrier access                       |
+| `GET /api/product-credentials/:orderId/shared`          | Assigned Distributor        | Chosen fields and verification           |
+
+The Manufacturer can also grant the assigned Distributor access to chosen fields; quantity and unit
+are always included. Access ends on revocation, cancellation, carrier or credential replacement, and
+30 days after delivery. It cannot recall data already seen. Grants are kept in
+`issuance/access-grants.json` under the data directory; back it up too.
+
+New Company Role VCs use schema v3 (adds business address and ecosystem ID), so issuing one needs
+`TRACECHAIN_ECOSYSTEM_ID`, `TRACECHAIN_ECOSYSTEM_NAME` and a verified application address. Older
+credentials stay verifiable.
 
 ## Per-order Ingredient Credentials
 

@@ -38,6 +38,8 @@ export interface CompanyIdentityResponse {
     companyName: string;
     companyRegistrationNumber: string;
     registrationCountry?: string;
+    businessAddress?: string;
+    ecosystemId?: string;
     credentialHash: string;
     credentialId: string;
     encryptedCredentialCid: string;

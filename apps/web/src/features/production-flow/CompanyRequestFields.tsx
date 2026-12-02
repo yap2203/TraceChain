@@ -1,4 +1,8 @@
-import { COMPANY_ALWAYS_CLAIMS, COMPANY_EVIDENCE_CLAIMS, companyDisclosureGroup } from '@tracechain/shared';
+import {
+  COMPANY_EVIDENCE_CLAIMS,
+  COMPANY_REQUIRED_CLAIMS,
+  companyDisclosureGroup,
+} from '@tracechain/shared';
 import {
   classifyEvidenceClaims,
   evidenceClaimLists,
@@ -13,7 +17,7 @@ export function normalizeCompanyRequestFields(required: string[], optional: stri
   const fields = classifyEvidenceClaims(
     COMPANY_EVIDENCE_CLAIMS.map((claim) => claim.id),
     [
-      ...COMPANY_ALWAYS_CLAIMS,
+      ...COMPANY_REQUIRED_CLAIMS,
       ...required.filter((key) => !registrationKeys.includes(key)),
       ...(registrationRequired ? companyDisclosureGroup(['companyRegistrationNumber']) : []),
     ],
@@ -36,8 +40,10 @@ export function CompanyRequestFields({
   return (
     <div className="company-request-fields">
       <EvidenceClaimSelector
-        catalogue={COMPANY_EVIDENCE_CLAIMS.filter((claim) => !COMPANY_ALWAYS_CLAIMS.includes(claim.id as never))}
-        required={required.filter((claim) => !COMPANY_ALWAYS_CLAIMS.includes(claim as never))}
+        catalogue={COMPANY_EVIDENCE_CLAIMS.filter(
+          (claim) => !COMPANY_REQUIRED_CLAIMS.includes(claim.id as never),
+        )}
+        required={required.filter((claim) => !COMPANY_REQUIRED_CLAIMS.includes(claim as never))}
         optional={optional}
         onChange={(nextRequired, nextOptional) => {
           const normalized = normalizeCompanyRequestFields(nextRequired, nextOptional);
@@ -46,7 +52,13 @@ export function CompanyRequestFields({
       />
       <details className="evidence-automatic-fields">
         <summary>Automatically included for verification</summary>
-        <p>Subject DID, wallet binding, approved role, company name, credential reference, issuer proof, request ID, verifier, purpose, challenge and deadline are included by the current proof protocol.</p>
+        <p>
+          Company name and approved role are always required. Every proof also carries the issuer,
+          credential type, validity, status, holder wallet binding, credential reference, request
+          ID, verifier, purpose, challenge and deadline, plus the ecosystem on newer proofs. Other
+          fields, including wallet address and Subject DID, are requested only if you select them.
+          Companies with an older credential share wallet address and Subject DID automatically.
+        </p>
       </details>
     </div>
   );

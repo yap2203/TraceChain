@@ -23,6 +23,7 @@ import { submitProductionTransaction } from '../production-flow/production-flow.
 import { workspacePath } from '../workspaces/workspace-paths';
 import { PickupPlanPanel } from './PickupPlanPanel';
 import { DeliveryIdentityPanel } from './DeliveryIdentityPanel';
+import { SharedProductDetails } from './ProductAccessGrant';
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const localTime = (offset = 0) => {
   const d = new Date(Date.now() + offset);
@@ -397,6 +398,9 @@ export function ProductDeliveryPanel({
           labelTitle="Product Order Pickup QR"
           instruction="Attach to these products. Assigned Distributor scans before confirming pickup; Retailer scans the final shipment label on arrival."
         />
+      )}
+      {carrier && (
+        <SharedProductDetails key={order.orderId} orderId={order.orderId} revision={order} />
       )}
       {carrier && stage === 2 && (
         <div className="flex flex-wrap gap-[8px] action-row">

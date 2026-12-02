@@ -13,6 +13,7 @@ export const COMPANY_EVIDENCE_CLAIM_IDS = [
   'companyName',
   'companyRegistrationNumber',
   'registrationCountry',
+  'businessAddress',
   'role',
   'companyId',
   'walletAddress',
@@ -37,6 +38,12 @@ export const COMPANY_EVIDENCE_CLAIMS: readonly EvidenceClaimDefinition[] = [
     label: 'Registration country',
     group: 'Company information',
     credentialPath: 'credentialSubject.registrationCountry',
+  },
+  {
+    id: 'businessAddress',
+    label: 'Business address',
+    group: 'Company information',
+    credentialPath: 'credentialSubject.businessAddress',
   },
   {
     id: 'role',
@@ -69,7 +76,14 @@ export const COMPANY_EVIDENCE_CLAIMS: readonly EvidenceClaimDefinition[] = [
     credentialPath: 'credentialSubject.applicationReference',
   },
 ] as const;
+/** Disclosure always forced by attestation formats v1-v3. */
 export const COMPANY_ALWAYS_CLAIMS = ['companyName', 'role', 'walletAddress', 'id'] as const;
+/** Claims every company proof workflow reads, so a response without them cannot verify. */
+export const COMPANY_REQUIRED_CLAIMS = ['companyName', 'role'] as const;
+/** The only company claim a v4 attestation cannot withhold. */
+export const COMPANY_V4_VISIBLE_CLAIMS = ['ecosystemId'] as const;
+/** Company disclosure policy of v4 attestations; older attestations stay on version 2. */
+export const COMPANY_DISCLOSURE_POLICY_VERSION = 3 as const;
 export const COMPANY_REGISTRATION_GROUP = [
   'companyRegistrationNumber',
   'registrationCountry',

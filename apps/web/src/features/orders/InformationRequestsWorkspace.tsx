@@ -5,7 +5,7 @@ import {
 } from '../workspaces/action-counts';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
-import { COMPANY_ALWAYS_CLAIMS } from '@tracechain/shared';
+import { COMPANY_REQUIRED_CLAIMS } from '@tracechain/shared';
 import {
   CompanyRequestFields,
   normalizeCompanyRequestFields,
@@ -875,7 +875,7 @@ function offerStatusLabel(status: CustodyOffer['status']) {
 }
 
 function IngredientCompanyProof({ role, requestId }: { role: WorkspaceRole; requestId: string }) {
-  const [required, setRequired] = useState<string[]>([...COMPANY_ALWAYS_CLAIMS]);
+  const [required, setRequired] = useState<string[]>([...COMPANY_REQUIRED_CLAIMS]);
   const [optional, setOptional] = useState<string[]>([]);
   const [purpose, setPurpose] = useState(
     'Verify requesting company identity before sharing ingredient evidence',

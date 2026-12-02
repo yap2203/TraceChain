@@ -210,6 +210,48 @@ describe('TraceChain SSI foundation', () => {
       expect(credential.credentialSubject.role).toBe(CompanyRole.SUPPLIER);
     });
 
+    it('issues versions 1, 2 and 3 and keeps all of them verifiable', async () => {
+      const base = {
+        applicationReference: `0x${'1'.repeat(64)}`,
+        companyId: 'COMPANY-001',
+        companyName: 'TraceChain Test Company',
+        companyRegistrationNumber: 'COMPANY-001',
+        expirationDate: new Date(Date.now() + 86_400_000),
+        issuerDid: authorityDid,
+        issuerOperatorChainId: SEPOLIA_CHAIN_ID,
+        issuerOperatorWallet: ADMIN_WALLET,
+        role: CompanyRole.SUPPLIER,
+        subjectDid: walletAddressToDid(ADMIN_WALLET),
+        walletAddress: ADMIN_WALLET,
+      };
+      const v3 = { registrationCountry: 'MY', businessAddress: '1 Street', ecosystemId: 'eco' };
+      for (const [version, extra] of [
+        [1, {}],
+        [2, { registrationCountry: 'MY' }],
+        [3, v3],
+      ] as const) {
+        const issued = await issueCompanyRoleCredential(agent, { ...base, ...extra });
+        expect(issued.credential.credentialSchema.id).toBe(
+          `urn:tracechain:schema:company-role:v${version}`,
+        );
+        expect(issued.credential.credentialSubject).toMatchObject(extra);
+        const parsed = companyRoleCredentialSchema.parse(
+          JSON.parse(JSON.stringify(issued.credential)),
+        );
+        expect(
+          await verifyCompanyRoleCredential(agent, parsed, ADMIN_WALLET, authorityDid),
+        ).toMatchObject({ verified: true });
+        if (version === 3) {
+          const stripped = structuredClone(issued.credential);
+          delete stripped.credentialSubject.ecosystemId;
+          expect(companyRoleCredentialSchema.safeParse(stripped).success).toBe(false);
+        }
+      }
+      await expect(
+        issueCompanyRoleCredential(agent, { ...base, businessAddress: '1 Street' }),
+      ).rejects.toThrow(/version 3/);
+    });
+
     it('binds company claims to the SIWE wallet but has no separate holder-key binding', () => {
       expect(credential.credentialSubject.id).toBe(walletAddressToDid(ADMIN_WALLET));
       expect(credential.credentialSubject.walletAddress).toBe(ADMIN_WALLET);

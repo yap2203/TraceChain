@@ -75,7 +75,7 @@ export interface OrderCredentialDraft {
 export const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 export const sha256 = (value: string) => `0x${createHash('sha256').update(value).digest('hex')}`;
 /** CredentialRegistry.CredentialStatus: 1 Active, 2 Suspended, 3 Revoked. */
-const chainStatus = (status: number): OrderCredentialStatus =>
+export const chainStatus = (status: number): OrderCredentialStatus =>
   status === 3 ? 'REVOKED' : status === 2 ? 'SUSPENDED' : 'REGISTERED';
 const logDegraded = (message: string, error: unknown) =>
   console.warn(message, { name: (error as Error)?.name, code: (error as { code?: string })?.code });
@@ -155,7 +155,7 @@ export abstract class OrderCredentialService<
     return new OrderCredentialError(code, message, status);
   }
 
-  private isOurs(
+  protected isOurs(
     chain: ChainOrderCredential,
     record: R,
     order: { seller?: string; buyer?: string },
@@ -342,6 +342,30 @@ export abstract class OrderCredentialService<
     };
     if (!record || !ours) return { ...base, verification: null };
 
+    const { sdJwt, claims, verification } = await this.verifyRegistered(
+      orderId,
+      order,
+      record,
+      ours,
+    );
+    return {
+      ...base,
+      verification,
+      // The full SD-JWT lets its reader present it, so only the holder receives it.
+      ...(same(actor, order.order.buyer) && claims ? { credential: { sdJwt, claims } } : {}),
+    };
+  }
+
+  /**
+   * Checks the stored full copy against the order and its registration. `claims` is present only
+   * when it may be disclosed; `sdJwt` is the full credential, so the caller decides who reads it.
+   */
+  protected async verifyRegistered(
+    orderId: string,
+    order: O,
+    record: R,
+    chain: ChainOrderCredential,
+  ) {
     const sdJwt = await this.storedSdJwt(record);
     const ecosystemId = this.ecosystemId();
     const agent = await this.agent();
@@ -357,27 +381,21 @@ export abstract class OrderCredentialService<
         now: this.now(),
       }).catch(() => undefined);
     const checks = {
-      hashMatches: same(sha256(sdJwt), ours.credentialHash),
+      hashMatches: same(sha256(sdJwt), chain.credentialHash),
       // isOurs already bound issuer, holder and type to the order.
-      credentialValid: ours.valid,
+      credentialValid: chain.valid,
       // Signature, trusted issuer DID, type, ecosystem, order, batch, holder and expiry.
       signedClaimsValid:
         !!claims &&
         same(claims.credentialId, record.credentialId) &&
         same(this.claimedIssuerWallet(claims), order.order.seller),
-      orderActive: !orderDead,
+      orderActive: !this.isDead(order, this.now()),
     };
     return {
-      ...base,
-      verification: { verified: Object.values(checks).every(Boolean), checks },
-      // The full SD-JWT lets its reader present it, so only the holder receives it.
+      sdJwt,
       // Claims of a revoked credential are hidden from everyone.
-      ...(same(actor, order.order.buyer) &&
-      claims &&
-      checks.hashMatches &&
-      chainStatus(ours.status) !== 'REVOKED'
-        ? { credential: { sdJwt, claims } }
-        : {}),
+      claims: checks.hashMatches && chainStatus(chain.status) !== 'REVOKED' ? claims : undefined,
+      verification: { verified: Object.values(checks).every(Boolean), checks },
     };
   }
 
@@ -522,7 +540,7 @@ export abstract class OrderCredentialService<
     return { gateway, order, actor, role: session.role };
   }
 
-  private async requireIssuer(sessionId: string | undefined, orderId: string) {
+  protected async requireIssuer(sessionId: string | undefined, orderId: string) {
     const value = await this.participant(sessionId, orderId);
     const { issuer, issuerRole, codePrefix, label } = this.policy;
     if (value.role !== issuerRole || !same(value.order.order.seller, value.actor))
@@ -549,7 +567,7 @@ export abstract class OrderCredentialService<
     }
   }
 
-  private key(orderId: string) {
+  protected key(orderId: string) {
     return `${this.dependencies.gateway().deployment}:${orderId.toLowerCase()}`;
   }
 
@@ -594,7 +612,7 @@ export abstract class OrderCredentialService<
   }
 
   // shortcut: serialises within one API process only, like the other JSON workflows.
-  private async serial<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  protected async serial<T>(key: string, operation: () => Promise<T>): Promise<T> {
     const next = (this.pending.get(key) ?? Promise.resolve())
       .catch(() => undefined)
       .then(operation);

@@ -1,4 +1,4 @@
-import { id, ZeroHash } from 'ethers';
+import { id, ZeroAddress, ZeroHash } from 'ethers';
 
 import {
   OrderCredentialGateway,
@@ -9,7 +9,12 @@ import type { ChainRecord } from '../orders/orders.gateway.js';
 
 export const PRODUCT_CREDENTIAL_TYPE = 4;
 
-export type ChainProductOrder = ChainOrderItem;
+export type ChainProductOrder = ChainOrderItem & {
+  /** Assigned carrier of the ProductDelivery record, if any. */
+  distributor?: string;
+  /** Unix seconds; set once the delivery is complete. */
+  deliveredAt?: number;
+};
 export type ChainProductCredential = ChainOrderCredential;
 
 /**
@@ -59,6 +64,11 @@ export class ProductCredentialGateway extends OrderCredentialGateway {
       batchId: requested && requested !== ZeroHash ? requested : order.proposedBatch,
       decision: Number(decision?.status ?? 0),
       deliveryStage: Number(delivery?.stage ?? 0),
+      distributor:
+        delivery?.distributor && delivery.distributor !== ZeroAddress
+          ? String(delivery.distributor)
+          : undefined,
+      deliveredAt: Number(delivery?.deliveredAt ?? 0) || undefined,
     };
   }
 
@@ -82,6 +92,32 @@ export class ProductCredentialGateway extends OrderCredentialGateway {
       ]),
     ]);
     return Boolean(authorized) && Boolean(permitted);
+  }
+
+  /**
+   * The order's latest carrier assignment, or undefined after a decline. A normal accept is not a
+   * new assignment. An unreadable log throws, so access fails closed.
+   * shortcut: the index holds confirmed blocks only, so a decline and re-selection both younger than
+   * CHAIN_EVENT_CONFIRMATIONS still show the previous assignment; an assignment counter in
+   * ProductDelivery would close that at the next redeploy.
+   */
+  async assignment(orderId: string) {
+    const latest = (await this.chain.events('productDelivery', 'ProductDeliveryChanged'))
+      .filter((event) => {
+        const stage = Number(event.stage);
+        // Selection emits stage 2 (mode 1) or 3 (mode 2); stage 1 is a decline.
+        return (
+          String(event.orderId).toLowerCase() === orderId.toLowerCase() &&
+          (stage === 1 || stage === (Number(event.mode) === 1 ? 2 : 3))
+        );
+      })
+      .at(-1);
+    if (!latest || Number(latest.stage) === 1) return undefined;
+    return { marker: String(latest.transactionHash), distributor: String(latest.distributor) };
+  }
+
+  async isActiveDistributor(wallet: string) {
+    return Boolean(await this.chain.read('stakeholders', 'isAuthorized', [wallet, 4]));
   }
 
   async isActiveRetailer(wallet: string) {

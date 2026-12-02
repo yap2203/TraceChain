@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { SDJwtInstance } from '@sd-jwt/core';
 import { Wallet, id } from 'ethers';
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
@@ -15,6 +15,7 @@ import {
   issueIngredientSdJwt,
   verifyIngredientSdJwtPresentation,
   readIngredientSdJwtClaims,
+  issuerInstance,
 } from '../src/credentials/ingredient-sd-jwt.js';
 import {
   issueCompanyIdentitySdJwt,
@@ -243,5 +244,139 @@ describe('TraceChain EIP-712 holder proofs', () => {
     ).rejects.toThrow();
     expect(result.payload.companyName).toBe('Verified company');
     expect(result.payload).not.toHaveProperty('companyId');
+  });
+  it('lets a v4 company attestation withhold every business claim', async () => {
+    const credential = await issueCompanyIdentitySdJwt(agent, {
+      issuerDid: issuer,
+      holderWallet: holder.address,
+      credentialHash: id('source'),
+      sourceCredentialId: 'urn:company:3',
+      sourceCredentialIssuedAt: new Date((now - 10) * 1000).toISOString(),
+      sourceCredentialExpiresAt: new Date((now + 3600) * 1000).toISOString(),
+      claims: {
+        companyName: 'Verified company',
+        walletAddress: holder.address,
+        role: 'SUPPLIER',
+        id: `did:ethr:sepolia:${holder.address}`,
+        businessAddress: '1 Signed Street',
+        ecosystemId: 'acme',
+      },
+      requestId: id('binding'),
+      purpose: 'Generic binding',
+      audience: holder.address,
+      challenge: 'binding',
+      issuedAt: now - 1,
+      expiresAt: now + 3600,
+    });
+    const companyExpected = {
+      audience: verifier.address,
+      challenge: context.challenge,
+      requestId: context.requestId,
+      purpose: context.purpose,
+      now,
+      requiredClaims: [] as string[],
+      walletDomain: expected.walletDomain,
+      wallet: holder.address,
+      batchId: context.batchId,
+      expiresAt: now + 600,
+    };
+    const none = await verifyCompanyIdentitySdJwt(
+      agent,
+      await present(credential, []),
+      companyExpected,
+    );
+    expect(none.payload.vct).toBe('urn:tracechain:company-identity-proof:sd-jwt:v4');
+    expect(none.payload.ecosystemId).toBe('acme');
+    for (const claim of ['companyName', 'role', 'walletAddress', 'id', 'businessAddress'])
+      expect(none.payload).not.toHaveProperty(claim);
+    await expect(
+      verifyCompanyIdentitySdJwt(agent, await present(credential, []), {
+        ...companyExpected,
+        requiredClaims: ['role'],
+      }),
+    ).rejects.toThrow();
+    const shared = await present(credential, ['role', 'walletAddress']);
+    await expect(
+      verifyCompanyIdentitySdJwt(agent, shared, { ...companyExpected, requiredClaims: ['role'] }),
+    ).resolves.toBeDefined();
+    const altered = JSON.parse(shared);
+    const [jwt, first, ...rest] = altered.presentation.split('~');
+    const disclosure = JSON.parse(Buffer.from(first, 'base64url').toString());
+    disclosure[2] = 'RETAILER';
+    altered.presentation = [
+      jwt,
+      Buffer.from(JSON.stringify(disclosure)).toString('base64url'),
+      ...rest,
+    ].join('~');
+    for (const [presentation, change] of [
+      [JSON.stringify(altered), {}],
+      [shared, { challenge: id('next challenge') }],
+      [shared, { wallet: verifier.address }],
+    ] as const)
+      await expect(
+        verifyCompanyIdentitySdJwt(agent, presentation, { ...companyExpected, ...change }),
+      ).rejects.toThrow();
+  });
+  it('still verifies a historical v1 DID-holder company attestation', async () => {
+    const pair = generateKeyPairSync('ed25519');
+    const jwk = pair.publicKey.export({ format: 'jwk' });
+    const bytes = Buffer.concat([Buffer.from([0xed, 1]), Buffer.from(jwk.x!, 'base64url')]);
+    let n = BigInt('0x' + bytes.toString('hex')),
+      encoded = '';
+    const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+    while (n) {
+      encoded = alphabet[Number(n % 58n)] + encoded;
+      n /= 58n;
+    }
+    const key = (await agent.didManagerGet({ did: issuer })).keys.find(
+      (candidate) => candidate.type === 'Secp256k1',
+    )!;
+    const credential = await issuerInstance(agent, key.kid).issue(
+      {
+        iss: issuer,
+        vct: 'urn:tracechain:company-identity-proof:sd-jwt:v1',
+        cnf: { jwk: { kty: 'OKP', crv: 'Ed25519', x: jwk.x! } },
+        iat: now - 1,
+        exp: now + 3600,
+        holderDid: `did:key:z${encoded}`,
+        sourceCredentialHash: id('source'),
+        requestId: context.requestId,
+        purpose: context.purpose,
+        audience: verifier.address,
+        challenge: context.challenge,
+        id: 'did:ethr:sepolia:' + holder.address,
+        walletAddress: holder.address,
+        role: 'SUPPLIER',
+      },
+      undefined,
+      { header: { kid: key.kid, typ: 'dc+sd-jwt' } },
+    );
+    const holderSd = new SDJwtInstance<Record<string, unknown>>({
+      hashAlg: 'sha-256',
+      hasher: async (v) =>
+        Uint8Array.from(
+          createHash('sha256')
+            .update(typeof v === 'string' ? v : Buffer.from(v))
+            .digest(),
+        ),
+      kbSignAlg: 'EdDSA',
+      kbSigner: async (data) =>
+        sign(null, Buffer.from(data), pair.privateKey).toString('base64url'),
+    });
+    const presentation = await holderSd.present(credential, undefined, {
+      kb: { payload: { aud: verifier.address, nonce: context.challenge, iat: now } },
+    });
+    const input = {
+      audience: verifier.address,
+      challenge: context.challenge,
+      requestId: context.requestId,
+      purpose: context.purpose,
+      now,
+      requiredClaims: [],
+    };
+    await expect(verifyCompanyIdentitySdJwt(agent, presentation, input)).resolves.toBeDefined();
+    await expect(
+      verifyCompanyIdentitySdJwt(agent, presentation, { ...input, challenge: id('next') }),
+    ).rejects.toThrow();
   });
 });

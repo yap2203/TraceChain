@@ -67,6 +67,8 @@ export {
   verifyCompanyIdentitySdJwt,
   verifyIssuedCompanyWalletAttestation,
   COMPANY_IDENTITY_BINDING_CLAIMS,
+  COMPANY_IDENTITY_SD_VCT_V3,
+  COMPANY_IDENTITY_SD_VCT_V4,
 } from './credentials/company-identity-sd-jwt.js';
 export * from './credentials/ingredient-details.js';
 export {
@@ -79,6 +81,7 @@ export {
   productQualitySchema,
   PRODUCT_QUALITY_MAX_BYTES,
   issueProductSdJwt,
+  presentProductSdJwt,
   verifyIssuedProductSdJwt,
   verifyProductSdJwtPresentation,
 } from './credentials/product-sd-jwt.js';

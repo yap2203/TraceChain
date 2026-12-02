@@ -12,6 +12,7 @@ export interface CompanyRoleIssuanceRecord {
   companyName: string;
   companyRegistrationNumber: string;
   registrationCountry?: string;
+  ecosystemId?: string;
   credentialHash: string;
   credentialId: string;
   encryptedCredentialCid: string;

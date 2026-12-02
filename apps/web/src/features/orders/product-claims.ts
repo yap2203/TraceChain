@@ -1,3 +1,23 @@
+import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
+
+export const CREDENTIAL_STATUS: Record<string, [string, BadgeVariant]> = {
+  NOT_ISSUED: ['Not issued', 'pending'],
+  PENDING: ['Registration pending', 'pending'],
+  REGISTERED: ['Registered', 'active'],
+  REVOKED: ['Revoked', 'revoked'],
+  SUSPENDED: ['Suspended', 'suspended'],
+};
+export const statusBadge = (status: string): [string, BadgeVariant] =>
+  CREDENTIAL_STATUS[status] ?? ['Status unavailable', 'default'];
+
+export const credentialChecks = (signed: string) =>
+  [
+    ['hashMatches', 'The stored credential matches the on-chain record'],
+    ['credentialValid', 'The on-chain credential is currently valid'],
+    ['signedClaimsValid', signed],
+    ['orderActive', 'The order is still active'],
+  ] as const;
+
 /** Selectable Product Credential fields; mirrors PRODUCT_SELECTIVE_CLAIMS in the SSI package. */
 export const PRODUCT_CLAIMS = [
   ['batchReference', 'Batch reference'],

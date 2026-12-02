@@ -60,9 +60,12 @@ export interface CompanyRoleSsiServiceDependencies {
         companyName: string;
         companyRegistrationNumber: string;
         registrationCountry?: string;
+        businessAddress?: string;
       }
     | undefined
   >;
+  /** Signed into new Company Role credentials; throws when the ecosystem is not configured. */
+  ecosystemId?: () => string;
 }
 
 export class CompanyRoleSsiService {
@@ -205,6 +208,8 @@ export class CompanyRoleSsiService {
         companyName: credential.credentialSubject.companyName,
         companyRegistrationNumber: credential.credentialSubject.companyRegistrationNumber,
         registrationCountry: credential.credentialSubject.registrationCountry,
+        businessAddress: credential.credentialSubject.businessAddress,
+        ecosystemId: credential.credentialSubject.ecosystemId,
         credentialHash: stakeholder.credentialHash,
         credentialId: credential.id,
         encryptedCredentialCid: stakeholder.credentialCid,
@@ -529,6 +534,17 @@ export class CompanyRoleSsiService {
           'Registration country differs from the persisted credential.',
           409,
         );
+      // Only version 3 signs these; an older pending issuance keeps its original version.
+      const signed = credential.credentialSubject;
+      if (
+        (signed.businessAddress && signed.businessAddress !== signedProfile?.businessAddress) ||
+        (signed.ecosystemId && signed.ecosystemId !== this.ecosystemId())
+      )
+        throw new SsiApiError(
+          'ISSUANCE_CONFLICT',
+          'Business address or ecosystem differs from the persisted credential.',
+          409,
+        );
       await this.verifyIssuedCredential(
         agent,
         credential,
@@ -552,8 +568,19 @@ export class CompanyRoleSsiService {
         'Select and verify the company registration country before issuing a new credential.',
         400,
       );
+    // Fail closed rather than silently issuing an older version without these signed claims.
+    const businessAddress = signedProfile?.businessAddress;
+    if (!businessAddress)
+      throw new SsiApiError(
+        'BUSINESS_ADDRESS_REQUIRED',
+        'This application has no verified business address. The company must submit a new application.',
+        409,
+      );
+    const ecosystemId = this.ecosystemId();
     const issued = await issueCompanyRoleCredential(agent, {
-      // New issuance must carry an authority-signed country; existing workflows above retain v1 compatibility.
+      // New issuance is version 3; existing workflows above keep their original version.
+      businessAddress,
+      ecosystemId,
       applicationReference: input.applicationId,
       companyId: `urn:tracechain:company:${companyRegistrationNumber}`,
       companyName,
@@ -588,6 +615,8 @@ export class CompanyRoleSsiService {
       companyName,
       companyRegistrationNumber,
       registrationCountry,
+      // The address stays inside the encrypted payload; this journal is plaintext JSON.
+      ecosystemId,
       credentialHash,
       credentialId,
       encryptedCredentialCid: stored.cid,
@@ -598,6 +627,20 @@ export class CompanyRoleSsiService {
     };
     await repository.save(record);
     return this.issuanceResponse(record, issued.credential, application.status, gateway);
+  }
+
+  private ecosystemId() {
+    try {
+      const value = this.dependencies.ecosystemId?.();
+      if (value) return value;
+    } catch {
+      // Reported below without echoing configuration details.
+    }
+    throw new SsiApiError(
+      'ECOSYSTEM_NOT_CONFIGURED',
+      'Set TRACECHAIN_ECOSYSTEM_ID and TRACECHAIN_ECOSYSTEM_NAME, restart the API, then retry.',
+      503,
+    );
   }
 
   private async issuanceResponse(

@@ -254,6 +254,11 @@ export interface CompanyIdentityProofMaterial {
   claims?: Record<string, unknown>;
   requiredClaims?: string[];
   optionalClaims?: string[];
+  /** Claims the holder cannot withhold from this attestation format. */
+  lockedClaims?: string[];
+  /** Present on v4 attestations only; always visible to the recipient. */
+  ecosystemId?: string;
+  policyVersion?: number;
   audience: string;
   challenge: string;
   credential: Record<string, unknown>;

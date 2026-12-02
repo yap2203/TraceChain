@@ -10,7 +10,8 @@ import {
   VerifyRow,
 } from '../workspaces/shared/ui';
 import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
-import { readable } from './product-claims';
+import { credentialChecks, readable, statusBadge } from './product-claims';
+import { ProductAccessGrant } from './ProductAccessGrant';
 import {
   awaitingConfirmation,
   getProductCredential,
@@ -25,16 +26,6 @@ import {
 } from './ingredient-credential.api';
 import type { OrderCredentialDetail } from './order-credential.api';
 
-const STATUS: Record<OrderCredentialDetail['status'], [string, BadgeVariant]> = {
-  NOT_ISSUED: ['Not issued', 'pending'],
-  PENDING: ['Registration pending', 'pending'],
-  REGISTERED: ['Registered', 'active'],
-  REVOKED: ['Revoked', 'revoked'],
-  SUSPENDED: ['Suspended', 'suspended'],
-};
-const statusBadge = (status: string): [string, BadgeVariant] =>
-  STATUS[status as OrderCredentialDetail['status']] ?? ['Status unavailable', 'default'];
-
 /** For list rows: shows only what the row already carries, with no request of its own. */
 export function ProductCredentialRowBadge({ status }: { status?: string }) {
   if (!status) return null;
@@ -47,13 +38,6 @@ const PRODUCT_STATUS: Record<string, [string, BadgeVariant]> = {
   SUSPENDED: ['Product suspended', 'suspended'],
   RECALLED: ['Product recalled', 'revoked'],
 };
-const checks = (signed: string) =>
-  [
-    ['hashMatches', 'The stored credential matches the on-chain record'],
-    ['credentialValid', 'The on-chain credential is currently valid'],
-    ['signedClaimsValid', signed],
-    ['orderActive', 'The order is still active'],
-  ] as const;
 const blocked = (reason: string, message: string): Record<string, string> => ({
   ADMINISTRATOR_REVOKED: 'The administrator revoked this credential, so it cannot be replaced.',
   ORDER_DEAD: 'This order is cancelled or expired, so the credential cannot be replaced.',
@@ -81,7 +65,7 @@ const KINDS = {
       'Approval is recorded. Register the credential with MetaMask before this order can be dispatched.',
     buyerPending:
       'Waiting for the Manufacturer to register the credential. Dispatch cannot start before then.',
-    checks: checks('The signed details match this order, product and Retailer'),
+    checks: credentialChecks('The signed details match this order, product and Retailer'),
     blocked: blocked(
       'PRODUCT_NOT_TRANSFERABLE',
       'The product cannot currently be transferred, so the credential cannot be replaced.',
@@ -118,7 +102,9 @@ const KINDS = {
       'Approval is recorded. Register the credential with MetaMask. Pickup is blocked and the goods cannot move until then.',
     buyerPending:
       'Waiting for the Supplier to register the credential. Pickup is blocked and the goods cannot move until then.',
-    checks: checks('The signed details match this order, ingredient batch and Manufacturer'),
+    checks: credentialChecks(
+      'The signed details match this order, ingredient batch and Manufacturer',
+    ),
     blocked: blocked(
       'INGREDIENT_NOT_USABLE',
       'The ingredient batch cannot currently be used, so the credential cannot be replaced.',
@@ -410,6 +396,7 @@ function OrderCredentialPanel({
           </dl>
         </>
       )}
+      {kind === 'product' && seller && <ProductAccessGrant orderId={orderId} revision={revision} />}
       {detail.credentialId && (
         <TechnicalDetails
           fields={[

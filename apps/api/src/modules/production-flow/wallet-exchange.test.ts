@@ -10,6 +10,7 @@ import {
   createTraceChainAgent,
   createOrGetAuthorityDid,
   issueCompanyRoleCredential,
+  issueCompanyIdentitySdJwt,
   issueIngredientSdJwt,
   serializeIngredientCredential,
   type TraceChainAgent,
@@ -54,7 +55,7 @@ async function serve(service: ProductionFlowService) {
   if (!server.listening) await new Promise<void>((resolve) => server.once('listening', resolve));
   return server;
 }
-async function setup() {
+async function setup(companyExtra: { businessAddress?: string; ecosystemId?: string } = {}) {
   const supplier = Wallet.createRandom(),
     manufacturer = Wallet.createRandom(),
     retailer = Wallet.createRandom(),
@@ -138,6 +139,7 @@ async function setup() {
       companyName: 'Signed ' + role,
       companyRegistrationNumber: 'REG-' + wallet.slice(2, 6),
       registrationCountry: 'MY',
+      ...companyExtra,
       issuerDid,
       subjectDid: `did:ethr:sepolia:${wallet}`,
       walletAddress: wallet,
@@ -350,8 +352,10 @@ async function setup() {
     verifierAgent: TraceChainAgent,
     trusted = issuerDid,
     sharedListDeadlineMs?: number,
+    ecosystem = 'acme',
   ) {
     return new ProductionFlowService({
+      ecosystemId: () => ecosystem,
       trustedAuthorityDid: async () => trusted,
       agentProvider: async () => verifierAgent,
       authService: auth,
@@ -850,6 +854,136 @@ describe('Wallet exchange across independent API data directories', () => {
       expect(await f.agentB.didManagerFind()).toHaveLength(0);
     },
   );
+  it('lets a version 3 company withhold every claim the workflow does not read', async () => {
+    const f = await setup({ businessAddress: '1 Signed Street', ecosystemId: 'acme' });
+    const presenter = f.manufacturer,
+      verifier = f.supplier;
+    const a = f.service('API-A', f.agentA);
+    f.setPresenter(presenter.address);
+    f.apply((await a.prepareCompanyWalletBinding(presenter.address)).transaction);
+    f.setVerifier(verifier.address);
+    const requestId = id('company-v4');
+    const started = await a.startOrderIdentity(verifier.address, {
+      orderId: requestId,
+      buyer: presenter.address,
+      seller: verifier.address,
+      batchId: f.batchId,
+      purpose: 'Review requesting company',
+      expiresAt: f.now + 600,
+      requiredClaims: [],
+      optionalClaims: ['businessAddress', 'walletAddress'],
+      selectiveDisclosure: true,
+    });
+    // A request stored under the earlier normalisation stays retryable with the same challenge.
+    const repository = (a as any).dependencies.repository;
+    const stored = await repository.findEvidence(requestId);
+    const current = stored.identityProof.requiredClaims;
+    stored.identityProof.requiredClaims = ['companyName', 'role', 'walletAddress', 'id'];
+    stored.identityProof.optionalClaims = ['businessAddress'];
+    await repository.saveEvidence(stored);
+    const context = {
+      orderId: requestId,
+      buyer: presenter.address,
+      seller: verifier.address,
+      batchId: f.batchId,
+      purpose: 'Review requesting company',
+      expiresAt: f.now + 600,
+      requiredClaims: [] as string[],
+      optionalClaims: ['businessAddress', 'walletAddress'],
+      selectiveDisclosure: true,
+    };
+    expect((await a.startOrderIdentity(verifier.address, { ...context })).challenge).toBe(
+      started.challenge,
+    );
+    await expect(
+      a.startOrderIdentity(verifier.address, { ...context, requiredClaims: ['companyId'] }),
+    ).rejects.toMatchObject({ code: 'IDENTITY_REQUEST_EXISTS' });
+    stored.identityProof.requiredClaims = current;
+    stored.identityProof.optionalClaims = ['businessAddress', 'walletAddress'];
+    await repository.saveEvidence(stored);
+    f.apply(started.referenceTransaction);
+    const material: any = await a.getCompanyIdentityProofMaterial(presenter.address, requestId);
+    const elsewhere = f.service('API-A', f.agentA, f.issuerDid, undefined, 'other-ecosystem');
+    await expect(
+      elsewhere.getCompanyIdentityProofMaterial(presenter.address, requestId),
+    ).rejects.toMatchObject({ code: 'COMPANY_CREDENTIAL_INVALID' });
+    const source = JSON.parse(
+      Buffer.from(material.sdJwt.split('.')[1], 'base64url').toString('utf8'),
+    );
+    const mismatched = await issueCompanyIdentitySdJwt(f.agentA, {
+      issuerDid: f.issuerDid,
+      holderWallet: presenter.address,
+      credentialHash: source.sourceCredentialHash,
+      sourceCredentialId: source.sourceCredentialId,
+      sourceCredentialIssuedAt: source.sourceCredentialIssuedAt,
+      sourceCredentialExpiresAt: source.sourceCredentialExpiresAt,
+      claims: { ...material.claims, id: 'did:example:holder', ecosystemId: 'forged' },
+      requestId,
+      purpose: 'Company wallet holder binding',
+      audience: presenter.address,
+      challenge: 'wallet-binding:v1',
+      issuedAt: f.now,
+      expiresAt: f.expires,
+    });
+    await expect(
+      a.presentCompanyIdentityProof(
+        presenter.address,
+        requestId,
+        await f.sign({ ...material, sdJwt: mismatched }, presenter, ['companyName', 'role']),
+      ),
+    ).rejects.toMatchObject({ code: 'IDENTITY_HOLDER_PROOF_INVALID' });
+    await expect(
+      elsewhere.presentCompanyIdentityProof(
+        presenter.address,
+        requestId,
+        await f.sign(material, presenter, ['companyName', 'role']),
+      ),
+    ).rejects.toMatchObject({ code: 'COMPANY_CREDENTIAL_INVALID' });
+    expect(material).toMatchObject({
+      policyVersion: 3,
+      ecosystemId: 'acme',
+      lockedClaims: ['companyName', 'role'],
+      requiredClaims: ['companyName', 'role'],
+    });
+    expect(Object.keys(material.claims).sort()).toEqual([
+      'businessAddress',
+      'companyName',
+      'role',
+      'walletAddress',
+    ]);
+    await expect(
+      a.presentCompanyIdentityProof(
+        presenter.address,
+        requestId,
+        await f.sign(material, presenter, ['companyName']),
+      ),
+    ).rejects.toMatchObject({ code: 'REQUIRED_IDENTITY_CLAIM_MISSING' });
+    // A claim the verifier never asked for is refused.
+    await expect(
+      a.presentCompanyIdentityProof(
+        presenter.address,
+        requestId,
+        await f.sign(material, presenter, ['companyName', 'role', 'companyId']),
+      ),
+    ).rejects.toMatchObject({ code: 'IDENTITY_HOLDER_PROOF_INVALID' });
+    const presentation = await f.sign(material, presenter, ['companyName', 'role']);
+    f.apply(
+      (await a.presentCompanyIdentityProof(presenter.address, requestId, presentation)).transaction,
+    );
+    const verified = await a.verifyCompanyIdentityProof(verifier.address, requestId);
+    expect(verified.credential).toEqual({
+      companyName: 'Signed ' + CompanyRole.MANUFACTURER,
+      role: CompanyRole.MANUFACTURER,
+      ecosystemId: 'acme',
+    });
+    await expect(
+      a.presentCompanyIdentityProof(
+        presenter.address,
+        requestId,
+        await f.sign(material, presenter, ['companyName', 'role', 'businessAddress']),
+      ),
+    ).rejects.toMatchObject({ code: 'IDENTITY_PROOF_REPLAY' });
+  });
   it('refuses to bind a wallet to a Company Role VC from another authority', async () => {
     const f = await setup();
     const a = f.service('API-A', f.agentA, 'did:ethr:sepolia:0x' + '0'.repeat(40));

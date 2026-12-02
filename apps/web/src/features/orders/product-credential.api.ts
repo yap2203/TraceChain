@@ -1,4 +1,5 @@
 import type { WalletProofContext } from '@tracechain/shared';
+import { readableError } from '../../components/ui/feedback';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 import {
   apiBase as base,
@@ -92,3 +93,60 @@ export const declineProductPresentation = (requestId: string) =>
   presentation<{ transaction: PreparedTransaction }>(one(requestId, '/decline'));
 export const rejectProductPresentation = (requestId: string, reason: string) =>
   presentation<{ transaction: PreparedTransaction }>(one(requestId, '/reject'), 'POST', { reason });
+
+export interface ProductAccessGrantState {
+  available: boolean;
+  grant: null | {
+    grantId: string;
+    distributorWallet: string;
+    claims: string[];
+    active: boolean;
+    revokedAt: number | null;
+  };
+}
+export interface SharedProductCredential {
+  orderId: string;
+  productBatchId: string;
+  status: string;
+  verification: NonNullable<ProductCredentialDetail['verification']>;
+  claims?: Record<string, unknown>;
+}
+
+/** null means the API has no such route (older server), so the screen hides the feature. */
+async function accessRequest<T>(orderId: string, path: string, body?: object): Promise<T | null> {
+  const response = await fetch(
+    `${base}/api/product-credentials/${encodeURIComponent(orderId)}${path}`,
+    {
+      method: body ? 'POST' : 'GET',
+      credentials: 'include',
+      ...(body
+        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+        : {}),
+    },
+  );
+  if (response.ok) return response.json();
+  const error = (await response.json().catch(() => ({}))).error;
+  if (response.status === 404 && !error?.code) return null;
+  // Not thrown through failRequest: these states are shown in place and must not toast.
+  throw Object.assign(
+    new Error(readableError(error?.message, 'Carrier access is unavailable right now.')),
+    { code: error?.code as string | undefined },
+  );
+}
+export const getProductAccessGrant = (orderId: string) =>
+  accessRequest<ProductAccessGrantState>(orderId, '/access-grant');
+export const saveProductAccessGrant = (orderId: string, claims: string[]) =>
+  accessRequest<ProductAccessGrantState>(orderId, '/access-grant', { claims });
+export const revokeProductAccessGrant = (orderId: string) =>
+  accessRequest<ProductAccessGrantState>(orderId, '/access-grant/revoke', {});
+export async function getSharedProductCredential(
+  orderId: string,
+): Promise<SharedProductCredential | null> {
+  const result = await accessRequest<
+    Omit<SharedProductCredential, 'claims'> & { credential?: { claims: Record<string, unknown> } }
+  >(orderId, '/shared');
+  if (!result) return null;
+  // The SD-JWT is dropped here so it never reaches component state.
+  const { credential, ...shared } = result;
+  return { ...shared, claims: credential?.claims };
+}

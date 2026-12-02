@@ -199,7 +199,8 @@ it('opens a two-step company evidence request for the distributor', async () => 
   expect(screen.getByText('Step 1 of 2 · Configure request')).toBeTruthy();
   expect(screen.getByText('Bayu Food Logistics · Distributor')).toBeTruthy();
   expect(screen.getByText('Rimba Cocoa Ingredients · Supplier')).toBeTruthy();
-  expect(screen.getByText('4 fields selected')).toBeTruthy();
+  // Only name and role start requested; wallet and Subject DID are not asked for by default.
+  expect(screen.getByText('2 fields selected')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Review request' })).toHaveProperty('disabled', true);
   fireEvent.change(screen.getByLabelText('Presentation deadline *'), {
     target: { value: '2099-01-01T12:00' },

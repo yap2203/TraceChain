@@ -42,7 +42,7 @@ export function CompanyIdentityProofAction({
     try {
       const value = await getCompanyIdentityProofMaterial(requestId);
       setMaterial(value);
-      setSelected(value.requiredClaims ?? []);
+      setSelected([...new Set([...(value.requiredClaims ?? []), ...(value.lockedClaims ?? [])])]);
     } catch (cause) {
       setError(reportError(cause, 'Identity preview failed.'));
     } finally {
@@ -57,7 +57,10 @@ export function CompanyIdentityProofAction({
       : undefined;
     try {
       if (!material) throw new Error('Preview the requested claims before approving.');
-      const presentation = await signCompanyPresentation(material, selected);
+      const presentation = await signCompanyPresentation(
+        material,
+        selected.filter((claim) => claim in values),
+      );
       const result = await presentCompanyIdentityProof(requestId, presentation);
       if (result.transaction && result.actorWallet)
         await submitProductionTransaction(result.transaction, result.actorWallet);
@@ -88,9 +91,10 @@ export function CompanyIdentityProofAction({
     string,
     unknown
   >;
-  const required = [
-    ...new Set([...(material?.requiredClaims ?? []), ...COMPANY_ALWAYS_CLAIMS]),
-  ].filter((claim) => claim in values);
+  const locked = material?.lockedClaims ?? COMPANY_ALWAYS_CLAIMS;
+  const required = [...new Set([...(material?.requiredClaims ?? []), ...locked])].filter(
+    (claim) => claim in values,
+  );
   const missingRequired = !!material?.requiredClaims?.some((key) => !material.claims?.[key]);
   const pending = status.status === 'REQUESTED';
   return (
@@ -139,6 +143,8 @@ export function CompanyIdentityProofAction({
             required={required}
             selected={selected}
             selectable
+            locked={locked}
+            ecosystemId={material.ecosystemId}
             onToggle={(claim) =>
               setSelected(toggleCompanyDisclosure(selected, claim, !selected.includes(claim)))
             }

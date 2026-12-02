@@ -1,3 +1,13 @@
+# Company disclosure, policy version 3 (2026-12-03)
+
+New Company Role VCs use `urn:tracechain:schema:company-role:v3` (adds `businessAddress` and
+`ecosystemId`). Wallet-bound attestations of a v3 source use
+`urn:tracechain:company-identity-proof:sd-jwt:v4`: every business field, including name, role, wallet
+and subject DID, is the holder's choice. `ecosystemId`, issuer, type, validity, source reference and
+holder binding stay visible. Current company proof requests still mark name and role as required; a
+holder who withholds them declines. Sources without `ecosystemId`, and existing bindings, keep the
+older formats and rules. The version 2 text below describes those.
+
 # Company and Ingredient presentation policy, version 2
 
 **Current UI scope (2026-11-19):** Processing and quality-evidence inputs are removed

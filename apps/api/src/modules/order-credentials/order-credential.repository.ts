@@ -23,16 +23,16 @@ export interface OrderCredentialRecord {
   revokedCredentialIds?: string[];
 }
 
-export interface OrderCredentialRepository<R extends OrderCredentialRecord> {
+export interface OrderCredentialRepository<R extends { credentialId: string }> {
   list(): Promise<Record<string, R>>;
   /** Fails when the key already has a record. */
   create(key: string, record: R): Promise<void>;
-  /** Fails unless the stored record still has `credentialId`. */
-  update(key: string, credentialId: string, record: R): Promise<void>;
+  /** Fails unless the stored record still has this version token (by default `credentialId`). */
+  update(key: string, token: string, record: R): Promise<void>;
 }
 
 export class JsonOrderCredentialRepository<
-  R extends OrderCredentialRecord,
+  R extends { credentialId: string },
 > implements OrderCredentialRepository<R> {
   private writeQueue: Promise<unknown> = Promise.resolve();
 
@@ -54,8 +54,13 @@ export class JsonOrderCredentialRepository<
     return this.write(key, record, (current) => !current);
   }
 
-  update(key: string, credentialId: string, record: R) {
-    return this.write(key, record, (current) => current?.credentialId === credentialId);
+  update(key: string, token: string, record: R) {
+    return this.write(key, record, (current) => !!current && this.token(current) === token);
+  }
+
+  /** What a stored record must still carry for `update` to replace it. */
+  protected token(record: R) {
+    return record.credentialId;
   }
 
   private write(key: string, record: R, allowed: (current: R | undefined) => boolean) {

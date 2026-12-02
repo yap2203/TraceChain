@@ -15,6 +15,7 @@ vi.mock('./orders.api', () => ({
   })),
   savePickupPlan: vi.fn(),
 }));
+vi.mock('./ProductAccessGrant', () => ({ SharedProductDetails: () => null }));
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: m.sign,
 }));

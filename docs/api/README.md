@@ -896,3 +896,30 @@ frontend/API origins.
 New phone labels require an absolute, non-localhost HTTPS frontend origin. Localhost links already
 issued remain decodable for development, but the label UI now refuses to generate new localhost or
 HTTP labels. Missing/invalid public configuration displays a QR error without hiding product details.
+
+## Product access grants
+
+Base path `/api/product-credentials/:orderId`, session cookie.
+
+| Method and path             | Caller               | Response                                     |
+| --------------------------- | -------------------- | -------------------------------------------- |
+| `GET /access-grant`         | Manufacturer         | `{ available, grant }`                       |
+| `POST /access-grant`        | Manufacturer         | Body `{ claims }`; creates or replaces       |
+| `POST /access-grant/revoke` | Manufacturer         | `{ available, grant }`                       |
+| `GET /shared`               | Assigned Distributor | Status, checks and the partial SD-JWT/claims |
+
+`grant` is `null` or `{ grantId, distributorWallet, claims, active, revokedAt }` (Unix seconds).
+`quantity` and `unit` are always added. `status` on `/shared` is the credential status. A revoked
+credential returns failed checks and no `credential`. The full SD-JWT is never sent.
+
+Errors: `ACCESS_NOT_SHARED` (404), `ACCESS_ENDED` (403), `DISTRIBUTOR_REQUIRED` (403),
+`ACCESS_DISCLOSURE_FAILED` (503), `DISTRIBUTOR_NOT_ASSIGNED`, `DISTRIBUTOR_NOT_AUTHORIZED`,
+`ASSIGNMENT_NOT_CONFIRMED` (409, retry after confirmations), `ACCESS_GRANT_NOT_FOUND` (404). An
+unreadable event log returns 503 and shares nothing.
+
+## Company credential v3 and proof v4
+
+Issuance can return `ECOSYSTEM_NOT_CONFIGURED` (503) or `BUSINESS_ADDRESS_REQUIRED` (409). Company
+proof material adds `lockedClaims` and, for v4, `ecosystemId`; presenting without name or role
+returns `REQUIRED_IDENTITY_CLAIM_MISSING`. Company proof endpoints can also return
+`ECOSYSTEM_NOT_CONFIGURED`.

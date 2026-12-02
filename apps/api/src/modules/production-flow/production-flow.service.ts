@@ -19,7 +19,7 @@ import {
   issueCompanyIdentitySdJwt,
   verifyCompanyIdentitySdJwt,
   verifyIssuedCompanyWalletAttestation,
-  COMPANY_IDENTITY_BINDING_CLAIMS,
+  COMPANY_IDENTITY_SD_VCT_V4,
   type IngredientCredential,
   type TraceChainAgent,
   TRACECHAIN_DEMO_AUTHORITY_NAME,
@@ -34,6 +34,9 @@ import {
 import { ingredientClaimLabel, ingredientDetailClaims } from '@tracechain/shared';
 import {
   COMPANY_ALWAYS_CLAIMS,
+  COMPANY_DISCLOSURE_POLICY_VERSION,
+  COMPANY_REQUIRED_CLAIMS,
+  COMPANY_V4_VISIBLE_CLAIMS,
   companyDisclosureGroup,
   ingredientDisclosureErrors,
   ingredientPolicyRequirements,
@@ -97,6 +100,8 @@ interface Dependencies {
   agentProvider: TraceChainAgentProvider;
   /** DID of the configured TraceChain authority: the only trusted Company Role VC issuer. */
   trustedAuthorityDid?: () => Promise<string>;
+  /** This deployment's ecosystem; a Company Role VC that signs another one is refused. */
+  ecosystemId?: () => string;
   authService: AuthService;
   clock?: () => Date;
   contentStore: CredentialContentStore;
@@ -197,9 +202,20 @@ export class ProductionFlowService {
     const session = context.deliveryOrderId
       ? await this.requireRole(sessionId, CompanyRole.DISTRIBUTOR, 'RECEIVE_TRANSFER')
       : await this.requireEitherRole(sessionId);
+    // Requests stored before v4 also forced wallet and DID; a retry must still match them.
+    let earlierClaims: { required: string[]; optional: string[] } | undefined;
     if (context.selectiveDisclosure) {
-      context.requiredClaims = [
+      const required = [
         ...new Set([...COMPANY_ALWAYS_CLAIMS, ...companyDisclosureGroup(context.requiredClaims)]),
+      ];
+      earlierClaims = {
+        required,
+        optional: companyDisclosureGroup(context.optionalClaims ?? []).filter(
+          (key) => !required.includes(key),
+        ),
+      };
+      context.requiredClaims = [
+        ...new Set([...COMPANY_REQUIRED_CLAIMS, ...companyDisclosureGroup(context.requiredClaims)]),
       ];
       context.optionalClaims = companyDisclosureGroup(context.optionalClaims ?? []).filter(
         (key) => !context.requiredClaims.includes(key),
@@ -236,10 +252,15 @@ export class ProductionFlowService {
       if (
         previous.identityProof.purpose === context.purpose &&
         previous.identityProof.expiresAt === context.expiresAt &&
-        canonical(previous.identityProof.requiredClaims ?? []) ===
-          canonical(context.requiredClaims) &&
-        canonical(previous.identityProof.optionalClaims ?? []) ===
-          canonical(context.optionalClaims ?? []) &&
+        [
+          { required: context.requiredClaims, optional: context.optionalClaims ?? [] },
+          ...(earlierClaims ? [earlierClaims] : []),
+        ].some(
+          (claims) =>
+            canonical(previous.identityProof!.requiredClaims ?? []) ===
+              canonical(claims.required) &&
+            canonical(previous.identityProof!.optionalClaims ?? []) === canonical(claims.optional),
+        ) &&
         Boolean(previous.identityProof.selectiveDisclosure) === Boolean(context.selectiveDisclosure)
       )
         return {
@@ -340,6 +361,30 @@ export class ProductionFlowService {
 
   constructor(private readonly dependencies: Dependencies) {
     this.clock = dependencies.clock ?? (() => new Date());
+  }
+
+  /** Versions 1 and 2 sign no ecosystem and are not checked. */
+  private requireOwnEcosystem(source: { credentialSubject: { ecosystemId?: string } }) {
+    const signed = source.credentialSubject.ecosystemId;
+    if (!signed) return;
+    let configured: string | undefined;
+    try {
+      configured = this.dependencies.ecosystemId?.();
+    } catch {
+      // Reported below without echoing configuration details.
+    }
+    if (!configured)
+      throw new ProductionFlowApiError(
+        'ECOSYSTEM_NOT_CONFIGURED',
+        'The ecosystem is not configured, so this company credential cannot be checked.',
+        503,
+      );
+    if (signed !== configured)
+      throw new ProductionFlowApiError(
+        'COMPANY_CREDENTIAL_INVALID',
+        'The Company Role Credential belongs to another ecosystem.',
+        409,
+      );
   }
 
   private async trustedAuthorityDid() {
@@ -537,6 +582,7 @@ export class ProductionFlowService {
     );
     if (!verified.verified || normalizeHash(verified.credentialHash!) !== normalizeHash(hash))
       throw this.recordMismatch('The current Company Role Credential could not be verified.');
+    this.requireOwnEcosystem(credential);
     const binding = await refs.binding(session.address);
     let sdJwt: string;
     let bindingTransaction;
@@ -588,6 +634,8 @@ export class ProductionFlowService {
       attestation.sourceCredentialIssuedAt !== credential.issuanceDate ||
       attestation.sourceCredentialExpiresAt !== credential.expirationDate ||
       !sameAddress(cnf.wallet ?? '', session.address) ||
+      (attestation.vct === COMPANY_IDENTITY_SD_VCT_V4 &&
+        attestation.ecosystemId !== credential.credentialSubject.ecosystemId) ||
       cnf.proof !== 'tracechain:eip712:holder:v1' ||
       Object.entries(credential.credentialSubject).some(
         ([key, value]) => key in attestation && canonical(value) !== canonical(attestation[key]),
@@ -596,29 +644,30 @@ export class ProductionFlowService {
       throw this.recordMismatch(
         'The issuer-authorized wallet attestation differs from the current Company Role Credential.',
       );
+    const version4 = attestation.vct === COMPANY_IDENTITY_SD_VCT_V4;
+    const lockedClaims = [...(version4 ? COMPANY_REQUIRED_CLAIMS : COMPANY_ALWAYS_CLAIMS)];
     return {
       format: 'COMPANY_IDENTITY_SD_JWT' as const,
       sdJwt,
       issuer: issuerIdentity(issuerDid, TRACECHAIN_DEMO_AUTHORITY_NAME),
+      lockedClaims,
+      ecosystemId: version4 ? String(attestation.ecosystemId) : undefined,
       claims: Object.fromEntries(
         Object.entries(credential.credentialSubject).filter(
           ([key]) =>
             key in attestation &&
             [
-              ...COMPANY_ALWAYS_CLAIMS,
+              ...lockedClaims,
               ...companyDisclosureGroup(proof.requiredClaims ?? []),
               ...companyDisclosureGroup(proof.optionalClaims ?? []),
             ].includes(key),
         ),
       ),
       requiredClaims: [
-        ...new Set([
-          ...COMPANY_ALWAYS_CLAIMS,
-          ...companyDisclosureGroup(proof.requiredClaims ?? []),
-        ]),
+        ...new Set([...lockedClaims, ...companyDisclosureGroup(proof.requiredClaims ?? [])]),
       ],
       optionalClaims: proof.optionalClaims,
-      policyVersion: 2,
+      policyVersion: version4 ? COMPANY_DISCLOSURE_POLICY_VERSION : 2,
       audience: proof.audience,
       challenge: proof.challenge,
       requestId: workflow.requestId,
@@ -1327,7 +1376,7 @@ export class ProductionFlowService {
       selectiveDisclosure: true,
       requiredClaims: [
         ...new Set([
-          ...COMPANY_ALWAYS_CLAIMS,
+          ...COMPANY_REQUIRED_CLAIMS,
           ...companyDisclosureGroup(input.requiredClaims ?? []),
         ]),
       ],
@@ -1461,6 +1510,7 @@ export class ProductionFlowService {
           ),
         ),
         policyVersion: 2,
+        lockedClaims: [...COMPANY_ALWAYS_CLAIMS],
         issuer: issuerIdentity(issuerDid, TRACECHAIN_DEMO_AUTHORITY_NAME),
         binding: {
           issuerDid,
@@ -1725,8 +1775,9 @@ export class ProductionFlowService {
     try {
       if (proof.selectiveDisclosure) {
         const disclosed = await readIngredientSdJwtClaims(presentation);
-        const allowed = [
+        const allowed: string[] = [
           ...COMPANY_ALWAYS_CLAIMS,
+          ...COMPANY_V4_VISIBLE_CLAIMS,
           ...companyDisclosureGroup(proof.requiredClaims ?? []),
           ...companyDisclosureGroup(proof.optionalClaims ?? []),
         ];
@@ -3853,6 +3904,13 @@ export class ProductionFlowService {
           },
         );
         const p = result.payload;
+        const version4 = p.vct === COMPANY_IDENTITY_SD_VCT_V4;
+        if (version4 && COMPANY_REQUIRED_CLAIMS.some((claim) => !p[claim]))
+          throw new ProductionFlowApiError(
+            'REQUIRED_IDENTITY_CLAIM_MISSING',
+            'Company name and approved role must be shared for this request.',
+            409,
+          );
         const source = await this.companySource(
           proof.presenterWallet,
           String(p.sourceCredentialHash),
@@ -3865,7 +3923,7 @@ export class ProductionFlowService {
             409,
           );
         if (
-          p.policyVersion === 2 &&
+          Number(p.policyVersion) >= 2 &&
           (p.sourceCredentialId !== source.id ||
             p.sourceCredentialIssuedAt !== source.issuanceDate ||
             p.sourceCredentialExpiresAt !== source.expirationDate)
@@ -3873,17 +3931,20 @@ export class ProductionFlowService {
           throw new Error(
             'The derived proof source credential reference or validity metadata differs from the signed VC.',
           );
+        if (version4 && p.ecosystemId !== source.credentialSubject.ecosystemId)
+          throw new Error('The proof ecosystem differs from the source credential.');
+        const allowed: string[] = [
+          ...(version4
+            ? [...COMPANY_REQUIRED_CLAIMS, ...COMPANY_V4_VISIBLE_CLAIMS]
+            : COMPANY_ALWAYS_CLAIMS),
+          ...companyDisclosureGroup(proof.requiredClaims ?? []),
+          ...companyDisclosureGroup(proof.optionalClaims ?? []),
+        ];
         selectedClaims = Object.fromEntries(
           Object.entries(source.credentialSubject)
             .filter(([key]) => key in p)
             .map(([key, value]) => {
-              if (
-                ![
-                  ...COMPANY_ALWAYS_CLAIMS,
-                  ...companyDisclosureGroup(proof.requiredClaims ?? []),
-                  ...companyDisclosureGroup(proof.optionalClaims ?? []),
-                ].includes(key)
-              )
+              if (!allowed.includes(key))
                 throw new Error('An unrequested company claim was disclosed.');
               if (canonical(value) !== canonical(p[key]))
                 throw new Error('A disclosed company claim differs from the source credential.');
@@ -3897,7 +3958,8 @@ export class ProductionFlowService {
             nonce: walletPresentation ? proof.challenge : p.challenge,
             requestId: walletPresentation ? workflow.requestId : p.requestId,
             purpose: walletPresentation ? proof.purpose : p.purpose,
-            wallet: p.walletAddress,
+            // The wallet signature and cnf.wallet were checked above; v4 may withhold the claim.
+            wallet: walletPresentation ? proof.presenterWallet : p.walletAddress,
             role: p.role,
             exp: walletPresentation ? walletPresentation.proof.context.expiresAt : p.exp,
             credential: source,
@@ -3975,6 +4037,7 @@ export class ProductionFlowService {
           409,
         );
     }
+    this.requireOwnEcosystem(credential.data);
     const agent = await this.dependencies.agentProvider();
     const checked = await verifyCompanyRoleCredential(
       agent,
