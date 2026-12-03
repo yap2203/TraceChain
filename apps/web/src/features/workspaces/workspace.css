@@ -6402,3 +6402,58 @@
     transition: none;
   }
 }
+.application-profile-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+  margin: 16px 0 0;
+}
+.application-profile-fields > div {
+  min-width: 0;
+}
+.application-profile-fields dt {
+  color: var(--c-text2);
+  font-size: var(--text-label, 13px);
+  margin-bottom: 6px;
+}
+.application-profile-fields dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.organisation-profile-form {
+  display: grid;
+  gap: 18px;
+  max-width: 680px;
+}
+.organisation-profile-form input[type='file'] {
+  max-width: 100%;
+}
+.organisation-profile-form p {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--c-text2);
+}
+.organisation-logo-preview {
+  width: 80px;
+  height: 80px;
+  object-fit: contain;
+  border-radius: 12px;
+}
+.application-record-row {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--c-border);
+}
+@media (max-width: 640px) {
+  .application-profile-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .application-record-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+}

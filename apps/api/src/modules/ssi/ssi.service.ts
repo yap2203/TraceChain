@@ -629,6 +629,123 @@ export class CompanyRoleSsiService {
     return this.issuanceResponse(record, issued.credential, application.status, gateway);
   }
 
+  async applicationCredentialStatus(sessionId: string | undefined, applicationId: string) {
+    const session = await this.dependencies.authService.requireSession(sessionId);
+    if (
+      session.onChainAuthorization?.status !== 'AUTHORIZED' ||
+      session.onChainAuthorization.role !== CompanyRole.SYSTEM_ADMIN
+    )
+      throw new SsiApiError(
+        'ADMIN_AUTHORIZATION_REQUIRED',
+        'System Admin authorization is required.',
+        403,
+      );
+    const gateway = this.dependencies.blockchainGateway;
+    const repository = this.dependencies.issuanceRepository;
+    if (!gateway || !repository)
+      throw new SsiApiError(
+        'ISSUANCE_UNAVAILABLE',
+        'Credential status is unavailable. Retry the check.',
+        503,
+      );
+    try {
+      if (getAddress(await gateway.getAdministrator()) !== getAddress(session.address))
+        throw new SsiApiError(
+          'ADMIN_WALLET_MISMATCH',
+          'Use the current administrator wallet.',
+          403,
+        );
+      const application = await gateway.getApplicationForIssuance(applicationId);
+      const record = await repository.find(applicationId);
+      if (
+        record &&
+        (getAddress(record.applicantWallet) !== getAddress(application.applicant) ||
+          record.role !== roleFromContract(application.requestedRole))
+      )
+        throw new Error('Issuance binding mismatch');
+      if (application.status !== 3)
+        return {
+          state: 'NOT_APPROVED' as const,
+          ...(record ? { expirationDate: new Date(record.expiresAt * 1000).toISOString() } : {}),
+        };
+      const stakeholder = await gateway.getStakeholder(application.applicant);
+      const hash = record?.credentialHash ?? stakeholder.credentialHash;
+      if (/^0x0{64}$/i.test(hash)) throw new Error('Original credential reference unavailable');
+      const state = await gateway.getCredentialState(hash);
+      const expirationDate = new Date(
+        (record?.expiresAt ?? stakeholder.credentialExpiresAt) * 1000,
+      ).toISOString();
+      if (stakeholder.status !== 1 || stakeholder.role !== application.requestedRole)
+        return { state: 'INACTIVE' as const, expirationDate };
+      if (state.status === 0 && /^0x0{64}$/i.test(state.credentialId)) {
+        // Registration can only resume the original saved issuance, never mint a replacement.
+        if (
+          !record ||
+          stakeholder.credentialHash.toLowerCase() !== hash.toLowerCase() ||
+          stakeholder.credentialCid !== record.encryptedCredentialCid ||
+          stakeholder.credentialExpiresAt !== record.expiresAt
+        )
+          throw new Error('Original issuance unavailable or inconsistent');
+        if (record.expiresAt * 1000 <= this.clock().getTime())
+          return { state: 'INACTIVE' as const, expirationDate };
+        return { state: 'REGISTRATION_PENDING' as const, expirationDate };
+      }
+      const credential = await gateway.getCredential(state.credentialId);
+      if (
+        (record && record.credentialId.toLowerCase() !== state.credentialId.toLowerCase()) ||
+        credential.credentialType !== 1 ||
+        getAddress(credential.subject) !== getAddress(application.applicant) ||
+        credential.credentialHash.toLowerCase() !== hash.toLowerCase() ||
+        stakeholder.credentialHash.toLowerCase() !== hash.toLowerCase() ||
+        credential.encryptedCid !== stakeholder.credentialCid ||
+        credential.expiresAt !== stakeholder.credentialExpiresAt ||
+        (record &&
+          (credential.encryptedCid !== record.encryptedCredentialCid ||
+            credential.expiresAt !== record.expiresAt))
+      )
+        throw new Error('Credential registration binding mismatch');
+      if (!record) {
+        // Another API may have completed issuance. Recover the application binding from its
+        // verified encrypted credential rather than depending on a copied local journal.
+        const store = this.dependencies.credentialContentStore;
+        if (!store?.retrieveAndDecrypt) throw new Error('Credential content unavailable');
+        const recovered = companyRoleCredentialSchema.parse(
+          JSON.parse(await store.retrieveAndDecrypt(credential.encryptedCid)),
+        );
+        if (
+          recovered.credentialSubject.applicationReference.toLowerCase() !==
+          applicationId.toLowerCase()
+        )
+          throw new Error('Application binding mismatch');
+        const agent = await this.dependencies.agentProvider();
+        await this.verifyIssuedCredential(
+          agent,
+          recovered,
+          application.applicant,
+          await this.authorityDid(agent),
+          hash,
+        );
+      }
+      return {
+        state:
+          state.status === 1 &&
+          credential.expiresAt * 1000 > this.clock().getTime() &&
+          stakeholder.status === 1 &&
+          stakeholder.role === application.requestedRole
+            ? ('ACTIVE' as const)
+            : ('INACTIVE' as const),
+        expirationDate,
+      };
+    } catch (cause) {
+      if (cause instanceof SsiApiError && cause.status === 403) throw cause;
+      throw new SsiApiError(
+        'ISSUANCE_STATUS_UNAVAILABLE',
+        'Credential status could not be checked. Retry before activating.',
+        503,
+      );
+    }
+  }
+
   private ecosystemId() {
     try {
       const value = this.dependencies.ecosystemId?.();

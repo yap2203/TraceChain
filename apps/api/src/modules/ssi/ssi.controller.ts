@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 
 import { AuthError } from '../auth/auth.service.js';
 import {
@@ -13,6 +13,37 @@ export class SsiController {
     private readonly service: CompanyRoleSsiService,
     private readonly sessionCookieName: string,
   ) {}
+
+  getApplicationCredentialStatus = async (
+    request: Request,
+    response: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const applicationId = z
+        .string()
+        .regex(/^0x[0-9a-fA-F]{64}$/)
+        .parse(request.params.applicationId);
+      response.json(
+        await this.service.applicationCredentialStatus(
+          request.cookies?.[this.sessionCookieName],
+          applicationId,
+        ),
+      );
+    } catch (error) {
+      if (error instanceof ZodError) {
+        response
+          .status(400)
+          .json({ error: { code: 'INVALID_REQUEST', message: 'Invalid application ID.' } });
+        return;
+      }
+      if (error instanceof AuthError || error instanceof SsiApiError) {
+        response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        return;
+      }
+      next(error);
+    }
+  };
 
   verifyCompanyRole = async (request: Request, response: Response, next: NextFunction) => {
     try {

@@ -1,5 +1,40 @@
 # TraceChain API
 
+## Company location reconciliation
+
+`GET /api/orders/profile/locations/:location?transactionHash=<locationTx>&warehouseTransaction=<warehouseTx>`
+is a read-only post-registration lookup. Provide the applicable transaction hash(es); at least one
+is required. It returns `{ wallet, chainId, contractAddress, location }` only after the exact owned
+location's confirmed event and metadata checks succeed. When a warehouse transaction is supplied,
+its confirmed event and live warehouse ownership must match too. It never registers or modifies anything.
+
+`409 LOCATION_INDEX_PENDING` means the existing confirmation/index policy has not exposed that record
+yet. RPC/decryption/integrity errors remain errors. The shared profile uses bounded retries after this
+specific write and merges the verified location without waiting for unrelated profile data. A timeout
+offers Retry loading, never an automatic registration retry. Confirmation depth is unchanged.
+
+Profile responses also include public `chainId` and `contractAddress` for deployment-bound recovery.
+
+## Administrator application status and organisation profile
+
+- `GET /api/ssi/company-role/applications/:applicationId/status`: current System Admin only.
+  Returns `{ state, expirationDate? }`. States are `NOT_APPROVED`, `REGISTRATION_PENDING`,
+  `ACTIVE` and `INACTIVE`. Registration pending requires an approved application, an absent registry
+  entry and the original bound issuance record. Registry/content failures return a safe 503, never
+  an incomplete status. The exact saved expiry is returned for retries. Completed issuance can be
+  recognised without a local journal by verifying its encrypted credential and application binding.
+- `GET /api/orders/organisation`: returns `{ actorWallet, branding: { companyName, logoPath?, role } }`.
+- `PUT /api/orders/organisation`: accepts `{ displayName, logo? }`; logo uses the existing catalogue
+  image fields `{ fileName, mimeType, data }` (PNG/JPEG/WebP, up to 2 MB, validated bytes).
+  Omit `logo` to preserve it, or send `null` to remove it. Unknown identity/permission fields are rejected.
+- `GET /api/orders/organisation/logo`: authenticated administrator-only image, with no-store headers.
+
+Organisation reads/writes verify the active authorized session and deployed administrator wallet.
+The profile is encrypted using the existing workflow repository and bound to owner/deployment.
+It needs persistent API data/backups; no new on-chain pointer or cross-device recovery is claimed.
+Display-name/logo changes do not change credentials, authority DID, ecosystem ID or permissions.
+No wallet transaction is needed for this presentation profile.
+
 ## Product Credentials
 
 `orderId` is a 32-byte hex product order. POST requests take no body. Callers other than the order's

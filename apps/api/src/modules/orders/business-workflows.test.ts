@@ -130,6 +130,81 @@ describe('participant pickup planning', () => {
   });
 });
 describe('company-owned location profile', () => {
+  it.each([CompanyRole.SUPPLIER, CompanyRole.MANUFACTURER, CompanyRole.RETAILER])(
+    'reconciles an exact confirmed location for %s after delayed indexing',
+    async (role) => {
+      const f = fixture(carrier, role);
+      await f.service.updateLocationLabel('s', location, 'New site', '10 Site Road');
+      const transactionHash = id('location-transaction');
+      f.gateway.events.mockResolvedValueOnce([]);
+      await expect(
+        f.service.confirmedCompanyLocation('s', location, transactionHash),
+      ).rejects.toMatchObject({ code: 'LOCATION_INDEX_PENDING' });
+      f.gateway.events.mockResolvedValueOnce([
+        { location, company: carrier, detailsHash: id('unknown-label'), transactionHash },
+      ] as any);
+      const result = await f.service.confirmedCompanyLocation('s', location, transactionHash);
+      expect(result.location).toMatchObject({
+        location,
+        label: 'New site',
+        address: '10 Site Road',
+        warehouse: false,
+      });
+      expect(f.gateway.events).toHaveBeenLastCalledWith('orders', 'LocationRegistered', [
+        location,
+        carrier,
+      ]);
+      expect(f.gateway.prepare).not.toHaveBeenCalled();
+    },
+  );
+  it('waits for the warehouse registration event as well as the location, without weakening confirmation policy', async () => {
+    const f = fixture();
+    const transactionHash = id('location-transaction'),
+      warehouseTransaction = id('warehouse-transaction');
+    f.gateway.events.mockImplementation(async (_contract, name) =>
+      name === 'LocationRegistered'
+        ? ([
+            { location, company: carrier, detailsHash: id('unknown-label'), transactionHash },
+          ] as any)
+        : [],
+    );
+    await expect(
+      f.service.confirmedCompanyLocation('s', location, transactionHash, warehouseTransaction),
+    ).rejects.toMatchObject({ code: 'LOCATION_INDEX_PENDING' });
+    f.gateway.events.mockImplementation(async (_contract, name) =>
+      name === 'LocationRegistered'
+        ? ([
+            { location, company: carrier, detailsHash: id('unknown-label'), transactionHash },
+          ] as any)
+        : ([{ location, distributor: carrier, transactionHash: warehouseTransaction }] as any),
+    );
+    expect(
+      (
+        await f.service.confirmedCompanyLocation(
+          's',
+          location,
+          transactionHash,
+          warehouseTransaction,
+        )
+      ).location.warehouse,
+    ).toBe(true);
+  });
+  it('never converts RPC failures, wrong transaction references or another company into a verified location', async () => {
+    const f = fixture(),
+      transactionHash = id('location-transaction');
+    f.gateway.events.mockRejectedValueOnce(new Error('RPC unavailable'));
+    await expect(
+      f.service.confirmedCompanyLocation('s', location, transactionHash),
+    ).rejects.toThrow('RPC unavailable');
+    await expect(
+      f.service.confirmedCompanyLocation('s', location, transactionHash),
+    ).rejects.toMatchObject({ code: 'LOCATION_INDEX_PENDING' });
+    f.gateway.events.mockResolvedValueOnce([{ location, company: buyer, transactionHash }] as any);
+    await expect(
+      f.service.confirmedCompanyLocation('s', location, transactionHash),
+    ).rejects.toMatchObject({ code: 'LOCATION_INDEX_PENDING' });
+    expect(f.gateway.prepare).not.toHaveBeenCalled();
+  });
   it('stores the address in encrypted metadata, preserves it on label-only edits and keeps it out of another company profile', async () => {
     const f = fixture();
     await f.service.updateLocationLabel(

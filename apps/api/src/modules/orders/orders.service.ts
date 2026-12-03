@@ -25,7 +25,7 @@ import {
 import type { ProductionFlowRepository } from '../production-flow/production-flow.repository.js';
 import type { OrdersGateway, ChainRecord } from './orders.gateway.js';
 import type { OrderAction } from './orders.schema.js';
-import { productPresentationSchema } from './orders.schema.js';
+import { productPresentationSchema, organisationProfileSchema } from './orders.schema.js';
 import { supplierStock } from './supplier-stock.js';
 import { readLogistics } from './logistics-state.js';
 import { readBusinessTraceability } from './business-traceability.js';
@@ -1491,8 +1491,118 @@ export class OrdersService {
       wallet: session.address,
       role: session.role,
       locations,
+      chainId: this.gateway.chainId,
+      contractAddress: this.gateway.address,
       initialLocationName,
       initialLocationAddress,
+    };
+  }
+  /** Exact post-write read. The existing confirmed event index remains authoritative. */
+  async confirmedCompanyLocation(
+    sessionId: string | undefined,
+    location: string,
+    transactionHash?: string,
+    warehouseTransaction?: string,
+  ) {
+    const session = await this.session(sessionId);
+    if (session.role === CompanyRole.SYSTEM_ADMIN)
+      throw new OrdersError(
+        'ROLE_NOT_ALLOWED',
+        'Operational locations belong to participating companies.',
+        403,
+      );
+    if (!transactionHash && !warehouseTransaction)
+      throw new OrdersError(
+        'INVALID_REQUEST',
+        'A registration transaction reference is required.',
+        400,
+      );
+    const event = (
+      await this.gateway.events('orders', 'LocationRegistered', [location, session.address])
+    ).find(
+      (entry) =>
+        same(entry.location, location) &&
+        same(entry.company, session.address) &&
+        (!transactionHash || same(entry.transactionHash, transactionHash)),
+    );
+    if (!event)
+      throw new OrdersError(
+        'LOCATION_INDEX_PENDING',
+        'The location transaction is not yet visible in confirmed records. Retry loading.',
+        409,
+      );
+    this.requireResourceOwner(
+      await this.gateway.read('orders', 'locationOwner', [location]),
+      session.address,
+    );
+    const details = await this.readOptionalPrivateRecord({
+      id: location,
+      owner: session.address,
+      cid: event.detailsCid,
+      contentHash: event.detailsHash,
+    });
+    const registeredLabel =
+      typeof details?.label === 'string' ? details.label : 'Registered location';
+    let warehouse = false;
+    if (
+      session.role === CompanyRole.DISTRIBUTOR &&
+      Number(await this.optionalRead('delivery', 'custodyPolicy')) === 1
+    ) {
+      const state = await this.gateway.read('delivery', 'warehouses', [location]);
+      if (warehouseTransaction || same(state.distributor, session.address)) {
+        const registered = (
+          await this.gateway.events('delivery', 'WarehouseRegistered', [location, session.address])
+        ).some(
+          (entry) =>
+            same(entry.location, location) &&
+            same(entry.distributor, session.address) &&
+            (!warehouseTransaction || same(entry.transactionHash, warehouseTransaction)),
+        );
+        if (warehouseTransaction && (!registered || !same(state.distributor, session.address)))
+          throw new OrdersError(
+            'LOCATION_INDEX_PENDING',
+            'Warehouse confirmation is still updating. Retry loading.',
+            409,
+          );
+        warehouse = registered && same(state.distributor, session.address);
+      }
+    } else if (warehouseTransaction)
+      throw new OrdersError(
+        'LOCATION_REGISTRATION_MISMATCH',
+        'Warehouse registration does not match this company or deployment.',
+        409,
+      );
+    const aliasRecord = await this.repository.findPrivate(
+      'products',
+      this.locationLabelKey(location),
+    );
+    const alias =
+      aliasRecord && same(aliasRecord.owner, session.address)
+        ? await this.readPrivateRecord({
+            id: aliasRecord.id,
+            owner: session.address,
+            contentHash: aliasRecord.contentHash,
+            cid: aliasRecord.cid,
+          })
+        : undefined;
+    this.displaySnapshots.invalidate();
+    this.summaryReader?.invalidate();
+    return {
+      wallet: session.address,
+      chainId: this.gateway.chainId,
+      contractAddress: this.gateway.address,
+      location: {
+        location,
+        registeredLabel,
+        label: typeof alias?.label === 'string' ? alias.label : registeredLabel,
+        address:
+          typeof alias?.address === 'string'
+            ? alias.address
+            : typeof details?.address === 'string'
+              ? details.address
+              : undefined,
+        warehouse,
+      },
     };
   }
   async updateLocationLabel(
@@ -2440,8 +2550,116 @@ export class OrdersService {
     };
   }
 
+  private async organisationOwner(sessionId: string | undefined) {
+    const session = await this.authorizedSession(sessionId);
+    if (
+      session.role !== CompanyRole.SYSTEM_ADMIN ||
+      !same(await this.gateway.read('stakeholders', 'administrator'), session.address)
+    )
+      throw new OrdersError(
+        'ADMIN_BRANDING_OWNER_REQUIRED',
+        'Only the current administrator can manage this organisation profile.',
+        403,
+      );
+    return session.address!;
+  }
+
+  private organisationKey(owner: string) {
+    return id(
+      `organisation-profile:${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${owner.toLowerCase()}`,
+    );
+  }
+
+  private async readOrganisation(owner: string) {
+    const key = this.organisationKey(owner);
+    const record = await this.repository.findPrivate('products', key);
+    if (!record)
+      return {
+        displayName: 'TraceChain Authority',
+        logo: undefined as StoredCatalogueImage | undefined,
+      };
+    if (!same(record.owner, owner))
+      throw new OrdersError(
+        'PRESENTATION_OWNER_REQUIRED',
+        'Organisation profile ownership could not be verified.',
+        403,
+      );
+    const value = await this.readPrivateRecord({
+      id: key,
+      owner,
+      contentHash: record.contentHash,
+      cid: record.cid,
+    });
+    if (
+      !value?.tracechainBinding ||
+      typeof value.displayName !== 'string' ||
+      !value.displayName.trim()
+    )
+      throw new OrdersError(
+        'ORGANISATION_PROFILE_UNAVAILABLE',
+        'The organisation profile could not be read.',
+        503,
+      );
+    const image = value.logo ? decodeStoredCatalogueImage(value.logo) : undefined;
+    return {
+      displayName: value.displayName,
+      logo: image
+        ? {
+            version: image.version,
+            data: image.data,
+            mimeType: image.mimeType,
+            width: image.width,
+            height: image.height,
+          }
+        : undefined,
+    };
+  }
+
+  private organisationBranding(
+    owner: string,
+    profile: { displayName: string; logo?: StoredCatalogueImage },
+  ) {
+    return {
+      actorWallet: owner,
+      branding: {
+        companyName: profile.displayName,
+        logoPath: profile.logo ? '/organisation/logo' : undefined,
+        role: CompanyRole.SYSTEM_ADMIN,
+      },
+    };
+  }
+
+  async organisationProfile(sessionId: string | undefined) {
+    const owner = await this.organisationOwner(sessionId);
+    return this.organisationBranding(owner, await this.readOrganisation(owner));
+  }
+
+  async saveOrganisationProfile(sessionId: string | undefined, input: unknown) {
+    const owner = await this.organisationOwner(sessionId);
+    const parsed = organisationProfileSchema.parse(input);
+    // Validate uploaded bytes before writing anything; omitted logo preserves the existing one.
+    const selected = parsed.logo ? validateImage(parsed.logo) : undefined;
+    const current = await this.readOrganisation(owner);
+    const profile = {
+      displayName: parsed.displayName,
+      logo: parsed.logo === null ? undefined : (selected ?? current.logo),
+    };
+    await this.replacePresentationRecord(this.organisationKey(owner), owner, profile);
+    return this.organisationBranding(owner, profile);
+  }
+
+  async organisationLogo(sessionId: string | undefined) {
+    const owner = await this.organisationOwner(sessionId);
+    const profile = await this.readOrganisation(owner);
+    if (!profile.logo)
+      throw new OrdersError('MEDIA_NOT_FOUND', 'No organisation logo is set.', 404);
+    const image = decodeStoredCatalogueImage(profile.logo);
+    return { ...image, fileName: `organisation.${extensionFor(image.mimeType)}` };
+  }
+
   async myBranding(sessionId: string | undefined) {
     const session = await this.authorizedSession(sessionId);
+    if (session.role === CompanyRole.SYSTEM_ADMIN) return this.organisationProfile(sessionId);
     const identity = await this.directory?.resolve(session.address);
     if (!identity)
       throw new OrdersError(

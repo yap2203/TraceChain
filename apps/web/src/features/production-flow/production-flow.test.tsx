@@ -170,6 +170,29 @@ describe('production transaction workflow', () => {
     expect(mocks.getNetwork).toHaveBeenCalled();
     expect(mocks.sendPreparedTransaction).toHaveBeenCalledWith(expect.anything(), TRANSACTION);
   });
+  it('reports submission separately and returns the authoritative receipt only after confirmation', async () => {
+    let confirm!: (value: { status: number; hash: string }) => void;
+    const receipt = { status: 1, hash: 'confirmed-transaction' };
+    mocks.sendPreparedTransaction.mockResolvedValueOnce({
+      hash: receipt.hash,
+      wait: () =>
+        new Promise((resolve) => {
+          confirm = resolve;
+        }),
+    });
+    const submitted = vi.fn();
+    let finished = false;
+    const result = submitProductionTransaction(TRANSACTION, MANUFACTURER, {
+      onSubmitted: submitted,
+    }).then((value) => {
+      finished = true;
+      return value;
+    });
+    await waitFor(() => expect(submitted).toHaveBeenCalledWith(receipt.hash));
+    expect(finished).toBe(false);
+    confirm(receipt);
+    expect(await result).toBe(receipt);
+  });
   it('still rejects a wrong Mobile account before any transaction is submitted', async () => {
     Object.defineProperty(window, 'ethereum', { configurable: true, value: undefined });
     vi.spyOn(metaMaskConnection, 'getConnectedProvider').mockReturnValue({ request: vi.fn() });

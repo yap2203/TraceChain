@@ -190,6 +190,13 @@ export const catalogueImageSchema = z
   })
   .strict();
 
+export const organisationProfileSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(200),
+    logo: catalogueImageSchema.nullable().optional(),
+  })
+  .strict();
+
 export const productPresentationSchema = z
   .object({
     expectedHash: hash,

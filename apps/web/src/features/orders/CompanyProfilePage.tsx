@@ -1,6 +1,23 @@
 import { ApplicationDocumentsPanel } from '../registration/ApplicationDocumentsPanel';
 import { reportError } from '../../components/ui/feedback';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
+import { authRequestScope, subscribeAuthRequestScope } from '../auth/auth-request-scope';
+import { chainConfig } from '../../config/network';
+import { invalidateOperationalData } from '../blockchain/useOperationalData';
+import {
+  reconcileLocation,
+  readPendingLocation,
+  rememberPendingLocation,
+  type PendingLocation,
+} from './location-reconciliation';
+import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import {
   AlertTriangle,
   Building2,
@@ -17,6 +34,7 @@ import {
   prepareOrder,
   prepareLogistics,
   updateLocationLabel,
+  invalidateLocationCaches,
   type CompanyLocation,
   type CompanyProfile,
 } from './orders.api';
@@ -48,11 +66,40 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
     [editing, setEditing] = useState<string>(),
     [editName, setEditName] = useState('');
   const lock = useRef(false);
+  const scope = useSyncExternalStore(subscribeAuthRequestScope, authRequestScope, authRequestScope);
+  const generation = useRef(0),
+    reads = useRef(0),
+    reconciliation = useRef<AbortController | undefined>(undefined);
+  const [pendingLocation, setPendingLocation] = useState<PendingLocation | undefined>(
+    readPendingLocation,
+  );
+  const previousScope = useRef<string | undefined>(undefined);
+  const [phase, setPhase] = useState('');
+  const [reconciling, setReconciling] = useState(false);
+  const [delayed, setDelayed] = useState(false);
   const load = useCallback(async () => {
+    const version = ++reads.current,
+      ownerScope = authRequestScope();
     setError('');
     try {
       const result = await getCompanyProfile();
-      setData(result);
+      if (version !== reads.current || ownerScope !== authRequestScope()) return;
+      setData((current) =>
+        (reconciliation.current || readPendingLocation()) &&
+        current?.wallet.toLowerCase() === result.wallet.toLowerCase()
+          ? {
+              ...result,
+              locations: [
+                ...new Map(
+                  [...current.locations, ...result.locations].map((row) => [
+                    row.location.toLowerCase(),
+                    row,
+                  ]),
+                ).values(),
+              ],
+            }
+          : result,
+      );
       setAddress(
         (current) =>
           current || (!result.locations.length ? (result.initialLocationAddress ?? '') : ''),
@@ -61,40 +108,304 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
         (current) =>
           current || (!result.locations.length ? (result.initialLocationName ?? '') : ''),
       );
+      return result;
     } catch (cause) {
-      setError(reportError(cause, 'Company profile is unavailable.'));
+      if (version === reads.current && ownerScope === authRequestScope())
+        setError(reportError(cause, 'Company profile is unavailable.'));
     }
   }, []);
+  const retainPending = (value: PendingLocation) => {
+    setPendingLocation(value);
+    rememberPendingLocation(value);
+  };
+  const resume = async (value: PendingLocation) => {
+    if (reconciliation.current && !reconciliation.current.signal.aborted) return;
+    const controller = new AbortController();
+    reconciliation.current = controller;
+    const epoch = generation.current,
+      ownerScope = authRequestScope();
+    retainPending(value);
+    setReconciling(true);
+    setDelayed(false);
+    setError('');
+    setNotice('');
+    invalidateLocationCaches();
+    invalidateOperationalData();
+    try {
+      const result = await reconcileLocation(value, controller.signal);
+      if (epoch !== generation.current || ownerScope !== authRequestScope()) return;
+      reads.current += 1; // A pre-confirmation profile response cannot replace this verified row.
+      setData((current) =>
+        current && current.wallet.toLowerCase() === result.wallet.toLowerCase()
+          ? {
+              ...current,
+              locations: [
+                ...current.locations.filter(
+                  (row) => row.location.toLowerCase() !== result.location.location.toLowerCase(),
+                ),
+                result.location,
+              ],
+            }
+          : current,
+      );
+      invalidateLocationCaches();
+      invalidateOperationalData();
+      setPendingLocation(undefined);
+      rememberPendingLocation();
+      setDelayed(false);
+      setName('');
+      setAddress('');
+      setNotice(
+        role === 'distributor' && !result.location.warehouse
+          ? 'Location confirmed. Complete warehouse setup on its card.'
+          : 'Location registered successfully.',
+      );
+    } catch (cause) {
+      if (
+        controller.signal.aborted ||
+        epoch !== generation.current ||
+        ownerScope !== authRequestScope()
+      )
+        return;
+      setDelayed(true);
+      setError(
+        (cause as { status?: number }).status === 403
+          ? 'This location is not available to the current wallet and deployment.'
+          : value.confirmed
+            ? 'The transaction confirmed, but your location list has not updated. Retry loading; do not register it again.'
+            : 'The transaction outcome is not yet available. Check MetaMask activity and retry loading; do not register it again.',
+      );
+    } finally {
+      if (reconciliation.current === controller) {
+        reconciliation.current = undefined;
+        if (epoch === generation.current) setReconciling(false);
+      }
+    }
+  };
   useEffect(() => {
-    void load();
-  }, [load]);
+    const epoch = ++generation.current;
+    if (previousScope.current !== undefined && previousScope.current !== scope)
+      rememberPendingLocation();
+    previousScope.current = scope;
+    setData(undefined);
+    setPendingLocation(readPendingLocation());
+    setDelayed(false);
+    setReconciling(false);
+    setBusy(false);
+    lock.current = false;
+    setPhase('');
+    setNotice('');
+    setAdding(false);
+    setEditing(undefined);
+    setName('');
+    setAddress('');
+    void load().then((result) => {
+      if (!result || epoch !== generation.current) return;
+      const pending = readPendingLocation();
+      if (
+        pending &&
+        pending.wallet.toLowerCase() === result.wallet.toLowerCase() &&
+        pending.chainId === chainConfig.chainId
+      )
+        void resume(pending);
+      else if (pending) {
+        rememberPendingLocation();
+        setPendingLocation(undefined);
+      }
+    });
+    return () => {
+      generation.current += 1;
+      reads.current += 1;
+      reconciliation.current?.abort();
+      reconciliation.current = undefined;
+    };
+  }, [load, scope]);
+  const retryProfile = async () => {
+    const result = await load();
+    const pending = readPendingLocation();
+    if (
+      result &&
+      pending &&
+      pending.wallet.toLowerCase() === result.wallet.toLowerCase() &&
+      pending.chainId === chainConfig.chainId
+    )
+      void resume(pending);
+  };
   const run = async (action: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
     setError('');
     setNotice('');
+    const epoch = generation.current;
     try {
       await action();
-      await load();
-      // Chain events count after the confirmation window; refresh once it passes.
-      setTimeout(() => void load(), 30_000);
+      if (epoch === generation.current) await load();
     } catch (cause) {
-      setError(reportError(cause, 'The change could not be completed.'));
+      if (epoch === generation.current)
+        setError(reportError(cause, 'The change could not be completed.'));
     } finally {
-      lock.current = false;
-      setBusy(false);
+      if (epoch === generation.current) {
+        lock.current = false;
+        setBusy(false);
+      }
     }
   };
-  const publishWarehouse = async (location: string, label: string) => {
+  const publishWarehouse = async (
+    location: string,
+    label: string,
+    onSubmitted?: (hash: string) => void,
+  ) => {
     if (!data) return;
+    const ownerScope = authRequestScope(),
+      epoch = generation.current;
+    setPhase('Location confirmed. Preparing warehouse registration…');
     const prepared = await prepareLogistics({
       action: 'warehouse',
       operationId: crypto.randomUUID(),
       location,
       name: label,
     });
-    await submitProductionTransaction(prepared.transaction, data.wallet);
+    if (ownerScope !== authRequestScope() || epoch !== generation.current)
+      throw new Error('The wallet session changed.');
+    setPhase('Approve warehouse registration in MetaMask');
+    return submitProductionTransaction(prepared.transaction, data.wallet, { onSubmitted });
+  };
+  const completeWarehouse = async (location: CompanyLocation) => {
+    if (lock.current || pendingLocation || !data?.contractAddress) return;
+    const epoch = generation.current;
+    lock.current = true;
+    setBusy(true);
+    setPhase('Approve warehouse registration in MetaMask');
+    let pending: PendingLocation | undefined;
+    try {
+      const base = {
+        location: location.location,
+        wallet: data.wallet,
+        chainId: data.chainId ?? chainConfig.chainId,
+        contractAddress: data.contractAddress,
+        confirmed: true,
+      };
+      const receipt = await publishWarehouse(location.location, location.label, (hash) => {
+        if (epoch !== generation.current) return;
+        pending = { ...base, warehouseTransaction: hash };
+        retainPending(pending);
+        setPhase('Waiting for warehouse transaction confirmation…');
+      });
+      if (epoch !== generation.current) return;
+      if (!receipt?.hash)
+        throw new Error(
+          'Warehouse confirmation is unavailable. Check MetaMask activity before retrying.',
+        );
+      pending = { ...base, warehouseTransaction: receipt.hash };
+      retainPending(pending);
+    } catch (cause) {
+      if (epoch === generation.current && (cause as { code?: string }).code === 'REVERTED') {
+        pending = undefined;
+        setPendingLocation(undefined);
+        rememberPendingLocation();
+      }
+      if (epoch === generation.current && !pending)
+        setError(reportError(cause, 'Warehouse setup could not be completed.'));
+    } finally {
+      if (epoch === generation.current) {
+        lock.current = false;
+        setBusy(false);
+        setPhase('');
+        if (pending) void resume(pending);
+      }
+    }
+  };
+  const register = async () => {
+    if (lock.current || pendingLocation || !data) return;
+    lock.current = true;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    const epoch = generation.current,
+      ownerScope = authRequestScope();
+    const current = () => epoch === generation.current && ownerScope === authRequestScope();
+    let pending: PendingLocation | undefined;
+    try {
+      setPhase('Preparing location registration…');
+      const prepared = await prepareOrder({
+        action: 'location',
+        operationId: crypto.randomUUID(),
+        label: name.trim(),
+        address: address.trim(),
+      });
+      if (!current()) return;
+      const base = {
+        location: prepared.resultId,
+        wallet: data.wallet,
+        chainId: prepared.transaction.chainId,
+        contractAddress: prepared.transaction.to,
+      };
+      setPhase('Approve location registration in MetaMask');
+      const receipt = await submitProductionTransaction(prepared.transaction, data.wallet, {
+        onSubmitted: (hash) => {
+          if (!current()) return;
+          pending = { ...base, transactionHash: hash, confirmed: false };
+          retainPending(pending);
+          setPhase('Waiting for location transaction confirmation…');
+        },
+      });
+      if (!current()) return;
+      if (!receipt?.hash)
+        throw new Error(
+          'The transaction confirmation is unavailable. Check MetaMask before retrying.',
+        );
+      pending = { ...base, transactionHash: receipt.hash, confirmed: true };
+      retainPending(pending);
+      invalidateLocationCaches();
+      invalidateOperationalData();
+      if (role === 'distributor') {
+        setPhase('Location confirmed. Approve warehouse registration in MetaMask');
+        try {
+          const warehouseReceipt = await publishWarehouse(
+            prepared.resultId,
+            name.trim(),
+            (hash) => {
+              if (current() && pending) {
+                pending = { ...pending, warehouseTransaction: hash };
+                retainPending(pending);
+                setPhase('Waiting for warehouse transaction confirmation…');
+              }
+            },
+          );
+          if (!current()) return;
+          if (!warehouseReceipt?.hash) throw new Error('Warehouse confirmation unavailable.');
+          pending = { ...pending, warehouseTransaction: warehouseReceipt.hash };
+          retainPending(pending);
+        } catch (cause) {
+          if (!current()) return;
+          if ((cause as { code?: string; phase?: string }).code === 'REVERTED' && pending) {
+            pending = { ...pending, warehouseTransaction: undefined };
+            retainPending(pending);
+          }
+          /* Only reconcile confirmed steps; never repeat the location registration. */
+        }
+      }
+      setAdding(false);
+    } catch (cause) {
+      if (!current()) return;
+      if ((cause as { code?: string }).code === 'REVERTED' && pending && !pending.confirmed) {
+        pending = undefined;
+        setPendingLocation(undefined);
+        rememberPendingLocation();
+      }
+      if (!pending) setError(reportError(cause, 'Location registration could not be completed.'));
+    } finally {
+      if (current()) {
+        lock.current = false;
+        setBusy(false);
+        setPhase('');
+        if (pending) {
+          setAdding(false);
+          void resume(pending);
+        }
+      }
+    }
   };
   if (!data && !error) return <CompanyProfileSkeleton />;
   const incompleteLocations = data?.locations.filter((location) =>
@@ -107,7 +418,11 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
         sub="Manage your company details and locations used for orders and deliveries."
         action={
           data ? (
-            <Btn icon={<Plus size={16} />} onClick={() => setAdding(true)}>
+            <Btn
+              icon={<Plus size={16} />}
+              disabled={busy || Boolean(pendingLocation)}
+              onClick={() => setAdding(true)}
+            >
               Add location
             </Btn>
           ) : undefined
@@ -115,6 +430,22 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
       />
       {error && <Alert type="error" message={error} />}
       {notice && <Alert type="success" message={notice} />}
+      {phase && <Alert type="info" message={phase} />}
+      {pendingLocation && !busy && !delayed && (
+        <Alert
+          type="info"
+          message={
+            pendingLocation.confirmed
+              ? 'Location confirmed. Updating your locations…'
+              : 'Checking the submitted location transaction…'
+          }
+        />
+      )}
+      {pendingLocation && delayed && (
+        <Btn variant="outline" disabled={reconciling} onClick={() => void resume(pendingLocation)}>
+          Retry loading
+        </Btn>
+      )}
       {!data ? (
         <Card className="workspace-profile-error">
           <AlertTriangle size={22} aria-hidden="true" />
@@ -122,8 +453,8 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
             <strong>Locations could not be loaded</strong>
             <span>Check the connection and try again. Existing records are unchanged.</span>
           </div>
-          <Btn variant="outline" onClick={() => void load()}>
-            Retry
+          <Btn variant="outline" onClick={() => void retryProfile()}>
+            {pendingLocation ? 'Retry loading' : 'Retry'}
           </Btn>
         </Card>
       ) : (
@@ -131,17 +462,26 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
           <div className="profile-summary-grid" aria-label="Location summary">
             <InventorySummaryCard
               label="Total locations"
-              value={data.locations.length}
+              loading={Boolean(pendingLocation) && !delayed}
+              value={pendingLocation && delayed ? 'Pending update' : data.locations.length}
               icon={<MapPin size={20} />}
             />
             <InventorySummaryCard
               label="Active locations"
-              value={data.locations.length - (incompleteLocations?.length ?? 0)}
+              loading={Boolean(pendingLocation) && !delayed}
+              value={
+                pendingLocation && delayed
+                  ? 'Pending update'
+                  : data.locations.length - (incompleteLocations?.length ?? 0)
+              }
               icon={<CheckCircle2 size={20} />}
             />
             <InventorySummaryCard
               label="Incomplete setup"
-              value={incompleteLocations?.length ?? 0}
+              loading={Boolean(pendingLocation) && !delayed}
+              value={
+                pendingLocation && delayed ? 'Pending update' : (incompleteLocations?.length ?? 0)
+              }
               note="Missing address or required warehouse setup"
               icon={<AlertTriangle size={20} />}
             />
@@ -152,14 +492,27 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
               <p>Locations available to your company for operational workflows.</p>
             </div>
             <span>
-              {data.locations.length} {data.locations.length === 1 ? 'location' : 'locations'}
+              {pendingLocation
+                ? delayed
+                  ? 'Location update pending'
+                  : 'Updating locations…'
+                : `${data.locations.length} ${data.locations.length === 1 ? 'location' : 'locations'}`}
             </span>
           </header>
           <section
             className={`workspace-profile-locations${data.locations.length ? '' : ' workspace-profile-locations--empty'}`}
             aria-label="Your registered locations"
           >
-            {!data.locations.length && (
+            {pendingLocation && !delayed && !data.locations.length && (
+              <LoadingIndicator
+                embedded
+                layout="detail"
+                rows={2}
+                columns={2}
+                label="Updating registered location"
+              />
+            )}
+            {!data.locations.length && !pendingLocation && (
               <div className="workspace-profile-empty">
                 <EmptyState
                   icon={<MapPin size={30} />}
@@ -233,13 +586,8 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
                     {role === 'distributor' && !location.warehouse && (
                       <Btn
                         size="sm"
-                        disabled={busy}
-                        onClick={() =>
-                          void run(async () => {
-                            await publishWarehouse(location.location, location.label);
-                            setNotice('Warehouse registration completed.');
-                          })
-                        }
+                        disabled={busy || Boolean(pendingLocation)}
+                        onClick={() => void completeWarehouse(location)}
                       >
                         Complete warehouse setup
                       </Btn>
@@ -310,33 +658,8 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
               </Btn>
               <Btn
                 icon={<Plus size={16} />}
-                disabled={busy || !name.trim() || !address.trim()}
-                onClick={() =>
-                  void run(async () => {
-                    const prepared = await prepareOrder({
-                      action: 'location',
-                      operationId: crypto.randomUUID(),
-                      label: name.trim(),
-                      address: address.trim(),
-                    });
-                    await submitProductionTransaction(prepared.transaction, data.wallet);
-                    if (role === 'distributor') {
-                      try {
-                        await publishWarehouse(prepared.resultId, name.trim());
-                      } catch {
-                        setAdding(false);
-                        setNotice(
-                          'Location registered. Complete warehouse setup using the button on its card.',
-                        );
-                        return;
-                      }
-                    }
-                    setName('');
-                    setAddress('');
-                    setAdding(false);
-                    setNotice('Location registered successfully.');
-                  })
-                }
+                disabled={busy || Boolean(pendingLocation) || !name.trim() || !address.trim()}
+                onClick={() => void register()}
               >
                 {busy ? 'Waiting for confirmation…' : 'Save location'}
               </Btn>

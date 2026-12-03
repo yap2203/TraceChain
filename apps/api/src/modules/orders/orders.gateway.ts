@@ -13,7 +13,7 @@ export interface OrdersGateway {
   chainId: number;
   address: string;
   read(contract: string, method: string, args?: unknown[]): Promise<any>;
-  events(contract: string, event: string): Promise<ChainRecord[]>;
+  events(contract: string, event: string, indexed?: unknown[]): Promise<ChainRecord[]>;
   /** Runs page-display reads through the local read model when the gateway has one. */
   display?<T>(build: () => Promise<T>, refresh?: boolean): Promise<T>;
   prepare(
@@ -152,9 +152,9 @@ export class EthersOrdersGateway implements OrdersGateway {
     if (outputs.length === 1) return plain(result);
     return plain(result, outputs);
   }
-  async events(name: string, event: string) {
+  async events(name: string, event: string, indexed: unknown[] = []) {
     const contract = await this.contract(name);
-    const logs = await queryContractEvents(contract, contract.getEvent(event)());
+    const logs = await queryContractEvents(contract, contract.getEvent(event)(...indexed));
     return logs
       .filter((log) => 'args' in log)
       .map((log) => {

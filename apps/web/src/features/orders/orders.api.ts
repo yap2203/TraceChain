@@ -96,6 +96,12 @@ export interface OrderListOptions {
   refresh?: boolean;
 }
 const freshViews = new Map<string, number>();
+let locationRevision = 0;
+export function invalidateLocationCaches() {
+  locationRevision += 1;
+  freshViews.clear();
+  ordersRequests.clear();
+}
 export const getOrders = (
   scope?:
     | 'supplier-inventory'
@@ -105,11 +111,12 @@ export const getOrders = (
     | 'custody-inventory'
     | 'catalogue',
   options: OrderListOptions = {},
-) => {
+): Promise<OrdersState> => {
   const query = new URLSearchParams(scope ? { scope } : {});
   for (const [key, value] of Object.entries(options))
     if (value !== undefined && key !== 'refresh') query.set(key, String(value));
   const scopeKey = authRequestScope();
+  const locationsAtStart = locationRevision;
   // Saved server records lag a confirmed transaction, so each view reads fresh once after one.
   // Paging, search and filters share a view: the server rebuilds all of them together.
   const view = `${scopeKey}:${scope ?? ''}:${options.orderId ?? ''}`;
@@ -118,13 +125,15 @@ export const getOrders = (
   if (options.refresh || outdated) query.set('refresh', '1');
   const path = query.size ? `?${query}` : '';
   // A request started before the latest transaction is never reused.
-  const key = `${scopeKey}:${writes}:${path}`;
+  const key = `${scopeKey}:${writes}:${locationsAtStart}:${path}`;
   const existing = ordersRequests.get(key);
   if (existing) return existing;
   const pending = request<OrdersState>(path, undefined, 'GET', AbortSignal.timeout(60_000)).then(
     (result) => {
       if (scopeKey !== authRequestScope())
         throw new Error('The wallet session changed. Reload your requests.');
+      if (locationsAtStart !== locationRevision)
+        return getOrders(scope, { ...options, refresh: true });
       freshViews.set(view, writes);
       return result;
     },
@@ -145,6 +154,8 @@ export interface CompanyLocation {
   warehouse: boolean;
 }
 export interface CompanyProfile {
+  chainId?: number;
+  contractAddress?: string;
   wallet: string;
   role: string;
   initialLocationName?: string;
@@ -152,6 +163,28 @@ export interface CompanyProfile {
   locations: CompanyLocation[];
 }
 export const getCompanyProfile = () => request<CompanyProfile>('/profile');
+export interface ConfirmedCompanyLocation {
+  wallet: string;
+  chainId: number;
+  contractAddress: string;
+  location: CompanyLocation;
+}
+export const getConfirmedCompanyLocation = (
+  location: string,
+  transactionHash?: string,
+  warehouseTransaction?: string,
+  signal?: AbortSignal,
+) => {
+  const query = new URLSearchParams();
+  if (transactionHash) query.set('transactionHash', transactionHash);
+  if (warehouseTransaction) query.set('warehouseTransaction', warehouseTransaction);
+  return request<ConfirmedCompanyLocation>(
+    `/profile/locations/${encodeURIComponent(location)}?${query}`,
+    undefined,
+    'GET',
+    signal,
+  );
+};
 export const updateLocationLabel = async (location: string, label: string, address?: string) => {
   const update = () =>
     request<MediaUpdateResult & { location: string; label: string; address?: string }>(
@@ -380,6 +413,16 @@ interface MediaUpdateResult {
 }
 export const getMyCompanyBranding = () =>
   request<{ branding: { companyName: string; logoPath?: string; role: string } }>('/branding/me');
+
+export interface OrganisationProfile {
+  actorWallet: string;
+  branding: { companyName: string; logoPath?: string; role: string };
+}
+export const getOrganisationProfile = () => request<OrganisationProfile>('/organisation');
+export const saveOrganisationProfile = (input: {
+  displayName: string;
+  logo?: CatalogueImageUpload | null;
+}) => request<OrganisationProfile>('/organisation', input, 'PUT');
 export class CatalogueMediaError extends Error {
   constructor(
     readonly reason: 'missing' | 'denied' | 'unavailable',

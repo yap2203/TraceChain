@@ -6,6 +6,7 @@ import type { WorkspaceRole } from './workspace-navigation';
 import { AdminOverview, Applications, CompanyCredentials, DiscrepancyManagement } from './admin';
 import AccessControlScreen from './admin/access-control/AccessControlPage';
 import AdminAuditReport from './admin/audit/AdminAuditReport';
+import { OrganisationProfilePage } from './admin/OrganisationProfilePage';
 import {
   SupplierOverview,
   RegisterBatch,
@@ -157,6 +158,7 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
       />
     );
   if (role === 'admin') {
+    if (tab === 'profile') return <OrganisationProfilePage />;
     if (tab === 'overview') return <AdminOverview onNav={nav} />;
     if (tab === 'applications') return <Applications />;
     if (['credentials', 'accesscontrol', 'stakeholders'].includes(tab))

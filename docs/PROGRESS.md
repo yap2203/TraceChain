@@ -1,5 +1,22 @@
 # Project Progress
 
+## 2026-12-03 - Confirmed location registration readback
+
+- Confirmed cause: Add location declared success on a wallet receipt, immediately read a confirmed-event list (which can legitimately lag on Sepolia), then relied on one uncancelled 30-second refresh. Distributor warehouse registration also needs a separate transaction. Profile reads themselves were not cached.
+- Shared Supplier/Manufacturer/Distributor/Retailer profile now distinguishes preparation, wallet approval, transaction confirmation and location-list reconciliation. Existing cards remain visible; counts/empty states do not claim a completed zero while reconciliation is pending.
+- The exact location/warehouse transaction references are verified through an authenticated targeted read using the unchanged confirmed event index, live ownership and encrypted metadata checks. A verified row is merged immediately; no unrelated full-page reload is required after writing.
+- Post-write reconciliation is deduplicated and bounded: eight sequential attempts with backoff, at most 90 seconds overall and 10 seconds per HTTP attempt. Failure offers read-only Retry loading; no registration is replayed. Public transaction references in the URL support reload recovery, without names, addresses, drafts or secrets. Wallet/session changes abort reads and ignore late responses.
+- Location/warehouse display and selector caches are invalidated; stale pre-write selector responses cannot overwrite newer results. Warehouse second-step rejection preserves the location and exposes the existing Complete warehouse setup action.
+- Validation: 290 Orders/event-index API tests and 123 profile/reconciliation/transaction/auth frontend tests pass. Root typecheck/build and final frontend typecheck/build pass; no live wallet, Sepolia timing or browser visual testing was performed. Contract confirmation policy, environment and stored records are unchanged.
+
+## 2026-12-03 - Application activation and administrator organisation branding
+
+- Application detail checks authoritative credential registration before offering activation. Active credentials show a badge; lifecycle restrictions and read failures never appear as incomplete registration. Retries retain the exact saved expiry and prepare only unfinished transactions, including after approval succeeds but registration is rejected.
+- Application actions use the supported connected wallet transport, including mobile, and explain how to reconnect if none is available. Applicant information now uses responsive, spaced label/value groups.
+- Added `/admin/profile` for organisation display-name/logo editing. Existing encrypted workflow storage, image validation, shared avatars and branding revisions are reused. Every profile/media access verifies current administrator ownership; no signed identity or permission changes and no branding transaction.
+- Organisation profiles are scoped to the administrator and configured deployment. Their discoverable pointer remains in the existing API workflow journal; keep the persistent data directory/backups. This does not introduce cross-device reconstruction or transfer profiles to a replacement administrator.
+- Validation: 314 Orders/SSI API tests and 108 admin/shared/API-wiring frontend tests pass. Root typecheck/build, final frontend typecheck/build, changed-file Prettier and Git whitespace checks pass. No live wallet transactions, deployment or browser visual verification were performed.
+
 ## 2026-12-03 - Focused quality and read-path review
 
 - Fixed an operational-data race: responses started before a confirmed write cannot overwrite a newer request's data, errors or loading state. Background failures retain existing rows.

@@ -1,6 +1,6 @@
 import { getConnectedWalletProvider } from '../auth/metamask-connection';
 import { invalidateNavigationActions } from '../workspaces/action-counts';
-import { BrowserProvider, getAddress, Interface } from 'ethers';
+import { BrowserProvider, getAddress, Interface, type TransactionReceipt } from 'ethers';
 import { BlockchainTimeWaitError, waitForMinedBlockTime } from '@tracechain/shared';
 import { notify } from '../../components/ui/feedback';
 import { beginWorkflowProgress } from '../blockchain/transaction-progress';
@@ -54,6 +54,7 @@ export async function submitProductionTransaction(
   options: {
     signal?: AbortSignal;
     onPhase?: (phase: 'waiting' | 'simulating' | 'submitting') => void;
+    onSubmitted?: (hash: string) => void;
   } = {},
 ) {
   const walletProvider = getConnectedWalletProvider();
@@ -68,6 +69,7 @@ export async function submitProductionTransaction(
       `This transaction requires ${chainConfig.name}.`,
     );
   let submissionStarted = false;
+  let confirmedReceipt: TransactionReceipt | undefined;
   const workflowKey = transaction.nextTransactions?.length
     ? `${authRequestScope()}:${actorWallet.toLowerCase()}:${transaction.chainId}:${transaction.to.toLowerCase()}:${transaction.data}:${transaction.value}`
     : undefined;
@@ -156,6 +158,7 @@ export async function submitProductionTransaction(
       options.onPhase?.('submitting');
       submissionStarted = true;
       const pending = await sendPreparedTransaction(signer, transaction);
+      options.onSubmitted?.(pending.hash);
       const receipt = await pending.wait();
       if (!receipt)
         throw new ProductionTransactionError(
@@ -169,6 +172,7 @@ export async function submitProductionTransaction(
           'The mined blockchain transaction failed. Refresh the record before deciding whether to retry.',
           'mined',
         );
+      confirmedReceipt = receipt;
       invalidateNavigationActions();
       notify('Blockchain transaction confirmed.', 'success');
       if (workflowKey) {
@@ -204,6 +208,7 @@ export async function submitProductionTransaction(
         );
       }
     }
+    return confirmedReceipt;
   } catch (error) {
     if (error instanceof WorkflowContinuationError) throw error;
     if (options.signal?.aborted && !submissionStarted)

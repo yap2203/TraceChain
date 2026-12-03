@@ -1,12 +1,25 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ChainApplication } from './types';
 import { transactionProgress, workflowProgress } from '../../../blockchain/transaction-progress';
 import { TransactionProgress } from '../../../../components/ui/TransactionProgress';
 
-const mocks = vi.hoisted(() => ({ issue: vi.fn(), send: vi.fn(), notify: vi.fn() }));
-vi.mock('../../../auth/auth.api', () => ({ issueCompanyRoleCredential: mocks.issue }));
+const mocks = vi.hoisted(() => ({
+  issue: vi.fn(),
+  send: vi.fn(),
+  notify: vi.fn(),
+  status: vi.fn(),
+  provider: vi.fn(),
+  usedProvider: vi.fn(),
+}));
+vi.mock('../../../auth/auth.api', () => ({
+  issueCompanyRoleCredential: mocks.issue,
+  getApplicationCredentialStatus: mocks.status,
+}));
+vi.mock('../../../auth/metamask-connection', () => ({
+  getConnectedWalletProvider: mocks.provider,
+}));
 vi.mock('../../../blockchain/blockchain.api', () => ({
   sendPreparedTransaction: mocks.send,
   prepareApplicationRejection: vi.fn(async () => ({ chainId: 31337 })),
@@ -17,18 +30,26 @@ vi.mock('../../../registration/ApplicationDocumentsPanel', () => ({
 vi.mock('../../../orders/CatalogueMedia', () => ({ CompanyAvatar: () => null }));
 vi.mock('../../../../components/ui/feedback', () => ({
   notify: mocks.notify,
-  reportError: () => 'Issuance failed.',
+  reportError: (cause: unknown) => (cause instanceof Error ? cause.message : 'Issuance failed.'),
   readableError: (value: string) => value,
 }));
 vi.mock('ethers', async (original) => ({
   ...(await original<typeof import('ethers')>()),
   BrowserProvider: class {
+    constructor(provider: unknown) {
+      mocks.usedProvider(provider);
+    }
     async getSigner() {
       return {};
     }
   },
 }));
 import { AppDetail } from './ApplicationDetail';
+
+beforeEach(() => {
+  mocks.status.mockReset().mockResolvedValue({ state: 'NOT_APPROVED' });
+  mocks.provider.mockReset().mockImplementation(() => window.ethereum);
+});
 
 afterEach(() => {
   cleanup();
@@ -53,8 +74,14 @@ it.each(['pending', 'approved'] as const)(
     };
     mocks.issue.mockImplementation(async () => {
       whileIssuing = transactionProgress();
+      mocks.status.mockResolvedValue({ state: 'ACTIVE' });
       return issued;
     });
+    if (status === 'approved')
+      mocks.status.mockResolvedValue({
+        state: 'REGISTRATION_PENDING',
+        expirationDate: '2028-08-15T12:34:56.000Z',
+      });
     mocks.send.mockResolvedValue({ wait: async () => ({ status: 1 }) });
     const app = {
       id: '0x123',
@@ -78,7 +105,7 @@ it.each(['pending', 'approved'] as const)(
       </>,
     );
     fireEvent.click(
-      screen.getByRole('button', {
+      await screen.findByRole('button', {
         name:
           status === 'pending' ? 'Issue credential & approve' : 'Complete credential activation',
       }),
@@ -129,7 +156,7 @@ it('marks approval as done when only the credential registration is left', async
     previousApplicationId: '0x0',
   } satisfies ChainApplication;
   render(<AppDetail app={app} onBack={() => undefined} onChanged={changed} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Issue credential & approve' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue credential & approve' }));
   fireEvent.click(screen.getByRole('button', { name: 'Issue and approve' }));
   await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
   expect(completed).toBe(1);
@@ -179,8 +206,140 @@ it.each([
     previousApplicationId: '0x0',
   } satisfies ChainApplication;
   render(<AppDetail app={app} onBack={() => undefined} onChanged={async () => undefined} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Issue credential & approve' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue credential & approve' }));
   fireEvent.click(screen.getByRole('button', { name: 'Issue and approve' }));
   const dialog = await screen.findByRole('dialog');
   await waitFor(() => expect(dialog.textContent).toMatch(text));
+});
+
+const approvedApp: ChainApplication = {
+  id: '0x123',
+  applicant: '0x1000000000000000000000000000000000000001',
+  requestedRole: 'Supplier',
+  status: 'approved',
+  companyName: 'Supplier Company',
+  companyRegistrationNumber: 'REG-1',
+  registrationCountry: 'MY',
+  businessAddress: '1 Example Road',
+  submittedAt: 1,
+  updatedAt: 1,
+  profileHash: 'hash',
+  encryptedProfileCid: 'cid',
+  previousApplicationId: '0x0',
+};
+it.each(['ACTIVE', 'INACTIVE', 'NOT_APPROVED'] as const)(
+  'never offers activation when credential state is %s',
+  async (state) => {
+    mocks.status.mockResolvedValue({ state });
+    render(
+      <AppDetail app={approvedApp} onBack={() => undefined} onChanged={async () => undefined} />,
+    );
+    await waitFor(() => expect(screen.queryByText('Checking credential status…')).toBeNull());
+    if (state === 'ACTIVE') expect(screen.getByText('Credential active')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Complete credential activation' })).toBeNull();
+    expect(mocks.issue).not.toHaveBeenCalled();
+  },
+);
+it('shows unavailable rather than incomplete on read failure, with a read-only retry', async () => {
+  mocks.status
+    .mockRejectedValueOnce(new Error('RPC failed'))
+    .mockResolvedValue({ state: 'ACTIVE' });
+  render(
+    <AppDetail app={approvedApp} onBack={() => undefined} onChanged={async () => undefined} />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry status check' }));
+  await screen.findByText('Credential active');
+  expect(mocks.issue).not.toHaveBeenCalled();
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+it('resumes with the exact original expiry and the supported mobile provider without repeating approval', async () => {
+  const expirationDate = '2030-04-15T12:34:56.000Z';
+  mocks.status.mockResolvedValue({ state: 'REGISTRATION_PENDING', expirationDate });
+  const mobile = { request: vi.fn() };
+  mocks.provider.mockReturnValue(mobile);
+  Object.defineProperty(window, 'ethereum', { configurable: true, value: undefined });
+  mocks.issue.mockImplementation(async () => {
+    mocks.status.mockResolvedValue({ state: 'ACTIVE' });
+    return { credentialRegistrationTransaction: { chainId: 31337 } };
+  });
+  mocks.send.mockResolvedValue({ wait: async () => ({ status: 1 }) });
+  render(
+    <AppDetail app={approvedApp} onBack={() => undefined} onChanged={async () => undefined} />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Complete credential activation' }));
+  expect(screen.getByLabelText(/Credential expiration/).hasAttribute('readonly')).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Resume issuance' }));
+  await screen.findByText('Credential active');
+  expect(mocks.issue).toHaveBeenCalledWith(expect.objectContaining({ expirationDate }));
+  expect(mocks.usedProvider).toHaveBeenCalledWith(mobile);
+  expect(mocks.send).toHaveBeenCalledTimes(1);
+});
+it('explains how to reconnect instead of silently returning when the wallet provider is missing', async () => {
+  mocks.provider.mockReturnValue(undefined);
+  mocks.status.mockResolvedValue({
+    state: 'REGISTRATION_PENDING',
+    expirationDate: '2030-04-15T12:34:56.000Z',
+  });
+  render(
+    <AppDetail app={approvedApp} onBack={() => undefined} onChanged={async () => undefined} />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Complete credential activation' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Resume issuance' }));
+  await waitFor(() =>
+    expect(screen.getByRole('dialog').textContent).toContain('Reconnect your administrator wallet'),
+  );
+  expect(mocks.issue).not.toHaveBeenCalled();
+});
+it('groups applicant labels and values in a responsive definition list', async () => {
+  mocks.status.mockResolvedValue({ state: 'ACTIVE' });
+  render(
+    <AppDetail app={approvedApp} onBack={() => undefined} onChanged={async () => undefined} />,
+  );
+  const label = screen.getByText('Business address');
+  expect(label.tagName).toBe('DT');
+  expect(label.nextElementSibling?.tagName).toBe('DD');
+  expect(label.nextElementSibling?.textContent).toBe('1 Example Road');
+});
+
+it('resumes only registration after approval confirms and the second wallet transaction is rejected', async () => {
+  const expirationDate = '2030-08-01T23:59:59.000Z';
+  const approval = { chainId: 31337, data: 'approval' };
+  const registration = { chainId: 31337, data: 'registration' };
+  mocks.provider.mockReturnValue({ request: vi.fn() });
+  mocks.issue
+    .mockImplementationOnce(async () => {
+      mocks.status.mockResolvedValue({ state: 'REGISTRATION_PENDING', expirationDate });
+      return { approvalTransaction: approval, credentialRegistrationTransaction: registration };
+    })
+    .mockImplementationOnce(async () => {
+      mocks.status.mockResolvedValue({ state: 'ACTIVE' });
+      return { credentialRegistrationTransaction: registration };
+    });
+  mocks.send
+    .mockResolvedValueOnce({ wait: async () => ({ status: 1 }) })
+    .mockRejectedValueOnce(new Error('Wallet request rejected'))
+    .mockResolvedValueOnce({ wait: async () => ({ status: 1 }) });
+  const changed = vi.fn(async () => undefined);
+  render(
+    <AppDetail
+      app={{ ...approvedApp, status: 'pending' }}
+      onBack={() => undefined}
+      onChanged={changed}
+    />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue credential & approve' }));
+  fireEvent.change(screen.getByLabelText(/Credential expiration/), {
+    target: { value: '2030-08-01' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Issue and approve' }));
+  const resume = await screen.findByRole('button', { name: 'Resume issuance' });
+  await waitFor(() => expect((resume as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(resume);
+  await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+  expect(mocks.issue.mock.calls.map(([input]) => input.expirationDate)).toEqual([
+    expirationDate,
+    expirationDate,
+  ]);
+  expect(mocks.send.mock.calls.filter(([, tx]) => tx.data === 'approval')).toHaveLength(1);
+  expect(mocks.send.mock.calls.filter(([, tx]) => tx.data === 'registration')).toHaveLength(2);
 });

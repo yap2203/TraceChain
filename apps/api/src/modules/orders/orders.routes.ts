@@ -136,6 +136,21 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     '/profile',
     action((service, session) => service.companyProfile(session)),
   );
+  router.get(
+    '/profile/locations/:location',
+    action((service, session, request) =>
+      service.confirmedCompanyLocation(
+        session,
+        hash.parse(request.params.location),
+        request.query.transactionHash === undefined
+          ? undefined
+          : hash.parse(request.query.transactionHash),
+        request.query.warehouseTransaction === undefined
+          ? undefined
+          : hash.parse(request.query.warehouseTransaction),
+      ),
+    ),
+  );
   router.patch(
     '/profile/locations/:location',
     action((service, session, request) =>
@@ -257,6 +272,34 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     '/branding/me',
     action((service, session) => service.myBranding(session)),
   );
+  router.get(
+    '/organisation',
+    action((service, session) => service.organisationProfile(session)),
+  );
+  router.put(
+    '/organisation',
+    action((service, session, request) => service.saveOrganisationProfile(session, request.body)),
+  );
+  router.get('/organisation/logo', async (request, response, next) => {
+    try {
+      const image = await resolve().organisationLogo(request.cookies?.[cookieName]);
+      response.setHeader('Cache-Control', 'private, no-store');
+      response.setHeader('Content-Type', image.mimeType);
+      response.setHeader('X-Content-Type-Options', 'nosniff');
+      response.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      response.send(image.bytes);
+    } catch (error) {
+      if (error instanceof OrdersError || error instanceof AuthError)
+        response.status(error.status).json({ error: { code: error.code, message: error.message } });
+      else
+        response.status(503).json({
+          error: {
+            code: 'MEDIA_UNAVAILABLE',
+            message: 'Organisation logo is unavailable. Retry.',
+          },
+        });
+    }
+  });
   router.post(
     '/branding/:wallet/logo',
     action((service, session, request) =>

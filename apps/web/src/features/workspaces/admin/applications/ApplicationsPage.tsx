@@ -39,6 +39,7 @@ export function Applications() {
   if (selected)
     return (
       <AppDetail
+        key={selected.id}
         app={selected}
         onBack={() => setSelected(null)}
         onChanged={async () => {

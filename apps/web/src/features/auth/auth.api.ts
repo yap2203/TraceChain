@@ -215,6 +215,16 @@ export interface CompanyRoleIssuanceResponse {
   issuanceState: 'APPLICATION_PENDING' | 'CREDENTIAL_ACTIVE' | 'CREDENTIAL_REGISTRATION_PENDING';
 }
 
+export interface ApplicationCredentialStatus {
+  state: 'NOT_APPROVED' | 'REGISTRATION_PENDING' | 'ACTIVE' | 'INACTIVE';
+  expirationDate?: string;
+}
+export function getApplicationCredentialStatus(applicationId: string) {
+  return apiRequest<ApplicationCredentialStatus>(
+    `/api/ssi/company-role/applications/${applicationId}/status`,
+  );
+}
+
 export function issueCompanyRoleCredential(input: {
   applicationId: string;
   approvedRole: number;

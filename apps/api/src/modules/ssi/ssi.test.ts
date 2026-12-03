@@ -383,6 +383,41 @@ describe('Company Role Credential presentation API', () => {
     expect(active.issuanceState).toBe('CREDENTIAL_ACTIVE');
     expect(active.approvalTransaction).toBeUndefined();
     expect(active.credentialRegistrationTransaction).toBeUndefined();
+    const saved = (await repository.find(applicationId))!;
+    gateway.getStakeholder = async () => ({
+      credentialHash: saved.credentialHash,
+      credentialCid: saved.encryptedCredentialCid,
+      credentialExpiresAt: saved.expiresAt,
+      role: 2,
+      status: 1,
+      updatedAt: 1,
+    });
+    gateway.getCredential = async () => ({
+      credentialHash: saved.credentialHash,
+      encryptedCid: saved.encryptedCredentialCid,
+      expiresAt: saved.expiresAt,
+      subject: applicant.address,
+      issuer: administrator.address,
+      credentialType: 1,
+      status: 1,
+      issuedAt: 1,
+      updatedAt: 1,
+    });
+    const emptyJournal = new JsonCompanyRoleIssuanceRepository(
+      join(directory, 'second-api-empty-issuance.json'),
+    );
+    const secondApi = new CompanyRoleSsiService({
+      ...dependencies,
+      issuanceRepository: emptyJournal,
+      credentialContentStore: {
+        ...contentStore,
+        retrieveAndDecrypt: async () => encryptedSerialized,
+      },
+    });
+    expect(
+      await secondApi.applicationCredentialStatus('admin-session', applicationId),
+    ).toMatchObject({ state: 'ACTIVE' });
+    expect(await emptyJournal.list()).toEqual([]);
   });
 
   it('keeps a pending version 2 issuance on version 2 without the new settings', async () => {

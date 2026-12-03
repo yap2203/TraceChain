@@ -90,7 +90,10 @@ export default function WorkspaceApp({ role }: { role: WorkspaceRole }) {
       identity={
         authenticated && state.authorizationReady && state.address && state.role
           ? {
-              companyName: state.companyName ?? workspaces[role].roleLabel,
+              companyName:
+                (role === 'admin' ? companyBranding.branding?.companyName : undefined) ??
+                state.companyName ??
+                workspaces[role].roleLabel,
               credentialStatus: state.authorizationStatus ?? 'UNAVAILABLE',
               logoPath: companyBranding.branding?.logoPath,
               logoRevision: companyBranding.revision,

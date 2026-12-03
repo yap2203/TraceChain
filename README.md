@@ -16,6 +16,16 @@ share evidence with selected claims only. Anyone can scan a product QR code to s
 
 The [user guide](docs/USER_GUIDE.md) walks through each role.
 
+System Admins can edit their presentation name and logo at **Organisation profile** (`/admin/profile`).
+This changes workspace branding only, not signed credential names, authority DID, ecosystem ID or
+permissions. The encrypted profile uses the existing API workflow storage; retain its persistent
+data directory and matching encryption configuration when restarting or moving the API.
+
+After adding a company location, the profile waits for its confirmed location record before showing
+success. Distributor warehouse setup has a second wallet transaction. If indexing is delayed, use
+**Retry loading**; it does not register the location again. The page URL retains public transaction
+references for reload recovery, with no private location details or session secrets.
+
 ## How it works
 
 - **Web app** (`apps/web`): React and Vite. Users sign in with MetaMask (Sign-In with Ethereum).

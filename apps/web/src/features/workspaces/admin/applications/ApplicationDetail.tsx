@@ -3,10 +3,15 @@ import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { ApplicationDocumentsPanel } from '../../../registration/ApplicationDocumentsPanel';
 import { notify, reportError } from '../../../../components/ui/feedback';
 import { BrowserProvider, id } from 'ethers';
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { targetChainId } from '../../../../config/chain';
-import { issueCompanyRoleCredential } from '../../../auth/auth.api';
+import {
+  getApplicationCredentialStatus,
+  issueCompanyRoleCredential,
+  type ApplicationCredentialStatus,
+} from '../../../auth/auth.api';
+import { getConnectedWalletProvider } from '../../../auth/metamask-connection';
 import {
   prepareApplicationRejection,
   sendPreparedTransaction,
@@ -40,6 +45,42 @@ export function AppDetail({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const workflowPending = useRef(false);
+  const [credentialStatus, setCredentialStatus] = useState<ApplicationCredentialStatus>();
+  const [statusError, setStatusError] = useState('');
+  const [checking, setChecking] = useState(true);
+  const statusRequest = useRef(0);
+  const refreshStatus = useCallback(async () => {
+    const request = ++statusRequest.current;
+    setChecking(true);
+    setStatusError('');
+    try {
+      const value = await getApplicationCredentialStatus(app.id);
+      if (request === statusRequest.current) setCredentialStatus(value);
+      return value;
+    } catch {
+      if (request === statusRequest.current) {
+        setCredentialStatus(undefined);
+        setStatusError('Credential status unavailable. Retry the check before activation.');
+      }
+      return undefined;
+    } finally {
+      if (request === statusRequest.current) setChecking(false);
+    }
+  }, [app.id]);
+  useEffect(() => {
+    setCredentialStatus(undefined);
+    void refreshStatus();
+    return () => {
+      statusRequest.current += 1;
+    };
+  }, [refreshStatus, app.status]);
+  const savedExpiry = credentialStatus?.expirationDate;
+  const registrationPending = credentialStatus?.state === 'REGISTRATION_PENDING';
+  const mayIssue =
+    !checking &&
+    !statusError &&
+    ((app.status === 'pending' && credentialStatus?.state === 'NOT_APPROVED') ||
+      (['pending', 'approved'].includes(app.status) && registrationPending));
 
   const reject = async () => {
     if (workflowPending.current) return;
@@ -48,12 +89,14 @@ export function AppDetail({
       setError(invalid);
       return;
     }
-    if (!window.ethereum || !reason.trim()) return;
     workflowPending.current = true;
     setBusy(true);
     setError('');
     try {
-      const provider = new BrowserProvider(window.ethereum);
+      const connected = getConnectedWalletProvider();
+      if (!connected)
+        throw new Error('Reconnect your administrator wallet from Sign in, then retry.');
+      const provider = new BrowserProvider(connected);
       const signer = await provider.getSigner();
       const prepared = await prepareApplicationRejection({
         applicationId: app.id,
@@ -74,34 +117,55 @@ export function AppDetail({
   };
 
   const approve = async () => {
-    if (workflowPending.current) return;
+    if (workflowPending.current || !mayIssue) return;
     const validationError =
       textError(registrationCountry, 'Registration country', 2) ||
       textError(companyId, 'Company registration number', 120) ||
       textError(companyName, 'Verified company name', 200) ||
-      futureDateError(expirationDate, 'Credential expiration');
+      futureDateError((savedExpiry ?? expirationDate).slice(0, 10), 'Credential expiration');
     if (validationError) {
       setError(validationError);
       return;
     }
-    if (!window.ethereum || !companyId.trim() || !companyName.trim() || !expirationDate) return;
     workflowPending.current = true;
     setBusy(true);
     setError('');
     // Opened before the API call so one loading dialog covers saving and both transactions.
     const progress = beginWorkflowProgress(
-      app.status === 'pending' ? ['Approve application', 'Register credential'] : [],
+      registrationPending
+        ? ['Register credential']
+        : ['Approve application', 'Register credential'],
       0,
       'Saving credential',
     );
     try {
+      const connected = getConnectedWalletProvider();
+      if (!connected)
+        throw new Error('Reconnect your administrator wallet from Sign in, then retry.');
+      const provider = new BrowserProvider(connected);
+      const signer = await provider.getSigner();
+      const current = await refreshStatus();
+      if (!current)
+        throw new Error('Credential status unavailable. Retry the check before activation.');
+      if (current.state === 'ACTIVE') {
+        setApproving(false);
+        await onChanged();
+        return;
+      }
+      if (current.state === 'INACTIVE')
+        throw new Error('This credential is inactive. Review it in Manage companies.');
+      if (app.status === 'approved' && current.state !== 'REGISTRATION_PENDING')
+        throw new Error(
+          'Application approval is not confirmed. Refresh applications before continuing.',
+        );
       const issued = await issueCompanyRoleCredential({
         applicationId: app.id,
         approvedRole: roleNumber(app.requestedRole),
         companyName: companyName.trim(),
         companyRegistrationNumber: companyId.trim(),
         ...(registrationCountry ? { registrationCountry } : {}),
-        expirationDate: new Date(`${expirationDate}T23:59:59.000Z`).toISOString(),
+        expirationDate:
+          current.expirationDate ?? new Date(`${expirationDate}T23:59:59.000Z`).toISOString(),
       });
       const transactions = [
         issued.approvalTransaction,
@@ -110,24 +174,28 @@ export function AppDetail({
         Boolean(transaction),
       );
       // A retry may have only the registration left.
-      if (app.status === 'pending' && transactions.length === 1) progress.advance();
-      const provider = new BrowserProvider(window.ethereum);
-      const signer = await provider.getSigner();
+      if (!registrationPending && app.status === 'pending' && transactions.length === 1)
+        progress.advance();
       for (const prepared of transactions) {
         if (BigInt(prepared.chainId) !== targetChainId)
           throw new Error('The API transaction targets a different chain.');
         const transaction = await sendPreparedTransaction(signer, prepared);
-        if (!(await transaction.wait())) throw new Error('A transaction was not confirmed.');
+        if ((await transaction.wait())?.status !== 1)
+          throw new Error('A transaction was not confirmed. Refresh its status before retrying.');
         progress.advance('Preparing the next transaction');
       }
       progress.finish();
       setApproving(false);
+      const finalStatus = await refreshStatus();
       notify(
-        'Company credential approved and activated. The company can access it from Company identity.',
+        finalStatus?.state === 'ACTIVE'
+          ? 'Company credential active. Available from Company identity.'
+          : 'Transactions confirmed. Refresh to check credential activation.',
         'success',
       );
       await onChanged();
     } catch (cause) {
+      await refreshStatus();
       const message = reportError(cause, 'Credential issuance failed.');
       const code = (cause as { code?: string }).code;
       setError(
@@ -201,16 +269,7 @@ export function AppDetail({
         </div>
         <div style={{ fontWeight: 700, marginBottom: 12 }}>Authoritative local-chain record</div>
         {rows.map(([label, value]) => (
-          <div
-            key={label}
-            style={{
-              display: 'grid',
-              gridTemplateColumns: '190px 1fr',
-              gap: 12,
-              padding: '10px 0',
-              borderBottom: `1px solid ${T.border}`,
-            }}
-          >
+          <div key={label} className="application-record-row">
             <span style={{ color: T.text2, fontSize: 12 }}>{label}</span>
             <code style={{ color: T.text, fontSize: 12, overflowWrap: 'anywhere' }}>{value}</code>
           </div>
@@ -231,28 +290,56 @@ export function AppDetail({
       {profileRows.length > 0 && (
         <Card>
           <h3>Applicant-provided company information</h3>
-          {profileRows.map(([label, value]) => (
-            <div className="workspace-detail-row" key={label}>
-              <span>{label}</span>
-              <strong>{value}</strong>
-            </div>
-          ))}
+          <dl className="application-profile-fields">
+            {profileRows.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
         </Card>
       )}
       <ApplicationDocumentsPanel applicationId={app.id} readOnly />
+      {checking && <p role="status">Checking credential status…</p>}
+      {!checking && credentialStatus?.state === 'ACTIVE' && (
+        <Badge label="Credential active" variant="active" />
+      )}
+      {!checking && credentialStatus?.state === 'INACTIVE' && (
+        <Alert
+          type="info"
+          message="Credential inactive. Review its lifecycle in Manage companies."
+        />
+      )}
+      {!checking && app.status === 'approved' && credentialStatus?.state === 'NOT_APPROVED' && (
+        <Alert
+          type="info"
+          message="Application approval is not confirmed. Refresh applications before continuing."
+        />
+      )}
+      {statusError && <Alert type="error" message={statusError} />}
+      {statusError && (
+        <Btn variant="outline" onClick={() => void refreshStatus()}>
+          Retry status check
+        </Btn>
+      )}
       {error && <div style={{ marginTop: 12, color: T.red, fontSize: 12 }}>{error}</div>}
       {(app.status === 'pending' || app.status === 'approved') && (
         <div style={{ marginTop: 16 }} className="action-row">
-          {app.status === 'pending' && (
-            <Btn onClick={() => setRejecting(true)} variant="danger">
-              Reject on-chain
+          {app.status === 'pending' &&
+            !registrationPending &&
+            credentialStatus?.state !== 'ACTIVE' && (
+              <Btn onClick={() => setRejecting(true)} variant="danger">
+                Reject on-chain
+              </Btn>
+            )}
+          {mayIssue && (
+            <Btn disabled={app.contentStatus === 'unavailable'} onClick={() => setApproving(true)}>
+              {registrationPending
+                ? 'Complete credential activation'
+                : 'Issue credential & approve'}
             </Btn>
           )}
-          <Btn disabled={app.contentStatus === 'unavailable'} onClick={() => setApproving(true)}>
-            {app.status === 'pending'
-              ? 'Issue credential & approve'
-              : 'Complete credential activation'}
-          </Btn>
         </div>
       )}
       {approving && (
@@ -306,8 +393,10 @@ export function AppDetail({
             )}
             <Input
               label="Credential expiration"
-              value={expirationDate}
+              value={savedExpiry?.slice(0, 10) ?? expirationDate}
               onChange={setExpirationDate}
+              readOnly={Boolean(savedExpiry)}
+              hint={savedExpiry ? 'Original issuance expiry. Retained when retrying.' : undefined}
               type="date"
               required
             />
@@ -323,15 +412,16 @@ export function AppDetail({
                   !companyName.trim() ||
                   !expirationDate ||
                   !registrationCountry ||
+                  !mayIssue ||
                   busy
                 }
                 onClick={() => void approve()}
               >
                 {busy
                   ? 'Issuing and confirming...'
-                  : app.status === 'pending'
-                    ? 'Issue and approve'
-                    : 'Resume issuance'}
+                  : registrationPending
+                    ? 'Resume issuance'
+                    : 'Issue and approve'}
               </Btn>
             </div>
           </div>

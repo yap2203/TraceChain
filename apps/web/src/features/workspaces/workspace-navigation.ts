@@ -30,6 +30,7 @@ export const workspaceNavigation = {
     ['matrix', 'Permission matrix', Layers],
     // ['discrepancies', 'Receipt discrepancies', AlertTriangle],
     ['audit', 'Audit reports', ChartNoAxesCombined],
+    ['profile', 'Organisation profile', MapPin],
   ],
   supplier: [
     ['overview', 'Overview', LayoutDashboard],
@@ -201,6 +202,7 @@ export function workspaceNavigationGroups(role: WorkspaceRole) {
           ['Company administration', ['applications', 'credentials']],
           ['Permissions', ['roles', 'matrix']],
           ['Review & records', ['discrepancies', 'audit']],
+          ['Organisation', ['profile']],
         ]
       : [
           ['Home', ['overview']],
