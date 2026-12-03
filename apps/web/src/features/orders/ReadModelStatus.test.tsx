@@ -17,6 +17,17 @@ const state = {
   },
 };
 
+it('does not claim a new empty snapshot is fully current during confirmed-write reconciliation', () => {
+  render(
+    <ReadModelStatus
+      state={{ readModel: { ...state.readModel, updatedAt: new Date().toISOString() } }}
+      pending
+    />,
+  );
+  expect(screen.getByRole('status').textContent).toBe('Updating records…');
+  expect(screen.queryByText('Updated just now')).toBeNull();
+});
+
 it('updates the relative display clock without fetching, and cleans up its timer', () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-11-28T10:02:00Z'));

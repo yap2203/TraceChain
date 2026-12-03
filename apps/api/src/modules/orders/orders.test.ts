@@ -30,6 +30,27 @@ const orderId = id('order'),
 const operationId = '00000000-0000-4000-8000-000000000001';
 afterEach(() => vi.unstubAllEnvs());
 
+it('keeps exact request reconciliation pending until its confirmed event exists and propagates RPC failures', async () => {
+  const f = fixture();
+  f.gateway.events.mockResolvedValueOnce([]);
+  await request(f.app).get(`/api/orders/confirmed/${orderId}`).expect(409);
+  const loaded = await request(f.app).get(`/api/orders/confirmed/${orderId}`).expect(200);
+  expect(loaded.body.order.orderId).toBe(orderId);
+  expect(loaded.body.order.item.name).toBe('Actual ingredient');
+  expect(loaded.body.ordersAddress).toBe(seller);
+  f.gateway.events.mockRejectedValueOnce(new Error('RPC unavailable'));
+  await request(f.app).get(`/api/orders/confirmed/${orderId}`).expect(503);
+  expect(f.gateway.prepare).not.toHaveBeenCalled();
+});
+
+it('denies unauthenticated and unrelated exact request reads', async () => {
+  await request(fixture(buyer, false).app).get(`/api/orders/confirmed/${orderId}`).expect(403);
+  const response = await request(fixture(outsider).app)
+    .get(`/api/orders/confirmed/${orderId}`)
+    .expect(409);
+  expect(response.body).not.toHaveProperty('order');
+});
+
 it('persists owner-only product presentation separately and preserves it across photo replacements', async () => {
   const png =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';

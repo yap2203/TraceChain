@@ -1426,6 +1426,26 @@ export class OrdersService {
     }
     return undefined;
   }
+  async confirmedOrder(sessionId: string | undefined, orderId: string, transactionHash?: string) {
+    const session = await this.session(sessionId);
+    const reader = new OrderSummaryReader(this.gateway, this.directory);
+    const order = await reader.confirmed(session.address, session.role!, orderId, transactionHash);
+    if (!order)
+      throw new OrdersError(
+        'ORDER_INDEX_PENDING',
+        'This request is not yet available in your confirmed order records. Retry loading.',
+        409,
+      );
+    this.summaryReader?.invalidate();
+    this.displaySnapshots.invalidate();
+    return {
+      actor: session.address,
+      chainId: this.gateway.chainId,
+      ordersAddress: this.gateway.address,
+      order,
+    };
+  }
+
   async companyProfile(sessionId?: string) {
     const session = await this.session(sessionId);
     if (session.role === CompanyRole.SYSTEM_ADMIN)

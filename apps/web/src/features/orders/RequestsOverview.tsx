@@ -37,6 +37,8 @@ export function RequestsOverview({
   options,
   onQueryChange,
   direction,
+  pending = false,
+  recordAvailable = false,
 }: {
   actor: string;
   catalogue: OrderRecord[];
@@ -47,6 +49,8 @@ export function RequestsOverview({
   options?: OrderListOptions;
   onQueryChange?: (query: OrderListOptions) => void;
   direction?: 'received' | 'sent';
+  pending?: boolean;
+  recordAvailable?: boolean;
 }) {
   const responding = direction
     ? direction === 'received'
@@ -106,7 +110,8 @@ export function RequestsOverview({
       .sort((left, right) => compareRequests(left, right, sort));
   }, [catalogue, orders, search, sort, status, supplierView, pagination, actor]);
   const total = pagination?.total ?? records.length;
-  const summaryCount = (group: string, fallback: number) => pagination?.counts[group] ?? fallback;
+  const summaryCount = (group: string, fallback: number) =>
+    pending ? undefined : (pagination?.counts[group] ?? fallback);
   const localPagination = usePagination(
     records.map((entry) => entry.orderId),
     [search, status, sort],
@@ -131,10 +136,10 @@ export function RequestsOverview({
     />
   );
   useEffect(() => {
-    if (!pagination) return;
+    if (!pagination || pending) return;
     const lastPage = Math.max(1, Math.ceil(pagination.total / pagination.pageSize));
     if (pagination.page > lastPage) onQueryChange?.({ page: lastPage });
-  }, [pagination?.page, pagination?.pageSize, pagination?.total, onQueryChange]);
+  }, [pagination?.page, pagination?.pageSize, pagination?.total, onQueryChange, pending]);
 
   const toolbar = (
     <>
@@ -208,7 +213,7 @@ export function RequestsOverview({
           setSort('newest');
         }}
       />
-      <ListResultCount count={total} />
+      <ListResultCount count={pending ? undefined : total} />
     </>
   );
 
@@ -217,11 +222,13 @@ export function RequestsOverview({
       <section className="requests-overview supplier-request-inbox" aria-label="Quantity requests">
         {toolbar}
 
-        {!records.length ? (
+        {!records.length && pending ? (
+          <RequestsLoading />
+        ) : !records.length ? (
           <EmptyState
             icon={<Search size={44} />}
             title={
-              !orders.length && (!pagination || pagination.counts.all === 0)
+              !recordAvailable && !orders.length && (!pagination || pagination.counts.all === 0)
                 ? supplierView
                   ? 'No incoming requests'
                   : 'No requests yet'
@@ -241,18 +248,20 @@ export function RequestsOverview({
             ))}
           </div>
         )}
-        {pager}
+        {!pending && pager}
       </section>
     );
 
   return (
     <section className="requests-overview" aria-label="Requests">
       {toolbar}
-      {!records.length ? (
+      {!records.length && pending ? (
+        <RequestsLoading />
+      ) : !records.length ? (
         <EmptyState
           icon={<Search size={44} />}
           title={
-            !orders.length && (!pagination || pagination.counts.all === 0)
+            !recordAvailable && !orders.length && (!pagination || pagination.counts.all === 0)
               ? 'No requests yet'
               : 'No requests match these filters'
           }
@@ -357,7 +366,7 @@ export function RequestsOverview({
           </div>
         </>
       )}
-      {pager}
+      {!pending && pager}
     </section>
   );
 }

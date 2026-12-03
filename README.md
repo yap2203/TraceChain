@@ -211,6 +211,13 @@ Company authorization and the five-minute SIWE nonce expiry are unchanged.
 
 ## Development
 
+After creating an ingredient or product request, Orders tracks confirmation separately from record
+availability. While the confirmed event index catches up, existing rows remain visible and the page
+shows **Request confirmed. Updating your orders…**. **Retry loading** only reads records; it never
+resubmits the transaction. Public request/transaction references survive reload in this tab's
+session storage, scoped by wallet, chain and Orders contract; they grant no access. Current filters
+and pagination remain unchanged, with a notice when the request is outside that view.
+
 For a read-only Alchemy/Infura comparison **from the API host**, use the
 [deployed order benchmark](docs/DEPLOYMENT.md#order-read-benchmark). Local timings are not Render timings.
 

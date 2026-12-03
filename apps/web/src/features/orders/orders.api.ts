@@ -97,11 +97,31 @@ export interface OrderListOptions {
 }
 const freshViews = new Map<string, number>();
 let locationRevision = 0;
-export function invalidateLocationCaches() {
+export function invalidateOrderCaches() {
   locationRevision += 1;
   freshViews.clear();
   ordersRequests.clear();
 }
+export function invalidateLocationCaches() {
+  invalidateOrderCaches();
+}
+export interface ConfirmedOrder {
+  actor: string;
+  chainId: number;
+  ordersAddress: string;
+  order: OrderRecord;
+}
+export const getConfirmedOrder = (
+  orderId: string,
+  transactionHash?: string,
+  signal?: AbortSignal,
+) =>
+  request<ConfirmedOrder>(
+    `/confirmed/${encodeURIComponent(orderId)}${transactionHash ? `?transactionHash=${encodeURIComponent(transactionHash)}` : ''}`,
+    undefined,
+    'GET',
+    signal,
+  );
 export const getOrders = (
   scope?:
     | 'supplier-inventory'

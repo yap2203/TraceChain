@@ -146,11 +146,23 @@ export class OrderSummaryReader {
     };
   }
 
-  private async read(actor: string, role: string) {
+  async confirmed(actor: string, role: string, orderId: string, transactionHash?: string) {
+    const event = (await this.gateway.events('orders', 'OrderRequested', [orderId])).find(
+      (entry) =>
+        same(entry.orderId, orderId) &&
+        (!transactionHash || same(entry.transactionHash, transactionHash)),
+    );
+    if (!event) return undefined;
+    const rows = await this.read(actor, role, [event]);
+    const row = rows.find((row) => same(row.orderId, orderId));
+    return row ? { ...row, transactionHash: event.transactionHash } : undefined;
+  }
+
+  private async read(actor: string, role: string, exact?: ChainRecord[]) {
     const admin = role === CompanyRole.SYSTEM_ADMIN;
     const [events, listed, approved, ingredient, product] = await Promise.all([
-      this.gateway.events('orders', 'OrderRequested'),
-      this.gateway.events('orders', 'ItemListed'),
+      exact ?? this.gateway.events('orders', 'OrderRequested'),
+      exact ? [] : this.gateway.events('orders', 'ItemListed'),
       this.optional('orders', 'approvedReceiptPolicy'),
       this.optional('orders', 'ingredientDeliveryPolicy'),
       this.optional('custody', 'productDeliveryPolicy'),

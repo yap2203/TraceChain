@@ -1,5 +1,14 @@
 # Project Progress
 
+## 2026-12-03 - Confirmed request list reconciliation
+
+- Confirmed cause: request submission waited for a wallet receipt, immediately refreshed broad Orders data and navigated to a confirmed-event snapshot that could still be empty. Its build timestamp misleadingly appeared current before the new request reached the unchanged event-confirmation window.
+- Manufacturer ingredient requests and Retailer product requests now retain the prepared request ID and submitted hash. Wallet approval, submitted/uncertain outcome, confirmed transaction, updating records and record availability are distinct. Duplicate creation is blocked while that wallet/deployment has an unresolved request.
+- Authenticated `GET /api/orders/confirmed/:orderId` reads the indexed exact event and authoritative participant/order state without rebuilding every summary. Missing/inaccessible/unconfirmed events remain pending; RPC and authorization failures remain errors. The existing contract-wide incremental index and confirmation/reorg handling are reused.
+- Orders across stakeholder roles preserve rows, filters and paging while pending, suppress false empty/zero/current states, invalidate relevant list/detail/count caches and refresh the current view once after the exact record resolves. An indexed request outside the current view is reported explicitly. Retry loading never sends a transaction.
+- Only public tracking identifiers persist in tab-scoped session storage, bound to wallet, chain and Orders contract. Reloads resume reads, never wallet prompts. Old-session results are ignored. Location registration now shares the same bounded, deduplicated retry helper (eight attempts, 90-second overall/10-second HTTP deadlines); no permanent polling was added.
+- Validation: 298 Orders/event-index API tests and 360 related frontend tests pass, followed by 73 passing focused frontend checks after the final cache/race changes; root typecheck and production build pass. Changed-file Prettier and git diff checks pass. Live wallet, deployed Sepolia indexing and desktop/mobile visual testing remain unverified. No contract, environment, key or stored business-record changes; no deployment/commit/push.
+
 ## 2026-12-03 - Confirmed location registration readback
 
 - Confirmed cause: Add location declared success on a wallet receipt, immediately read a confirmed-event list (which can legitimately lag on Sepolia), then relied on one uncancelled 30-second refresh. Distributor warehouse registration also needs a separate transaction. Profile reads themselves were not cached.

@@ -16,7 +16,17 @@ import { formatLocationLabel } from './location-format';
 import { reportError } from '../../components/ui/feedback';
 import { IssuerCard } from './EvidenceIdentity';
 import { CompanyAlwaysVisible } from './EvidenceParts';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { authRequestScope, subscribeAuthRequestScope } from '../auth/auth-request-scope';
+import { invalidateOperationalData } from '../blockchain/useOperationalData';
+import { invalidateNavigationActions } from '../workspaces/action-counts';
+import {
+  trackRequest,
+  forgetRequest,
+  pendingRequestFor,
+  useRequestReconciliation,
+  type PendingRequest,
+} from './request-reconciliation';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ClipboardList, RefreshCw } from 'lucide-react';
@@ -31,6 +41,7 @@ import {
   prepareOrder,
   prepareLogistics,
   orderIdentity,
+  invalidateOrderCaches,
   type OrdersState,
   type OrderRecord,
   type OrderListOptions,
@@ -121,6 +132,9 @@ export function OrdersPage({
     retry: boolean;
   }>();
   const [busy, setBusy] = useState(false);
+  const [requestPhase, setRequestPhase] = useState('');
+  const [availableRequest, setAvailableRequest] = useState('');
+  const scope = useSyncExternalStore(subscribeAuthRequestScope, authRequestScope, authRequestScope);
   const busyRef = useRef(false);
   const [tab, setTab] = useState(
     role === 'supplier' || evidenceOnly || mode === 'manage' ? 'orders' : 'catalogue',
@@ -169,8 +183,12 @@ export function OrdersPage({
   const navigate = useNavigate();
   const change = (field: string) => (value: string) =>
     setForm((current) => ({ ...current, [field]: value }));
+  const dataScope = useRef(scope);
+  const appliedView = useRef('');
+  const viewKey = JSON.stringify([summaryList, selected, listOptions, direction, role, mode]);
   const load = useCallback(
-    async (refresh = true) => {
+    async (refresh = true, verified = false) => {
+      const ownerScope = authRequestScope();
       const generation = ++loadGeneration.current;
       if (summaryList) listLoadStart.current = performance.now();
       setLoading(true);
@@ -188,10 +206,34 @@ export function OrdersPage({
               ? { orderId: selected }
               : {},
         );
+        if (ownerScope !== authRequestScope()) return;
         if (generation === loadGeneration.current) {
-          setData(result);
+          const tracking =
+            result.actor &&
+            result.chainId &&
+            result.ordersAddress &&
+            pendingRequestFor({
+              wallet: result.actor,
+              chainId: result.chainId,
+              contractAddress: result.ordersAddress,
+            });
+          dataScope.current = ownerScope;
+          const preserveRows =
+            !verified && tracking && appliedView.current === viewKey && !result.orders.length;
+          setData((previous) =>
+            preserveRows && previous?.orders.length
+              ? {
+                  ...previous,
+                  readModel: previous.readModel
+                    ? { ...previous.readModel, stale: true }
+                    : undefined,
+                }
+              : result,
+          );
+          appliedView.current = viewKey;
           setError('');
         }
+        return result;
       } catch (cause) {
         if (generation === loadGeneration.current) setRefreshFailed(true);
         throw cause;
@@ -199,11 +241,36 @@ export function OrdersPage({
         if (generation === loadGeneration.current) setLoading(false);
       }
     },
-    [summaryList, selected, listOptions, direction, role, mode],
+    [summaryList, selected, listOptions, direction, role, mode, scope],
   );
+  const loadLatest = useRef(load);
+  loadLatest.current = load;
+  const binding =
+    dataScope.current === scope && data?.actor && data.chainId && data.ordersAddress
+      ? { wallet: data.actor, chainId: data.chainId, contractAddress: data.ordersAddress }
+      : undefined;
+  const reconciliation = useRequestReconciliation(binding, tab === 'orders', async (result) => {
+    invalidateOrderCaches();
+    invalidateOperationalData();
+    invalidateNavigationActions();
+    const refreshed = await loadLatest.current(true, true);
+    if (!refreshed) throw new Error('The order view changed. Retry loading.');
+    setAvailableRequest(result.order.orderId);
+  });
+  useEffect(() => {
+    if (reconciliation.pending) invalidateNavigationActions();
+  }, [reconciliation.pending, data]);
+  useEffect(() => {
+    setAvailableRequest('');
+    setRequestPhase('');
+    setBusy(false);
+    busyRef.current = false;
+  }, [scope]);
   useEffect(() => {
     let active = true;
-    setData((current) => (summaryList && current?.pagination ? current : undefined));
+    setData((current) =>
+      dataScope.current === scope && summaryList && current?.pagination ? current : undefined,
+    );
     setError('');
     load(false).catch((cause) => {
       if (active) setError(orderError(cause));
@@ -245,13 +312,16 @@ export function OrdersPage({
     setError('');
     setNotice('');
     setCredentialWarning(undefined);
+    const ownerScope = authRequestScope();
     try {
       await operation();
     } catch (cause) {
-      setError(orderError(cause));
+      if (ownerScope === authRequestScope()) setError(orderError(cause));
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (ownerScope === authRequestScope()) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
   const sign = async (transaction: PreparedTransaction) => {
@@ -281,18 +351,68 @@ export function OrdersPage({
   };
   const submit = (action: string, values: Record<string, unknown>) =>
     run(async () => {
+      const ownerScope = authRequestScope();
+      if (action === 'request' && binding && pendingRequestFor(binding)) {
+        throw new Error(
+          'A request is already being tracked. Open Orders and retry loading; do not submit again.',
+        );
+      }
+      if (action === 'request') setRequestPhase('Preparing request…');
       const prepared = await prepareOrder({ ...values, action, operationId: crypto.randomUUID() });
+      if (ownerScope !== authRequestScope()) return;
+      if (action === 'request') {
+        if (!binding || !prepared.resultId)
+          throw new Error('Refresh the company and deployment before creating a request.');
+        let pending: PendingRequest = {
+          ...binding,
+          requestId: prepared.resultId,
+          itemId: String(values.itemId),
+          stage: 'awaiting-wallet',
+        };
+        trackRequest(pending);
+        setRequestPhase('Confirm request in MetaMask…');
+        try {
+          const receipt = await submitProductionTransaction(prepared.transaction, binding.wallet, {
+            onSubmitted: (hash) => {
+              pending = { ...pending, stage: 'submitted', transactionHash: hash };
+              trackRequest(pending);
+              if (ownerScope === authRequestScope())
+                setRequestPhase('Waiting for transaction confirmation…');
+            },
+          });
+          pending = {
+            ...pending,
+            stage: receipt?.status === 1 ? 'confirmed' : 'submitted',
+            transactionHash: receipt?.hash ?? pending.transactionHash,
+          };
+          trackRequest(pending);
+        } catch (cause) {
+          const failure = cause as { code?: string; phase?: string };
+          if (
+            ['REJECTED', 'METAMASK_UNAVAILABLE', 'WRONG_NETWORK', 'WRONG_WALLET'].includes(
+              failure.code ?? '',
+            ) ||
+            (failure.code === 'REVERTED' && failure.phase !== 'submission')
+          ) {
+            forgetRequest(pending);
+            throw cause;
+          }
+          // A transport failure after submission is not proof of transaction failure.
+          trackRequest({ ...pending, stage: 'submitted' });
+        }
+        if (ownerScope !== authRequestScope()) return;
+        invalidateOrderCaches();
+        invalidateOperationalData();
+        invalidateNavigationActions();
+        if (mode === 'browse') navigate(workspacePath(role, 'orders'));
+        else {
+          setTab('orders');
+          setSelected('');
+        }
+        return;
+      }
       await sign(prepared.transaction);
       if (action === 'approved-receipt') setReceiptConfirmed(false);
-      if (action === 'request') {
-        if (mode === 'browse') {
-          navigate(workspacePath(role, 'orders'));
-          return;
-        }
-        setTab('orders');
-        setSelected('');
-        setNotice('Request submitted. The recipient can review it and ask for company evidence.');
-      }
     });
   const recordedOrder = data?.orders.find((entry) => entry.orderId === selected);
   const order =
@@ -398,7 +518,14 @@ export function OrdersPage({
           : 'Browse products and send requests.'
       }
       icon={<ClipboardList size={30} />}
-      status={<ReadModelStatus state={data} refreshing={loading} failed={refreshFailed} />}
+      status={
+        <ReadModelStatus
+          pending={!!reconciliation.pending}
+          state={data}
+          refreshing={loading}
+          failed={refreshFailed}
+        />
+      }
       refreshDisabled={busy || loading}
       refreshLabel="Refresh data"
       onRefresh={() =>
@@ -430,7 +557,12 @@ export function OrdersPage({
                     : 'Track requests to Suppliers.'
             }
             status={
-              <ReadModelStatus state={data} refreshing={!!data && loading} failed={refreshFailed} />
+              <ReadModelStatus
+                pending={!!reconciliation.pending}
+                state={data}
+                refreshing={!!data && loading}
+                failed={refreshFailed}
+              />
             }
             refreshDisabled={busy || loading}
             onRefresh={() =>
@@ -489,7 +621,12 @@ export function OrdersPage({
               </p>
             </div>
             <div className="orders-page-header__actions">
-              <ReadModelStatus state={data} refreshing={!!data && loading} failed={refreshFailed} />
+              <ReadModelStatus
+                pending={!!reconciliation.pending}
+                state={data}
+                refreshing={!!data && loading}
+                failed={refreshFailed}
+              />
               <Btn
                 variant="outline"
                 icon={<RefreshCw size={16} />}
@@ -534,6 +671,52 @@ export function OrdersPage({
           />
         )}
       {notice && <Alert type="success" message={notice} />}
+      {tab === 'orders' && reconciliation.pending && (
+        <div role="status" className="space-y-2">
+          <Alert
+            type={reconciliation.error ? 'warning' : 'info'}
+            message={
+              reconciliation.error ??
+              (reconciliation.pending.stage === 'confirmed'
+                ? 'Request confirmed. Updating your orders…'
+                : 'Checking your submitted request…')
+            }
+          />
+          {reconciliation.error && (
+            <Btn variant="outline" onClick={reconciliation.retry}>
+              Retry loading
+            </Btn>
+          )}
+          {reconciliation.pending.transactionHash &&
+            reconciliation.pending.chainId === 11155111 && (
+              <a
+                href={`https://sepolia.etherscan.io/tx/${reconciliation.pending.transactionHash}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                View transaction
+              </a>
+            )}
+          <TechnicalDetails
+            fields={[
+              { label: 'Request ID', value: reconciliation.pending.requestId },
+              ...(reconciliation.pending.transactionHash
+                ? [{ label: 'Transaction hash', value: reconciliation.pending.transactionHash }]
+                : []),
+            ]}
+          />
+        </div>
+      )}
+      {tab === 'orders' && availableRequest && !reconciliation.pending && (
+        <Alert
+          type="success"
+          message={
+            data?.orders.some((row) => same(row.orderId, availableRequest))
+              ? 'Request available.'
+              : 'Request available outside the current filters, direction or page.'
+          }
+        />
+      )}
       {credentialWarning && <Alert type="warning" message={credentialWarning.message} />}
       {!data &&
         !error &&
@@ -550,6 +733,7 @@ export function OrdersPage({
           listHeader={mode === 'browse' ? catalogueHeader : undefined}
           actor={data.actor}
           busy={busy}
+          requestProgress={busy ? requestPhase : undefined}
           items={availableItems}
           initialBatchId={initialBatchId}
           role={role}
@@ -652,6 +836,8 @@ export function OrdersPage({
           )}
           {!selected && !order && !evidenceOnly && (
             <RequestsOverview
+              pending={!!reconciliation.pending}
+              recordAvailable={!!availableRequest}
               actor={data.actor}
               direction={direction}
               catalogue={data.catalogue}
@@ -828,7 +1014,9 @@ export function OrdersPage({
                     data={data}
                     order={order}
                     item={item}
-                    onChanged={load}
+                    onChanged={async () => {
+                      await load();
+                    }}
                   />
                 )}
                 {order.custodyOrder && !manufacturerIngredientDetail && (
@@ -892,7 +1080,9 @@ export function OrdersPage({
                     data={data}
                     order={order}
                     item={item}
-                    onChanged={load}
+                    onChanged={async () => {
+                      await load();
+                    }}
                   />
                 )}
                 {buyer &&

@@ -51,6 +51,40 @@ function fixture(cached: boolean) {
   };
 }
 
+it.each(['SUPPLIER', 'MANUFACTURER', 'RETAILER', 'DISTRIBUTOR'])(
+  'reconciles only the exact authorized confirmed order for %s without a history rebuild',
+  async (role) => {
+    const f = fixture(false);
+    const result = await f.reader.confirmed(role === 'SUPPLIER' ? actor : buyer, role, orderId);
+    expect(result?.orderId).toBe(orderId);
+    expect(f.inner.events).toHaveBeenCalledExactlyOnceWith('orders', 'OrderRequested', [orderId]);
+    expect(f.inner.prepare).not.toHaveBeenCalled();
+  },
+);
+
+it('does not expose a foreign order or skip a failed targeted event read', async () => {
+  const f = fixture(false);
+  expect(
+    await f.reader.confirmed('0x3000000000000000000000000000000000000003', 'RETAILER', orderId),
+  ).toBeUndefined();
+  f.inner.events.mockRejectedValueOnce(new Error('RPC unavailable'));
+  await expect(f.reader.confirmed(buyer, 'MANUFACTURER', orderId)).rejects.toThrow(
+    'RPC unavailable',
+  );
+});
+
+it('waits for the matching confirmed event and transaction without returning private fields', async () => {
+  const f = fixture(false);
+  expect(await f.reader.confirmed(buyer, 'MANUFACTURER', orderId, id('tx'))).toBeUndefined();
+  f.inner.events.mockResolvedValueOnce([
+    { orderId, buyer, seller: actor, blockNumber: 2, transactionHash: id('tx') },
+  ] as any);
+  const row = await f.reader.confirmed(buyer, 'MANUFACTURER', orderId, id('tx'));
+  expect(row?.transactionHash).toBe(id('tx'));
+  expect(row).not.toHaveProperty('encryptedCid');
+  expect(row).not.toHaveProperty('details');
+});
+
 it('reduces repeat summary builds from 12 contract reads to 6 with the existing display cache', async () => {
   const uncached = fixture(false);
   await uncached.reader.list(actor, 'SUPPLIER', query);

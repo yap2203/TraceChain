@@ -7,10 +7,12 @@ export function ReadModelStatus({
   state,
   refreshing = false,
   failed = false,
+  pending = false,
 }: {
   state?: Pick<OrdersState, 'readModel'>;
   refreshing?: boolean;
   failed?: boolean;
+  pending?: boolean;
 }) {
   const model = state?.readModel;
   const [now, setNow] = useState(Date.now);
@@ -20,6 +22,12 @@ export function ReadModelStatus({
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, [model?.updatedAt]);
+  if (pending)
+    return (
+      <span role="status" className="text-ws-text2">
+        Updating records…
+      </span>
+    );
   if (!model && !refreshing && !failed) return null;
   const time = Date.parse(model?.updatedAt ?? '');
   const minutes = Math.floor((now - time) / 60_000);

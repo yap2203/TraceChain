@@ -133,6 +133,18 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     ),
   );
   router.get(
+    '/confirmed/:orderId',
+    action((service, session, request) =>
+      service.confirmedOrder(
+        session,
+        hash.parse(request.params.orderId),
+        request.query.transactionHash === undefined
+          ? undefined
+          : hash.parse(request.query.transactionHash),
+      ),
+    ),
+  );
+  router.get(
     '/profile',
     action((service, session) => service.companyProfile(session)),
   );

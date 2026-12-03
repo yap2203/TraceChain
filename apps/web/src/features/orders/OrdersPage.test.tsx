@@ -4,6 +4,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
   getOrders: vi.fn(),
+  getConfirmedOrder: vi.fn(),
+  invalidateOrderCaches: vi.fn(),
   prepareOrder: vi.fn(),
   orderIdentity: vi.fn(),
   prepareLogistics: vi.fn(),
@@ -21,8 +23,9 @@ vi.mock('./product-credential.api', () => ({
   registerProductCredential: vi.fn(),
   revokeProductCredential: vi.fn(),
 }));
+const transaction = vi.hoisted(() => ({ submit: vi.fn() }));
 vi.mock('../production-flow/production-flow.transaction', () => ({
-  submitProductionTransaction: vi.fn().mockResolvedValue({}),
+  submitProductionTransaction: transaction.submit,
 }));
 const batch = vi.hoisted(() => ({ supported: vi.fn(), send: vi.fn() }));
 vi.mock('../blockchain/wallet-batch', () => ({
@@ -40,9 +43,12 @@ vi.mock('../production-flow/wallet-presentation', () => ({
   createWalletPresentation: holderProof.selective,
 }));
 import { OrdersPage } from './OrdersPage';
+import { resetRequestTrackingForTests, trackRequest } from './request-reconciliation';
 const actor = '0x1000000000000000000000000000000000000001';
 const state = {
   actor,
+  chainId: 31337,
+  ordersAddress: actor,
   role: 'MANUFACTURER',
   catalogue: [],
   orders: [],
@@ -196,6 +202,11 @@ describe('browse and request-only UI', () => {
     batch.supported.mockReset();
     batch.send.mockReset();
     vi.clearAllMocks();
+    transaction.submit.mockReset().mockResolvedValue({});
+    resetRequestTrackingForTests();
+    api.getConfirmedOrder
+      .mockReset()
+      .mockRejectedValue({ status: 409, code: 'ORDER_INDEX_PENDING' });
     api.getOrders.mockResolvedValue(state);
   });
   afterEach(cleanup);
@@ -481,6 +492,10 @@ describe('browse and request-only UI', () => {
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });
   it('submits a quantity request against Distributor stock with the owned receiving location', async () => {
+    transaction.submit.mockImplementationOnce(async (_prepared, _actor, options) => {
+      options.onSubmitted(`0x${'c'.repeat(64)}`);
+      return { status: 1, hash: `0x${'c'.repeat(64)}` };
+    });
     Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
     api.getOrders.mockResolvedValue({
       ...state,
@@ -526,7 +541,9 @@ describe('browse and request-only UI', () => {
       target: { value: 'factory' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Submit request' }));
-    await screen.findByText(/Request submitted. The recipient can review it/);
+    await screen.findByText('Request confirmed. Updating your orders…');
+    expect(screen.queryByText('No requests yet')).toBeNull();
+    expect(transaction.submit).toHaveBeenCalledTimes(1);
     expect(api.prepareOrder).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'request',
@@ -538,6 +555,194 @@ describe('browse and request-only UI', () => {
       }),
     );
     expect(api.prepareOrder.mock.calls[0][0].location).toBe('factory');
+  });
+  it.each(['REJECTED', 'REVERTED', 'RPC_ERROR'])(
+    'preserves the actual %s outcome without replaying a request',
+    async (code) => {
+      api.getOrders.mockResolvedValue({
+        ...state,
+        catalogue: [
+          {
+            itemId: 'item',
+            name: 'Product to request',
+            seller: 'manufacturer',
+            kind: 2,
+            unit: 'each',
+            active: true,
+            batches: ['batch'],
+            batchDetails: [],
+            storageLocations: [
+              {
+                distributor: actor,
+                location: 'warehouse',
+                available: '20',
+                warehouseName: 'Warehouse A',
+              },
+            ],
+          },
+        ],
+      });
+      api.prepareOrder.mockResolvedValue({
+        resultId: 'request',
+        transaction: { chainId: 31337, to: actor, data: '0x1234', value: '0x0' },
+      });
+      transaction.submit.mockRejectedValueOnce(
+        Object.assign(new Error(`Wallet ${code}`), {
+          code,
+          phase: code === 'REVERTED' ? 'mined' : 'submission',
+        }),
+      );
+      render(
+        <MemoryRouter>
+          <OrdersPage role="retailer" />
+        </MemoryRouter>,
+      );
+      await screen.findByText('Product to request');
+      fireEvent.click(screen.getByRole('button', { name: 'View details' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Request quantity' }));
+      fireEvent.change(screen.getByLabelText(/Requested quantity/), { target: { value: '2' } });
+      fireEvent.change(screen.getByLabelText(/Response deadline/), {
+        target: { value: '2099-01-01T10:00' },
+      });
+      fireEvent.change(screen.getByLabelText(/Your receiving location/), {
+        target: { value: 'factory' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Submit request' }));
+      if (code === 'RPC_ERROR') {
+        await screen.findByText('Checking your submitted request…');
+        expect(screen.queryByText('No requests yet')).toBeNull();
+        expect(screen.queryByText('Request confirmed. Updating your orders…')).toBeNull();
+      } else await screen.findByText(`Wallet ${code}`);
+      expect(api.prepareOrder).toHaveBeenCalledTimes(1);
+      expect(transaction.submit).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each(['supplier', 'manufacturer', 'retailer', 'distributor'] as const)(
+    'keeps %s Orders pending until the exact request resolves, then updates the current view once',
+    async (role) => {
+      const requestId = `0x${'a'.repeat(64)}`;
+      trackRequest({
+        wallet: actor,
+        chainId: 31337,
+        contractAddress: actor,
+        requestId,
+        itemId: `0x${'b'.repeat(64)}`,
+        stage: 'confirmed',
+      });
+      let finish!: (value: unknown) => void;
+      api.getConfirmedOrder.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      render(
+        <MemoryRouter>
+          <OrdersPage role={role} mode="manage" />
+        </MemoryRouter>,
+      );
+      await screen.findByText('Request confirmed. Updating your orders…');
+      expect(screen.queryByText('No requests yet')).toBeNull();
+      expect(screen.queryByText('No incoming requests')).toBeNull();
+      expect(screen.queryByText('0 results')).toBeNull();
+      expect(screen.queryByText('Updated just now')).toBeNull();
+      await waitFor(() => expect(typeof finish).toBe('function'));
+      api.getOrders.mockResolvedValue({
+        ...state,
+        orders: [
+          {
+            ...order,
+            orderId: requestId,
+            buyer: role === 'supplier' ? 'buyer' : actor,
+            seller: role === 'supplier' ? actor : 'supplier',
+          },
+        ],
+      });
+      await act(async () =>
+        finish({ actor, chainId: 31337, ordersAddress: actor, order: { orderId: requestId } }),
+      );
+      await screen.findByText('Request available.');
+      expect(api.getOrders).toHaveBeenCalledTimes(2);
+      expect(api.prepareOrder).not.toHaveBeenCalled();
+      expect(api.invalidateOrderCaches).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('explains an indexed request outside the selected filters without inventing a row or count', async () => {
+    const requestId = `0x${'a'.repeat(64)}`;
+    trackRequest({
+      wallet: actor,
+      chainId: 31337,
+      contractAddress: actor,
+      requestId,
+      itemId: `0x${'b'.repeat(64)}`,
+      stage: 'confirmed',
+    });
+    let finish!: (value: unknown) => void;
+    api.getConfirmedOrder.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    api.getOrders.mockResolvedValue({
+      ...state,
+      pagination: { page: 1, pageSize: 10, total: 0, counts: { all: 0 } },
+    });
+    render(
+      <MemoryRouter>
+        <OrdersPage role="manufacturer" mode="manage" />
+      </MemoryRouter>,
+    );
+    const search = await screen.findByLabelText('Search requests');
+    fireEvent.change(search, { target: { value: 'not this request' } });
+    await waitFor(() =>
+      expect(api.getOrders).toHaveBeenLastCalledWith(
+        'order-list',
+        expect.objectContaining({ search: 'not this request' }),
+      ),
+    );
+    await act(async () =>
+      finish({ actor, chainId: 31337, ordersAddress: actor, order: { orderId: requestId } }),
+    );
+    await screen.findByText('Request available outside the current filters, direction or page.');
+    expect(api.getOrders).toHaveBeenLastCalledWith(
+      'order-list',
+      expect.objectContaining({ search: 'not this request', refresh: true }),
+    );
+    expect(screen.queryByText('No requests yet')).toBeNull();
+    expect(screen.getByText('No requests match these filters')).toBeTruthy();
+    expect(api.prepareOrder).not.toHaveBeenCalled();
+  });
+  it('keeps existing rows when a stale zero snapshot arrives during reconciliation', async () => {
+    trackRequest({
+      wallet: actor,
+      chainId: 31337,
+      contractAddress: actor,
+      requestId: `0x${'a'.repeat(64)}`,
+      itemId: `0x${'b'.repeat(64)}`,
+      stage: 'confirmed',
+    });
+    api.getConfirmedOrder.mockImplementationOnce(() => new Promise(() => {}));
+    const pagination = { page: 1, pageSize: 10, total: 1, counts: { all: 1 } };
+    api.getOrders.mockResolvedValue({ ...state, orders: [order], pagination });
+    render(
+      <MemoryRouter>
+        <OrdersPage role="manufacturer" mode="manage" />
+      </MemoryRouter>,
+    );
+    await screen.findAllByRole('button', { name: 'View details' });
+    api.getOrders.mockResolvedValue({
+      ...state,
+      pagination: { ...pagination, total: 0, counts: { all: 0 } },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Refresh' }).hasAttribute('disabled')).toBe(false),
+    );
+    expect(screen.getAllByRole('button', { name: 'View details' }).length).toBeGreaterThan(0);
+    expect(screen.queryByText('No requests yet')).toBeNull();
+    expect(screen.queryByText('0 results')).toBeNull();
   });
   it('allows a recipient to request company evidence before any physical process', async () => {
     api.getOrders.mockResolvedValue({
@@ -722,7 +927,7 @@ describe('browse and request-only UI', () => {
       resultId: 'request',
       transaction: { chainId: 31337, to: actor, data: '0x1234', value: '0x0' },
     });
-    await screen.findByText(/Request submitted/);
+    await screen.findByText(/Checking your submitted request/);
   });
   it('shows errors without inserting sample items', async () => {
     api.getOrders.mockRejectedValue(new Error('The order service is unavailable.'));

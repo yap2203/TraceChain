@@ -74,6 +74,7 @@ export function CatalogueBrowser({
   onRegisterLocation,
   presentation,
   listHeader,
+  requestProgress,
 }: {
   actor: string;
   busy: boolean;
@@ -87,6 +88,7 @@ export function CatalogueBrowser({
   onQuantityRequest: (item: OrderRecord, input: QuantityRequestInput) => Promise<void>;
   presentation?: CataloguePresentation;
   listHeader?: ReactNode;
+  requestProgress?: string;
 }) {
   const eligible = useMemo(
     () =>
@@ -215,6 +217,7 @@ export function CatalogueBrowser({
   if (selected)
     return (
       <CatalogueDetail
+        requestProgress={requestProgress}
         item={selected}
         mode={mode}
         busy={busy}
@@ -476,6 +479,7 @@ function CatalogueCard({
 }
 
 function CatalogueDetail({
+  requestProgress,
   item,
   mode,
   busy,
@@ -489,6 +493,7 @@ function CatalogueDetail({
   role,
   presentation,
 }: {
+  requestProgress?: string;
   role: WorkspaceRole;
   locations: OrderRecord[];
   onRegisterLocation?: (label: string) => Promise<void>;
@@ -705,6 +710,7 @@ function CatalogueDetail({
                 <Btn type="submit" disabled={busy || !validQuantity}>
                   {busy ? 'Submitting…' : 'Submit request'}
                 </Btn>
+                {busy && requestProgress && <p role="status">{requestProgress}</p>}
               </div>
             </form>
           </Modal>

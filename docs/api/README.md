@@ -1,5 +1,20 @@
 # TraceChain API
 
+## Request reconciliation
+
+`GET /api/orders/confirmed/:orderId?transactionHash=<txHash>` is an authenticated, read-only exact
+request lookup. It uses the existing confirmed `OrderRequested` index with the indexed request ID,
+optionally matches its transaction hash, and reads the authoritative order and participant state.
+It returns `{ actor, chainId, ordersAddress, order }` with the existing permitted summary fields only.
+It does not create, approve, reserve or dispatch anything. Missing/not-yet-confirmed/inaccessible
+records return `409 ORDER_INDEX_PENDING` without disclosing another company's record. Existing
+authorization failures remain denied and RPC failures remain `503`, never successful empty results.
+
+The shared Orders UI uses deduplicated post-write retries (eight attempts, up to 90 seconds overall,
+10 seconds per HTTP attempt), then one refresh of the selected list/detail view. Cache invalidation
+also refreshes operational and navigation summaries without using display caches for authorization.
+Order and location reconciliation share this bounded retry helper; confirmation depth is unchanged.
+
 ## Company location reconciliation
 
 `GET /api/orders/profile/locations/:location?transactionHash=<locationTx>&warehouseTransaction=<warehouseTx>`
