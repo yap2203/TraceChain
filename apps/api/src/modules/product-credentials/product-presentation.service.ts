@@ -4,6 +4,7 @@ import { parseWalletPresentation } from '@tracechain/shared';
 import {
   findManufacturerIssuerDid,
   PRODUCT_SELECTIVE_CLAIMS,
+  presentProductSdJwt,
   readIngredientSdJwtClaims,
   verifyIssuedProductSdJwt,
   verifyProductSdJwtPresentation,
@@ -195,7 +196,18 @@ export class ProductPresentationService {
           });
           if (!state?.valid || state.dead) return undefined;
           try {
-            const sdJwt = await this.storedSdJwt(record);
+            const full = await this.storedSdJwt(record);
+            if (
+              !same(sha256(full), state.credentialHash) ||
+              (await findManufacturerIssuerDid(agent, state.order.order.seller)) !==
+                record.issuerDid
+            )
+              throw invalid();
+            // The holder's signing UI receives only fields requested here, not unrelated disclosures.
+            const sdJwt = await presentProductSdJwt(agent, full, [
+              ...request.requiredClaims,
+              ...request.optionalClaims,
+            ]);
             return {
               orderId,
               credentialId: record.credentialId,

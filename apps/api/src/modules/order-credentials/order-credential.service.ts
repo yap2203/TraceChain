@@ -151,6 +151,18 @@ export abstract class OrderCredentialService<
   protected abstract record(base: OrderCredentialRecord, batchId: string): R;
   protected abstract batchOf(record: R): string;
 
+  /** Product display and dispatch specialize this without exposing the signing material. */
+  protected displayCredential(claims: C, sdJwt: string, holder: boolean): object | undefined {
+    return holder ? { sdJwt, claims } : undefined;
+  }
+  protected async dispatchEvidenceValid(
+    _orderId: string,
+    _record: R,
+    _chain: ChainOrderCredential,
+  ) {
+    return true;
+  }
+
   protected error(code: string, message: string, status = 409) {
     return new OrderCredentialError(code, message, status);
   }
@@ -333,6 +345,8 @@ export abstract class OrderCredentialService<
       supported,
       status,
       credentialId: record?.credentialId,
+      validUntil: record?.expiresAt,
+      expired: !!record && record.expiresAt <= this.now(),
       orderDead,
       revocationRequired: revocable,
       ...batchState.fields,
@@ -351,8 +365,9 @@ export abstract class OrderCredentialService<
     return {
       ...base,
       verification,
-      // The full SD-JWT lets its reader present it, so only the holder receives it.
-      ...(same(actor, order.order.buyer) && claims ? { credential: { sdJwt, claims } } : {}),
+      ...(claims
+        ? { credential: this.displayCredential(claims, sdJwt, same(actor, order.order.buyer)) }
+        : {}),
     };
   }
 
@@ -416,6 +431,7 @@ export abstract class OrderCredentialService<
     await this.observe(key, record, status);
     if (status === 'SUSPENDED') return status;
     if (!chain.valid) return 'REQUIRED' as const;
+    if (!(await this.dispatchEvidenceValid(orderId, record, chain))) return 'REQUIRED' as const;
     return (await revokedByAdministrator(gateway, record, false))
       ? ('ADMINISTRATOR_REVOKED' as const)
       : ('ALLOWED' as const);

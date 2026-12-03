@@ -248,8 +248,12 @@ function RetailerShare({ request, actor, company, onChanged }: SideProps) {
       </dl>
       <Alert type="info" message={ALWAYS_SHARED} />
       <p>
-        The requester can read what you share only until {when(request.expiresAt)}. Their access
-        ends at that deadline.
+        Access ends at {when(request.expiresAt)}; previously downloaded information cannot be
+        recalled.
+      </p>
+      <p>
+        Required fields satisfy this request and cannot be unchecked. Choose optional fields, or
+        decline the request.
       </p>
       {sent ? (
         <EvidenceNextStep message="Your transaction was sent. Refresh the request; do not sign again." />

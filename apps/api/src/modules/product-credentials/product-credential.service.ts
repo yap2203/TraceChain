@@ -144,6 +144,28 @@ export class ProductCredentialService
     return record.productBatchId;
   }
 
+  protected displayCredential(claims: DisclosedProductClaims) {
+    // Both order participants may inspect signed evidence. Neither display needs a reusable VC.
+    return { claims };
+  }
+
+  protected async dispatchEvidenceValid(
+    orderId: string,
+    record: ProductCredentialRecord,
+    chain: ChainProductCredential,
+  ) {
+    const gateway = this.product.gateway();
+    const order = await gateway.productOrder(orderId, await gateway.order(orderId));
+    if (
+      !order ||
+      order.decision !== 1 ||
+      !same(order.batchId, record.productBatchId) ||
+      !(await gateway.isTransferable(order.batchId))
+    )
+      return false;
+    return (await this.verifyRegistered(orderId, order, record, chain)).verification.verified;
+  }
+
   protected async draft(orderId: string, value: ChainProductOrder): Promise<OrderCredentialDraft> {
     const { product, ingredientBatchIds } = await this.product.gateway().product(value.batchId);
     const issuerWallet = getAddress(value.order.seller);
@@ -319,6 +341,9 @@ export class ProductCredentialService
       orderId,
       productBatchId: order.batchId,
       status: chainStatus(chain.status),
+      expired: record.expiresAt <= this.now(),
+      validUntil: record.expiresAt,
+      ...(await gateway.productState(order.batchId)),
       verification: full.verification,
       ...(full.claims
         ? { credential: await this.partialCredential(orderId, order, record, grant, full.sdJwt) }
@@ -355,7 +380,7 @@ export class ProductCredentialService
         'The shared fields could not be prepared safely.',
         503,
       );
-    return { sdJwt, claims };
+    return { claims };
   }
 
   /** The carrier that may hold access now: assigned, order alive, within the delivery window. */
@@ -411,6 +436,7 @@ export class ProductCredentialService
     const record = await this.registeredRecord(gateway, order, orderId);
     return {
       available: !!record && !!this.carrier(order),
+      assignedDistributorWallet: this.carrier(order) ?? null,
       grant: grant
         ? {
             grantId: grant.grantId,
@@ -418,6 +444,11 @@ export class ProductCredentialService
             claims: grant.claims,
             active: !!record && (await this.grantActive(gateway, order, record, grant)),
             revokedAt: grant.revokedAt,
+            credentialExpired: record ? record.expiresAt <= this.now() : false,
+            accessUntil:
+              order.deliveryStage === 5 && order.deliveredAt
+                ? order.deliveredAt + ACCESS_AFTER_DELIVERY
+                : null,
           }
         : null,
     };

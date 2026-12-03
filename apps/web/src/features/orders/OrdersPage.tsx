@@ -70,7 +70,6 @@ import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
 import { IngredientCredentialPanel, ProductCredentialPanel } from './ProductCredentialPanel';
 import { getIngredientCredential, registerIngredientCredential } from './ingredient-credential.api';
-import { getProductCredential, registerProductCredential } from './product-credential.api';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { ManufacturerIngredientOrderDetail } from './ManufacturerIngredientOrderDetail';
 import {
@@ -999,7 +998,9 @@ export function OrdersPage({
                   (seller || buyer) &&
                   !evidenceOnly && (
                     <ProductCredentialPanel
-                      key={order.orderId}
+                      issuerName={order.sellerName}
+                      holderName={order.buyerName}
+                      key={`product-credential:${order.orderId}`}
                       onDone={() => setCredentialWarning(undefined)}
                       orderId={order.orderId}
                       actor={data.actor}
@@ -1010,7 +1011,7 @@ export function OrdersPage({
                   )}
                 {Number(item?.kind) === 2 && Number(order.decision?.status) === 1 && (
                   <ProductDeliveryPanel
-                    key={order.orderId}
+                    key={`product-delivery:${order.orderId}`}
                     data={data}
                     order={order}
                     item={item}
@@ -1407,19 +1408,15 @@ export function OrdersPage({
                                 // A separate transaction: the server needs the approval on-chain first.
                                 let credentialFailure = '';
                                 let credentialRetry = false;
-                                if (pendingDecision === 1 && [1, 2].includes(Number(item?.kind))) {
-                                  const ingredient = Number(item?.kind) === 1;
-                                  const name = ingredient
-                                    ? 'Ingredient Credential'
-                                    : 'Product Credential';
-                                  const register = ingredient
-                                    ? registerIngredientCredential
-                                    : registerProductCredential;
+                                // Product registration is an explicit next action, never a surprise second wallet popup.
+                                if (pendingDecision === 1 && Number(item?.kind) === 1) {
+                                  const name = 'Ingredient Credential';
+                                  const register = registerIngredientCredential;
                                   try {
                                     // An unreadable status still tries; the server refuses what it cannot issue.
-                                    const credential = await (
-                                      ingredient ? getIngredientCredential : getProductCredential
-                                    )(order.orderId).catch(() => undefined);
+                                    const credential = await getIngredientCredential(
+                                      order.orderId,
+                                    ).catch(() => undefined);
                                     if (
                                       credential?.supported !== false &&
                                       credential?.productTransferable !== false &&

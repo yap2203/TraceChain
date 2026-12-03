@@ -32,6 +32,7 @@ vi.mock('../auth/metamask-connection', async (original) => ({
   getConnectedWalletProvider: () => undefined,
 }));
 import { OrdersPage } from './OrdersPage';
+import { ProductCredentialPanel } from './ProductCredentialPanel';
 
 const actor = '0x1000000000000000000000000000000000000001';
 const other = '0x2000000000000000000000000000000000000002';
@@ -122,6 +123,9 @@ describe('Product Credential on the order detail', () => {
     submit.mockResolvedValueOnce({}).mockImplementationOnce(mine({ status: 'REGISTERED' }));
     open('manufacturer', 0);
     await approve();
+    await screen.findByRole('button', { name: 'Register Product Credential' });
+    expect(submit).toHaveBeenCalledTimes(1); // Approval alone must not open a second wallet prompt.
+    fireEvent.click(await screen.findByRole('button', { name: 'Register Product Credential' }));
     expect(await screen.findByText('Registered')).toBeTruthy();
     expect(submit).toHaveBeenCalledTimes(2);
     expect(posts).toEqual(['/prepare', '/prepare']);
@@ -135,8 +139,10 @@ describe('Product Credential on the order detail', () => {
       .mockImplementationOnce(mine({ status: 'REGISTERED' }));
     open('manufacturer', 0);
     await approve();
-    expect(await screen.findByText(/do not approve again/)).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Register Product Credential' }));
+    await screen.findByText('The MetaMask request was cancelled.');
+    expect(api.prepareOrder).toHaveBeenCalledTimes(1);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry registration' }));
     expect(await screen.findByText('Registered')).toBeTruthy();
     expect(api.prepareOrder).toHaveBeenCalledTimes(1);
   });
@@ -147,6 +153,73 @@ describe('Product Credential on the order detail', () => {
     expect(await screen.findByRole('button', { name: 'Retry registration' })).toBeTruthy();
     expect(submit).not.toHaveBeenCalled();
     expect(posts).toEqual([]);
+  });
+  it('shows signed evidence purpose, issuer, holder, expiry and quality provenance without implying receipt', async () => {
+    server = detail({
+      status: 'REGISTERED',
+      credentialId: 'vc',
+      validUntil: 1_900_000_000,
+      verification: {
+        verified: true,
+        checks: {
+          hashMatches: true,
+          credentialValid: true,
+          signedClaimsValid: true,
+          orderActive: true,
+        },
+      },
+      credential: {
+        claims: {
+          productName: 'Signed chocolate',
+          quantity: '12',
+          unit: 'each',
+          quality: { status: 'tested' },
+        },
+      },
+    });
+    open('manufacturer', 1);
+    await screen.findByText('Signed chocolate');
+    expect(screen.getByText(/does not move stock or confirm delivery/)).toBeTruthy();
+    expect(screen.getByText(/not independent certification/)).toBeTruthy();
+    expect(screen.getByText('Issuer')).toBeTruthy();
+    expect(screen.getByText('Holder')).toBeTruthy();
+    expect(screen.getByText('Valid until')).toBeTruthy();
+    expect(screen.getByText('Credential registered')).toBeTruthy();
+    expect(submit).not.toHaveBeenCalled();
+  });
+  it('never presents an expired credential as verified even while its registration remains', async () => {
+    server = detail({
+      status: 'REGISTERED',
+      credentialId: 'vc',
+      expired: true,
+      validUntil: 1_000_000_000,
+      verification: { verified: true, checks: {} },
+    });
+    open('retailer', 1);
+    expect(await screen.findByText('Expired')).toBeTruthy();
+    expect(screen.queryByText('Verified')).toBeNull();
+    expect(screen.getByText('Credential registered')).toBeTruthy();
+  });
+  it('shows an unavailable verification with retry instead of labelling a refresh outage as failed evidence', async () => {
+    server = detail({
+      status: 'REGISTERED',
+      credentialId: 'vc',
+      verification: { verified: true, checks: {} },
+    });
+    const props = { orderId: 'request', actor, seller: false, busy: false };
+    const view = render(<ProductCredentialPanel {...props} revision={1} />);
+    await screen.findByText('Verified');
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({
+        error: { code: 'SERVICE_UNAVAILABLE', message: 'Verification temporarily unavailable.' },
+      }),
+    } as Response);
+    view.rerender(<ProductCredentialPanel {...props} revision={2} />);
+    await screen.findByText('Verification unavailable');
+    expect(screen.queryByText('Checks failed')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Refresh verification' })).toBeTruthy();
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it('shows and requests nothing on an older deployment', async () => {
@@ -304,6 +377,7 @@ describe('Product Credential on the order detail', () => {
   it('never offers a mined registration for signing again while the API lags', async () => {
     open('manufacturer', 0);
     await approve();
+    fireEvent.click(await screen.findByRole('button', { name: 'Register Product Credential' }));
     expect(await screen.findByRole('button', { name: 'Refresh status' })).toBeTruthy();
     expect(submit).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('button', { name: /registration|Register Product/ })).toBeNull();

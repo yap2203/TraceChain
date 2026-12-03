@@ -224,6 +224,27 @@ describe('Manufacturer-selected Retailer product delivery', () => {
       expect.objectContaining({ vehicle: 'VAB 1234' }),
     ]);
   });
+  it.each(['REQUIRED', 'SUSPENDED', 'ADMINISTRATOR_REVOKED'])(
+    'refuses the dispatch API when Product VC validation returns %s',
+    async (state) => {
+      const f = product(outsider, CompanyRole.DISTRIBUTOR);
+      (f.service as any).productCredentials = { dispatchState: vi.fn(async () => state) };
+      const result = await request(f.app)
+        .post('/api/orders/logistics/prepare')
+        .send({
+          action: 'product-order-dispatch',
+          operationId,
+          orderId,
+          vehicle: 'VAB 1234',
+          occurredAt: Math.floor(Date.now() / 1000) - 1,
+          expectedAt: Math.floor(Date.now() / 1000) + 600,
+        })
+        .expect(409);
+      expect(result.body.error.code).toBe('PRODUCT_CREDENTIAL_REQUIRED');
+      expect(f.gateway.prepare).not.toHaveBeenCalled();
+      expect(f.store.encryptAndStore).not.toHaveBeenCalled();
+    },
+  );
 });
 describe('Supplier-selected direct or custody fulfilment', () => {
   function selection() {

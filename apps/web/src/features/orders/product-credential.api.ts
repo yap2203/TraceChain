@@ -96,18 +96,25 @@ export const rejectProductPresentation = (requestId: string, reason: string) =>
 
 export interface ProductAccessGrantState {
   available: boolean;
+  assignedDistributorWallet?: string | null;
   grant: null | {
     grantId: string;
     distributorWallet: string;
     claims: string[];
     active: boolean;
     revokedAt: number | null;
+    credentialExpired?: boolean;
+    accessUntil?: number | null;
   };
 }
 export interface SharedProductCredential {
   orderId: string;
   productBatchId: string;
   status: string;
+  expired?: boolean;
+  validUntil?: number;
+  productStatus?: ProductCredentialDetail['productStatus'];
+  productTransferable?: boolean;
   verification: NonNullable<ProductCredentialDetail['verification']>;
   claims?: Record<string, unknown>;
 }

@@ -39,6 +39,11 @@ references for reload recovery, with no private location details or session secr
 
 Wallet private keys never reach TraceChain. Scanning a QR code never moves goods by itself.
 
+Product Credentials are signed evidence for a Retailer order, not delivery confirmation or independent
+quality certification. After approval, the Manufacturer explicitly registers the evidence in a separate
+MetaMask transaction. [Product evidence and sharing](docs/PRODUCT_CREDENTIAL_WORKFLOW.md) explains
+verification, Distributor grants, Retailer disclosure, retry/resume and API-only enforcement limits.
+
 ## Set up TraceChain
 
 These steps create your **own** TraceChain on Sepolia. To join the existing one instead, see
@@ -261,7 +266,8 @@ Pages within each workspace are defined in
 
 After approving a Retailer's product order, the Manufacturer registers a Product Credential
 (SD-JWT) bound to the Retailer's wallet. The API refuses to prepare product dispatch until it is
-registered. A revoked credential on a live order can be replaced unless the administrator revoked it; a suspended one
+registered and its stored evidence passes current cryptographic/binding checks on supported deployments.
+This API-only gate does not prevent direct-contract calls. A revoked credential on a live order can be replaced unless the administrator revoked it; a suspended one
 blocks dispatch. Source ingredients appear only as batch IDs. Records are kept in
 `issuance/product-credentials.json` under the data directory; back it up with the other issuance
 files. The order detail page lets the Manufacturer register, replace and revoke the credential and
@@ -272,15 +278,15 @@ which optional fields to share; the requester verifies and then accepts or rejec
 read values only until the request deadline and not after rejecting. Order ID, product batch ID,
 Manufacturer wallet and holder wallet are always shared.
 
-| Method and path                                         | Caller                      | Purpose                                  |
-| ------------------------------------------------------- | --------------------------- | ---------------------------------------- |
-| `GET /api/product-credentials/:orderId`                 | The order's seller or buyer | Status, verification, buyer's credential |
-| `POST /api/product-credentials/:orderId/prepare`        | Manufacturer (seller)       | Issue or retry; returns the transaction  |
-| `POST /api/product-credentials/:orderId/revoke/prepare` | Manufacturer (seller)       | Revoke after the order is dead           |
-| `GET /api/product-credentials/:orderId/access-grant`    | Manufacturer (seller)       | Current carrier access                   |
-| `POST /api/product-credentials/:orderId/access-grant`   | Manufacturer (seller)       | Choose the fields the carrier sees       |
-| `POST .../:orderId/access-grant/revoke`                 | Manufacturer (seller)       | End carrier access                       |
-| `GET /api/product-credentials/:orderId/shared`          | Assigned Distributor        | Chosen fields and verification           |
+| Method and path                                         | Caller                      | Purpose                                   |
+| ------------------------------------------------------- | --------------------------- | ----------------------------------------- |
+| `GET /api/product-credentials/:orderId`                 | The order's seller or buyer | Status, verification and permitted claims |
+| `POST /api/product-credentials/:orderId/prepare`        | Manufacturer (seller)       | Issue or retry; returns the transaction   |
+| `POST /api/product-credentials/:orderId/revoke/prepare` | Manufacturer (seller)       | Revoke after the order is dead            |
+| `GET /api/product-credentials/:orderId/access-grant`    | Manufacturer (seller)       | Current carrier access                    |
+| `POST /api/product-credentials/:orderId/access-grant`   | Manufacturer (seller)       | Choose the fields the carrier sees        |
+| `POST .../:orderId/access-grant/revoke`                 | Manufacturer (seller)       | End carrier access                        |
+| `GET /api/product-credentials/:orderId/shared`          | Assigned Distributor        | Chosen fields and verification            |
 
 The Manufacturer can also grant the assigned Distributor access to chosen fields; quantity and unit
 are always included. Access ends on revocation, cancellation, carrier or credential replacement, and

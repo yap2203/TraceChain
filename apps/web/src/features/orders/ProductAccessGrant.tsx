@@ -1,14 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { notify, readableError } from '../../components/ui/feedback';
-import {
-  Alert,
-  Badge,
-  Btn,
-  LoadFailed,
-  Modal,
-  TechnicalDetails,
-  VerifyRow,
-} from '../workspaces/shared/ui';
+import { Alert, Badge, Btn, LoadFailed, Modal, TechnicalDetails } from '../workspaces/shared/ui';
 import {
   getProductAccessGrant,
   getSharedProductCredential,
@@ -65,6 +57,16 @@ export function ProductAccessGrant({ orderId, revision }: { orderId: string; rev
   if (failure) return <LoadFailed message={failure.message} onRetry={retry} />;
   if (!data || (!data.available && !data.grant)) return null;
   const { available, grant } = data;
+  const recipient = data.assignedDistributorWallet ?? grant?.distributorWallet;
+  const companies = (
+    revision as
+      | { companies?: Array<{ wallet?: string; walletAddress?: string; companyName?: string }> }
+      | undefined
+  )?.companies;
+  const recipientName = companies?.find(
+    (company) =>
+      (company.walletAddress ?? company.wallet)?.toLowerCase() === recipient?.toLowerCase(),
+  )?.companyName;
   const chosen = edited ?? (grant?.active ? grant.claims : []);
   const selected = PRODUCT_CLAIMS.map(([key]) => key as string).filter(
     (key) => ALWAYS_SHARED.includes(key) || chosen.includes(key),
@@ -105,10 +107,28 @@ export function ProductAccessGrant({ orderId, revision }: { orderId: string; rev
           <Badge label="Shared" variant="shared" />
         ) : grant.revokedAt ? (
           <Badge label="Revoked" variant="revoked" />
+        ) : grant.accessUntil && grant.accessUntil * 1000 <= Date.now() ? (
+          <Badge label="Expired" variant="expired" />
         ) : (
           <Badge label="Ended" variant="expired" />
         )}
       </div>
+      {recipient && (
+        <p>
+          Manufacturer → {recipientName || 'Assigned Distributor'} ({recipient.slice(0, 6)}…
+          {recipient.slice(-4)}). This shares product evidence for delivery, not the Retailer’s
+          disclosure rights.
+        </p>
+      )}
+      {grant?.accessUntil && (
+        <p>Access ends {new Date(grant.accessUntil * 1000).toLocaleString()}.</p>
+      )}
+      {grant?.credentialExpired && (
+        <Alert
+          type="warning"
+          message="The Product Credential has expired. Shared evidence cannot pass current verification."
+        />
+      )}
       {grant?.active && (
         <p>The carrier can currently see: {grant.claims.map(productClaimLabel).join(', ')}.</p>
       )}
@@ -127,7 +147,10 @@ export function ProductAccessGrant({ orderId, revision }: { orderId: string; rev
           <legend>
             <strong>Fields the carrier can see</strong>
           </legend>
-          <p>Product batch ID, quantity, unit and credential status are always shared.</p>
+          <p>
+            Order, product, issuer and holder bindings identify the signed evidence. Quantity and
+            unit stay together so the amount is unambiguous; these fields cannot be unchecked.
+          </p>
           <div className="grid gap-[8px] sm:grid-cols-2 lg:grid-cols-3">
             {PRODUCT_CLAIMS.map(([key, label]) => (
               <label key={key} className="flex gap-[8px]">
@@ -215,7 +238,7 @@ export function SharedProductDetails({
   if (failure && !noAccess) return <LoadFailed message={failure.message} onRetry={retry} />;
   if (!failure && !data) return null;
   const [label, variant] = statusBadge(data?.status ?? '');
-  const verified = data?.status === 'REGISTERED' && data.verification.verified;
+  const verified = data?.status === 'REGISTERED' && !data.expired && data.verification.verified;
   const claims = data?.status === 'REVOKED' ? undefined : data?.claims;
   return (
     <section aria-label="Shared product details" className={SECTION}>
@@ -231,6 +254,10 @@ export function SharedProductDetails({
           </>
         )}
       </div>
+      <p>
+        Manufacturer-shared delivery evidence. This does not confirm stock receipt or grant access
+        to the Retailer’s other disclosures.
+      </p>
       {noAccess && (
         <>
           <div>
@@ -249,16 +276,21 @@ export function SharedProductDetails({
       )}
       {data && (
         <>
-          <div>
-            {CHECKS.map(([key, check]) => (
-              <VerifyRow
-                key={key}
-                label={check}
-                result={data.verification.checks?.[key] ? 'Passed' : 'Failed'}
-                variant={data.verification.checks?.[key] ? 'valid' : 'invalid'}
-              />
-            ))}
-          </div>
+          {data.expired && <Badge label="Credential expired" variant="expired" />}
+          {data.validUntil && (
+            <p>Credential valid until {new Date(data.validUntil * 1000).toLocaleString()}.</p>
+          )}
+          {data.productStatus && data.productStatus !== 'ACTIVE' && (
+            <Alert type="warning" message={`Product ${data.productStatus.toLowerCase()}.`} />
+          )}
+          {data.productTransferable === false && (
+            <Alert type="warning" message="This product cannot currently be transferred." />
+          )}
+          <p>
+            {verified
+              ? 'Signature and current credential checks passed.'
+              : 'Required credential checks did not pass.'}
+          </p>
           {claims && !verified && (
             <Alert type="warning" message="Do not rely on these details: not every check passed." />
           )}
@@ -274,7 +306,18 @@ export function SharedProductDetails({
               ))}
             </dl>
           )}
-          <TechnicalDetails fields={[{ label: 'Product batch ID', value: data.productBatchId }]} />
+          {(claims?.quality !== undefined || claims?.certifications !== undefined) && (
+            <p>Manufacturer-provided information; not independent quality certification.</p>
+          )}
+          <TechnicalDetails
+            fields={[
+              { label: 'Product batch ID', value: data.productBatchId },
+              ...CHECKS.map(([key, label]) => ({
+                label,
+                value: data.verification.checks?.[key] ? 'Passed' : 'Failed',
+              })),
+            ]}
+          />
         </>
       )}
     </section>

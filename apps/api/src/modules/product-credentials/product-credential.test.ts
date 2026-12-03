@@ -333,6 +333,20 @@ describe('Product Credential workflow', () => {
     expect(await records()).toHaveLength(1);
     expect(encryptAndStore).toHaveBeenCalledTimes(1);
   });
+  it('resumes preparation with the same credential and original expiry rather than issuing again', async () => {
+    const initial = (await prepare().expect(200)).body;
+    const original = (await records())[0];
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 60_000);
+    try {
+      const resumed = (await prepare().expect(200)).body;
+      expect(resumed.credentialId).toBe(initial.credentialId);
+      expect((await records())[0].expiresAt).toBe(original.expiresAt);
+      expect(encryptAndStore).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('confirms from the chain and separates what each participant reads', async () => {
     const prepared = (await prepare().expect(200)).body;
@@ -363,7 +377,9 @@ describe('Product Credential workflow', () => {
     });
     const issuer = (await detail('seller').expect(200)).body;
     expect(issuer).toMatchObject({ status: 'REGISTERED', verification: { verified: true } });
-    expect(issuer.credential).toBeUndefined();
+    expect(issuer.credential.claims.productName).toBe('Chocolate bar');
+    expect(issuer.credential).not.toHaveProperty('sdJwt');
+    expect(holder.credential).not.toHaveProperty('sdJwt');
     await detail('outsider').expect(404);
     expect((await prepare().expect(200)).body.state).toBe('REGISTERED');
     expect(await service.statuses([orderId])).toEqual(new Map([[orderId, 'REGISTERED']]));
@@ -375,6 +391,52 @@ describe('Product Credential workflow', () => {
     const result = (await detail('buyer').expect(200)).body;
     expect(result.verification.checks.signedClaimsValid).toBe(false);
     expect(result.credential).toBeUndefined();
+    await expect(service.dispatchState(orderId, { seller, buyer })).resolves.toBe('REQUIRED');
+  });
+
+  it.each([
+    'missing',
+    'suspended',
+    'revoked',
+    'bad-signature',
+    'wrong-holder',
+    'expired',
+    'recalled',
+    'product-suspended',
+  ])('blocks dispatch for %s evidence without another issuance or transaction', async (reason) => {
+    if (reason !== 'missing') chain.register((await prepare().expect(200)).body.transaction);
+    const [record] = await records();
+    if (reason === 'suspended') chain.state.credentials.get(record.credentialId)!.status = 2;
+    if (reason === 'revoked') chain.state.credentials.get(record.credentialId)!.status = 3;
+    if (reason === 'wrong-holder')
+      chain.state.credentials.get(record.credentialId)!.subject = outsider;
+    if (reason === 'recalled' || reason === 'product-suspended')
+      Object.assign(chain.state, {
+        productStatus: reason === 'recalled' ? 3 : 2,
+        transferable: false,
+      });
+    if (reason === 'bad-signature') {
+      const [key] = Object.keys(await repository.list());
+      const { sdJwt } = JSON.parse(record.encryptedPayload as never);
+      const parts = sdJwt.split('.');
+      parts[2] = `${parts[2][0] === 'A' ? 'B' : 'A'}${parts[2].slice(1)}`;
+      await repository.update(key, record.credentialId, {
+        ...record,
+        encryptedPayload: JSON.stringify({ sdJwt: parts.join('.') }) as never,
+      });
+    }
+    if (reason === 'expired') {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime((later + 7200) * 1000);
+    }
+    try {
+      await expect(service.dispatchState(orderId, { seller, buyer })).resolves.toBe(
+        reason === 'suspended' ? 'SUSPENDED' : 'REQUIRED',
+      );
+      expect(encryptAndStore).toHaveBeenCalledTimes(reason === 'missing' ? 0 : 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('issues one fresh credential for a taken ID and then fails loudly', async () => {
@@ -737,6 +799,18 @@ describe('Product Credential presentation', () => {
   async function candidate(key: string) {
     return (await read('buyer', `/${key}/material`).expect(200)).body.credentials[0];
   }
+  it('sends only requested signing disclosures to the holder and no full credential in display responses', async () => {
+    await registered();
+    const key = await requested({ optionalClaims: [] });
+    const held = await candidate(key);
+    const full = JSON.parse((await records())[0].encryptedPayload as never).sdJwt;
+    expect(held.sdJwt).not.toBe(full);
+    expect(held.claims.productName).toBe('Chocolate bar');
+    for (const hidden of ['quantity', 'quality', 'batchReference', 'ingredientBatchIds'])
+      expect(held.claims).not.toHaveProperty(hidden);
+    await read('outsider', `/${key}/material`).expect(404);
+    expect((await detail('buyer').expect(200)).body.credential).not.toHaveProperty('sdJwt');
+  });
   async function sign(held: any, disclosed: string[], signer = buyerWallet) {
     const instance = new SDJwtInstance<Record<string, unknown>>({
       hashAlg: 'sha-256',
@@ -821,7 +895,11 @@ describe('Product Credential presentation', () => {
     const build = (claims: string[]) =>
       createWalletPresentation(held.sdJwt, claims, held.walletContext) as Promise<string>;
 
-    const unrequested = await present(key, await build([...selected, 'batchReference']));
+    const full = JSON.parse((await records())[0].encryptedPayload as never).sdJwt;
+    const unrequested = await present(
+      key,
+      await createWalletPresentation(full, [...selected, 'batchReference'], held.walletContext),
+    );
     expect(unrequested.body.error.code).toBe('UNREQUESTED_CLAIM_DISCLOSED');
 
     const signed = await build(selected);
@@ -872,7 +950,8 @@ describe('Product Credential presentation', () => {
     const code = async (presentation: string) =>
       (await present(key, presentation).expect(409)).body.error.code;
     expect(await code(await sign(held, []))).toBe('REQUIRED_CLAIM_MISSING');
-    expect(await code(await sign(held, ['productName', 'category']))).toBe(
+    const full = JSON.parse((await records())[0].encryptedPayload as never).sdJwt;
+    expect(await code(await sign({ ...held, sdJwt: full }, ['productName', 'category']))).toBe(
       'UNREQUESTED_CLAIM_DISCLOSED',
     );
     expect(await code(await sign(held, ['productName'], Wallet.createRandom() as never))).toBe(
@@ -1247,6 +1326,7 @@ describe('Distributor access grant', () => {
     await assigned();
     expect((await get('seller', grantPath).expect(200)).body).toEqual({
       available: true,
+      assignedDistributorWallet: carrier,
       grant: null,
     });
     await refused('ACCESS_NOT_SHARED');
@@ -1283,13 +1363,10 @@ describe('Distributor access grant', () => {
 
     const full: string = JSON.parse((await records())[0].encryptedPayload as never).sdJwt;
     const [issuerPart, ...disclosures] = full.split('~').filter(Boolean);
-    const [partialIssuer, ...sent] = response.body.credential.sdJwt.split('~').filter(Boolean);
-    expect(partialIssuer).toBe(issuerPart);
-    expect(sent).toHaveLength(2);
+    expect(response.body.credential).not.toHaveProperty('sdJwt');
     expect(response.text).not.toContain(full);
-    const withheld = disclosures.filter((part) => !sent.includes(part));
-    expect(withheld).toHaveLength(disclosures.length - 2);
-    for (const part of withheld) expect(response.text).not.toContain(part);
+    expect(response.text).not.toContain(issuerPart);
+    for (const part of disclosures) expect(response.text).not.toContain(part);
     for (const value of ['Chocolate bar', 'Factory 1', 'Food', 'BAR-1', id('cocoa')])
       expect(response.text).not.toContain(value);
   });

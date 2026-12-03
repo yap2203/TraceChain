@@ -33,6 +33,31 @@ afterEach(() => {
 });
 
 describe('Manufacturer carrier access', () => {
+  it('names the assigned recipient, lists shared fields and explains fixed bindings', async () => {
+    const value = grant(true);
+    serve(reply({ ...value, assignedDistributorWallet: value.grant.distributorWallet }));
+    render(
+      <ProductAccessGrant
+        orderId="order"
+        revision={{
+          companies: [
+            { walletAddress: value.grant.distributorWallet, companyName: 'Carrier Logistics' },
+          ],
+        }}
+      />,
+    );
+    await screen.findByText(/Manufacturer → Carrier Logistics/);
+    expect(screen.getByText(/can currently see: Quantity, Product/)).toBeTruthy();
+    expect(box(/^Quantity/).disabled).toBe(true);
+    expect(box(/^Unit/).disabled).toBe(true);
+    expect(screen.getByText(/cannot be unchecked/)).toBeTruthy();
+  });
+  it('distinguishes an expired access window from revocation', async () => {
+    serve(reply(grant(false, { accessUntil: 1_000_000_000 })));
+    manufacturer();
+    await screen.findByText('Expired');
+    expect(screen.queryByText('Revoked')).toBeNull();
+  });
   it.each([
     ['unavailable', reply({ available: false, grant: null })],
     ['unsupported', reply({}, 404)],
@@ -103,6 +128,25 @@ describe('Carrier access refusals and ended grants', () => {
 });
 
 describe('Distributor shared details', () => {
+  it('reports credential expiry and product recall separately from registration and receipt', async () => {
+    serve(
+      reply({
+        orderId: 'order',
+        productBatchId: 'batch',
+        status: 'REGISTERED',
+        expired: true,
+        validUntil: 1_000_000_000,
+        productStatus: 'RECALLED',
+        productTransferable: false,
+        verification: { verified: false, checks: {} },
+      }),
+    );
+    distributor();
+    await screen.findByText('Credential expired');
+    expect(screen.getByText('Product recalled.')).toBeTruthy();
+    expect(screen.queryByText('Verified')).toBeNull();
+    expect(screen.getByText(/does not confirm stock receipt/)).toBeTruthy();
+  });
   const shared = (verified: boolean) =>
     reply({
       orderId: 'order',

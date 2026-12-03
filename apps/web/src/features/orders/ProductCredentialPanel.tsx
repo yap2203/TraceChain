@@ -1,14 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { reportError } from '../../components/ui/feedback';
-import {
-  Alert,
-  Badge,
-  Btn,
-  LoadFailed,
-  Modal,
-  TechnicalDetails,
-  VerifyRow,
-} from '../workspaces/shared/ui';
+import { Alert, Badge, Btn, LoadFailed, Modal, TechnicalDetails } from '../workspaces/shared/ui';
 import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
 import { credentialChecks, readable, statusBadge } from './product-claims';
 import { ProductAccessGrant } from './ProductAccessGrant';
@@ -25,6 +17,9 @@ import {
   revokeIngredientCredential,
 } from './ingredient-credential.api';
 import type { OrderCredentialDetail } from './order-credential.api';
+import { reconcileRecord } from '../blockchain/reconcile-record';
+import { authRequestScope } from '../auth/auth-request-scope';
+import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 
 /** For list rows: shows only what the row already carries, with no request of its own. */
 export function ProductCredentialRowBadge({ status }: { status?: string }) {
@@ -150,6 +145,8 @@ function OrderCredentialPanel({
   seller,
   revision,
   busy,
+  issuerName,
+  holderName,
 }: {
   kind: keyof typeof KINDS;
   /** Issuance after approval failed before the server saved a record. */
@@ -162,6 +159,8 @@ function OrderCredentialPanel({
   /** Changes when the page has reloaded the order. */
   revision: unknown;
   busy: boolean;
+  issuerName?: string;
+  holderName?: string;
 }) {
   const config = KINDS[kind];
   const { name } = config;
@@ -178,8 +177,44 @@ function OrderCredentialPanel({
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
+    const ownerScope = authRequestScope();
     config.get(orderId).then(
-      (detail) => active && setLoaded({ orderId, detail }),
+      async (detail) => {
+        if (!active || ownerScope !== authRequestScope()) return;
+        setLoaded({ orderId, detail });
+        if (kind !== 'product' || !detail.supported || !config.awaiting(orderId, detail.status))
+          return;
+        try {
+          const updated = await reconcileRecord(
+            `credential:${kind}:${orderId}`,
+            async () => {
+              const next = await config.get(orderId);
+              if (config.awaiting(orderId, next.status))
+                throw Object.assign(new Error('Registration index pending'), {
+                  status: 409,
+                  code: 'CREDENTIAL_INDEX_PENDING',
+                });
+              return next;
+            },
+            controller.signal,
+            {
+              pendingCode: 'CREDENTIAL_INDEX_PENDING',
+              message:
+                'Transaction confirmed. Credential records have not updated. Refresh status; do not register again.',
+            },
+          );
+          if (active && ownerScope === authRequestScope()) {
+            setLoaded({ orderId, detail: updated });
+            setError('');
+          }
+        } catch {
+          if (active && ownerScope === authRequestScope())
+            setError(
+              'Transaction confirmed. Credential records have not updated. Refresh status; do not register again.',
+            );
+        }
+      },
       (cause: Error) =>
         active &&
         setLoaded((current) => ({
@@ -189,8 +224,9 @@ function OrderCredentialPanel({
     );
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [config, orderId, revision, reload]);
+  }, [config, orderId, revision, reload, actor]);
 
   const run = async (action: typeof config.register) => {
     if (lock.current) return;
@@ -202,7 +238,11 @@ function OrderCredentialPanel({
       await action(orderId, actor);
       onDone?.();
     } catch (cause) {
-      setError(reportError(cause, `The ${name} action failed.`));
+      setError(
+        (cause as { confirmationSucceeded?: boolean }).confirmationSucceeded
+          ? 'Transaction confirmed. Updating credential records… Do not register again.'
+          : reportError(cause, `The ${name} action failed.`),
+      );
     } finally {
       lock.current = false;
       setWorking(false);
@@ -217,7 +257,9 @@ function OrderCredentialPanel({
   if (!detail)
     return current?.failure ? (
       <LoadFailed message={current.failure} onRetry={() => setReload((value) => value + 1)} />
-    ) : null;
+    ) : (
+      <LoadingIndicator embedded layout="detail" label={`Loading ${name}`} />
+    );
 
   const { status } = detail;
   // A revoked credential shows its status only: no checks and no claims.
@@ -231,7 +273,8 @@ function OrderCredentialPanel({
   const replaceable = status === 'REVOKED' && !!detail.replacementAvailable;
   const waiting = (actionable || replaceable) && config.awaiting(orderId, status);
   // Only a registered credential may look verified, whatever the checks say.
-  const verified = status === 'REGISTERED' && !!verification?.verified;
+  const verified =
+    status === 'REGISTERED' && !detail.expired && !current?.failure && !!verification?.verified;
   const { productStatus, productTransferable, ingredientSourceValid } = detail;
   const usable = config.usable(detail);
   const [productLabel, productVariant] = PRODUCT_STATUS[productStatus ?? ''] ?? [
@@ -249,12 +292,74 @@ function OrderCredentialPanel({
         <Badge label={label} variant={variant} />
         {verification && (
           <Badge
-            label={verified ? 'Verified' : 'Checks failed'}
-            variant={verified ? 'verified' : 'invalid'}
+            label={
+              current?.failure
+                ? 'Verification unavailable'
+                : detail.expired
+                  ? 'Expired'
+                  : verified
+                    ? 'Verified'
+                    : 'Checks failed'
+            }
+            variant={current?.failure ? 'pending' : verified ? 'verified' : 'invalid'}
           />
         )}
       </div>
-      {current?.failure && <Alert type="warning" message={current.failure} />}
+      {kind === 'product' && (
+        <>
+          <p>
+            The Manufacturer issues signed product evidence to the Retailer for this order. It does
+            not move stock or confirm delivery.
+          </p>
+          <dl className="request-detail-facts">
+            <div>
+              <dt>Issuer</dt>
+              <dd>{issuerName || 'Manufacturer'}</dd>
+            </div>
+            <div>
+              <dt>Holder</dt>
+              <dd>{holderName || 'Retailer'}</dd>
+            </div>
+            {detail.validUntil && (
+              <div>
+                <dt>Valid until</dt>
+                <dd>
+                  {new Date(detail.validUntil * 1000).toLocaleString()}
+                  {detail.expired ? ' · Expired' : ''}
+                </dd>
+              </div>
+            )}
+            <div>
+              <dt>Registration</dt>
+              <dd>Credential {label.toLowerCase()}</dd>
+            </div>
+            <div>
+              <dt>Verification</dt>
+              <dd>
+                {current?.failure
+                  ? 'Unavailable — retry loading'
+                  : !verification
+                    ? 'Not checked'
+                    : verified
+                      ? 'Signature and current credential checks passed'
+                      : 'Required checks did not pass'}
+              </dd>
+            </div>
+          </dl>
+        </>
+      )}
+      {current?.failure && (
+        <>
+          <Alert type="warning" message={current.failure} />
+          <Btn
+            variant="outline"
+            disabled={disabled}
+            onClick={() => setReload((value) => value + 1)}
+          >
+            Refresh verification
+          </Btn>
+        </>
+      )}
       {/* Product state is separate from the credential's own verification. */}
       {productStatus && (
         <div>
@@ -279,7 +384,7 @@ function OrderCredentialPanel({
       {!actionable && status !== 'REVOKED' && (
         <p>No credential action is available while it has this status.</p>
       )}
-      {error && <Alert type="error" announce={false} message={error} />}
+      {error && !waiting && <Alert type="error" announce={false} message={error} />}
       {revoked && detail.replacementBlockedReason && (
         <Alert
           type="warning"
@@ -302,7 +407,9 @@ function OrderCredentialPanel({
         <>
           <Alert
             type="info"
-            message="Your transaction is confirmed but not shown here yet. Wait, then refresh; do not sign it again."
+            message={
+              error || 'Transaction confirmed. Updating credential records… Do not register again.'
+            }
           />
           <div className="action-row">
             <Btn variant="outline" onClick={() => setReload((value) => value + 1)}>
@@ -364,21 +471,9 @@ function OrderCredentialPanel({
           </div>
         </Modal>
       )}
-      {!seller && verification && (
-        <div>
-          {config.checks.map(([key, check]) => (
-            <VerifyRow
-              key={key}
-              label={check}
-              result={verification.checks[key] ? 'Passed' : 'Failed'}
-              variant={verification.checks[key] ? 'valid' : 'invalid'}
-            />
-          ))}
-        </div>
-      )}
-      {!seller && credential && (
+      {(!seller || kind === 'product') && credential && (
         <>
-          {!verified && (
+          {!verified && !current?.failure && (
             <Alert
               type="warning"
               message="Do not rely on the details below: not every check passed."
@@ -394,13 +489,31 @@ function OrderCredentialPanel({
                 </div>
               ))}
           </dl>
+          {kind === 'product' &&
+            (credential.claims.quality !== undefined ||
+              credential.claims.certifications !== undefined) && (
+              <p>
+                Quality information is Manufacturer-provided; this signature is not independent
+                certification.
+              </p>
+            )}
         </>
       )}
       {kind === 'product' && seller && <ProductAccessGrant orderId={orderId} revision={revision} />}
-      {detail.credentialId && (
+      {(detail.credentialId || verification) && (
         <TechnicalDetails
           fields={[
-            { label: 'Credential ID', value: detail.credentialId },
+            { label: 'Credential ID', value: detail.credentialId ?? '' },
+            ...(!revoked && verification
+              ? config.checks.map(([key, check]) => ({
+                  label: check,
+                  value: current?.failure
+                    ? 'Unavailable'
+                    : verification.checks[key]
+                      ? 'Passed'
+                      : 'Failed',
+                }))
+              : []),
             ...(revoked ? [] : config.technical(credential?.claims)),
           ]}
         />

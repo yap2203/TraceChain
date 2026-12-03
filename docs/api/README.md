@@ -62,9 +62,12 @@ or the GET to confirm.
 
 `GET /api/product-credentials/:orderId` returns
 `{ orderId, supported, status, credentialId?, orderDead, revocationRequired, verification, credential? }`.
-`status` is `NOT_ISSUED`, `PENDING`, `REGISTERED` or `REVOKED`. `verification` is `null` until
+`status` is `NOT_ISSUED`, `PENDING`, `REGISTERED`, `SUSPENDED` or `REVOKED`. `verification` is `null` until
 registered, otherwise `{ verified, checks: { hashMatches, credentialValid, signedClaimsValid,
-orderActive } }`. `credential: { sdJwt, claims }` is returned to the buyer only.
+orderActive } }`. `credential: { claims }` is returned to the order's Manufacturer and Retailer;
+the display response never includes an SD-JWT. `validUntil` and `expired` describe validity separately
+from registration. See [Product evidence workflow](../PRODUCT_CREDENTIAL_WORKFLOW.md) for API versus
+contract enforcement, access grants and compatibility limits.
 
 `POST /api/product-credentials/:orderId/revoke/prepare` (Manufacturer) returns
 `{ state: "REVOCATION_REQUIRED", credentialId, transaction }` or `{ state: "REVOKED", credentialId }`.
@@ -137,6 +140,10 @@ claims are not returned to anyone. `verify` returns no claims after a rejection 
 request's `expiresAt`, even for an accepted request; it still returns the status, `verified` and
 `checks`.
 `material` lists records it could not read or check in `skippedCredentials: [{ orderId, credentialId }]`.
+Its `sdJwt` and decoded claims contain only the request's required/optional disclosures and mandatory
+bindings, after stored-hash and issuer validation. The requester never receives this holder signing
+material. Distributor `/shared` responses contain `{ credential: { claims } }` without an SD-JWT,
+with `validUntil`, `expired`, `productStatus` and `productTransferable` reported separately.
 Presentation endpoints can also return 503 `ECOSYSTEM_NOT_CONFIGURED`.
 
 Product creation accepts an optional `quality: { status, tests }` (at most 10 tests, each with `id`
@@ -951,16 +958,18 @@ HTTP labels. Missing/invalid public configuration displays a QR error without hi
 
 Base path `/api/product-credentials/:orderId`, session cookie.
 
-| Method and path             | Caller               | Response                                     |
-| --------------------------- | -------------------- | -------------------------------------------- |
-| `GET /access-grant`         | Manufacturer         | `{ available, grant }`                       |
-| `POST /access-grant`        | Manufacturer         | Body `{ claims }`; creates or replaces       |
-| `POST /access-grant/revoke` | Manufacturer         | `{ available, grant }`                       |
-| `GET /shared`               | Assigned Distributor | Status, checks and the partial SD-JWT/claims |
+| Method and path             | Caller               | Response                               |
+| --------------------------- | -------------------- | -------------------------------------- |
+| `GET /access-grant`         | Manufacturer         | `{ available, grant }`                 |
+| `POST /access-grant`        | Manufacturer         | Body `{ claims }`; creates or replaces |
+| `POST /access-grant/revoke` | Manufacturer         | `{ available, grant }`                 |
+| `GET /shared`               | Assigned Distributor | Status, checks and granted claims only |
 
-`grant` is `null` or `{ grantId, distributorWallet, claims, active, revokedAt }` (Unix seconds).
+`grant` is `null` or `{ grantId, distributorWallet, claims, active, revokedAt, credentialExpired, accessUntil }`
+(timestamps in Unix seconds; `accessUntil` is null before delivery). The view also includes
+`assignedDistributorWallet` when currently assigned.
 `quantity` and `unit` are always added. `status` on `/shared` is the credential status. A revoked
-credential returns failed checks and no `credential`. The full SD-JWT is never sent.
+credential returns failed checks and no `credential`. No SD-JWT is sent in this display response.
 
 Errors: `ACCESS_NOT_SHARED` (404), `ACCESS_ENDED` (403), `DISTRIBUTOR_REQUIRED` (403),
 `ACCESS_DISCLOSURE_FAILED` (503), `DISTRIBUTOR_NOT_ASSIGNED`, `DISTRIBUTOR_NOT_AUTHORIZED`,
