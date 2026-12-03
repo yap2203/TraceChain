@@ -62,14 +62,21 @@ interface Dependencies {
 export class CustodyOffers {
   private locks = new Set<string>();
   constructor(private dependencies: Dependencies) {}
-  private async registration(kind: 1 | 2, batchId: string) {
-    return (
-      await this.dependencies.gateway.events(
+  private async registration(
+    kind: 1 | 2,
+    batchId: string,
+    shared?: Map<1 | 2, Promise<ChainRecord[]>>,
+  ) {
+    let events = shared?.get(kind);
+    if (!events) {
+      events = this.dependencies.gateway.events(
         kind === 1 ? 'ingredients' : 'products',
         kind === 1 ? 'IngredientBatchRegistered' : 'ProductCreated',
-      )
-    ).find((event) => same(event.batchId ?? event.productBatchId, batchId))?.blockHash as
-      string | undefined;
+      );
+      shared?.set(kind, events);
+    }
+    return (await events).find((event) => same(event.batchId ?? event.productBatchId, batchId))
+      ?.blockHash as string | undefined;
   }
   private async exclusive<T>(key: string, action: () => Promise<T>) {
     if (this.locks.has(key))
@@ -98,7 +105,11 @@ export class CustodyOffers {
       payload: encrypted.payload,
     });
   }
-  async lookup(offerId: string, actor?: string): Promise<CustodyOffer | undefined> {
+  async lookup(
+    offerId: string,
+    actor?: string,
+    registrations?: Map<1 | 2, Promise<ChainRecord[]>>,
+  ): Promise<CustodyOffer | undefined> {
     const { repository, store, gateway } = this.dependencies;
     const record = await repository.findPrivate('transfers', offerId);
     if (
@@ -124,7 +135,7 @@ export class CustodyOffers {
     )
       return undefined;
     // A stale offer (reset chain, missing batch) is dropped here, before reads that would throw.
-    const registrationBlockHash = await this.registration(offer.kind, offer.batchId);
+    const registrationBlockHash = await this.registration(offer.kind, offer.batchId, registrations);
     if (!registrationBlockHash || !same(registrationBlockHash, offer.registrationBlockHash))
       return undefined;
     const [batch, fromOwner, toOwner] = await Promise.all([
@@ -210,8 +221,12 @@ export class CustodyOffers {
         record.participants?.some((wallet) => same(wallet, session.address)),
     );
     // Offers are independent; their chain reads batch through multicall when issued together.
+    // Share event decoding only for this authenticated list. Actions/details still read afresh.
+    const registrations = new Map<1 | 2, Promise<ChainRecord[]>>();
     const rows = (
-      await Promise.all(records.map((record) => this.lookup(record.id, session.address)))
+      await Promise.all(
+        records.map((record) => this.lookup(record.id, session.address, registrations)),
+      )
     ).filter((offer): offer is CustodyOffer => offer !== undefined);
     return { offers: rows.sort((left, right) => right.createdAt.localeCompare(left.createdAt)) };
   }

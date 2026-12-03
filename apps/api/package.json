@@ -5,6 +5,7 @@
   "type": "module",
   "main": "dist/server.js",
   "scripts": {
+    "benchmark:orders": "node dist/scripts/benchmark-orders.js",
     "test:orders": "vitest run src/modules/orders",
     "predev": "npm run build --workspace @tracechain/shared && npm run build --workspace @tracechain/ssi",
     "dev": "tsx watch src/server.ts",

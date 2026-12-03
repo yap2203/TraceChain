@@ -44,7 +44,14 @@ export class OrderSummaryReader {
   async list(actor: string, role: string, query: OrderListQuery) {
     // The reader belongs to exactly one gateway/deployment. Include role and wallet for privacy.
     const key = `${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${actor.toLowerCase()}:${role}`;
-    const snapshot = await this.snapshots.get(key, () => this.read(actor, role), query.refresh);
+    const snapshot = await this.snapshots.get(
+      key,
+      () =>
+        this.gateway.display
+          ? this.gateway.display(() => this.read(actor, role), query.refresh)
+          : this.read(actor, role),
+      query.refresh,
+    );
     const rows = snapshot.value
       .filter((row) =>
         query.direction === 'sent'
@@ -221,72 +228,74 @@ export class OrderSummaryReader {
       return item!;
     };
     const rows = await Promise.all(
-      authorized.map(async ({ order, event, decision, received, delivery, productDelivery, custody }) => {
-        const value = await getItem(order.itemId);
-        const knownBatches = [...(batches.get(order.itemId) ?? [])];
-        const imageBatch =
-          order.proposedBatch && !/^0x0+$/.test(order.proposedBatch)
-            ? order.proposedBatch
-            : knownBatches.length === 1
-              ? knownBatches[0]
-              : undefined;
-        return {
-          // Explicit whitelist: never include details CID, decrypted notes, evidence or documents.
-          orderId: event.orderId,
-          orderReference: event.orderId,
-          buyer: order.buyer,
-          seller: order.seller,
-          itemId: order.itemId,
-          proposedBatch: order.proposedBatch,
-          requested: order.requested,
-          allocated: order.allocated,
-          dispatched: order.dispatched,
-          status: order.status,
-          expiresAt: order.expiresAt,
-          identityChallenge: order.identityChallenge,
-          identityCredentialHash: order.identityCredentialHash,
-          identityValidUntil: order.identityValidUntil,
-          decision: decision
-            ? { status: decision.status, recordedAt: decision.recordedAt }
-            : undefined,
-          approvedReceivedQuantity: received,
-          requestedBlock: event.blockNumber,
-          updatedAt: decision?.recordedAt,
-          custodyOrder:
-            custody?.positionId && !/^0x0+$/.test(String(custody.positionId))
-              ? {
-                  dispatched: custody.dispatched,
-                  received: custody.received,
-                }
-              : undefined,
-          delivery:
-            Number(delivery?.stage) > 0
-              ? {
-                  stage: delivery.stage,
-                  distributor: delivery.distributor,
-                  assignmentDeadline: delivery.assignmentDeadline,
-                }
-              : undefined,
-          productDelivery:
-            Number(productDelivery?.mode) > 0
-              ? {
-                  mode: productDelivery.mode,
-                  stage: productDelivery.stage,
-                  distributor: productDelivery.distributor,
-                }
-              : undefined,
-          item: {
+      authorized.map(
+        async ({ order, event, decision, received, delivery, productDelivery, custody }) => {
+          const value = await getItem(order.itemId);
+          const knownBatches = [...(batches.get(order.itemId) ?? [])];
+          const imageBatch =
+            order.proposedBatch && !/^0x0+$/.test(order.proposedBatch)
+              ? order.proposedBatch
+              : knownBatches.length === 1
+                ? knownBatches[0]
+                : undefined;
+          return {
+            // Explicit whitelist: never include details CID, decrypted notes, evidence or documents.
+            orderId: event.orderId,
+            orderReference: event.orderId,
+            buyer: order.buyer,
+            seller: order.seller,
             itemId: order.itemId,
-            name: value.name,
-            kind: value.kind,
-            unit: decodeBytes32String(value.unit),
-            batches: imageBatch ? [imageBatch] : [],
-            imagePath: imageBatch
-              ? `/catalogue/${Number(value.kind) === 1 ? 'ingredients' : 'products'}/${imageBatch}/image`
+            proposedBatch: order.proposedBatch,
+            requested: order.requested,
+            allocated: order.allocated,
+            dispatched: order.dispatched,
+            status: order.status,
+            expiresAt: order.expiresAt,
+            identityChallenge: order.identityChallenge,
+            identityCredentialHash: order.identityCredentialHash,
+            identityValidUntil: order.identityValidUntil,
+            decision: decision
+              ? { status: decision.status, recordedAt: decision.recordedAt }
               : undefined,
-          },
-        };
-      }),
+            approvedReceivedQuantity: received,
+            requestedBlock: event.blockNumber,
+            updatedAt: decision?.recordedAt,
+            custodyOrder:
+              custody?.positionId && !/^0x0+$/.test(String(custody.positionId))
+                ? {
+                    dispatched: custody.dispatched,
+                    received: custody.received,
+                  }
+                : undefined,
+            delivery:
+              Number(delivery?.stage) > 0
+                ? {
+                    stage: delivery.stage,
+                    distributor: delivery.distributor,
+                    assignmentDeadline: delivery.assignmentDeadline,
+                  }
+                : undefined,
+            productDelivery:
+              Number(productDelivery?.mode) > 0
+                ? {
+                    mode: productDelivery.mode,
+                    stage: productDelivery.stage,
+                    distributor: productDelivery.distributor,
+                  }
+                : undefined,
+            item: {
+              itemId: order.itemId,
+              name: value.name,
+              kind: value.kind,
+              unit: decodeBytes32String(value.unit),
+              batches: imageBatch ? [imageBatch] : [],
+              imagePath: imageBatch
+                ? `/catalogue/${Number(value.kind) === 1 ? 'ingredients' : 'products'}/${imageBatch}/image`
+                : undefined,
+            },
+          };
+        },
+      ),
     );
     const identities =
       (await this.directory?.resolveMany([...new Set(rows.flatMap((r) => [r.buyer, r.seller]))])) ??

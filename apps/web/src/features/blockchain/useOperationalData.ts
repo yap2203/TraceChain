@@ -86,23 +86,32 @@ export function useOperationalData() {
       entry.loading = true;
       entry.error = '';
       publish(entry);
-      const pending = getOperationalData()
+      const pending: Promise<OperationalData> = getOperationalData()
         .then((data) => {
           // The API is authoritative for the actor. Never copy a response into a
           // different wallet/network cache key.
           if (data.actorWallet && !scope.endsWith(`wallet:${data.actorWallet.toLowerCase()}`))
             throw new Error('The operational response belongs to a different wallet session.');
-          entry.data = data;
-          entry.hasData = true;
-          entry.updatedAt = Date.now();
           return data;
         })
-        .catch((cause) => {
-          entry.error = cause instanceof Error ? cause.message : 'Could not read blockchain data.';
-          if (!entry.hasData) entry.data = emptyData;
-          throw cause;
-        })
+        .then(
+          (data) => {
+            if (entry.pending !== pending) return entry.pending ?? entry.data;
+            entry.data = data;
+            entry.hasData = true;
+            entry.updatedAt = Date.now();
+            return data;
+          },
+          (cause) => {
+            if (entry.pending !== pending) return entry.pending ?? entry.data;
+            entry.error =
+              cause instanceof Error ? cause.message : 'Could not read blockchain data.';
+            if (!entry.hasData) entry.data = emptyData;
+            throw cause;
+          },
+        )
         .finally(() => {
+          if (entry.pending !== pending) return;
           entry.loading = false;
           if (entry.pending === pending) entry.pending = undefined;
           publish(entry);

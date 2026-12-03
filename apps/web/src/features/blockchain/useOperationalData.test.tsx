@@ -2,7 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ getOperationalData: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getOperationalData: vi.fn(), writes: 0 }));
+vi.mock('./transaction-progress', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./transaction-progress')>()),
+  confirmedWrites: () => mocks.writes,
+}));
 vi.mock('./blockchain.api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./blockchain.api')>()),
   getOperationalData: mocks.getOperationalData,
@@ -45,6 +49,7 @@ function Consumer({ name }: { name: string }) {
 
 describe('shared operational query cache', () => {
   beforeEach(() => {
+    mocks.writes = 0;
     clearOperationalDataCache();
     mocks.getOperationalData.mockReset();
   });
@@ -98,6 +103,107 @@ describe('shared operational query cache', () => {
     await waitFor(() => expect(mocks.getOperationalData).toHaveBeenCalledTimes(3));
     await waitFor(() => expect(screen.getByTestId('result-state').textContent).toBe('0'));
   });
+});
+
+it.each(['late-success', 'late-error', 'older-finishes-first'] as const)(
+  'keeps the post-confirmation response authoritative: %s',
+  async (completion) => {
+    clearOperationalDataCache();
+    mocks.writes = 0;
+    mocks.getOperationalData.mockReset();
+    let resolveOld!: (value: ReturnType<typeof data>) => void;
+    let rejectOld!: (error: Error) => void;
+    let resolveNew!: (value: ReturnType<typeof data>) => void;
+    mocks.getOperationalData
+      .mockImplementationOnce(
+        () =>
+          new Promise((yes, no) => {
+            resolveOld = yes;
+            rejectOld = no;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((yes) => {
+            resolveNew = yes;
+          }),
+      );
+    render(
+      <OperationalDataScopeProvider walletAddress={walletA}>
+        <Consumer name="race" />
+      </OperationalDataScopeProvider>,
+    );
+    await waitFor(() => expect(mocks.getOperationalData).toHaveBeenCalledTimes(1));
+    mocks.writes = 1; // A confirmed transaction requires a new read, not the pre-write request.
+    fireEvent.click(screen.getByRole('button', { name: 'reload-race' }));
+    await waitFor(() => expect(mocks.getOperationalData).toHaveBeenCalledTimes(2));
+    if (completion === 'older-finishes-first') {
+      await act(async () => resolveOld(data(walletA, 1)));
+      expect(screen.getByTestId('race-state').textContent).toBe('loading');
+      await act(async () => resolveNew(data(walletA, 3)));
+    } else {
+      await act(async () => resolveNew(data(walletA, 3)));
+      await act(async () =>
+        completion === 'late-error'
+          ? rejectOld(new Error('obsolete error'))
+          : resolveOld(data(walletA, 1)),
+      );
+    }
+    expect(screen.getByTestId('race-state').textContent).toBe('3');
+    expect(screen.getByTestId('race-error').textContent).toBe('');
+    expect(mocks.getOperationalData).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('propagates a replacement refresh failure to callers waiting on the superseded request', async () => {
+  clearOperationalDataCache();
+  mocks.writes = 0;
+  mocks.getOperationalData.mockReset().mockResolvedValueOnce(data(walletA, 4));
+  let reload!: () => Promise<unknown>;
+  function Probe() {
+    const query = useOperationalData();
+    reload = query.reload;
+    return <span>{query.loading ? 'loading' : query.data.ingredientBatches.length}</span>;
+  }
+  render(
+    <OperationalDataScopeProvider walletAddress={walletA}>
+      <Probe />
+    </OperationalDataScopeProvider>,
+  );
+  await screen.findByText('4');
+  let resolveOld!: (value: ReturnType<typeof data>) => void;
+  let rejectNew!: (cause: Error) => void;
+  mocks.getOperationalData
+    .mockImplementationOnce(
+      () =>
+        new Promise((yes) => {
+          resolveOld = yes;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((_yes, no) => {
+          rejectNew = no;
+        }),
+    );
+  let oldResult!: Promise<unknown>, newResult!: Promise<unknown>;
+  await act(async () => {
+    oldResult = reload().catch((cause) => cause);
+  });
+  mocks.writes = 1;
+  await act(async () => {
+    newResult = reload().catch((cause) => cause);
+  });
+  await act(async () => {
+    resolveOld(data(walletA, 1));
+  });
+  const failure = new Error('Current RPC request failed');
+  await act(async () => {
+    rejectNew(failure);
+  });
+  expect(await newResult).toBe(failure);
+  expect(await oldResult).toBe(failure);
+  expect(screen.getByText('4')).toBeTruthy();
 });
 
 it('retains validated rows while refreshing and reports a failed refresh without false empty data', async () => {

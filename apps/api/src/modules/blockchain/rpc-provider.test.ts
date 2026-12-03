@@ -14,6 +14,26 @@ import {
 } from './rpc-provider.js';
 
 describe('Shared API RPC transport', () => {
+  it('separates failed-attempt transport time from retry backoff', async () => {
+    vi.spyOn(JsonRpcProvider.prototype, '_send')
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        throw Object.assign(new Error('rate limited'), { code: 429 });
+      })
+      .mockImplementation(async (input) => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return [{ jsonrpc: '2.0', id: (input as JsonRpcPayload).id, result: '0x1' }];
+      });
+    const p = provider({ maxRetries: 1, retryBaseDelayMs: 1000 });
+    const pending = timeOrderRead(() => p._send(payload(1)), false);
+    await vi.runAllTimersAsync();
+    const result = await pending;
+    expect(result.measurements.rpc).toBe(150);
+    expect(result.measurements.backoff).toBeGreaterThanOrEqual(1000);
+    expect(result.measurements.rpcTransports).toBe(2);
+    expect(getRpcPerformanceMetrics().rateLimitErrors).toBe(1);
+  });
+
   it('logs safe single-provider startup diagnostics and preserves the internal cause', async () => {
     for (const name of [
       'CHAIN_RPC_PRIMARY_URL',
