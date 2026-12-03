@@ -30,6 +30,28 @@ const input = {
   distributor: carrier,
   expiresAt: Math.floor(Date.now() / 1000) + 7200,
 };
+
+it('shares registration history only within a custody list, never across action/detail requests', async () => {
+  const f = fixture();
+  const first = await f.offers.create('s', input);
+  await f.offers.create('s', { ...input, operationId: '00000000-0000-4000-8000-000000000002' });
+  f.gateway.events.mockClear();
+  expect((await f.offers.list('s')).offers).toHaveLength(2);
+  expect(
+    f.gateway.events.mock.calls.filter(([, event]) => event === 'IngredientBatchRegistered'),
+  ).toHaveLength(1);
+  expect((await f.offers.list('s')).offers).toHaveLength(2);
+  expect(
+    f.gateway.events.mock.calls.filter(([, event]) => event === 'IngredientBatchRegistered'),
+  ).toHaveLength(2);
+  await f.offers.get('s', first.offer.offerId);
+  expect(
+    f.gateway.events.mock.calls.filter(([, event]) => event === 'IngredientBatchRegistered'),
+  ).toHaveLength(3);
+  f.gateway.events.mockRejectedValue(new Error('RPC unavailable'));
+  await expect(f.offers.list('s')).rejects.toThrow('RPC unavailable');
+});
+
 function fixture(
   options: {
     inventoryAvailable?: string;

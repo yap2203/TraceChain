@@ -3221,6 +3221,89 @@ describe('Paginated order summaries', () => {
 });
 
 // Focused screens must not rebuild the catalogue or private evidence merely to show rows.
+it('quality benchmark: cold, warm, return, paging, search and explicit refresh', async () => {
+  const measurements: Record<string, unknown>[] = [];
+  for (const [screen, path] of [
+    ['orders', '/api/orders?scope=order-list&pageSize=1'],
+    ['shipments', '/api/orders?scope=shipment-workspace'],
+    ['custody', '/api/orders?scope=custody-inventory'],
+  ]) {
+    const f = fixture();
+    const baseRead = f.gateway.read.getMockImplementation()!;
+    const baseEvents = f.gateway.events.getMockImplementation()!;
+    const shipmentId = id('quality-shipment');
+    f.gateway.read.mockImplementation(async (contract, method, args) => {
+      await new Promise((resolve) => setTimeout(resolve, 2)); // Explicit mock RPC latency.
+      if (method === 'requestedBatch') return batchId;
+      if (method === 'getShipment')
+        return {
+          orderId,
+          batchId,
+          sender: seller,
+          recipient: buyer,
+          quantity: '10',
+          status: 1,
+          dispatchedAt: '100',
+          expectedAt: '200',
+          fromLocation: id('from'),
+          toLocation: id('to'),
+        };
+      if (method === 'getReceivedStock') return { usable: '10', consumed: '0' };
+      return baseRead(contract, method, args);
+    });
+    f.gateway.events.mockImplementation(async (contract, event) => {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      if (event === 'ShipmentDispatched') return [{ orderId, batchId, shipmentId }];
+      if (event === 'OrderRequested')
+        return [orderId, id('quality-order-2'), id('quality-order-3')].map((orderId, index) => ({
+          orderId,
+          buyer,
+          seller,
+          blockNumber: index + 1,
+        }));
+      return baseEvents(contract, event);
+    });
+    const phases =
+      screen === 'orders'
+        ? [
+            ['cold', path],
+            ['warm', path],
+            ['return', path],
+            ['page', path + '&page=2'],
+            ['search', path + '&search=Actual'],
+            ['refresh', path + '&refresh=1'],
+          ]
+        : [
+            ['cold', path],
+            ['warm', path],
+            ['return', path],
+            ['refresh', path + '&refresh=1'],
+          ];
+    for (const [phase, url] of phases) {
+      f.gateway.read.mockClear();
+      f.gateway.events.mockClear();
+      f.store.decrypt.mockClear();
+      const started = performance.now();
+      const response = await request(f.app).get(url).expect(200);
+      measurements.push({
+        screen,
+        phase,
+        ms: Math.round(performance.now() - started),
+        mockContractReads: f.gateway.read.mock.calls.length,
+        eventQueries: f.gateway.events.mock.calls.length,
+        decrypts: f.store.decrypt.mock.calls.length,
+        serverTiming: response.headers['server-timing'],
+      });
+      if (phase === 'warm' || phase === 'return' || phase === 'page')
+        expect(f.gateway.read).not.toHaveBeenCalled();
+      if (screen === 'orders') expect(response.body.pagination.total).toBe(3);
+      if (screen === 'shipments') expect(response.body.shipments).toHaveLength(1);
+    }
+  }
+  if (process.env.TRACECHAIN_QUALITY_BENCHMARK === '1')
+    console.info('QUALITY_BENCHMARK_MOCK_ONLY', JSON.stringify(measurements));
+});
+
 describe('Focused display snapshots', () => {
   it('avoids unrelated catalogue and branding reads for shipment lists, reuses snapshots and refreshes explicitly', async () => {
     const f = fixture();

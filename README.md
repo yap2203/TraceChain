@@ -315,6 +315,9 @@ docs/           Guides and reference
 
 ## Documentation
 
+See the [deadline quality review](docs/QUALITY_REVIEW.md) for current findings, local measurements,
+remaining limitations and safe release checks.
+
 | Guide                                                    | Contents                            |
 | -------------------------------------------------------- | ----------------------------------- |
 | [User guide](docs/USER_GUIDE.md)                         | Using TraceChain, role by role      |

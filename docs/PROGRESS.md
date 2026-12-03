@@ -1,5 +1,13 @@
 # Project Progress
 
+## 2026-12-03 - Focused quality and read-path review
+
+- Fixed an operational-data race: responses started before a confirmed write cannot overwrite a newer request's data, errors or loading state. Background failures retain existing rows.
+- Custody lists share registration-event lookups per ingredient/product registry within one authenticated request. Subsequent requests and action/detail validation still recheck; errors remain errors.
+- Added failing-first regression cases and a mock-only Orders/Shipments/custody-inventory benchmark. Two same-kind offers now require one registration-history helper call instead of two; this is not a measured RPC transport reduction.
+- See [QUALITY_REVIEW.md](QUALITY_REVIEW.md) for measured fixture timings, security/recovery evidence, limitations and exact deployed verification steps. No provider/pacing, contract, configuration, secret or record changes; no live transaction or deployment.
+- Validation: 766 API tests, 859 frontend tests and 57 SSI tests pass with reduced test-worker concurrency. The final frontend promise-error guard has 7 focused passing tests and a repeated frontend typecheck/build. Root typecheck/build and changed-file formatting/Git whitespace checks pass. Initial concurrent broad runs hit timeouts; lower-concurrency reruns passed unchanged. Browser/live Render checks remain unverified.
+
 ## 2026-12-03 - Access Grants and Company credential v3 (plan day 5)
 
 - Manufacturer chooses which Product Credential fields the assigned Distributor sees; the API enforces it on every read and sends only those disclosures.
