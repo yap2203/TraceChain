@@ -1941,10 +1941,12 @@
     overflow-wrap: anywhere;
   }
   .ingredient-detail__facts {
-    @apply grid grid-cols-3 gap-[14px];
+    @apply flex flex-wrap gap-[14px];
   }
   .ingredient-detail__facts > section {
     @apply grid gap-[12px] content-start p-[14px] rounded-[var(--radius-sm)];
+    flex: 1 1 260px;
+    min-width: 0;
     border: 1px solid var(--c-border);
     background: var(--c-surface2);
   }
@@ -2201,12 +2203,6 @@
     }
   }
   @container workspace (max-width: 1023px) {
-    .ingredient-detail__facts {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .ingredient-detail__facts > section:last-child {
-      grid-column: 1 / -1;
-    }
     .ingredient-image-manager {
       grid-template-columns: minmax(0, 1fr) minmax(180px, 0.8fr);
     }
@@ -2283,12 +2279,8 @@
   }
   @container workspace (max-width: 699px) {
     .ingredient-detail__hero,
-    .ingredient-detail__facts,
     .ingredient-image-manager {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .ingredient-detail__facts > section:last-child {
-      grid-column: auto;
     }
     .ingredient-card__media > .catalogue-image {
       @apply h-[205px] min-h-[205px] max-h-[205px];
