@@ -45,3 +45,4 @@ export * from './wallet-presentation.js';
 
 export { requestStatus } from './order-status.js';
 export * from './blockchain-time.js';
+export * from './operational-permissions.js';

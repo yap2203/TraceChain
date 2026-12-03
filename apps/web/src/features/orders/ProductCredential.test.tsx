@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -184,7 +184,7 @@ describe('Product Credential on the order detail', () => {
     expect(screen.getByText('Issuer')).toBeTruthy();
     expect(screen.getByText('Holder')).toBeTruthy();
     expect(screen.getByText('Valid until')).toBeTruthy();
-    expect(screen.getByText('Credential registered')).toBeTruthy();
+    expect(screen.getByText(/Credential registered/)).toBeTruthy();
     expect(submit).not.toHaveBeenCalled();
   });
   it('never presents an expired credential as verified even while its registration remains', async () => {
@@ -198,7 +198,7 @@ describe('Product Credential on the order detail', () => {
     open('retailer', 1);
     expect(await screen.findByText('Expired')).toBeTruthy();
     expect(screen.queryByText('Verified')).toBeNull();
-    expect(screen.getByText('Credential registered')).toBeTruthy();
+    expect(screen.getByText(/Credential registered/)).toBeTruthy();
   });
   it('shows an unavailable verification with retry instead of labelling a refresh outage as failed evidence', async () => {
     server = detail({
@@ -363,7 +363,11 @@ describe('Product Credential on the order detail', () => {
       },
     });
     open('retailer', 1);
-    expect(await screen.findByText(badge)).toBeTruthy();
+    expect(
+      await screen.findByText(verified ? /Verification passed/ : /Credential checks did not pass/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByText('View credential details'));
+    expect(screen.getByText('View credential details').closest('details')?.open).toBe(true);
     expect(screen.getByText('Dark bar')).toBeTruthy();
     expect(screen.getByText('10 each')).toBeTruthy();
     expect(screen.getByText('The on-chain credential is currently valid')).toBeTruthy();
@@ -379,6 +383,11 @@ describe('Product Credential on the order detail', () => {
     await approve();
     fireEvent.click(await screen.findByRole('button', { name: 'Register Product Credential' }));
     expect(await screen.findByRole('button', { name: 'Refresh status' })).toBeTruthy();
+    const next = screen.getByRole('region', { name: 'Next action' });
+    expect(
+      await within(next).findByText(/Credential transaction confirmed. Updating records/),
+    ).toBeTruthy();
+    expect(within(next).getByRole('button', { name: 'Refresh status' })).toBeTruthy();
     expect(submit).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('button', { name: /registration|Register Product/ })).toBeNull();
   });

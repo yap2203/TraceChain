@@ -1000,34 +1000,62 @@ describe('browse and request-only UI', () => {
     expect(screen.getAllByRole('heading', { name: 'Unsweetened Cocoa Powder' })).toHaveLength(1);
     expect(screen.queryByRole('heading', { name: 'Order request' })).toBeNull();
     expect(screen.getByRole('button', { name: /Back to orders/ })).toBeTruthy();
-    expect(screen.getByText('Order and delivery details')).toBeTruthy();
-
+    expect(screen.getByRole('heading', { name: 'Ingredient order' })).toBeTruthy();
     const progress = screen.getByRole('list', { name: 'Order progress' });
-    for (const stage of ['Requested', 'Supplier review', 'Delivery', 'Received'])
+    expect(screen.getAllByRole('list', { name: 'Order progress' })).toHaveLength(1);
+    for (const stage of [
+      'Requested',
+      'Supplier review',
+      'Delivery arrangement',
+      'Dispatch',
+      'Received',
+    ])
       expect(within(progress).getByText(stage)).toBeTruthy();
-    expect(within(progress).getByText('Delivery').closest('li')?.getAttribute('aria-current')).toBe(
+    expect(within(progress).getByText('Received').closest('li')?.getAttribute('aria-current')).toBe(
       'step',
     );
-
-    expect(screen.getByLabelText('Cocoa image placeholder')).toBeTruthy();
-    expect(screen.getAllByText('Rimba Cocoa Ingredients').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Bayu Food Logistics').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('4 kg').length).toBeGreaterThan(0);
+    expect(
+      screen.queryByRole('list', { name: 'Supplier to Manufacturer delivery route' }),
+    ).toBeNull();
+    expect(screen.getByRole('region', { name: 'Next action' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'View shipment & receipt' })).toBeTruthy();
     expect(screen.getByText('COCOA-2026-012')).toBeTruthy();
-    const route = screen.getByRole('list', {
-      name: 'Supplier to Manufacturer delivery route',
-    });
-    expect(route.classList.contains('workspace-status-timeline--route')).toBe(true);
-    expect(within(route).getByText('Klang Food Warehouse')).toBeTruthy();
-    expect(within(route).getByText('Shah Alam Chocolate Plant')).toBeTruthy();
-    expect(screen.getByText('Awaiting presentation')).toBeTruthy();
+    expect(screen.getByText('More order information').closest('details')?.open).toBe(false);
+    fireEvent.click(screen.getByText('More order information'));
     expect(screen.getByRole('button', { name: 'Respond to evidence request' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Open shipment & scan receipt' })).toBeTruthy();
-    expect(screen.getByText('SHP-AAAAAAAA')).toBeTruthy();
     expect(screen.getByText('Technical details').closest('details')?.open).toBe(false);
-    expect(container.querySelector('.manufacturer-order-detail__columns')).toBeTruthy();
+    expect(container.querySelector('.manufacturer-order-detail__columns')).toBeNull();
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });
+  it.each([
+    ['manufacturer', 1, 'Waiting for Supplier', 'Supplying company'],
+    ['retailer', 2, 'Waiting for Manufacturer', 'Manufacturing company'],
+  ] as const)(
+    'uses the actual item type on the %s order detail when the order has no top-level kind',
+    async (role, kind, waiting, company) => {
+      api.getOrders.mockResolvedValue({
+        ...state,
+        catalogue: [
+          { itemId: 'item', name: 'Ordered batch', kind, unit: 'each', batches: ['batch'] },
+        ],
+        orders: [{ ...order, buyer: actor, seller: 'seller', decision: { status: 0 } }],
+      });
+      render(
+        <MemoryRouter>
+          <OrdersPage role={role} mode="manage" initialOrderId={order.orderId} />
+        </MemoryRouter>,
+      );
+      await screen.findAllByText(waiting);
+      expect(screen.getAllByText(company).length).toBeGreaterThan(0);
+      expect(
+        screen.queryByText(
+          role === 'retailer' ? 'Waiting for Supplier' : 'Waiting for Manufacturer',
+        ),
+      ).toBeNull();
+      expect(api.prepareOrder).not.toHaveBeenCalled();
+      expect(transaction.submit).not.toHaveBeenCalled();
+    },
+  );
   it('shows a clear waiting state until the Distributor creates a shipment', async () => {
     api.getOrders.mockResolvedValue(manufacturerIngredientOrderState({ withShipment: false }));
     render(
@@ -1036,14 +1064,10 @@ describe('browse and request-only UI', () => {
       </MemoryRouter>,
     );
 
-    expect(
-      await screen.findByText('Bayu Food Logistics will dispatch the reserved warehouse stock.'),
-    ).toBeTruthy();
-    expect(
-      screen.getByText('Waiting for the Distributor to dispatch the reserved stock.'),
-    ).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Open shipment & scan receipt' })).toBeNull();
-    expect(screen.getByText('Not requested')).toBeTruthy();
+    await screen.findByRole('region', { name: 'Next action' });
+    expect(screen.getByText('Waiting for Bayu Food Logistics to dispatch')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'View shipment & receipt' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Confirm receipt with MetaMask' })).toBeNull();
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });
   it('separates Manufacturer sent and received orders and exposes seller decisions', async () => {
@@ -1112,7 +1136,7 @@ describe('browse and request-only UI', () => {
         <OrdersPage role="manufacturer" mode="manage" initialOrderId="request" />
       </MemoryRouter>,
     );
-    await screen.findByText('Confirm ingredients received');
+    await screen.findByText('Confirm ingredient receipt');
     expect(api.prepareOrder).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText(/Receiving \/ production location/), {
       target: { value: 'factory' },
@@ -1153,8 +1177,8 @@ describe('browse and request-only UI', () => {
         <OrdersPage role="manufacturer" mode="manage" initialOrderId="request" />
       </MemoryRouter>,
     );
-    await screen.findByText('Supplier decision: Approved');
-    expect(screen.getByText('Confirm ingredients received')).toBeTruthy();
+    await screen.findByText('Confirm ingredient receipt');
+    expect(screen.getByText('Confirm ingredient receipt')).toBeTruthy();
     expect(
       screen.getByText(/Deploy the updated registry suite to enable receipt confirmation/),
     ).toBeTruthy();

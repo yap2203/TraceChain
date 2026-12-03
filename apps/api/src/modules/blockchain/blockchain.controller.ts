@@ -1,6 +1,11 @@
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
 import type { ApplicationDocuments } from './application-documents.js';
-import { CompanyRole, companyApplicationBindingMessage } from '@tracechain/shared';
+import {
+  CompanyRole,
+  companyApplicationBindingMessage,
+  OPERATIONAL_PERMISSIONS,
+  permissionCompatible,
+} from '@tracechain/shared';
 import type { NextFunction, Request, Response } from 'express';
 import { z, ZodError } from 'zod';
 import { getAddress, id, verifyMessage } from 'ethers';
@@ -30,15 +35,7 @@ import {
   stakeholderLifecycleTransactionSchema,
 } from './blockchain.schema.js';
 
-const PERMISSION_NAMES = [
-  'REGISTER_INGREDIENT',
-  'ISSUE_INGREDIENT_CREDENTIAL',
-  'REQUEST_EVIDENCE',
-  'REGISTER_PRODUCT',
-  'ISSUE_PRODUCT_CREDENTIAL',
-  'INITIATE_TRANSFER',
-  'RECEIVE_TRANSFER',
-];
+const PERMISSION_NAMES = OPERATIONAL_PERMISSIONS.map((operation) => operation.name);
 
 export class BlockchainController {
   listPersonalPermissions = async (request: Request, response: Response, next: NextFunction) => {
@@ -55,12 +52,14 @@ export class BlockchainController {
         );
       const stakeholder = await this.gateway.getStakeholder(account);
       const permissions = await Promise.all(
-        PERMISSION_NAMES.map(async (name) => ({
-          id: id(name),
-          name,
-          roleAllowed: await this.gateway.getRolePermission(stakeholder.role, id(name)),
-          ...(await this.readPersonalPermission(account, id(name))),
-        })),
+        PERMISSION_NAMES.filter((name) => permissionCompatible(stakeholder.role, name)).map(
+          async (name) => ({
+            id: id(name),
+            name,
+            roleAllowed: await this.gateway.getRolePermission(stakeholder.role, id(name)),
+            ...(await this.readPersonalPermission(account, id(name))),
+          }),
+        ),
       );
       response.json({ account, role: stakeholder.role, permissions });
     } catch (error) {
@@ -87,6 +86,7 @@ export class BlockchainController {
           'Select a registered, non-revoked company wallet.',
           409,
         );
+      this.requireCompatiblePermission(stakeholder.role, input.permission);
       if (!this.gateway.preparePersonalPermission || !this.gateway.getPersonalPermission)
         throw new BlockchainApiError(
           'PERSONAL_PERMISSIONS_UNAVAILABLE',
@@ -586,6 +586,7 @@ export class BlockchainController {
     try {
       await this.requireAdministrator(request);
       const input = rolePermissionTransactionSchema.parse(request.body);
+      this.requireCompatiblePermission(input.role, input.permission);
       response.json(this.gateway.prepareRolePermission(input));
     } catch (error) {
       this.handleError(error, response, next);
@@ -813,6 +814,18 @@ export class BlockchainController {
       this.handleError(error, response, next);
     }
   };
+
+  private requireCompatiblePermission(role: number, permission: string) {
+    const operation = OPERATIONAL_PERMISSIONS.find(
+      (item) => id(item.name).toLowerCase() === permission.toLowerCase(),
+    );
+    if (!operation || !permissionCompatible(role, operation.name))
+      throw new BlockchainApiError(
+        'INCOMPATIBLE_PERMISSION',
+        'This operation is not compatible with the company role.',
+        400,
+      );
+  }
 
   private async readPersonalPermission(account: string, permission: string) {
     try {

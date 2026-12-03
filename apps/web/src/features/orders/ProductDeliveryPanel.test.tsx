@@ -75,6 +75,21 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 describe('Manufacturer Distributor Retailer product delivery', () => {
+  it('embeds arrangement controls without a second summary or timeline and never signs on mount', () => {
+    render(
+      <ProductDeliveryPanel
+        embedded
+        data={base}
+        order={order}
+        item={{ kind: 2, name: 'Actual product', unit: 'each', storageLocations: [] }}
+        onChanged={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.queryByRole('list', { name: /progress/i })).toBeNull();
+    expect(screen.getByLabelText('Product delivery mode')).toBeTruthy();
+    expect(m.prepare).not.toHaveBeenCalled();
+    expect(m.sign).not.toHaveBeenCalled();
+  });
   it('requires explicit Manufacturer selection and blocks custody without sufficient stock', async () => {
     render(
       <ProductDeliveryPanel

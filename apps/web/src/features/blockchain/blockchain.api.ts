@@ -203,12 +203,12 @@ export interface PersonalPermissionRecord {
   setting: number;
   effective: boolean;
 }
-export function getPersonalPermissions(account: string) {
+export function getPersonalPermissions(account: string, signal?: AbortSignal) {
   return blockchainRequest<{
     account: string;
     role: number;
     permissions: PersonalPermissionRecord[];
-  }>(`/personal-permissions/${encodeURIComponent(account)}`);
+  }>(`/personal-permissions/${encodeURIComponent(account)}`, { signal });
 }
 export function preparePersonalPermission(input: {
   account: string;
@@ -220,8 +220,10 @@ export function preparePersonalPermission(input: {
     body: JSON.stringify(input),
   });
 }
-export function getRolePermissions() {
-  return blockchainRequest<{ permissions: RolePermissionRecord[] }>('/role-permissions');
+export function getRolePermissions(signal?: AbortSignal) {
+  return blockchainRequest<{ permissions: RolePermissionRecord[] }>('/role-permissions', {
+    signal,
+  });
 }
 export function prepareRolePermission(input: {
   allowed: boolean;

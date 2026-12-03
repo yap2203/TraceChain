@@ -274,6 +274,8 @@ describe('Supplier ingredient and request management', () => {
     expect(technical?.open).toBe(false);
     expect(within(technical as HTMLElement).getByText('Request ID')).toBeTruthy();
     expect(within(technical as HTMLElement).getByText('Requester wallet')).toBeTruthy();
+    fireEvent.click(screen.getByText('More order information'));
+    fireEvent.click(screen.getByText('Company evidence', { selector: 'summary' }));
     expect(screen.getByRole('button', { name: 'Request company evidence' })).toBeTruthy();
     expect(
       screen.queryByRole('button', { name: /payment|checkout|cart|dispatch|reserve stock/i }),

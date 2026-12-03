@@ -105,6 +105,23 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe('Ingredient delivery handoff', () => {
+  it('embeds arrangement controls without a duplicate delivery timeline or a wallet prompt', () => {
+    render(
+      <MemoryRouter>
+        <IngredientDeliveryPanel
+          embedded
+          data={state}
+          order={order}
+          item={{ name: 'Registered cocoa', unit: 'g' }}
+          onChanged={vi.fn().mockResolvedValue(undefined)}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('list', { name: /progress/i })).toBeNull();
+    expect(screen.getByLabelText('Custody stock for this order')).toBeTruthy();
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.submit).not.toHaveBeenCalled();
+  });
   it('selects only sufficient owned exact-batch custody after explicit Supplier confirmation', async () => {
     const position = {
       positionId: 'enough',

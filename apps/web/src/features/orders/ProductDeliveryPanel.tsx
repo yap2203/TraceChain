@@ -36,12 +36,14 @@ export function ProductDeliveryPanel({
   item,
   onChanged,
   initialQr = '',
+  embedded = false,
 }: {
   data: OrdersState;
   order: OrderRecord;
   item?: OrderRecord;
   onChanged: () => Promise<void>;
   initialQr?: string;
+  embedded?: boolean;
 }) {
   const r = order.productDelivery;
   const manufacturer = same(order.seller, data.actor),
@@ -194,70 +196,78 @@ export function ProductDeliveryPanel({
   return (
     <section
       aria-label="Product delivery tracking"
-      className="delivery-panel grid min-w-0 gap-[16px] rounded-xl border border-[var(--c-border)] p-[16px]"
+      className={
+        embedded
+          ? 'grid min-w-0 gap-3'
+          : 'delivery-panel grid min-w-0 gap-[16px] rounded-xl border border-[var(--c-border)] p-[16px]'
+      }
     >
-      <h3 className="m-0">Manufacturer → Distributor → Retailer</h3>
-      <StatusTimeline
-        label="Product delivery progress"
-        variant="arrival"
-        steps={[
-          {
-            label: 'Manufacturer approves',
-            actor: order.sellerName ?? 'Manufacturer',
-            icon: <Factory size={22} />,
-            state: stage === 6 ? ('pending' as const) : ('complete' as const),
-          },
-          {
-            label: 'Arrange delivery',
-            actor: order.sellerName ?? 'Manufacturer',
-            icon: <Truck size={22} />,
-            state:
-              stage === 1 && !selectionConfirmed
-                ? ('current' as const)
-                : (stage >= 2 && stage <= 5) || selectionConfirmed
-                  ? ('complete' as const)
-                  : ('pending' as const),
-          },
-          {
-            label: 'Distributor delivers',
-            actor: r?.distributorName ?? 'Delivery company',
-            icon: <Truck size={22} />,
-            state:
-              stage >= 5
-                ? ('complete' as const)
-                : (stage >= 2 && stage <= 4) || selectionConfirmed
-                  ? ('current' as const)
-                  : ('pending' as const),
-          },
-          {
-            label: 'Retailer receives',
-            actor: order.buyerName ?? 'Retailer',
-            icon: <Store size={22} />,
-            state: stage === 5 ? ('complete' as const) : ('pending' as const),
-          },
-        ]}
-      />
-      <strong role="status">
-        {selectionConfirmed && stage === 1
-          ? 'Delivery arrangement confirmed'
-          : [
-              'Awaiting approval',
-              'Choose delivery mode',
-              'Distributor reviewing request',
-              'Ready for physical dispatch',
-              'In transit to Retailer',
-              'Received by Retailer',
-              'Cancelled / expired',
-            ][stage]}
-      </strong>
-      <p>
-        {item?.name ?? 'Registered product'} · {order.requested} {item?.unit} ·{' '}
-        {r?.mode
-          ? Number(r.mode) === 1
-            ? 'Direct Distributor delivery'
-            : 'From received Distributor custody'
-          : 'Manufacturer selects fulfilment after approval'}
-      </p>
+      {!embedded && (
+        <>
+          <h3 className="m-0">Manufacturer → Distributor → Retailer</h3>
+          <StatusTimeline
+            label="Product delivery progress"
+            variant="arrival"
+            steps={[
+              {
+                label: 'Manufacturer approves',
+                actor: order.sellerName ?? 'Manufacturer',
+                icon: <Factory size={22} />,
+                state: stage === 6 ? ('pending' as const) : ('complete' as const),
+              },
+              {
+                label: 'Arrange delivery',
+                actor: order.sellerName ?? 'Manufacturer',
+                icon: <Truck size={22} />,
+                state:
+                  stage === 1 && !selectionConfirmed
+                    ? ('current' as const)
+                    : (stage >= 2 && stage <= 5) || selectionConfirmed
+                      ? ('complete' as const)
+                      : ('pending' as const),
+              },
+              {
+                label: 'Distributor delivers',
+                actor: r?.distributorName ?? 'Delivery company',
+                icon: <Truck size={22} />,
+                state:
+                  stage >= 5
+                    ? ('complete' as const)
+                    : (stage >= 2 && stage <= 4) || selectionConfirmed
+                      ? ('current' as const)
+                      : ('pending' as const),
+              },
+              {
+                label: 'Retailer receives',
+                actor: order.buyerName ?? 'Retailer',
+                icon: <Store size={22} />,
+                state: stage === 5 ? ('complete' as const) : ('pending' as const),
+              },
+            ]}
+          />
+          <strong role="status">
+            {selectionConfirmed && stage === 1
+              ? 'Delivery arrangement confirmed'
+              : [
+                  'Awaiting approval',
+                  'Choose delivery mode',
+                  'Distributor reviewing request',
+                  'Ready for physical dispatch',
+                  'In transit to Retailer',
+                  'Received by Retailer',
+                  'Cancelled / expired',
+                ][stage]}
+          </strong>
+          <p>
+            {item?.name ?? 'Registered product'} · {order.requested} {item?.unit} ·{' '}
+            {r?.mode
+              ? Number(r.mode) === 1
+                ? 'Direct Distributor delivery'
+                : 'From received Distributor custody'
+              : 'Manufacturer selects fulfilment after approval'}
+          </p>
+        </>
+      )}
       {error && <Alert type="error" announce={false} message={error} />}
       {refreshRequired && (
         <Alert
@@ -400,7 +410,12 @@ export function ProductDeliveryPanel({
         />
       )}
       {carrier && (
-        <SharedProductDetails key={order.orderId} orderId={order.orderId} revision={order} />
+        <SharedProductDetails
+          compact={embedded}
+          key={order.orderId}
+          orderId={order.orderId}
+          revision={order}
+        />
       )}
       {carrier && stage === 2 && (
         <div className="flex flex-wrap gap-[8px] action-row">

@@ -229,7 +229,7 @@ it('shows the actual Supplier and a waiting status for Manufacturer requests, wi
       onQueryChange={vi.fn()}
     />,
   );
-  expect(screen.getByRole('columnheader', { name: 'Supplier' })).toBeTruthy();
+  expect(screen.getByRole('columnheader', { name: 'Supplying company' })).toBeTruthy();
   expect(screen.queryByRole('columnheader', { name: /Retailer/ })).toBeNull();
   expect(screen.getAllByText('Waiting for Supplier').length).toBeGreaterThan(0);
   expect(screen.queryByText('Needs your review')).toBeNull();
@@ -257,7 +257,7 @@ it('does not slice an already paginated server page a second time', () => {
     />,
   );
   expect(screen.getAllByRole('row')).toHaveLength(13);
-  expect(screen.getByRole('columnheader', { name: 'Retailer' })).toBeTruthy();
+  expect(screen.getByRole('columnheader', { name: 'Requesting company' })).toBeTruthy();
   expect(screen.getAllByRole('navigation', { name: 'Order pages' })).toHaveLength(1);
 });
 

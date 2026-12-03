@@ -1,26 +1,20 @@
 import { reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
-import { BrowserProvider } from 'ethers';
-import { useEffect, useRef, useState } from 'react';
+import { OPERATIONAL_PERMISSIONS, permissionCompatible } from '@tracechain/shared';
+import { authRequestScope, subscribeAuthRequestScope } from '../../../auth/auth-request-scope';
+import { updatePermission, type PermissionUpdate } from './permission-update';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { targetChainId } from '../../../../config/chain';
 import {
   getPersonalPermissions,
   preparePersonalPermission,
-  sendPreparedTransaction,
   type ChainCredential,
   type PersonalPermissionRecord,
 } from '../../../blockchain/blockchain.api';
 import { Alert, Badge, Btn, Card, Modal } from '../../shared/ui';
-export const permissionLabels: Record<string, string> = {
-  REGISTER_INGREDIENT: 'Register ingredient batches',
-  ISSUE_INGREDIENT_CREDENTIAL: 'Issue ingredient/evidence credentials',
-  REQUEST_EVIDENCE: 'Request supplier evidence',
-  REGISTER_PRODUCT: 'Register product batches',
-  ISSUE_PRODUCT_CREDENTIAL: 'Issue product credentials',
-  INITIATE_TRANSFER: 'Initiate permitted custody transfers',
-  RECEIVE_TRANSFER: 'Receive intended custody transfers',
-};
+export const permissionLabels: Record<string, string> = Object.fromEntries(
+  OPERATIONAL_PERMISSIONS.map((permission) => [permission.name, permission.label]),
+);
 const settings = ['Inherit', 'Allow', 'Deny'];
 export function PersonalPermissions({ company }: { company: ChainCredential }) {
   const [refreshVersion, setRefreshVersion] = useState(0);
@@ -35,6 +29,13 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
     permission: PersonalPermissionRecord;
     setting: number;
   } | null>(null);
+  const scope = useSyncExternalStore(subscribeAuthRequestScope, authRequestScope);
+  const controller = useRef(new AbortController());
+  const tracking = useRef<{
+    change: NonNullable<typeof pending>;
+    operation: PermissionUpdate;
+  } | null>(null);
+  const previousScope = useRef(scope);
   const previousAccount = useRef('');
   const lock = useRef(false);
   const requestVersion = useRef(0);
@@ -48,9 +49,16 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
     company.stakeholderStatus !== 'active' ||
     (company.expiresAt > 0 && company.expiresAt * 1000 <= Date.now());
   useEffect(() => {
+    if (controller.current.signal.aborted) controller.current = new AbortController();
     const version = ++requestVersion.current;
     let current = true;
-    if (previousAccount.current !== account) {
+    if (previousAccount.current !== account || previousScope.current !== scope) {
+      controller.current.abort();
+      controller.current = new AbortController();
+      tracking.current = null;
+      lock.current = false;
+      setBusy(false);
+      previousScope.current = scope;
       setPermissions([]);
       setNotice('');
       setPending(null);
@@ -65,14 +73,16 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
       .then((result) => {
         if (current && version === requestVersion.current) {
           setPermissions(result.permissions);
-          setRefreshNeeded(false);
+          setRefreshNeeded(Boolean(tracking.current?.operation.transaction));
         }
       })
       .catch(() => {
-        if (current && version === requestVersion.current)
+        if (current && version === requestVersion.current) {
+          setRefreshNeeded(true);
           setError(
             'Company permissions could not be loaded. Refresh to retry; check the API and RPC connection if this continues.',
           );
+        }
       })
       .finally(() => {
         if (current && version === requestVersion.current) setLoading(false);
@@ -80,58 +90,85 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
     return () => {
       current = false;
     };
-  }, [account, refreshVersion, company.updatedAt, company.stakeholderStatus, company.status]);
+  }, [
+    account,
+    refreshVersion,
+    company.updatedAt,
+    company.stakeholderStatus,
+    company.status,
+    scope,
+  ]);
+  useEffect(() => () => controller.current.abort(), []);
   const save = async () => {
-    if (lock.current || !pending || !account) return;
+    if (lock.current || !account || (!pending && !tracking.current)) return;
+    if (!tracking.current) tracking.current = { change: pending!, operation: {} };
+    const current = tracking.current;
+    const version = requestVersion.current;
+    const session = authRequestScope();
+    const active = () =>
+      version === requestVersion.current &&
+      session === authRequestScope() &&
+      !controller.current.signal.aborted;
     lock.current = true;
     setBusy(true);
     setError('');
     setNotice('');
-    setProgress('Awaiting confirmation in MetaMask...');
-    let confirmed = false;
     try {
-      if (!window.ethereum) throw new Error('Connect MetaMask to update company permissions.');
-      const prepared = await preparePersonalPermission({
-        account,
-        permission: pending.permission.id,
-        setting: pending.setting,
+      const result = await updatePermission({
+        operation: current.operation,
+        prepare: () =>
+          preparePersonalPermission({
+            account,
+            permission: current.change.permission.id,
+            setting: current.change.setting,
+          }),
+        read: (signal) => getPersonalPermissions(account, signal),
+        matches: (result) =>
+          result.permissions.some(
+            (row) =>
+              row.id === current.change.permission.id && row.setting === current.change.setting,
+          ),
+        signal: controller.current.signal,
+        progress: (message) => {
+          if (active()) setProgress(message);
+        },
       });
-      if (BigInt(prepared.chainId) !== targetChainId)
-        throw new Error('The API transaction targets a different chain.');
-      const transaction = await sendPreparedTransaction(
-        await new BrowserProvider(window.ethereum).getSigner(),
-        prepared,
-      );
-      setProgress('Transaction submitted. Waiting for blockchain confirmation...');
-      const receipt = await transaction.wait();
-      if (!receipt || receipt.status !== 1)
-        throw new Error('The permission transaction was not confirmed. Refresh before retrying.');
-      confirmed = true;
-      setPending(null);
-      setProgress('');
-      setNotice('Individual permission updated on-chain.');
-      setRefreshNeeded(true);
-      const result = await getPersonalPermissions(account);
+      if (!active()) return;
       setPermissions(result.permissions);
       setRefreshNeeded(false);
+      setPending(null);
+      tracking.current = null;
+      setNotice('Company permission updated. Effective access refreshed from the blockchain.');
     } catch (cause) {
-      setProgress('');
+      if (!active()) return;
+      const submitted = !!current.operation.transaction && !current.operation.failed;
+      setRefreshNeeded(submitted);
+      if (submitted) setPending(null);
+      else tracking.current = null;
       setError(
-        confirmed
-          ? 'The permission transaction is confirmed, but the refreshed state is unavailable. Use Refresh permissions; do not resend the transaction.'
-          : reportError(cause, 'Company permission update failed. Refresh and try again.'),
+        submitted
+          ? current.operation.confirmed
+            ? 'Transaction confirmed, but permissions have not updated. Retry loading; do not resend.'
+            : 'The transaction was submitted; its outcome is not yet known. Retry loading before making another change.'
+          : reportError(cause, 'Company permission update failed.'),
       );
     } finally {
-      lock.current = false;
-      setBusy(false);
+      if (active()) {
+        lock.current = false;
+        setBusy(false);
+        setProgress('');
+      }
     }
   };
   return (
     <Card className="admin-company-permissions">
       <header className="admin-company-section-heading">
         <div>
-          <h2>Company permissions</h2>
-          <p>Choose Inherit to follow role permissions, or set an individual override.</p>
+          <h2>Operational permissions</h2>
+          <p>
+            Deny blocks this company. Inherit follows the role default. Allow enables a
+            role-compatible operation. Company overrides take precedence over role defaults.
+          </p>
         </div>
         {account && (
           <Btn
@@ -139,9 +176,11 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
             variant="outline"
             icon={<RefreshCw size={15} />}
             disabled={busy || loading}
-            onClick={() => setRefreshVersion((value) => value + 1)}
+            onClick={() =>
+              tracking.current ? void save() : setRefreshVersion((value) => value + 1)
+            }
           >
-            {loading ? 'Refreshing...' : 'Refresh permissions'}
+            {loading ? 'Refreshing…' : refreshNeeded ? 'Retry loading' : 'Refresh permissions'}
           </Btn>
         )}
       </header>
@@ -159,7 +198,8 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
             : 'Allow does not bypass contract role requirements or credential validity checks.'}
         </p>
       )}
-      {error && <Alert type="error" message={error} />}
+      {error && !pending && <Alert type="error" message={error} />}
+      {progress && !pending && <p role="status">{progress}</p>}
       {notice && (
         <p role="status" className="admin-company-progress">
           {notice}
@@ -205,64 +245,89 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
               </tr>
             </thead>
             <tbody>
-              {permissions.map((permission) => {
-                const label = permissionLabels[permission.name] || permission.name;
-                const isPending = pending?.permission.id === permission.id;
-                return (
-                  <tr key={permission.id} aria-busy={isPending && busy}>
-                    <th scope="row">
-                      <span>{label}</span>
-                      {permission.setting !== 0 && (
-                        <span className="admin-company-override-indicator">
-                          Individual override
+              {permissions
+                .filter((permission) => permissionCompatible(company.role, permission.name))
+                .map((permission) => {
+                  const label = permissionLabels[permission.name] || permission.name;
+                  const isPending = pending?.permission.id === permission.id;
+                  return (
+                    <tr key={permission.id} aria-busy={isPending && busy}>
+                      <th scope="row">
+                        <span>{label}</span>
+                        {permission.name === 'REGISTER_INGREDIENT' && (
+                          <small className="block text-ws-text2">
+                            Also affects existing listings, orders and deliveries.
+                          </small>
+                        )}
+                        <details>
+                          <summary className="cursor-pointer text-ws-text2">
+                            Scope and impact
+                          </summary>
+                          <small className="block text-ws-text2">
+                            {
+                              OPERATIONAL_PERMISSIONS.find(
+                                (operation) => operation.name === permission.name,
+                              )?.impact
+                            }
+                          </small>
+                        </details>
+                        {permission.setting !== 0 && (
+                          <span className="admin-company-override-indicator">
+                            Individual override
+                          </span>
+                        )}
+                      </th>
+                      <td>
+                        <span className="admin-company-default">
+                          {permission.roleAllowed ? 'Allow' : 'Deny'}
                         </span>
-                      )}
-                    </th>
-                    <td>
-                      <span className="admin-company-default">
-                        {permission.roleAllowed ? 'Allow' : 'Deny'}
-                      </span>
-                    </td>
-                    <td>
-                      <label className="sr-only" htmlFor={`company-permission-${permission.id}`}>
-                        Company override: {label}
-                      </label>
-                      <select
-                        id={`company-permission-${permission.id}`}
-                        value={permission.setting}
-                        disabled={busy || loading || refreshNeeded}
-                        onChange={(event) => {
-                          const setting = Number(event.target.value);
-                          if (setting !== permission.setting) {
-                            setError('');
-                            setPending({ permission, setting });
+                      </td>
+                      <td>
+                        <label className="sr-only" htmlFor={`company-permission-${permission.id}`}>
+                          Company override: {label}
+                        </label>
+                        <select
+                          id={`company-permission-${permission.id}`}
+                          value={permission.setting}
+                          disabled={busy || loading || refreshNeeded || !!error}
+                          onChange={(event) => {
+                            const setting = Number(event.target.value);
+                            if (setting !== permission.setting) {
+                              setError('');
+                              setPending({ permission, setting });
+                            }
+                          }}
+                        >
+                          <option value={0}>Inherit</option>
+                          <option value={1}>Allow</option>
+                          <option value={2}>Deny</option>
+                        </select>
+                        {isPending && (
+                          <span className="admin-company-row-pending" role="status">
+                            {busy ? progress : `Pending: ${settings[pending.setting]} (not saved)`}
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <Badge
+                          label={
+                            refreshNeeded
+                              ? 'Last read: ' + (permission.effective ? 'Allowed' : 'Denied')
+                              : permission.effective
+                                ? 'Allowed'
+                                : 'Denied'
                           }
-                        }}
-                      >
-                        <option value={0}>Inherit</option>
-                        <option value={1}>Allow</option>
-                        <option value={2}>Deny</option>
-                      </select>
-                      {isPending && (
-                        <span className="admin-company-row-pending" role="status">
-                          {busy ? progress : `Pending: ${settings[pending.setting]} (not saved)`}
-                        </span>
-                      )}
-                    </td>
-                    <td>
-                      <Badge
-                        label={permission.effective ? 'Allowed' : 'Denied'}
-                        variant={permission.effective ? 'active' : 'revoked'}
-                      />
-                      {permission.setting === 1 && !permission.effective && (
-                        <small className="admin-company-access-note">
-                          Allow is recorded; current authorization still blocks access.
-                        </small>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+                          variant={permission.effective ? 'active' : 'revoked'}
+                        />
+                        {permission.setting === 1 && !permission.effective && (
+                          <small className="admin-company-access-note">
+                            Allow is recorded; current authorization still blocks access.
+                          </small>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
             </tbody>
           </table>
         </div>
@@ -279,6 +344,13 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
               Company: <strong>{company.companyName || 'Company name unavailable'}</strong>
             </p>
             <p>{permissionLabels[pending.permission.name] || pending.permission.name}</p>
+            <p>
+              {
+                OPERATIONAL_PERMISSIONS.find(
+                  (operation) => operation.name === pending.permission.name,
+                )?.impact
+              }
+            </p>
             <dl className="admin-company-pending-values">
               <div>
                 <dt>Saved override</dt>

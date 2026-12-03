@@ -58,7 +58,8 @@ import {
   TechnicalDetails,
 } from '../workspaces/shared/ui';
 import { workspacePath } from '../workspaces/workspace-paths';
-import { OrderLifecycle } from './OrderLifecycle';
+import { OrderDetailLayout, OrderDetailRegion } from './OrderDetailLayout';
+import { orderSellerWording } from './order-wording';
 import type { WorkspaceRole } from '../workspaces/workspace-navigation';
 import { getEvidenceDetails, prepareEvidenceRequest } from '../production-flow/production-flow.api';
 import { CatalogueBrowser, CatalogueSkeleton } from './CatalogueBrowser';
@@ -447,6 +448,9 @@ export function OrdersPage({
     (seller || buyer) &&
     !evidenceOnly && (
       <IngredientCredentialPanel
+        compact
+        issuerName={order.sellerName}
+        holderName={order.buyerName}
         key={order.orderId}
         orderId={order.orderId}
         actor={data.actor}
@@ -826,13 +830,6 @@ export function OrdersPage({
                 </nav>
               </>
             )}
-          {order && !evidenceOnly && !manufacturerIngredientDetail && (
-            <div className="workspace-process-page-heading">
-              <BackNavigation onClick={() => setSelected('')}>Back to orders</BackNavigation>
-              <h3>Order request</h3>
-              <p>Review the request, its current stage and the next required action.</p>
-            </div>
-          )}
           {!selected && !order && !evidenceOnly && (
             <RequestsOverview
               pending={!!reconciliation.pending}
@@ -854,14 +851,42 @@ export function OrdersPage({
             />
           )}
           {order && (
-            <OrderDetailSurface plain={manufacturerIngredientDetail}>
-              <div className={manufacturerIngredientDetail ? '' : 'request-detail-modal'}>
+            <OrderDetailSurface plain={!evidenceOnly}>
+              <OrderDetailLayout
+                key={`${scope}:${order.orderId}`}
+                enabled={!evidenceOnly}
+                data={data}
+                order={order}
+                item={item}
+                role={role}
+                actionMessage={nextAction(order, data.actor, item)}
+                busy={busy || loading}
+                onBack={() => setSelected('')}
+                onRefresh={() =>
+                  void run(async () => {
+                    await load();
+                  })
+                }
+                onOpenShipment={
+                  manufacturerIngredientDetail && orderShipment
+                    ? () =>
+                        navigate(
+                          workspacePath(role, 'shipments') +
+                            '?' +
+                            new URLSearchParams({
+                              orderId: order.orderId,
+                              shipmentId: orderShipment.shipmentId,
+                            }),
+                        )
+                    : undefined
+                }
+              >
                 {manufacturerIngredientDetail && (
                   <ManufacturerIngredientOrderDetail
                     data={data}
                     order={order}
                     item={item}
-                    credential={ingredientCredential}
+                    embedded
                     shipment={orderShipment}
                     busy={busy}
                     onBack={() => setSelected('')}
@@ -894,65 +919,8 @@ export function OrdersPage({
                     }
                   />
                 )}
-                {!evidenceOnly && !manufacturerIngredientDetail && (
-                  <OrderLifecycle order={order} actor={data.actor} role={role} />
-                )}
-                {!manufacturerIngredientDetail && (
-                  <section
-                    className="request-detail-summary"
-                    aria-label="Requested item and requester"
-                  >
-                    <CatalogueImage
-                      path={item?.imagePath}
-                      alt={`${item?.name ?? 'Ingredient'} catalogue image`}
-                      category={item?.category}
-                      large
-                    />
-                    <div>
-                      <Badge
-                        label={requestStatus(order, data.actor).label}
-                        variant={requestStatus(order, data.actor).variant}
-                      />
-                      <h3>{item?.name ?? 'Requested item'}</h3>
-                      <p>Batch reference: {item?.batchReference || 'Not disclosed'}</p>
-                      <div className="request-detail-company">
-                        <CompanyAvatar
-                          name={
-                            same(order.seller, data.actor)
-                              ? (order.buyerName ?? 'Company name unavailable')
-                              : (order.sellerName ?? 'Company name unavailable')
-                          }
-                          logoPath={
-                            same(order.seller, data.actor)
-                              ? order.buyerLogoPath
-                              : order.sellerLogoPath
-                          }
-                          size="lg"
-                        />
-                        <div>
-                          <span>
-                            {same(order.seller, data.actor)
-                              ? 'Requesting company'
-                              : 'Supplying company'}
-                          </span>
-                          <strong>
-                            {same(order.seller, data.actor)
-                              ? (order.buyerName ?? 'Company name unavailable')
-                              : (order.sellerName ?? 'Company name unavailable')}
-                          </strong>
-                        </div>
-                      </div>
-                    </div>
-                  </section>
-                )}
                 {!manufacturerIngredientDetail && (
                   <dl className="request-detail-facts">
-                    <div>
-                      <dt>Requested quantity</dt>
-                      <dd>
-                        {order.requested} {item?.unit ?? ''}
-                      </dd>
-                    </div>
                     <div>
                       <dt>Submitted</dt>
                       <dd>{timestamp(order.createdAt ?? order.requestedAt)}</dd>
@@ -963,12 +931,15 @@ export function OrdersPage({
                     </div>
                     <div>
                       <dt>Company evidence</dt>
-                      <dd>{companyEvidenceStatus(order)}</dd>
+                      <dd>{companyEvidenceStatus(order, item)}</dd>
                     </div>
                   </dl>
                 )}
                 {evidenceOnly && (
-                  <Alert type="info" message={`Next action: ${nextAction(order, data.actor)}`} />
+                  <Alert
+                    type="info"
+                    message={`Next action: ${nextAction(order, data.actor, item)}`}
+                  />
                 )}
                 {!manufacturerIngredientDetail &&
                   buyer &&
@@ -992,99 +963,88 @@ export function OrdersPage({
                 {!manufacturerIngredientDetail && (
                   <p>Private note: {order.details?.note || 'No note recorded'}</p>
                 )}
-                {!manufacturerIngredientDetail && ingredientCredential}
+                <OrderDetailRegion area="credential">{ingredientCredential}</OrderDetailRegion>
                 {Number(item?.kind) === 2 &&
                   Number(order.decision?.status) === 1 &&
                   (seller || buyer) &&
                   !evidenceOnly && (
-                    <ProductCredentialPanel
-                      issuerName={order.sellerName}
-                      holderName={order.buyerName}
-                      key={`product-credential:${order.orderId}`}
-                      onDone={() => setCredentialWarning(undefined)}
-                      orderId={order.orderId}
-                      actor={data.actor}
-                      seller={seller}
-                      revision={data}
-                      busy={busy}
-                    />
+                    <OrderDetailRegion area="credential">
+                      <ProductCredentialPanel
+                        compact
+                        issuerName={order.sellerName}
+                        holderName={order.buyerName}
+                        key={`product-credential:${order.orderId}`}
+                        onDone={() => setCredentialWarning(undefined)}
+                        orderId={order.orderId}
+                        actor={data.actor}
+                        seller={seller}
+                        revision={data}
+                        busy={busy}
+                      />
+                    </OrderDetailRegion>
                   )}
                 {Number(item?.kind) === 2 && Number(order.decision?.status) === 1 && (
-                  <ProductDeliveryPanel
-                    key={`product-delivery:${order.orderId}`}
-                    data={data}
-                    order={order}
-                    item={item}
-                    onChanged={async () => {
-                      await load();
-                    }}
-                  />
+                  <OrderDetailRegion area="action">
+                    <ProductDeliveryPanel
+                      embedded
+                      key={`product-delivery:${order.orderId}`}
+                      data={data}
+                      order={order}
+                      item={item}
+                      onChanged={async () => {
+                        await load();
+                      }}
+                    />
+                  </OrderDetailRegion>
                 )}
                 {order.custodyOrder && !manufacturerIngredientDetail && (
-                  <section className="grid gap-[12px] rounded-lg border border-[var(--c-border)] p-[16px]">
-                    <h3>Distributor warehouse fulfilment</h3>
-                    <p>
-                      Supplier → {order.custodyOrder.warehouseName || 'Distributor warehouse'} →
-                      Manufacturer
-                    </p>
-                    <p>
-                      Reserved at order placement: {order.requested} {item?.unit}. Dispatched:{' '}
-                      {order.custodyOrder.dispatched} {item?.unit}. Physically received:{' '}
-                      {order.custodyOrder.received} {item?.unit}.
-                    </p>
-                    <p>
-                      {Number(order.decision?.status) === 1
-                        ? order.custodyOrder.arranged === false
-                          ? 'Supplier approved, but the delivery is not released yet. The Distributor can dispatch only after the Supplier releases it.'
-                          : 'Supplier approved. The Distributor dispatches from the warehouse; the Manufacturer scans the shipment QR and confirms physical receipt.'
-                        : Number(order.decision?.status) === 2
-                          ? 'Supplier rejected. Undispatched stock is available again.'
-                          : 'Awaiting Supplier approval. The requested quantity is reserved until rejection or expiry.'}
-                    </p>
-                    <Btn
-                      variant="outline"
-                      onClick={() =>
-                        navigate(
-                          workspacePath(role, 'shipments') +
-                            '?orderId=' +
-                            encodeURIComponent(order.orderId),
-                        )
-                      }
-                    >
-                      View shipments & receipt
-                    </Btn>
-                    {!evidenceOnly &&
-                      seller &&
-                      Number(order.decision?.status) === 1 &&
-                      !order.custodyOrder.arranged &&
-                      activeOrder && (
-                        <Btn
-                          disabled={busy || !data.shipmentReviewSupported}
-                          onClick={() =>
-                            void run(async () => {
-                              await releaseDelivery(order.orderId);
-                              await load();
-                            })
-                          }
-                        >
-                          Release delivery to Distributor
-                        </Btn>
-                      )}
-                    {order.custodyOrder.arranged && (
-                      <p>Delivery released. The Distributor can now record physical dispatch.</p>
-                    )}
-                  </section>
+                  <OrderDetailRegion area="action">
+                    <section className="grid gap-[12px] rounded-lg border border-[var(--c-border)] p-[16px]">
+                      <Btn
+                        variant="outline"
+                        onClick={() =>
+                          navigate(
+                            workspacePath(role, 'shipments') +
+                              '?orderId=' +
+                              encodeURIComponent(order.orderId),
+                          )
+                        }
+                      >
+                        View shipments & receipt
+                      </Btn>
+                      {!evidenceOnly &&
+                        seller &&
+                        Number(order.decision?.status) === 1 &&
+                        !order.custodyOrder.arranged &&
+                        activeOrder && (
+                          <Btn
+                            disabled={busy || !data.shipmentReviewSupported}
+                            onClick={() =>
+                              void run(async () => {
+                                await releaseDelivery(order.orderId);
+                                await load();
+                              })
+                            }
+                          >
+                            Release delivery to Distributor
+                          </Btn>
+                        )}
+                    </section>
+                  </OrderDetailRegion>
                 )}
                 {order.delivery && !order.custodyOrder && (
-                  <IngredientDeliveryPanel
-                    key={order.orderId}
-                    data={data}
-                    order={order}
-                    item={item}
-                    onChanged={async () => {
-                      await load();
-                    }}
-                  />
+                  <OrderDetailRegion area="action">
+                    <IngredientDeliveryPanel
+                      embedded
+                      key={order.orderId}
+                      data={data}
+                      order={order}
+                      item={item}
+                      onChanged={async () => {
+                        await load();
+                      }}
+                    />
+                  </OrderDetailRegion>
                 )}
                 {buyer &&
                   role === 'manufacturer' &&
@@ -1092,129 +1052,125 @@ export function OrdersPage({
                   !evidenceOnly &&
                   !order.delivery &&
                   !order.custodyOrder && (
-                    <section className="orders-stage grid gap-[12px]">
-                      <h3>Confirm ingredients received</h3>
-                      <p>
-                        Supplier decision:{' '}
-                        {Number(order.decision?.status) === 1
-                          ? 'Approved'
-                          : Number(order.decision?.status) === 2
-                            ? 'Rejected'
-                            : order.decision
-                              ? 'Awaiting approval'
-                              : 'Unavailable — refresh the request'}
-                      </p>
-                      <p>
-                        Supplier approved: {order.requested} {item?.unit}. Received so far:{' '}
-                        {order.approvedReceivedQuantity ?? 'Unavailable'} {item?.unit}. Only
-                        confirmed receipt adds stock for production.
-                      </p>
-                      {Number(order.decision?.status) !== 1 ? (
-                        <Alert
-                          type="info"
-                          message="Receipt confirmation becomes available after the Supplier approves this quantity request."
-                        />
-                      ) : !data.approvedReceiptsSupported ? (
-                        <Alert
-                          type="warning"
-                          message="Deploy the updated registry suite to enable receipt confirmation for approved requests."
-                        />
-                      ) : Number(item?.kind) !== 1 ? (
-                        <Alert
-                          type="warning"
-                          message="Ingredient details are unavailable. Refresh before confirming receipt."
-                        />
-                      ) : (
-                        activeOrder && (
-                          <>
-                            <SelectField
-                              label="Receiving / production location"
-                              loading={loading}
-                              loadError={
-                                refreshFailed ? 'Locations could not be refreshed.' : undefined
-                              }
-                              loadingLabel="Loading locations…"
-                              emptyLabel="No registered locations"
-                              onRetry={() => void load().catch((cause) => setError(cause.message))}
-                              value={form.receiptLocation ?? ''}
-                              onChange={change('receiptLocation')}
-                              required
-                              options={[
-                                { value: '', label: 'Select your receiving location' },
-                                ...data.locations
-                                  .filter((location) => same(location.company, data.actor))
-                                  .map((location) => ({
-                                    value: location.location,
-                                    label: formatLocationLabel(location, short(location.location)),
-                                  })),
-                              ]}
-                            />
-                            {!data.locations.some((location) =>
-                              same(location.company, data.actor),
-                            ) && (
-                              <a href={workspacePath(role, 'profile')}>
-                                Add a receiving location in Profile
-                              </a>
-                            )}
-                            <Input
-                              label={`Quantity received (${item?.unit})`}
-                              type="number"
-                              min="1"
-                              max={(
-                                BigInt(order.requested) -
-                                BigInt(order.approvedReceivedQuantity ?? '0')
-                              ).toString()}
-                              step="1"
-                              value={form.receiptQuantity ?? ''}
-                              onChange={change('receiptQuantity')}
-                              required
-                            />
-                            <Input
-                              label="Actual receipt date and time"
-                              type="datetime-local"
-                              step="1"
-                              value={form.receivedAt ?? ''}
-                              onChange={change('receivedAt')}
-                              required
-                            />
-                            <label className="flex items-start gap-[8px]">
-                              <input
-                                type="checkbox"
-                                disabled={busy}
-                                checked={receiptConfirmed}
-                                onChange={(event) => setReceiptConfirmed(event.target.checked)}
+                    <OrderDetailRegion
+                      area={Number(order.decision?.status) === 1 ? 'action' : 'secondary'}
+                    >
+                      <section className="orders-stage grid gap-[12px]">
+                        {Number(order.decision?.status) === 1 && (
+                          <h4>Confirm ingredient receipt</h4>
+                        )}
+                        {Number(order.decision?.status) !== 1 ? (
+                          <Alert
+                            type="info"
+                            message="Receipt confirmation becomes available after the Supplier approves this quantity request."
+                          />
+                        ) : !data.approvedReceiptsSupported ? (
+                          <Alert
+                            type="warning"
+                            message="Deploy the updated registry suite to enable receipt confirmation for approved requests."
+                          />
+                        ) : Number(item?.kind) !== 1 ? (
+                          <Alert
+                            type="warning"
+                            message="Ingredient details are unavailable. Refresh before confirming receipt."
+                          />
+                        ) : (
+                          activeOrder && (
+                            <>
+                              <SelectField
+                                label="Receiving / production location"
+                                loading={loading}
+                                loadError={
+                                  refreshFailed ? 'Locations could not be refreshed.' : undefined
+                                }
+                                loadingLabel="Loading locations…"
+                                emptyLabel="No registered locations"
+                                onRetry={() =>
+                                  void load().catch((cause) => setError(cause.message))
+                                }
+                                value={form.receiptLocation ?? ''}
+                                onChange={change('receiptLocation')}
+                                required
+                                options={[
+                                  { value: '', label: 'Select your receiving location' },
+                                  ...data.locations
+                                    .filter((location) => same(location.company, data.actor))
+                                    .map((location) => ({
+                                      value: location.location,
+                                      label: formatLocationLabel(
+                                        location,
+                                        short(location.location),
+                                      ),
+                                    })),
+                                ]}
                               />
-                              I confirm these ingredients physically arrived at my receiving
-                              location.
-                            </label>
-                            <Btn
-                              disabled={
-                                busy ||
-                                !receiptConfirmed ||
-                                !form.receiptLocation ||
-                                !/^[1-9]\d*$/.test(form.receiptQuantity ?? '') ||
-                                !form.receivedAt ||
-                                !Number.isFinite(receiptOccurredAt) ||
-                                receiptOccurredAt > now() ||
-                                BigInt(form.receiptQuantity || '0') >
+                              {!data.locations.some((location) =>
+                                same(location.company, data.actor),
+                              ) && (
+                                <a href={workspacePath(role, 'profile')}>
+                                  Add a receiving location in Profile
+                                </a>
+                              )}
+                              <Input
+                                label={`Quantity received (${item?.unit})`}
+                                type="number"
+                                min="1"
+                                max={(
                                   BigInt(order.requested) -
-                                    BigInt(order.approvedReceivedQuantity ?? '0')
-                              }
-                              onClick={() =>
-                                void submit('approved-receipt', {
-                                  orderId: order.orderId,
-                                  quantity: form.receiptQuantity,
-                                  location: form.receiptLocation,
-                                  occurredAt: receiptOccurredAt,
-                                })
-                              }
-                            >
-                              Confirm receipt with MetaMask
-                            </Btn>
-                          </>
-                        )
-                      )}
-                    </section>
+                                  BigInt(order.approvedReceivedQuantity ?? '0')
+                                ).toString()}
+                                step="1"
+                                value={form.receiptQuantity ?? ''}
+                                onChange={change('receiptQuantity')}
+                                required
+                              />
+                              <Input
+                                label="Actual receipt date and time"
+                                type="datetime-local"
+                                step="1"
+                                value={form.receivedAt ?? ''}
+                                onChange={change('receivedAt')}
+                                required
+                              />
+                              <label className="flex items-start gap-[8px]">
+                                <input
+                                  type="checkbox"
+                                  disabled={busy}
+                                  checked={receiptConfirmed}
+                                  onChange={(event) => setReceiptConfirmed(event.target.checked)}
+                                />
+                                I confirm these ingredients physically arrived at my receiving
+                                location.
+                              </label>
+                              <Btn
+                                disabled={
+                                  busy ||
+                                  !receiptConfirmed ||
+                                  !form.receiptLocation ||
+                                  !/^[1-9]\d*$/.test(form.receiptQuantity ?? '') ||
+                                  !form.receivedAt ||
+                                  !Number.isFinite(receiptOccurredAt) ||
+                                  receiptOccurredAt > now() ||
+                                  BigInt(form.receiptQuantity || '0') >
+                                    BigInt(order.requested) -
+                                      BigInt(order.approvedReceivedQuantity ?? '0')
+                                }
+                                onClick={() =>
+                                  void submit('approved-receipt', {
+                                    orderId: order.orderId,
+                                    quantity: form.receiptQuantity,
+                                    location: form.receiptLocation,
+                                    occurredAt: receiptOccurredAt,
+                                  })
+                                }
+                              >
+                                Confirm receipt with MetaMask
+                              </Btn>
+                            </>
+                          )
+                        )}
+                      </section>
+                    </OrderDetailRegion>
                   )}
                 {!manufacturerIngredientDetail && order.decision?.reason && (
                   <p>Seller decision reason: {order.decision.reason}</p>
@@ -1230,49 +1186,46 @@ export function OrdersPage({
                           : 'Earlier physical-flow records are preserved. Removing fulfilment controls does not undo any existing reservations or shipments.'}
                   </p>
                 )}
+                {role === 'supplier' &&
+                  data.supplierStock
+                    ?.filter((stock) =>
+                      same(
+                        stock.batchId,
+                        order.requestedBatch ??
+                          (item?.batches?.length === 1 ? item.batches[0] : undefined),
+                      ),
+                    )
+                    .map((stock) => <SupplierStockSummary key={stock.batchId} stock={stock} />)}
+
                 {seller && (role === 'supplier' || mode === 'manage') && !evidenceOnly && (
-                  <>
-                    {role === 'supplier' &&
-                      data.supplierStock
-                        ?.filter((stock) =>
-                          same(
-                            stock.batchId,
-                            order.requestedBatch ??
-                              (item?.batches?.length === 1 ? item.batches[0] : undefined),
-                          ),
-                        )
-                        .map((stock) => <SupplierStockSummary key={stock.batchId} stock={stock} />)}
-                    <h4>Available actions</h4>
-                    <p>
-                      Decision:{' '}
-                      {Number(order.decision?.status) === 1
-                        ? 'Approved'
-                        : Number(order.decision?.status) === 2
-                          ? 'Rejected'
-                          : 'Awaiting review'}
-                    </p>
+                  <details>
+                    <summary>Company evidence</summary>{' '}
+                    <Btn
+                      variant="outline"
+                      disabled={!activeOrder}
+                      onClick={() => {
+                        setForm((current) => ({
+                          ...current,
+                          purpose:
+                            current.purpose ||
+                            'Verify the requesting company before approving this order',
+                        }));
+                        setCompanyRequestOpen(true);
+                      }}
+                    >
+                      Request company evidence
+                    </Btn>
+                  </details>
+                )}
+                {seller && (role === 'supplier' || mode === 'manage') && !evidenceOnly && (
+                  <OrderDetailRegion area="action">
                     {!order.decision && (
                       <Alert
                         type="warning"
                         message="Deploy the updated registry suite to enable order decisions. Existing records remain unchanged."
                       />
                     )}
-                    <div className="request-detail-actions action-row">
-                      <Btn
-                        variant="outline"
-                        disabled={!activeOrder}
-                        onClick={() => {
-                          setForm((current) => ({
-                            ...current,
-                            purpose:
-                              current.purpose ||
-                              'Verify the requesting company before approving this order',
-                          }));
-                          setCompanyRequestOpen(true);
-                        }}
-                      >
-                        Request company evidence
-                      </Btn>
+                    <div className="action-row">
                       {Number(order.decision?.status) === 0 && (
                         <>
                           <Btn
@@ -1338,7 +1291,7 @@ export function OrdersPage({
                           required
                           maxLength={1000}
                         />
-                        <div className="request-detail-actions action-row">
+                        <div className="action-row">
                           <Btn
                             variant="outline"
                             disabled={busy}
@@ -1477,7 +1430,7 @@ export function OrdersPage({
                         </div>
                       </Modal>
                     )}
-                  </>
+                  </OrderDetailRegion>
                 )}
                 {!manufacturerIngredientDetail && (
                   <TechnicalDetails
@@ -1753,7 +1706,7 @@ export function OrdersPage({
                     This request is closed or expired. Its record remains available for reference.
                   </p>
                 )}
-              </div>
+              </OrderDetailLayout>
             </OrderDetailSurface>
           )}
         </>

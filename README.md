@@ -21,6 +21,12 @@ This changes workspace branding only, not signed credential names, authority DID
 permissions. The encrypted profile uses the existing API workflow storage; retain its persistent
 data directory and matching encryption configuration when restarting or moving the API.
 
+To restrict one company, use **Manage companies → select company → Operational permissions**.
+Role defaults are under **Advanced settings**; company overrides can take precedence. Some existing
+permissions cover several operations: denying ingredient registration also blocks specific existing
+Supplier order/delivery actions. See [operational permissions](docs/ACCESS_CONTROL.md) for the exact
+scope and transaction/retry behavior. No contract change is required for these existing controls.
+
 After adding a company location, the profile waits for its confirmed location record before showing
 success. Distributor warehouse setup has a second wallet transaction. If indexing is delayed, use
 **Retry loading**; it does not register the location again. The page URL retains public transaction
@@ -272,6 +278,12 @@ blocks dispatch. Source ingredients appear only as batch IDs. Records are kept i
 `issuance/product-credentials.json` under the data directory; back it up with the other issuance
 files. The order detail page lets the Manufacturer register, replace and revoke the credential and
 shows the Retailer its verification checks and signed details.
+
+Order details use one approval-to-receipt timeline, a compact item summary and a next-action panel.
+Warehouse fulfilment omits pickup. Credential status stays separate from delivery; signed fields and
+checks open under **View credential details**, and carrier field choices under **Manage shared fields**.
+Company evidence, notes and identifiers are below the workflow in **More order information**.
+Standalone shipment tracking retains its own timeline.
 
 In Evidence Exchange, a company can request selected fields from a Retailer. The Retailer chooses
 which optional fields to share; the requester verifies and then accepts or rejects. The requester can

@@ -6,11 +6,12 @@ const mocks = vi.hoisted(() => ({
   getRolePermissions: vi.fn(),
   getPersonalPermissions: vi.fn(),
   preparePersonalPermission: vi.fn(),
+  prepareRolePermission: vi.fn(),
   sendPreparedTransaction: vi.fn(),
 }));
 vi.mock('../../../blockchain/blockchain.api', () => ({
   ...mocks,
-  prepareRolePermission: vi.fn(),
+  prepareRolePermission: mocks.prepareRolePermission,
   prepareStakeholderLifecycle: vi.fn(),
 }));
 vi.mock('ethers', async (importOriginal) => ({
@@ -22,6 +23,8 @@ vi.mock('ethers', async (importOriginal) => ({
   },
 }));
 import AccessControl from './AccessControlPage';
+import { PersonalPermissions } from './PersonalPermissions';
+import { OPERATIONAL_PERMISSIONS, permissionCompatible } from '@tracechain/shared';
 import { CredDetail } from '../credentials/CredentialDetail';
 import type { ChainCredential } from '../../../blockchain/blockchain.api';
 import { workspaceNavigation } from '../../workspace-navigation';
@@ -49,14 +52,40 @@ describe('individual company permissions UI', () => {
   });
   it('keeps only role permissions and the matrix in Access Control', async () => {
     render(<AccessControl />);
-    expect(await screen.findByRole('button', { name: 'Role permissions' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Role defaults' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Permission matrix' })).toBeTruthy();
     expect(screen.queryByText('Individual Permissions')).toBeNull();
     expect(mocks.getPersonalPermissions).not.toHaveBeenCalled();
   });
+  it('confirms role-wide impact before MetaMask and keeps the matrix read-only', async () => {
+    mocks.getRolePermissions.mockResolvedValue({
+      permissions: OPERATIONAL_PERMISSIONS.map((row) => ({
+        id: row.name,
+        name: row.name,
+        roles: { '2': true },
+      })),
+    });
+    render(<AccessControl />);
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Change role default: Register ingredient batches',
+      }),
+    );
+    expect(screen.getByRole('dialog', { name: 'Confirm role-wide default' })).toBeTruthy();
+    expect(screen.getByText('This changes the default for every Supplier company.')).toBeTruthy();
+    expect(mocks.prepareRolePermission).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Permission matrix' }));
+    expect(screen.queryByRole('button', { name: /Change role default/ })).toBeNull();
+    expect(mocks.prepareRolePermission).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
-    HTMLDialogElement.prototype.showModal = vi.fn();
-    HTMLDialogElement.prototype.close = vi.fn();
+    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.open = true;
+    });
+    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+      this.open = false;
+    });
     vi.clearAllMocks();
     mocks.getCompanyCredentials.mockResolvedValue({
       credentials: [
@@ -72,17 +101,17 @@ describe('individual company permissions UI', () => {
       ],
     });
     mocks.getRolePermissions.mockResolvedValue({ permissions: [] });
-    mocks.getPersonalPermissions.mockResolvedValue({
+    mocks.getPersonalPermissions.mockImplementation(async () => ({
       permissions: [
         {
           id: 'permission',
           name: 'REGISTER_INGREDIENT',
           roleAllowed: true,
           effective: false,
-          setting: 2,
+          setting: mocks.preparePersonalPermission.mock.calls.at(-1)?.[0]?.setting ?? 2,
         },
       ],
-    });
+    }));
     window.ethereum = {} as NonNullable<Window['ethereum']>;
   });
   afterEach(cleanup);
@@ -116,7 +145,9 @@ describe('individual company permissions UI', () => {
       target: { value: '0' },
     });
     fireEvent.click(screen.getByText('Confirm permission'));
-    await screen.findByText('Individual permission updated on-chain.');
+    await screen.findByText(
+      'Company permission updated. Effective access refreshed from the blockchain.',
+    );
     expect(mocks.preparePersonalPermission).toHaveBeenCalledWith({
       account,
       permission: 'permission',
@@ -161,7 +192,9 @@ describe('individual company permissions UI', () => {
     });
     expect(mocks.preparePersonalPermission).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Confirm permission'));
-    await screen.findByText('Individual permission updated on-chain.');
+    await screen.findByText(
+      'Company permission updated. Effective access refreshed from the blockchain.',
+    );
     expect(mocks.preparePersonalPermission).toHaveBeenCalledWith({
       account,
       permission: 'permission',
@@ -180,5 +213,86 @@ describe('individual company permissions UI', () => {
       screen.getByText(/Admin authority and revoked records cannot be changed here/),
     ).toBeTruthy();
     expect(mocks.getPersonalPermissions).not.toHaveBeenCalled();
+  });
+  it.each(['Supplier', 'Manufacturer', 'Distributor', 'Retailer'])(
+    'shows only compatible operations for %s even if an old API returns more',
+    async (role) => {
+      mocks.getPersonalPermissions.mockResolvedValue({
+        permissions: OPERATIONAL_PERMISSIONS.map((row, index) => ({
+          id: 'permission-' + index,
+          name: row.name,
+          roleAllowed: true,
+          effective: true,
+          setting: 0,
+        })),
+      });
+      const company = {
+        ...(await mocks.getCompanyCredentials()).credentials[0],
+        role,
+        expiresAt: 2_000_000_000,
+      } as ChainCredential;
+      render(<PersonalPermissions company={company} />);
+      await screen.findByRole('region', { name: 'Company permission records' });
+      for (const row of OPERATIONAL_PERMISSIONS)
+        expect(!!screen.queryByLabelText('Company override: ' + row.label)).toBe(
+          permissionCompatible(role, row.name),
+        );
+      expect(mocks.preparePersonalPermission).not.toHaveBeenCalled();
+    },
+  );
+  it('keeps saved access unchanged while confirmed readback is pending, then displays verified access', async () => {
+    let finish!: (result: object) => void;
+    mocks.getPersonalPermissions
+      .mockResolvedValueOnce({
+        permissions: [
+          {
+            id: 'permission',
+            name: 'REGISTER_INGREDIENT',
+            setting: 2,
+            effective: false,
+            roleAllowed: true,
+          },
+        ],
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+    mocks.preparePersonalPermission.mockResolvedValue({ chainId: 31337 });
+    mocks.sendPreparedTransaction.mockResolvedValue({
+      hash: 'tx',
+      wait: async () => ({ status: 1 }),
+    });
+    await open();
+    fireEvent.change(screen.getByLabelText('Company override: Register ingredient batches'), {
+      target: { value: '0' },
+    });
+    fireEvent.click(screen.getByText('Confirm permission'));
+    await screen.findAllByText('Transaction confirmed. Updating permissions…');
+    expect(
+      screen
+        .getByLabelText('Company override: Register ingredient batches')
+        .hasAttribute('disabled'),
+    ).toBe(true);
+    expect(screen.getByText('Denied')).toBeTruthy();
+    expect(screen.queryByText(/Company permission updated/)).toBeNull();
+    finish({
+      permissions: [
+        {
+          id: 'permission',
+          name: 'REGISTER_INGREDIENT',
+          setting: 0,
+          effective: true,
+          roleAllowed: true,
+        },
+      ],
+    });
+    await screen.findByText(
+      'Company permission updated. Effective access refreshed from the blockchain.',
+    );
+    expect(screen.getByText('Allowed')).toBeTruthy();
+    expect(mocks.sendPreparedTransaction).toHaveBeenCalledTimes(1);
   });
 });

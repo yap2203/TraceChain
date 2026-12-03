@@ -22,6 +22,7 @@ import {
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import type { OrderRecord, OrdersState, OrderListOptions } from './orders.api';
 import { ProductCredentialRowBadge } from './ProductCredentialPanel';
+import { orderSellerWording } from './order-wording';
 
 type RequestGroup = 'attention' | 'evidence' | 'approved' | 'closed';
 type RequestFilter = 'all' | RequestGroup;
@@ -56,6 +57,20 @@ export function RequestsOverview({
     ? direction === 'received'
     : role === 'supplier' || orders.some((entry) => same(entry.seller, actor));
   const supplierView = role === 'supplier';
+  const sellerColumns = new Set(
+    orders.map(
+      (entry) =>
+        orderSellerWording(
+          entry,
+          catalogue.find((item) => item.itemId === entry.itemId),
+        ).company,
+    ),
+  );
+  const counterpartyColumn = responding
+    ? 'Requesting company'
+    : sellerColumns.size === 1
+      ? [...sellerColumns][0]
+      : 'Selling company';
   const [search, setSearchText] = useListState('RequestsOverview.search', options?.search ?? '');
   const [status, setStatusValue] = useListState(
     'RequestsOverview.status',
@@ -272,18 +287,11 @@ export function RequestsOverview({
           <div className="requests-desktop">
             <Table
               paginate={false}
-              headers={[
-                'Item',
-                responding ? 'Retailer' : role === 'manufacturer' ? 'Supplier' : 'Manufacturer',
-                'Quantity',
-                'Status',
-                'Next action',
-                '',
-              ]}
+              headers={['Item', counterpartyColumn, 'Quantity', 'Status', 'Next action', '']}
             >
               {displayedRecords.map((entry) => {
                 const item = catalogue.find((candidate) => candidate.itemId === entry.itemId);
-                const state = requestStatus(entry, actor);
+                const state = requestStatus(entry, actor, item);
                 return (
                   <TR key={entry.orderId}>
                     <TD bold>
@@ -311,7 +319,7 @@ export function RequestsOverview({
                         status={(entry.productCredential ?? entry.ingredientCredential)?.status}
                       />
                     </TD>
-                    <TD>{nextAction(entry, actor)}</TD>
+                    <TD>{nextAction(entry, actor, item)}</TD>
                     <TD>
                       <Btn size="xs" variant="outline" onClick={() => onView(entry.orderId)}>
                         View details
@@ -325,7 +333,7 @@ export function RequestsOverview({
           <div className="requests-mobile">
             {displayedRecords.map((entry) => {
               const item = catalogue.find((candidate) => candidate.itemId === entry.itemId);
-              const state = requestStatus(entry, actor);
+              const state = requestStatus(entry, actor, item);
               return (
                 <Card key={entry.orderId}>
                   <div className="requests-mobile__image">
@@ -354,7 +362,7 @@ export function RequestsOverview({
                     <strong>
                       {entry.requested} {item?.unit ?? ''}
                     </strong>{' '}
-                    · {nextAction(entry, actor)}
+                    · {nextAction(entry, actor, item)}
                   </p>
                   <Btn size="sm" variant="outline" onClick={() => onView(entry.orderId)}>
                     View details
@@ -388,7 +396,7 @@ function SupplierRequestCard({
   item?: OrderRecord;
   onView: (orderId: string) => void;
 }) {
-  const state = requestStatus(entry, entry.seller);
+  const state = requestStatus(entry, entry.seller, item);
   const manufacturer = entry.buyerName ?? 'Company name unavailable';
   return (
     <Card padding="20px">
@@ -431,7 +439,7 @@ function SupplierRequestCard({
         <div className="supplier-request-state">
           <Badge label={state.label} variant={state.variant} />
           <ProductCredentialRowBadge status={entry.ingredientCredential?.status} />
-          <p>{nextAction(entry, entry.seller)}</p>
+          <p>{nextAction(entry, entry.seller, item)}</p>
           <strong className={deadlineClass(entry.expiresAt)}>
             {deadlineText(entry.expiresAt)}
           </strong>
@@ -446,17 +454,19 @@ function SupplierRequestCard({
   );
 }
 
-export function companyEvidenceStatus(order: OrderRecord) {
+export function companyEvidenceStatus(order: OrderRecord, item?: OrderRecord) {
   if (
     hasValue(order.identityCredentialHash) &&
     Number(order.identityValidUntil) > Date.now() / 1000
   )
     return 'Company evidence verified and recorded';
-  if (hasValue(order.identityChallenge)) return 'Waiting for Manufacturer proof';
+  if (hasValue(order.identityChallenge))
+    return `Waiting for ${orderSellerWording(order, item).buyerRole} proof`;
   return 'Not requested';
 }
 
-export function nextAction(order: OrderRecord, actor: string) {
+export function nextAction(order: OrderRecord, actor: string, item?: OrderRecord) {
+  const wording = orderSellerWording(order, item);
   if (order.productDelivery) {
     const stage = Number(order.productDelivery.stage);
     if (stage === 2)
@@ -477,13 +487,13 @@ export function nextAction(order: OrderRecord, actor: string) {
     if (stage === 6)
       return 'Delivery closed. Release any expired reservation before reusing that stock.';
   }
-  const state = requestStatus(order, actor);
+  const state = requestStatus(order, actor, item);
   if (order.delivery && !order.custodyOrder && state.group === 'approved') {
     const stage = Number(order.delivery.stage);
     if (stage === 1)
       return same(actor, order.seller)
         ? 'Arrange delivery'
-        : 'Waiting for Supplier to arrange delivery';
+        : `${wording.waiting} to arrange delivery`;
     if (stage === 2)
       return same(actor, order.delivery.distributor)
         ? 'Review delivery request'
@@ -496,13 +506,21 @@ export function nextAction(order: OrderRecord, actor: string) {
         : 'Waiting for Manufacturer to confirm receipt';
   }
   if (order.custodyOrder && state.group === 'approved') {
-    if (same(actor, order.buyer)) return 'Track delivery in Shipments';
+    if (!order.custodyOrder.arranged)
+      return same(actor, order.seller)
+        ? 'Release delivery to Distributor'
+        : `${wording.waiting} to release delivery`;
+    if (same(actor, order.buyer))
+      return BigInt(order.custodyOrder.dispatched ?? '0') >
+        BigInt(order.custodyOrder.received ?? '0')
+        ? 'Confirm receipt in Shipments'
+        : `Waiting for ${order.custodyOrder.distributorName ?? order.delivery?.distributorName ?? 'Distributor'} to dispatch`;
     if (same(actor, order.custodyOrder.distributor)) return 'Record dispatch in Shipments';
     return 'Waiting for Distributor to dispatch';
   }
   if (state.group === 'evidence')
     return same(actor, order.buyer) ? 'Share company evidence' : 'Waiting for company evidence';
-  if (state.group === 'approved' && (order.productDelivery || Number(order.kind) === 2))
+  if (state.group === 'approved' && (order.productDelivery || wording.kind === 'product'))
     return same(actor, order.seller)
       ? 'Arrange delivery'
       : 'Waiting for Manufacturer to arrange delivery';

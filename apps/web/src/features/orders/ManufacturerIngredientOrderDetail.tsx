@@ -32,6 +32,7 @@ export function ManufacturerIngredientOrderDetail({
   onOpenShipment,
   onRespondEvidence,
   credential,
+  embedded = false,
 }: {
   data: OrdersState;
   order: OrderRecord;
@@ -43,6 +44,7 @@ export function ManufacturerIngredientOrderDetail({
   onOpenShipment: () => void;
   onRespondEvidence: () => void;
   credential?: ReactNode;
+  embedded?: boolean;
 }) {
   const batchId =
     order.requestedBatch ?? order.custodyOrder?.batchId ?? item?.batches?.[0] ?? order.batchId;
@@ -91,7 +93,7 @@ export function ManufacturerIngredientOrderDetail({
     (decision === 2 || Number(order.status) === 3 || Number(order.delivery?.stage) === 6);
   const expired = !receivedComplete && !closed && Number(order.expiresAt) <= Date.now() / 1_000;
   const currentStep = receivedComplete ? 3 : decision === 1 ? 2 : 1;
-  const status = requestStatus(order, data.actor);
+  const status = requestStatus(order, data.actor, item);
   const stage = currentStageLabel({ closed, expired, receivedComplete, currentStep });
   const evidence = evidenceState(order);
   const next = order.custodyOrder
@@ -185,6 +187,46 @@ export function ManufacturerIngredientOrderDetail({
     },
   ];
 
+  if (embedded)
+    return (
+      <div className="grid gap-4">
+        <dl className="request-detail-facts">
+          <SummaryFact
+            label="Dispatched"
+            value={dispatched !== undefined ? `${dispatched} ${unit}` : 'Not dispatched'}
+          />
+          <SummaryFact
+            label="Received"
+            value={received !== undefined ? `${received} ${unit}` : 'Awaiting receipt'}
+          />
+          <SummaryFact
+            label="Requested on"
+            value={dateTime(order.createdAt ?? order.requestedAt)}
+          />
+          <SummaryFact label="Response deadline" value={dateTime(order.expiresAt)} />
+          <SummaryFact label="Delivery method" value={fulfilment} />
+          <SummaryFact label="Destination" value={receivingLocation} />
+        </dl>
+        {order.details?.note && <p>Request note: {order.details.note}</p>}
+        <p>Company evidence: {evidence.label}</p>
+        {evidence.actionAvailable && (
+          <Btn variant="outline" onClick={onRespondEvidence}>
+            Respond to evidence request
+          </Btn>
+        )}
+        {order.custodyOrder && <p>Only confirmed receipt credits production stock.</p>}
+        <TechnicalDetails
+          fields={[
+            { label: 'Order ID', value: order.orderId },
+            { label: 'Ingredient batch ID', value: batchId },
+            { label: 'Supplier wallet', value: order.seller },
+            { label: 'Manufacturer wallet', value: order.buyer },
+            { label: 'Orders contract', value: data.ordersAddress },
+          ]}
+        />
+      </div>
+    );
+
   return (
     <section className="manufacturer-order-detail" aria-label="Ingredient order detail">
       <BackNavigation onClick={onBack}>Back to orders</BackNavigation>
@@ -250,7 +292,7 @@ export function ManufacturerIngredientOrderDetail({
               <div className="manufacturer-order-company">
                 <CompanyAvatar name={supplierName} logoPath={supplierLogoPath} size="md" />
                 <span>
-                  <small>Supplier</small>
+                  <small>Supplying company</small>
                   <strong>{supplierName}</strong>
                 </span>
               </div>

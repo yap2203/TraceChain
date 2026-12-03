@@ -4620,7 +4620,19 @@
   }
   .workspace-status-timeline--arrival {
     @apply grid-cols-4 gap-[32px] mb-0;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--workflow-columns, 4), minmax(0, 1fr));
+  }
+  .order-detail-workflow .workspace-status-timeline__copy {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .order-detail-workflow [aria-label='Order summary'] .catalogue-image {
+    aspect-ratio: 1;
+    height: 100%;
+  }
+  .order-detail-workflow [aria-label='Order summary'] .catalogue-image img {
+    height: 100%;
+    object-fit: contain;
   }
   .workspace-status-timeline--arrival li,
   .workspace-status-timeline--arrival li.is-complete,

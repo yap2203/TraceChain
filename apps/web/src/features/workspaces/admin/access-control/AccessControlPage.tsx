@@ -1,18 +1,17 @@
 import { permissionLabels } from './PersonalPermissions';
 import { reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
-import { BrowserProvider } from 'ethers';
-import { useCallback, useEffect, useState } from 'react';
-import { targetChainId } from '../../../../config/chain';
+import { OPERATIONAL_PERMISSIONS, permissionCompatible } from '@tracechain/shared';
+import { updatePermission, type PermissionUpdate } from './permission-update';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   getCompanyCredentials,
   getRolePermissions,
   prepareRolePermission,
-  sendPreparedTransaction,
   type ChainCredential,
   type RolePermissionRecord,
 } from '../../../blockchain/blockchain.api';
-import { Alert, Card, SectionTitle, T, UI } from '../../shared/ui';
+import { Alert, Btn, Card, Modal, SectionTitle, T, UI } from '../../shared/ui';
 type Tab = 'roles' | 'matrix';
 const operationalRoles = ['Supplier', 'Manufacturer', 'Distributor', 'Retailer'] as const;
 const roleColors: Record<string, string> = {
@@ -29,6 +28,19 @@ export default function AccessControl({ section }: { section?: Tab } = {}) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [progress, setProgress] = useState('');
+  const [pending, setPending] = useState<{
+    permission: RolePermissionRecord;
+    role: number;
+    allowed: boolean;
+  }>();
+  const operation = useRef<PermissionUpdate>({});
+  const controller = useRef(new AbortController());
+  const lock = useRef(false);
+  useEffect(() => {
+    controller.current = new AbortController();
+    return () => controller.current.abort();
+  }, []);
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -48,44 +60,76 @@ export default function AccessControl({ section }: { section?: Tab } = {}) {
   useEffect(() => {
     void load();
   }, [load]);
-  const togglePermission = async (permission: RolePermissionRecord, roleNumber: number) => {
-    if (!window.ethereum) return;
+  const togglePermission = async (permission: RolePermissionRecord, role: number) => {
+    if (lock.current || operation.current.transaction) return;
+    operation.current = {};
+    setPending({ permission, role, allowed: !permission.roles[String(role)] });
+  };
+  const confirm = async () => {
+    if (!pending || lock.current) return;
+    lock.current = true;
     setBusy(true);
     setError('');
     try {
-      const prepared = await prepareRolePermission({
-        allowed: !permission.roles[String(roleNumber)],
-        permission: permission.id,
-        role: roleNumber,
+      const result = await updatePermission({
+        operation: operation.current,
+        prepare: () =>
+          prepareRolePermission({
+            role: pending.role,
+            permission: pending.permission.id,
+            allowed: pending.allowed,
+          }),
+        read: getRolePermissions,
+        matches: (result) =>
+          result.permissions.some(
+            (row) =>
+              row.id === pending.permission.id &&
+              row.roles[String(pending.role)] === pending.allowed,
+          ),
+        signal: controller.current.signal,
+        progress: setProgress,
       });
-      if (BigInt(prepared.chainId) !== targetChainId)
-        throw new Error('The API transaction targets a different chain.');
-      const transaction = await sendPreparedTransaction(
-        await new BrowserProvider(window.ethereum).getSigner(),
-        prepared,
-      );
-      if (!(await transaction.wait()))
-        throw new Error('The permission transaction was not confirmed.');
-      await load();
+      if (controller.current.signal.aborted) return;
+      setPermissions(result.permissions);
+      setPending(undefined);
+      operation.current = {};
+      setProgress('Role default confirmed and refreshed. Company overrides still take precedence.');
     } catch (cause) {
-      setError(reportError(cause, 'Permission update failed.'));
+      if (controller.current.signal.aborted) return;
+      if (operation.current.failed || !operation.current.transaction) operation.current = {};
+      setProgress('');
+      setError(
+        operation.current.transaction
+          ? 'Transaction submitted. Retry loading to confirm its outcome and effective role default; do not resend.'
+          : reportError(cause, 'Permission update failed.'),
+      );
     } finally {
-      setBusy(false);
+      if (!controller.current.signal.aborted) {
+        lock.current = false;
+        setBusy(false);
+      }
     }
   };
 
-  if (loading) return <LoadingIndicator page layout="form" label="Loading permissions..." />;
+  if (loading && !permissions.length && !records.length)
+    return <LoadingIndicator page layout="form" label="Loading permissions..." />;
   const active = section ?? tab;
   return (
     <div>
       <SectionTitle
-        title={active === 'roles' ? 'Role permissions' : 'Permission matrix'}
+        title={active === 'roles' ? 'Advanced settings' : 'Permission matrix'}
         sub={
           active === 'roles'
-            ? 'Set the default permissions for each role.'
+            ? 'Role defaults affect an entire role. Company overrides take precedence.'
             : 'Compare the permissions available to each role.'
         }
       />
+      <p>
+        <a href="/admin/credentials">
+          Manage companies: change one company's operational permissions
+        </a>
+      </p>
+      {progress && <p role="status">{progress}</p>}
       {error && (
         <div className="mb-[16px]">
           <Alert type="error" message={error} />
@@ -94,7 +138,7 @@ export default function AccessControl({ section }: { section?: Tab } = {}) {
       {!section && (
         <nav className="workspace-choice-tabs" aria-label="Access control sections">
           <button aria-pressed={active === 'roles'} onClick={() => setTab('roles')}>
-            Role permissions
+            Role defaults
           </button>
           <button aria-pressed={active === 'matrix'} onClick={() => setTab('matrix')}>
             Permission matrix
@@ -105,11 +149,49 @@ export default function AccessControl({ section }: { section?: Tab } = {}) {
         <RoleView
           records={records}
           permissions={permissions}
-          busy={busy}
+          busy={busy || loading || !!operation.current.transaction}
           toggle={togglePermission}
         />
       ) : (
         <MatrixView permissions={permissions} />
+      )}
+      {pending && (
+        <Modal
+          title="Confirm role-wide default"
+          onClose={() => {
+            if (!busy && !operation.current.transaction) setPending(undefined);
+          }}
+        >
+          <p>This changes the default for every {operationalRoles[pending.role - 2]} company.</p>
+          <p>
+            {permissionLabels[pending.permission.name]}: {pending.allowed ? 'Allow' : 'Deny'}
+          </p>
+          <p>
+            {OPERATIONAL_PERMISSIONS.find((item) => item.name === pending.permission.name)?.impact}
+          </p>
+          <p>
+            Existing company overrides may take precedence. Suspension and credential checks still
+            apply.
+          </p>
+          {progress && <p role="status">{progress}</p>}
+          {error && <Alert type="error" message={error} />}
+          <div className="action-row">
+            <Btn
+              variant="outline"
+              disabled={busy || !!operation.current.transaction}
+              onClick={() => setPending(undefined)}
+            >
+              Cancel
+            </Btn>
+            <Btn disabled={busy} onClick={() => void confirm()}>
+              {busy
+                ? 'Updating…'
+                : operation.current.transaction
+                  ? 'Retry loading'
+                  : 'Confirm role default'}
+            </Btn>
+          </div>
+        </Modal>
       )}
     </div>
   );
@@ -137,7 +219,13 @@ function RoleView({
     Retailer: 'End of chain',
   };
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 20 }}>
+    <div
+      style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
+        gap: 20,
+      }}
+    >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {operationalRoles.map((roleName, index) => {
           const count = records.filter(
@@ -232,58 +320,66 @@ function RoleView({
               No permissions are available to configure yet.
             </p>
           )}
-          {permissions.map((permission) => {
-            const allowed = permission.roles[String(roleNumber)];
-            return (
-              <div
-                key={permission.id}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '12px 16px',
-                  background: allowed ? `color-mix(in srgb, ${color} 3%, transparent)` : T.surface2,
-                  border: `1px solid ${allowed ? `color-mix(in srgb, ${color} 19%, transparent)` : T.border}`,
-                  borderRadius: 7,
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 500, color: allowed ? T.text : T.text2 }}>
-                    {permissionLabels[permission.name] ?? permission.name}
-                  </div>
-                  <div style={{ fontSize: 12, color: T.text2, marginTop: 2 }}>
-                    Enforced by the deployed smart contracts
-                  </div>
-                </div>
-                <button
-                  disabled={busy}
-                  onClick={() => void toggle(permission, roleNumber)}
+          {permissions
+            .filter((permission) => permissionCompatible(roleNumber, permission.name))
+            .map((permission) => {
+              const allowed = permission.roles[String(roleNumber)];
+              return (
+                <div
+                  key={permission.id}
                   style={{
-                    width: 40,
-                    height: 22,
-                    borderRadius: 11,
-                    border: 0,
-                    cursor: busy ? 'wait' : 'pointer',
-                    background: allowed ? color : T.border2,
-                    position: 'relative',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '12px 16px',
+                    background: allowed
+                      ? `color-mix(in srgb, ${color} 3%, transparent)`
+                      : T.surface2,
+                    border: `1px solid ${allowed ? `color-mix(in srgb, ${color} 19%, transparent)` : T.border}`,
+                    borderRadius: 7,
                   }}
                 >
-                  <span
+                  <div>
+                    <div
+                      style={{ fontSize: 13, fontWeight: 500, color: allowed ? T.text : T.text2 }}
+                    >
+                      {permissionLabels[permission.name] ?? permission.name}
+                    </div>
+                    <div style={{ fontSize: 12, color: T.text2, marginTop: 2 }}>
+                      Enforced by the deployed smart contracts
+                    </div>
+                  </div>
+                  <button
+                    aria-label={`Change role default: ${permissionLabels[permission.name] ?? permission.name}`}
+                    aria-pressed={!!allowed}
+                    disabled={busy}
+                    onClick={() => void toggle(permission, roleNumber)}
                     style={{
-                      position: 'absolute',
-                      top: 3,
-                      left: allowed ? 21 : 3,
-                      width: 16,
-                      height: 16,
-                      borderRadius: '50%',
-                      background: '#fff',
-                      boxShadow: '0 1px 3px #0006',
+                      width: 40,
+                      height: 22,
+                      borderRadius: 11,
+                      border: 0,
+                      cursor: busy ? 'wait' : 'pointer',
+                      background: allowed ? color : T.border2,
+                      position: 'relative',
                     }}
-                  />
-                </button>
-              </div>
-            );
-          })}
+                  >
+                    <span
+                      style={{
+                        position: 'absolute',
+                        top: 3,
+                        left: allowed ? 21 : 3,
+                        width: 16,
+                        height: 16,
+                        borderRadius: '50%',
+                        background: '#fff',
+                        boxShadow: '0 1px 3px #0006',
+                      }}
+                    />
+                  </button>
+                </div>
+              );
+            })}
         </div>
       </Card>
     </div>

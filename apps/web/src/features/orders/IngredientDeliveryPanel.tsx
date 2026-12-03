@@ -36,6 +36,7 @@ export function IngredientDeliveryPanel({
   onChanged,
   initialQr = '',
   reader,
+  embedded = false,
 }: {
   data: OrdersState;
   order: OrderRecord;
@@ -43,6 +44,7 @@ export function IngredientDeliveryPanel({
   onChanged: () => Promise<void>;
   initialQr?: string;
   reader?: TransferQrReader;
+  embedded?: boolean;
 }) {
   const [clock, setClock] = useState(Date.now());
   const delivery = order.delivery;
@@ -184,61 +186,71 @@ export function IngredientDeliveryPanel({
   return (
     <section
       aria-label="Ingredient delivery tracking"
-      className="delivery-panel grid min-w-0 gap-[16px] rounded-xl border border-[var(--c-border)] p-[16px]"
+      className={
+        embedded
+          ? 'grid min-w-0 gap-3'
+          : 'delivery-panel grid min-w-0 gap-[16px] rounded-xl border border-[var(--c-border)] p-[16px]'
+      }
     >
-      <div className="flex flex-wrap items-center justify-between gap-[12px]">
-        <h3 className="m-0">Ingredient delivery</h3>
-        <strong role="status">{labels[stage]}</strong>
-      </div>
-      <StatusTimeline
-        label="Supplier to Distributor to Manufacturer"
-        variant="arrival"
-        steps={[
-          [
-            'Supplier',
-            order.sellerName ?? 'Registered Supplier',
-            stage > 0 && stage !== 6,
-            stage < 4 ? 'Preparing ingredient label and delivery' : 'Handed to Distributor',
-          ],
-          [
-            'Distributor',
-            delivery.distributorName ?? (stage === 1 ? 'Not selected yet' : 'Assigned Distributor'),
-            stage >= 3 && stage !== 6,
-            stage === 2
-              ? 'Reviewing delivery request'
-              : stage >= 4
-                ? 'Pickup recorded'
-                : 'Awaiting pickup',
-          ],
-          [
-            'Manufacturer',
-            order.buyerName ?? 'Registered Manufacturer',
-            stage === 5,
-            stage === 5 ? 'Receipt confirmed' : 'Awaiting physical delivery',
-          ],
-        ].map(([roleName, name, done, detail], index) => ({
-          label: String(roleName),
-          actor: String(name),
-          detail: String(detail),
-          icon: index === 1 ? <Truck size={22} /> : <PackageCheck size={22} />,
-          state: done
-            ? ('complete' as const)
-            : stage !== 6 && (stage === 1 ? index === 0 : stage <= 3 ? index === 1 : index === 2)
-              ? ('current' as const)
-              : ('pending' as const),
-        }))}
-      />
-      <p className="m-0">
-        {item?.name ?? 'Registered ingredient'} · {order.requested} {item?.unit} · Received:{' '}
-        {order.approvedReceivedQuantity ?? '0'} {item?.unit}
-      </p>
-      {receivingLocation && (
-        <p>
-          Requested receiving location:{' '}
-          {data.locations.find((entry) => same(entry.location, receivingLocation))?.label ??
-            'Manufacturer receiving location'}
-          .
-        </p>
+      {!embedded && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-[12px]">
+            <h3 className="m-0">Ingredient delivery</h3>
+            <strong role="status">{labels[stage]}</strong>
+          </div>
+          <StatusTimeline
+            label="Supplier to Distributor to Manufacturer"
+            variant="arrival"
+            steps={[
+              [
+                'Supplier',
+                order.sellerName ?? 'Registered Supplier',
+                stage > 0 && stage !== 6,
+                stage < 4 ? 'Preparing ingredient label and delivery' : 'Handed to Distributor',
+              ],
+              [
+                'Distributor',
+                delivery.distributorName ??
+                  (stage === 1 ? 'Not selected yet' : 'Assigned Distributor'),
+                stage >= 3 && stage !== 6,
+                stage === 2
+                  ? 'Reviewing delivery request'
+                  : stage >= 4
+                    ? 'Pickup recorded'
+                    : 'Awaiting pickup',
+              ],
+              [
+                'Manufacturer',
+                order.buyerName ?? 'Registered Manufacturer',
+                stage === 5,
+                stage === 5 ? 'Receipt confirmed' : 'Awaiting physical delivery',
+              ],
+            ].map(([roleName, name, done, detail], index) => ({
+              label: String(roleName),
+              actor: String(name),
+              detail: String(detail),
+              icon: index === 1 ? <Truck size={22} /> : <PackageCheck size={22} />,
+              state: done
+                ? ('complete' as const)
+                : stage !== 6 &&
+                    (stage === 1 ? index === 0 : stage <= 3 ? index === 1 : index === 2)
+                  ? ('current' as const)
+                  : ('pending' as const),
+            }))}
+          />
+          <p className="m-0">
+            {item?.name ?? 'Registered ingredient'} · {order.requested} {item?.unit} · Received:{' '}
+            {order.approvedReceivedQuantity ?? '0'} {item?.unit}
+          </p>
+          {receivingLocation && (
+            <p>
+              Requested receiving location:{' '}
+              {data.locations.find((entry) => same(entry.location, receivingLocation))?.label ??
+                'Manufacturer receiving location'}
+              .
+            </p>
+          )}
+        </>
       )}
       {error && <Alert type="error" message={error} />}
       {notice && <Alert type="success" message={notice} />}
@@ -253,7 +265,7 @@ export function IngredientDeliveryPanel({
           after approval, capped by request expiry). A Distributor decline does not restart this
           deadline.
         </p>
-      ) : stage === 2 ? (
+      ) : embedded ? null : stage === 2 ? (
         <p>Waiting for the assigned Distributor to accept or decline this delivery.</p>
       ) : stage === 3 ? (
         <p>

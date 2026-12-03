@@ -1,11 +1,12 @@
 import type { OrderRecord } from './orders.api';
 import { requestStatus } from '@tracechain/shared';
+import { orderSellerWording } from './order-wording';
 
 export const sameWallet = (left?: string, right?: string) =>
   !!left && !!right && left.toLowerCase() === right.toLowerCase();
 
 /** Presentation only; on-chain status and server pagination groups stay unchanged. */
-export function requestDisplayStatus(order: OrderRecord, actor?: string) {
+export function requestDisplayStatus(order: OrderRecord, actor?: string, item?: OrderRecord) {
   const state = requestStatus(order);
   const needsAction = !!actor && sameWallet(order.seller, actor) && state.group === 'attention';
   if (actor && sameWallet(order.buyer, actor) && state.group === 'evidence')
@@ -13,10 +14,7 @@ export function requestDisplayStatus(order: OrderRecord, actor?: string) {
   if (actor && !sameWallet(order.seller, actor) && state.group === 'attention')
     return {
       ...state,
-      label:
-        Number(order.kind) === 2 || order.productDelivery
-          ? 'Waiting for Manufacturer'
-          : 'Waiting for Supplier',
+      label: orderSellerWording(order, item).waiting,
       needsAction,
     };
   return { ...state, needsAction };

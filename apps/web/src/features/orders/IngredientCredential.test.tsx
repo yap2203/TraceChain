@@ -162,7 +162,7 @@ describe('Ingredient Credential on the order detail', () => {
     open('supplier', 0);
     await approve();
     expect(await screen.findByText(/do not approve again/)).toBeTruthy();
-    expect(screen.getByText(/Decision recorded/)).toBeTruthy();
+    expect(screen.getAllByText(/Decision recorded/).length).toBeGreaterThan(0);
     fireEvent.click(await screen.findByRole('button', { name: 'Retry registration' }));
     expect(await screen.findByText('Registered')).toBeTruthy();
     expect(api.prepareOrder).toHaveBeenCalledTimes(1);
@@ -191,7 +191,7 @@ describe('Ingredient Credential on the order detail', () => {
     open('supplier', 0);
     await approve();
     await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText(/Decision recorded/)).toBeTruthy();
+    expect((await screen.findAllByText(/Decision recorded/)).length).toBeGreaterThan(0);
     expect(screen.queryByRole('region', { name: 'Ingredient Credential' })).toBeNull();
     expect(posts).toEqual([]);
   });
@@ -219,7 +219,7 @@ describe('Ingredient Credential on the order detail', () => {
   it('shows the Manufacturer a blocked pickup once, with no action', async () => {
     server = detail({ status: 'PENDING' });
     open('manufacturer', 1);
-    expect(await screen.findByText(/Waiting for the Supplier to register/)).toBeTruthy();
+    expect(await screen.findByText(/Waiting for Supplier to register/)).toBeTruthy();
     expect(screen.getAllByRole('region', { name: 'Ingredient Credential' })).toHaveLength(1);
     expect(screen.queryByRole('button', { name: /Register|Retry|Revoke/ })).toBeNull();
   });
@@ -242,7 +242,12 @@ describe('Ingredient Credential on the order detail', () => {
       },
     });
     open('manufacturer', 1);
-    expect(await screen.findByText('Verified')).toBeTruthy();
+    expect(
+      await screen.findByText('Verification passed. Evidence only; receipt is separate.'),
+    ).toBeTruthy();
+    const toggle = screen.getByText('View credential details');
+    expect(toggle.closest('details')?.open).toBe(false);
+    fireEvent.click(toggle);
     expect(screen.getByText('Cocoa mass')).toBeTruthy();
     expect(screen.getAllByText('12 g').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Passed')).toHaveLength(4);

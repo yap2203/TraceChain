@@ -45,7 +45,15 @@ function useRead<T>(read: (orderId: string) => Promise<T>, orderId: string, revi
 }
 
 /** Manufacturer: choose what the assigned carrier may see. Off-chain, so no wallet request. */
-export function ProductAccessGrant({ orderId, revision }: { orderId: string; revision: unknown }) {
+export function ProductAccessGrant({
+  orderId,
+  revision,
+  compact = false,
+}: {
+  orderId: string;
+  revision: unknown;
+  compact?: boolean;
+}) {
   const { data, failure, setState, retry } = useRead(getProductAccessGrant, orderId, revision);
   // null until the Manufacturer edits, so the saved grant (or nothing) is what shows.
   const [edited, setEdited] = useState<string[] | null>(null);
@@ -143,35 +151,49 @@ export function ProductAccessGrant({ orderId, revision }: { orderId: string; rev
         />
       )}
       {available && (
-        <fieldset className="grid min-w-0 gap-[8px] border-0 p-0">
-          <legend>
-            <strong>Fields the carrier can see</strong>
-          </legend>
-          <p>
-            Order, product, issuer and holder bindings identify the signed evidence. Quantity and
-            unit stay together so the amount is unambiguous; these fields cannot be unchecked.
-          </p>
-          <div className="grid gap-[8px] sm:grid-cols-2 lg:grid-cols-3">
-            {PRODUCT_CLAIMS.map(([key, label]) => (
-              <label key={key} className="flex gap-[8px]">
-                <input
-                  type="checkbox"
-                  checked={selected.includes(key)}
-                  disabled={ALWAYS_SHARED.includes(key) || busy}
-                  onChange={(event) =>
-                    setEdited(
-                      event.target.checked
-                        ? [...selected, key]
-                        : selected.filter((entry) => entry !== key),
-                    )
-                  }
-                />
-                {label}
-                {ALWAYS_SHARED.includes(key) && ' · Always shared'}
-              </label>
-            ))}
-          </div>
-        </fieldset>
+        <details open={compact ? undefined : true}>
+          <summary className="cursor-pointer font-semibold">Manage shared fields</summary>
+          <fieldset className="grid min-w-0 gap-[8px] border-0 p-0">
+            <legend>
+              <strong>Fields the carrier can see</strong>
+            </legend>
+            <p>
+              Order, product, issuer and holder bindings identify the signed evidence. Quantity and
+              unit stay together so the amount is unambiguous; these fields cannot be unchecked.
+            </p>
+            <div className="grid gap-[8px] sm:grid-cols-2 lg:grid-cols-3">
+              {PRODUCT_CLAIMS.map(([key, label]) => (
+                <label key={key} className="flex gap-[8px]">
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(key)}
+                    disabled={ALWAYS_SHARED.includes(key) || busy}
+                    onChange={(event) =>
+                      setEdited(
+                        event.target.checked
+                          ? [...selected, key]
+                          : selected.filter((entry) => entry !== key),
+                      )
+                    }
+                  />
+                  {label}
+                  {ALWAYS_SHARED.includes(key) && ' · Always shared'}
+                </label>
+              ))}
+            </div>
+          </fieldset>{' '}
+          {available && (
+            <Btn
+              loading={busy}
+              disabled={busy}
+              onClick={() =>
+                void run(() => saveProductAccessGrant(orderId, selected), 'Carrier access saved.')
+              }
+            >
+              {grant?.active ? 'Update access' : 'Share with carrier'}
+            </Btn>
+          )}
+        </details>
       )}
       <p>
         Revoking access does not revoke the Product Credential, and cannot recall data the carrier
@@ -182,17 +204,6 @@ export function ProductAccessGrant({ orderId, revision }: { orderId: string; rev
         {grant && !grant.revokedAt && (
           <Btn variant="danger" disabled={busy} onClick={() => setConfirming(true)}>
             Revoke access
-          </Btn>
-        )}
-        {available && (
-          <Btn
-            loading={busy}
-            disabled={busy}
-            onClick={() =>
-              void run(() => saveProductAccessGrant(orderId, selected), 'Carrier access saved.')
-            }
-          >
-            {grant?.active ? 'Update access' : 'Share with carrier'}
           </Btn>
         )}
       </div>
@@ -229,9 +240,11 @@ export function ProductAccessGrant({ orderId, revision }: { orderId: string; rev
 export function SharedProductDetails({
   orderId,
   revision,
+  compact = false,
 }: {
   orderId: string;
   revision: unknown;
+  compact?: boolean;
 }) {
   const { data, failure, retry } = useRead(getSharedProductCredential, orderId, revision);
   const noAccess = NO_ACCESS[failure?.code ?? ''];
@@ -247,10 +260,12 @@ export function SharedProductDetails({
         {data && (
           <>
             <Badge label={label} variant={variant} />
-            <Badge
-              label={verified ? 'Verified' : 'Checks failed'}
-              variant={verified ? 'verified' : 'invalid'}
-            />
+            {!compact && (
+              <Badge
+                label={verified ? 'Verified' : 'Checks failed'}
+                variant={verified ? 'verified' : 'invalid'}
+              />
+            )}
           </>
         )}
       </div>
@@ -294,30 +309,33 @@ export function SharedProductDetails({
           {claims && !verified && (
             <Alert type="warning" message="Do not rely on these details: not every check passed." />
           )}
-          {claims && (
-            <dl className="request-detail-facts">
-              {PRODUCT_CLAIMS.filter(([key]) => claims[key] !== undefined).map(([key, title]) => (
-                <div key={key}>
-                  <dt>{title}</dt>
-                  <dd style={{ overflowWrap: 'anywhere' }}>
-                    {productClaimValue(key, claims[key])}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          )}
-          {(claims?.quality !== undefined || claims?.certifications !== undefined) && (
-            <p>Manufacturer-provided information; not independent quality certification.</p>
-          )}
-          <TechnicalDetails
-            fields={[
-              { label: 'Product batch ID', value: data.productBatchId },
-              ...CHECKS.map(([key, label]) => ({
-                label,
-                value: data.verification.checks?.[key] ? 'Passed' : 'Failed',
-              })),
-            ]}
-          />
+          <details open={compact ? undefined : true}>
+            <summary className="cursor-pointer font-semibold">View credential details</summary>
+            {claims && (
+              <dl className="request-detail-facts">
+                {PRODUCT_CLAIMS.filter(([key]) => claims[key] !== undefined).map(([key, title]) => (
+                  <div key={key}>
+                    <dt>{title}</dt>
+                    <dd style={{ overflowWrap: 'anywhere' }}>
+                      {productClaimValue(key, claims[key])}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            {(claims?.quality !== undefined || claims?.certifications !== undefined) && (
+              <p>Manufacturer-provided information; not independent quality certification.</p>
+            )}
+            <TechnicalDetails
+              fields={[
+                { label: 'Product batch ID', value: data.productBatchId },
+                ...CHECKS.map(([key, label]) => ({
+                  label,
+                  value: data.verification.checks?.[key] ? 'Passed' : 'Failed',
+                })),
+              ]}
+            />
+          </details>
         </>
       )}
     </section>

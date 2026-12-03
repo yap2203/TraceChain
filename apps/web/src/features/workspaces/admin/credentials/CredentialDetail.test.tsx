@@ -461,21 +461,26 @@ describe('persisted permissions and company navigation', () => {
       if (failure === 'failed receipt')
         mocks.sendPreparedTransaction.mockResolvedValueOnce({ wait: async () => ({ status: 0 }) });
       if (failure === 'confirmed but unreadable')
-        mocks.getPersonalPermissions.mockRejectedValueOnce(new Error('offline'));
+        mocks.getPersonalPermissions.mockRejectedValue(new Error('offline'));
       const select = screen.getByLabelText(
         'Company override: Register ingredient batches',
       ) as HTMLSelectElement;
       fireEvent.change(select, { target: { value: '1' } });
       fireEvent.click(screen.getByText('Confirm permission'));
+      if (failure === 'confirmed but unreadable') {
+        await screen.findAllByText('Transaction confirmed. Updating permissions…');
+        expect(select.disabled).toBe(true);
+        expect(select.value).toBe('2');
+        expect(screen.queryByText(/Company permission updated/)).toBeNull();
+        expect(mocks.sendPreparedTransaction).toHaveBeenCalledTimes(1);
+        return;
+      }
       await waitFor(() => expect(screen.queryByText('Waiting for confirmation...')).toBeNull());
       expect(screen.getByText('Denied')).toBeTruthy();
       expect(select.value).toBe('2');
-      if (failure === 'confirmed but unreadable') {
-        expect(select.disabled).toBe(true);
-        expect(screen.getByText(/permission transaction is confirmed/)).toBeTruthy();
-      } else {
+      {
         expect(screen.getByText('Confirm permission')).toBeTruthy();
-        expect(screen.queryByText('Individual permission updated on-chain.')).toBeNull();
+        expect(screen.queryByText(/Company permission updated/)).toBeNull();
       }
     },
   );
@@ -492,7 +497,8 @@ describe('persisted permissions and company navigation', () => {
     const read = deferred<{ permissions: (typeof permission)[] }>();
     mocks.getPersonalPermissions.mockReturnValueOnce(read.promise);
     fireEvent.click(screen.getByText('Confirm permission'));
-    await screen.findByText('Individual permission updated on-chain.');
+    await screen.findAllByText('Transaction confirmed. Updating permissions…');
+    expect(screen.queryByText(/Company permission updated/)).toBeNull();
     expect(select.value).toBe('2');
     expect(select.disabled).toBe(true);
     read.resolve({ permissions: [{ ...permission, setting: 1, effective: true }] });
@@ -501,7 +507,7 @@ describe('persisted permissions and company navigation', () => {
     mocks.getPersonalPermissions.mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(screen.getByText('Refresh permissions'));
     await screen.findByText(/Company permissions could not be loaded/);
-    expect(screen.getByText('Allowed')).toBeTruthy();
+    expect(screen.getByText('Last read: Allowed')).toBeTruthy();
   });
   it('cancels pending permission changes without sending, and reports empty permissions honestly', async () => {
     const view = detail();

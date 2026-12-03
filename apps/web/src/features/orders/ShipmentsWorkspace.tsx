@@ -1,3 +1,5 @@
+import { OrderDetailLayout, OrderDetailRegion } from './OrderDetailLayout';
+import { nextAction as orderNextAction } from './RequestsOverview';
 import { useRecordId } from '../../components/ui/ListNavigation';
 import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -1273,25 +1275,43 @@ export function ShipmentsWorkspace({
         </div>
       )}
       {view === 'shipments' && !selected && !pickupOffer && productDeliveryOrder && (
-        <div className="grid min-w-0 gap-[12px]">
-          <BackNavigation onClick={() => navigateShipment('')}>Back to shipments</BackNavigation>
-          {productDeliveryOrder.productDelivery ? (
-            <ProductDeliveryPanel
-              data={data}
-              order={productDeliveryOrder}
-              item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
-              onChanged={load}
-              initialQr={same(productDeliveryOrder.orderId, initialOrderId) ? initialQr : ''}
-            />
-          ) : (
-            <IngredientDeliveryPanel
-              data={data}
-              order={productDeliveryOrder}
-              item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
-              onChanged={load}
-            />
+        <OrderDetailLayout
+          enabled
+          data={data}
+          order={productDeliveryOrder}
+          item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
+          role={role}
+          actionMessage={orderNextAction(
+            productDeliveryOrder,
+            data.actor,
+            data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId)),
           )}
-        </div>
+          onBack={() => navigateShipment('')}
+          backLabel="Back to shipments"
+          onRefresh={() => void load()}
+          busy={busy}
+        >
+          <OrderDetailRegion area="action">
+            {productDeliveryOrder.productDelivery ? (
+              <ProductDeliveryPanel
+                embedded
+                data={data}
+                order={productDeliveryOrder}
+                item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
+                onChanged={load}
+                initialQr={same(productDeliveryOrder.orderId, initialOrderId) ? initialQr : ''}
+              />
+            ) : (
+              <IngredientDeliveryPanel
+                embedded
+                data={data}
+                order={productDeliveryOrder}
+                item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
+                onChanged={load}
+              />
+            )}
+          </OrderDetailRegion>
+        </OrderDetailLayout>
       )}
       {view === 'shipments' &&
         !selected &&

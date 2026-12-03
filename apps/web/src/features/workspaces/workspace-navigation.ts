@@ -26,7 +26,7 @@ export const workspaceNavigation = {
     ['overview', 'Overview', LayoutDashboard],
     ['applications', 'Applications', ClipboardList],
     ['credentials', 'Manage companies', BadgeCheck],
-    ['roles', 'Role permissions', ShieldCheck],
+    ['roles', 'Advanced settings', ShieldCheck],
     ['matrix', 'Permission matrix', Layers],
     // ['discrepancies', 'Receipt discrepancies', AlertTriangle],
     ['audit', 'Audit reports', ChartNoAxesCombined],
@@ -200,7 +200,7 @@ export function workspaceNavigationGroups(role: WorkspaceRole) {
       ? [
           ['Workspace', ['overview']],
           ['Company administration', ['applications', 'credentials']],
-          ['Permissions', ['roles', 'matrix']],
+          ['Advanced settings', ['roles', 'matrix']],
           ['Review & records', ['discrepancies', 'audit']],
           ['Organisation', ['profile']],
         ]

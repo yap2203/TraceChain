@@ -33,6 +33,21 @@ afterEach(() => {
 });
 
 describe('Manufacturer carrier access', () => {
+  it('keeps compact field management closed without changing mandatory fields or making another request', async () => {
+    const fetch = serve(reply(grant(true)));
+    render(<ProductAccessGrant compact orderId="order" revision={1} />);
+    await screen.findByText(/can currently see: Quantity, Product/);
+    const toggle = screen.getByText('Manage shared fields');
+    expect(toggle.closest('details')?.open).toBe(false);
+    expect(toggle.closest('details')?.querySelector('fieldset')).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(box(/^Quantity/).checked).toBe(true);
+    expect(box(/^Quantity/).disabled).toBe(true);
+    expect(box(/^Unit/).checked).toBe(true);
+    expect(box(/^Unit/).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Revoke access' })).toBeTruthy();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
   it('names the assigned recipient, lists shared fields and explains fixed bindings', async () => {
     const value = grant(true);
     serve(reply({ ...value, assignedDistributorWallet: value.grant.distributorWallet }));

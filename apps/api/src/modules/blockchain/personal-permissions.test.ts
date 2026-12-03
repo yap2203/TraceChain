@@ -42,9 +42,9 @@ describe('individual permissions', () => {
     const response = await request(app)
       .get(`/api/blockchain/personal-permissions/${account}`)
       .expect(200);
-    expect(response.body.permissions).toHaveLength(7);
+    expect(response.body.permissions).toHaveLength(2);
     expect(response.body.permissions).toContainEqual(
-      expect.objectContaining({ name: 'ISSUE_PRODUCT_CREDENTIAL' }),
+      expect.objectContaining({ name: 'ISSUE_INGREDIENT_CREDENTIAL' }),
     );
     expect(response.body.permissions[0]).toMatchObject({
       name: 'REGISTER_INGREDIENT',
@@ -111,6 +111,37 @@ describe('individual permissions', () => {
       .send({ account, permission: id('REGISTER_INGREDIENT'), setting: 1 })
       .expect(409);
     expect(gateway.preparePersonalPermission).not.toHaveBeenCalled();
+  });
+  it.each([
+    [2, 'REGISTER_PRODUCT'],
+    [3, 'ISSUE_INGREDIENT_CREDENTIAL'],
+    [4, 'REGISTER_PRODUCT'],
+    [5, 'INITIATE_TRANSFER'],
+  ])('rejects incompatible company and role-default changes for role %s', async (role, name) => {
+    const { app, gateway } = setup(CompanyRole.SYSTEM_ADMIN, 1, Number(role));
+    const permission = id(String(name));
+    for (const setting of [0, 1, 2])
+      await request(app)
+        .post('/api/blockchain/transactions/personal-permission')
+        .send({ account, permission, setting })
+        .expect(400);
+    await request(app)
+      .post('/api/blockchain/transactions/role-permission')
+      .send({ role, permission, allowed: true })
+      .expect(400);
+    expect(gateway.preparePersonalPermission).not.toHaveBeenCalled();
+  });
+  it.each([
+    [2, ['REGISTER_INGREDIENT', 'ISSUE_INGREDIENT_CREDENTIAL']],
+    [3, ['REQUEST_EVIDENCE', 'REGISTER_PRODUCT', 'ISSUE_PRODUCT_CREDENTIAL', 'INITIATE_TRANSFER']],
+    [4, ['INITIATE_TRANSFER', 'RECEIVE_TRANSFER']],
+    [5, ['REQUEST_EVIDENCE', 'RECEIVE_TRANSFER']],
+  ])('lists only enforced role-compatible operations for role %s', async (role, names) => {
+    const { app } = setup(CompanyRole.SYSTEM_ADMIN, 1, Number(role));
+    const result = await request(app)
+      .get('/api/blockchain/personal-permissions/' + account)
+      .expect(200);
+    expect(result.body.permissions.map((row: { name: string }) => row.name)).toEqual(names);
   });
   it('encodes the selected wallet, permission and override into actual contract calldata', () => {
     const gateway = new BlockchainGatewayService(

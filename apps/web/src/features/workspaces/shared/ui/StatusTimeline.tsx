@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, Circle, Clock3 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 
 export interface StatusTimelineStep {
   actor?: ReactNode;
@@ -13,15 +13,18 @@ export function StatusTimeline({
   label = 'Workflow status',
   steps,
   variant = 'default',
+  columns,
 }: {
   label?: string;
   steps: StatusTimelineStep[];
   variant?: 'default' | 'custody' | 'arrival' | 'route' | 'shipment';
+  columns?: number;
 }) {
   return (
     <ol
       className={`workspace-status-timeline workspace-status-timeline--${variant}`}
       aria-label={label}
+      style={columns ? ({ '--workflow-columns': columns } as CSSProperties) : undefined}
     >
       {steps.map((step) => {
         const Icon =

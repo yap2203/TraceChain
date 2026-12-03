@@ -20,6 +20,19 @@ import type { OrderCredentialDetail } from './order-credential.api';
 import { reconcileRecord } from '../blockchain/reconcile-record';
 import { authRequestScope } from '../auth/auth-request-scope';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
+import { OrderCredentialAction, OrderCredentialPrerequisite } from './OrderDetailLayout';
+import type { ReactNode } from 'react';
+
+function CredentialDetails({ compact, children }: { compact: boolean; children: ReactNode }) {
+  return compact ? (
+    <details>
+      <summary className="cursor-pointer font-semibold">View credential details</summary>
+      <div className="mt-3 grid gap-3">{children}</div>
+    </details>
+  ) : (
+    <>{children}</>
+  );
+}
 
 /** For list rows: shows only what the row already carries, with no request of its own. */
 export function ProductCredentialRowBadge({ status }: { status?: string }) {
@@ -147,6 +160,7 @@ function OrderCredentialPanel({
   busy,
   issuerName,
   holderName,
+  compact = false,
 }: {
   kind: keyof typeof KINDS;
   /** Issuance after approval failed before the server saved a record. */
@@ -161,6 +175,7 @@ function OrderCredentialPanel({
   busy: boolean;
   issuerName?: string;
   holderName?: string;
+  compact?: boolean;
 }) {
   const config = KINDS[kind];
   const { name } = config;
@@ -289,8 +304,17 @@ function OrderCredentialPanel({
     >
       <div className="flex flex-wrap items-center gap-[8px]">
         <h3 className="m-0">{name}</h3>
-        <Badge label={label} variant={variant} />
-        {verification && (
+        <Badge
+          label={
+            compact && current?.failure
+              ? 'Verification unavailable'
+              : compact && detail.expired
+                ? 'Expired'
+                : label
+          }
+          variant={variant}
+        />
+        {verification && !compact && (
           <Badge
             label={
               current?.failure
@@ -305,20 +329,25 @@ function OrderCredentialPanel({
           />
         )}
       </div>
-      {kind === 'product' && (
+      {compact && verification && verified && (
+        <p>Verification passed. Evidence only; receipt is separate.</p>
+      )}
+      {(kind === 'product' || compact) && (
         <>
-          <p>
-            The Manufacturer issues signed product evidence to the Retailer for this order. It does
-            not move stock or confirm delivery.
-          </p>
+          {kind === 'product' && (
+            <p>
+              The Manufacturer issues signed product evidence to the Retailer for this order. It
+              does not move stock or confirm delivery.
+            </p>
+          )}
           <dl className="request-detail-facts">
             <div>
               <dt>Issuer</dt>
-              <dd>{issuerName || 'Manufacturer'}</dd>
+              <dd>{issuerName || config.issuer}</dd>
             </div>
             <div>
               <dt>Holder</dt>
-              <dd>{holderName || 'Retailer'}</dd>
+              <dd>{holderName || (kind === 'product' ? 'Retailer' : 'Manufacturer')}</dd>
             </div>
             {detail.validUntil && (
               <div>
@@ -329,22 +358,26 @@ function OrderCredentialPanel({
                 </dd>
               </div>
             )}
-            <div>
-              <dt>Registration</dt>
-              <dd>Credential {label.toLowerCase()}</dd>
-            </div>
-            <div>
-              <dt>Verification</dt>
-              <dd>
-                {current?.failure
-                  ? 'Unavailable — retry loading'
-                  : !verification
-                    ? 'Not checked'
-                    : verified
-                      ? 'Signature and current credential checks passed'
-                      : 'Required checks did not pass'}
-              </dd>
-            </div>
+            {!compact && (
+              <div>
+                <dt>Registration</dt>
+                <dd>Credential {label.toLowerCase()}</dd>
+              </div>
+            )}
+            {!compact && (
+              <div>
+                <dt>Verification</dt>
+                <dd>
+                  {current?.failure
+                    ? 'Unavailable — retry loading'
+                    : !verification
+                      ? 'Not checked'
+                      : verified
+                        ? 'Signature and current credential checks passed'
+                        : 'Required checks did not pass'}
+                </dd>
+              </div>
+            )}
           </dl>
         </>
       )}
@@ -361,7 +394,7 @@ function OrderCredentialPanel({
         </>
       )}
       {/* Product state is separate from the credential's own verification. */}
-      {productStatus && (
+      {productStatus && (!compact || productStatus !== 'ACTIVE') && (
         <div>
           <Badge label={productLabel} variant={productVariant} />
         </div>
@@ -381,10 +414,27 @@ function OrderCredentialPanel({
           message="Pickup is blocked and the goods cannot move without a valid Ingredient Credential."
         />
       )}
-      {!actionable && status !== 'REVOKED' && (
+      {!compact && !actionable && status !== 'REVOKED' && (
         <p>No credential action is available while it has this status.</p>
       )}
       {error && !waiting && <Alert type="error" announce={false} message={error} />}
+      {compact && verification && !verified && !current?.failure && (
+        <Alert
+          type="warning"
+          message="Credential checks did not pass. Review credential details before relying on this evidence."
+        />
+      )}
+      {compact && (waiting || unregistered) && !detail.orderDead && (
+        <OrderCredentialPrerequisite
+          message={
+            waiting
+              ? 'Credential transaction confirmed. Updating records. Do not register again.'
+              : seller
+                ? `Register the ${name} before dispatch. Approval is already recorded.`
+                : `Waiting for ${issuerName || config.issuer} to register the ${name}.`
+          }
+        />
+      )}
       {revoked && detail.replacementBlockedReason && (
         <Alert
           type="warning"
@@ -394,129 +444,154 @@ function OrderCredentialPanel({
           }
         />
       )}
-      {unregistered && (
-        <p>
-          {detail.orderDead
-            ? 'This order is cancelled or expired, so no credential can be registered.'
-            : seller
-              ? config.sellerPending
-              : config.buyerPending}
-        </p>
-      )}
-      {seller && waiting && (
-        <>
-          <Alert
-            type="info"
-            message={
-              error || 'Transaction confirmed. Updating credential records… Do not register again.'
-            }
-          />
-          <div className="action-row">
-            <Btn variant="outline" onClick={() => setReload((value) => value + 1)}>
-              Refresh status
-            </Btn>
-          </div>
-        </>
-      )}
-      {seller && !waiting && unregistered && !detail.orderDead && usable && (
-        <div className="action-row">
-          <Btn loading={working} disabled={disabled} onClick={() => void run(config.register)}>
-            {status === 'PENDING' || error || retry ? 'Retry registration' : `Register ${name}`}
-          </Btn>
-        </div>
-      )}
-      {seller && replaceable && !waiting && !detail.orderDead && usable && (
-        <>
+      <OrderCredentialAction>
+        {unregistered && (!compact || detail.orderDead) && (
           <p>
-            The credential was revoked. Issue a new one with MetaMask so this order can proceed.
+            {detail.orderDead
+              ? 'This order is cancelled or expired, so no credential can be registered.'
+              : seller
+                ? config.sellerPending
+                : config.buyerPending}
           </p>
-          <div className="action-row">
-            <Btn loading={working} disabled={disabled} onClick={() => void run(config.register)}>
-              Issue replacement
-            </Btn>
-          </div>
-        </>
-      )}
-      {detail.revocationRequired && actionable && (
-        <>
-          <Alert
-            type="warning"
-            message={
-              seller
-                ? `This order is cancelled or expired. Revoke its ${name}.`
-                : `This order is cancelled or expired. The ${config.issuer} still has to revoke its credential.`
-            }
-          />
-          {seller && !waiting && (
+        )}
+        {seller && waiting && (
+          <>
+            {(!compact || error) && (
+              <Alert
+                type="info"
+                message={
+                  error ||
+                  'Transaction confirmed. Updating credential records… Do not register again.'
+                }
+              />
+            )}
             <div className="action-row">
-              <Btn variant="danger" disabled={disabled} onClick={() => setConfirmRevoke(true)}>
-                Revoke {name}
+              <Btn variant="outline" onClick={() => setReload((value) => value + 1)}>
+                Refresh status
               </Btn>
             </div>
-          )}
-        </>
-      )}
-      {confirmRevoke && (
-        <Modal title={`Revoke ${name}`} onClose={() => setConfirmRevoke(false)}>
-          <p>
-            Revocation is recorded on-chain and cannot be undone. MetaMask asks you to confirm once.
-          </p>
-          <div className="request-detail-actions action-row">
-            <Btn variant="outline" onClick={() => setConfirmRevoke(false)}>
-              Cancel
-            </Btn>
-            <Btn variant="danger" disabled={disabled} onClick={() => void run(config.revoke)}>
-              Revoke with MetaMask
+          </>
+        )}
+        {seller && !waiting && unregistered && !detail.orderDead && usable && (
+          <div className="action-row">
+            <Btn loading={working} disabled={disabled} onClick={() => void run(config.register)}>
+              {status === 'PENDING' || error || retry ? 'Retry registration' : `Register ${name}`}
             </Btn>
           </div>
-        </Modal>
-      )}
-      {(!seller || kind === 'product') && credential && (
-        <>
-          {!verified && !current?.failure && (
+        )}
+        {seller && replaceable && !waiting && !detail.orderDead && usable && (
+          <>
+            <p>
+              The credential was revoked. Issue a new one with MetaMask so this order can proceed.
+            </p>
+            <div className="action-row">
+              <Btn loading={working} disabled={disabled} onClick={() => void run(config.register)}>
+                Issue replacement
+              </Btn>
+            </div>
+          </>
+        )}
+        {detail.revocationRequired && actionable && (
+          <>
             <Alert
               type="warning"
-              message="Do not rely on the details below: not every check passed."
+              message={
+                seller
+                  ? `This order is cancelled or expired. Revoke its ${name}.`
+                  : `This order is cancelled or expired. The ${config.issuer} still has to revoke its credential.`
+              }
             />
-          )}
-          <dl className="request-detail-facts">
-            {config.claims
-              .filter(([key]) => credential.claims[key] !== undefined)
-              .map(([key, title]) => (
-                <div key={key}>
-                  <dt>{title}</dt>
-                  <dd style={{ overflowWrap: 'anywhere' }}>{claimValue(key, credential.claims)}</dd>
-                </div>
-              ))}
-          </dl>
-          {kind === 'product' &&
-            (credential.claims.quality !== undefined ||
-              credential.claims.certifications !== undefined) && (
-              <p>
-                Quality information is Manufacturer-provided; this signature is not independent
-                certification.
-              </p>
+            {seller && !waiting && (
+              <div className="action-row">
+                <Btn variant="danger" disabled={disabled} onClick={() => setConfirmRevoke(true)}>
+                  Revoke {name}
+                </Btn>
+              </div>
             )}
-        </>
-      )}
-      {kind === 'product' && seller && <ProductAccessGrant orderId={orderId} revision={revision} />}
-      {(detail.credentialId || verification) && (
-        <TechnicalDetails
-          fields={[
-            { label: 'Credential ID', value: detail.credentialId ?? '' },
-            ...(!revoked && verification
-              ? config.checks.map(([key, check]) => ({
-                  label: check,
-                  value: current?.failure
-                    ? 'Unavailable'
-                    : verification.checks[key]
-                      ? 'Passed'
-                      : 'Failed',
-                }))
-              : []),
-            ...(revoked ? [] : config.technical(credential?.claims)),
-          ]}
-        />
+          </>
+        )}
+        {confirmRevoke && (
+          <Modal title={`Revoke ${name}`} onClose={() => setConfirmRevoke(false)}>
+            <p>
+              Revocation is recorded on-chain and cannot be undone. MetaMask asks you to confirm
+              once.
+            </p>
+            <div className="request-detail-actions action-row">
+              <Btn variant="outline" onClick={() => setConfirmRevoke(false)}>
+                Cancel
+              </Btn>
+              <Btn variant="danger" disabled={disabled} onClick={() => void run(config.revoke)}>
+                Revoke with MetaMask
+              </Btn>
+            </div>
+          </Modal>
+        )}
+      </OrderCredentialAction>
+      <CredentialDetails compact={compact}>
+        {compact && (
+          <p>
+            Credential {label.toLowerCase()}. Verification:{' '}
+            {current?.failure
+              ? 'Unavailable'
+              : verification
+                ? verified
+                  ? 'Passed'
+                  : 'Checks failed'
+                : 'Not checked'}
+            .
+          </p>
+        )}
+        {(!seller || kind === 'product') && credential && (
+          <>
+            {!verified && !current?.failure && (
+              <Alert
+                type="warning"
+                message="Do not rely on the details below: not every check passed."
+              />
+            )}
+            <dl className="request-detail-facts">
+              {config.claims
+                .filter(([key]) => credential.claims[key] !== undefined)
+                .map(([key, title]) => (
+                  <div key={key}>
+                    <dt>{title}</dt>
+                    <dd style={{ overflowWrap: 'anywhere' }}>
+                      {claimValue(key, credential.claims)}
+                    </dd>
+                  </div>
+                ))}
+            </dl>
+            {kind === 'product' &&
+              (credential.claims.quality !== undefined ||
+                credential.claims.certifications !== undefined) && (
+                <p>
+                  Quality information is Manufacturer-provided; this signature is not independent
+                  certification.
+                </p>
+              )}
+          </>
+        )}
+        {(detail.credentialId || verification) && (
+          <TechnicalDetails
+            fields={[
+              { label: 'Credential ID', value: detail.credentialId ?? '' },
+              ...(!revoked && verification
+                ? config.checks.map(([key, check]) => ({
+                    label: check,
+                    value: current?.failure
+                      ? 'Unavailable'
+                      : verification.checks[key]
+                        ? 'Passed'
+                        : 'Failed',
+                  }))
+                : []),
+              ...(revoked ? [] : config.technical(credential?.claims)),
+            ]}
+          />
+        )}
+      </CredentialDetails>
+      {kind === 'product' && seller && (
+        <ProductAccessGrant compact={compact} orderId={orderId} revision={revision} />
       )}
     </section>
   );
