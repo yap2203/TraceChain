@@ -112,7 +112,46 @@ change an old gateway value if needed. The public gateway suits testing only.
 Changing provider does not move old files. Keep old content pinned and reachable. The gateway request
 sends no authentication header.
 
-## Hosting
+## Order-read benchmark
+
+After deploying the benchmark command, run it in **the API service's Render Shell**, from the repository root:
+
+```bash
+npm run benchmark:orders -- --order-id <existing-0x-order-id> --samples 3
+```
+
+Use an existing order ID from its detail URL. The command reads the configured Alchemy and Infura
+endpoints, checks chain ID/code and uses the same confirmed block, ABI and order on both. It neither
+changes provider settings nor requires a session, signer or transaction. URLs, keys, calldata,
+decoded order data and raw errors are not printed. Share only the resulting JSON report.
+The command uses the API's compiled output, so it also works when development-only `tsx` is omitted.
+For a local dry run, build the shared/SSI/API workspaces first, then use `--help` without RPC calls.
+
+- `rawUnbatched`: individual RPC latency (median/p95), with hidden ethers retries disabled.
+- `configuredOrderReads`: the same four real order/item/decision/received-quantity reads through the
+  existing queue, pacing, retry and Multicall settings, first versus repeat rounds.
+- `aggregationConfirmed`: true only when the existing bytecode-verified Multicall implementation
+  successfully decodes an aggregate containing multiple reads. A flag alone is not proof; check
+  `multicallBatches`, `multicallReads` and `transports`. Verification adds a first-use code read.
+- `queue`: configured pacing plus concurrency waits. `backoff`: retry delay, kept separate from
+  transport time (`rpc`). Failed scheduled attempts contribute timing too. Durations are sums and
+  overlap concurrent work; do not add RPC/queue/scan durations to derive elapsed wall time.
+- `tenBlockLogScans`: bounded real log requests, not a full historical scan or the application's
+  incremental event index. Samples are bounded (default 3, maximum 10); failures stop further probes
+  in that phase rather than repeatedly hitting quota limits.
+
+This command measures public contract reads from the backend host, **not authenticated HTTP page
+latency**, IPFS or company-authorization cost. For actual page loading, capture the existing
+`Server-Timing` response header on an authorized order-list request for initial load, revisit and
+explicit refresh. It includes total `orders`, transport `rpc`, `queue`, `backoff`, `scans`, `ipfs`
+and endpoint labels. Never share the Cookie/Authorization headers or a complete HAR.
+
+Do not choose a primary from local timings or provider reputation. Compare correct matching
+responses, rate limits/retries and p95 first; prefer the faster stable endpoint only after the
+deployed report is available. Keep current pacing until measurements establish headroom. The
+small bounded scan does not establish a provider's maximum historical log range or sustained quota.
+
+## Hosting settings
 
 - Web app: set `VITE_API_BASE_URL`, `VITE_PUBLIC_APP_URL`, the `CHAIN_*` public values,
   `CUSTODY_TRANSFER_ADDRESS` and, if different, `VITE_CHAIN_RPC_URL`. Rebuild after changing them.

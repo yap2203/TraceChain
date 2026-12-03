@@ -360,7 +360,9 @@ export class ApiRpcProvider extends JsonRpcProvider {
         retryAfterDelay(error),
       );
       this.scheduler.cooldown(delay);
+      const started = performance.now();
       await wait(delay);
+      recordReadDuration('backoff', performance.now() - started);
     };
     for (let attempt = 0; ; attempt++) {
       let measured: ScheduledResult<Array<JsonRpcResult>>;
@@ -372,6 +374,11 @@ export class ApiRpcProvider extends JsonRpcProvider {
         const current = pending.length === 1 ? pending[0] : pending;
         measured = await this.scheduler.run(() => super._send(current), bulk);
       } catch (error) {
+        if (error instanceof ScheduledRpcFailure) {
+          recordReadDuration('queue', error.queueWaitMs);
+          recordReadDuration('rpc', error.durationMs);
+          error = error.cause;
+        }
         if (!read || !isThrottled(error)) throw error;
         metrics.rateLimitErrors += 1;
         endpointMetrics(this.endpointLabel).rateLimitErrors += 1;
@@ -982,6 +989,16 @@ interface ScheduledResult<T> {
   value: T;
 }
 
+class ScheduledRpcFailure extends Error {
+  constructor(
+    cause: unknown,
+    readonly durationMs: number,
+    readonly queueWaitMs: number,
+  ) {
+    super('Scheduled RPC attempt failed', { cause });
+  }
+}
+
 interface QueueEntry<T> {
   bulk: boolean;
   enqueuedAt: number;
@@ -1049,7 +1066,11 @@ class PriorityRpcScheduler {
           value,
         }),
       )
-      .catch(entry.reject)
+      .catch((cause) =>
+        entry.reject(
+          new ScheduledRpcFailure(cause, Date.now() - startedAt, startedAt - entry.enqueuedAt),
+        ),
+      )
       .finally(() => {
         this.active -= 1;
         if (entry.bulk) this.activeBulk -= 1;
@@ -1059,7 +1080,7 @@ class PriorityRpcScheduler {
   }
 }
 
-function rpcConfiguration(chainId: number): RpcTransportConfiguration {
+export function rpcConfiguration(chainId: number): RpcTransportConfiguration {
   const local = chainId === 31_337;
   const concurrency = integerEnvironment('RPC_READ_CONCURRENCY', local ? 16 : 4, 1, 64);
   return {

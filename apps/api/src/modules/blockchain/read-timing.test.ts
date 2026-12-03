@@ -25,6 +25,7 @@ it('reports queue, RPC, event-scan and IPFS durations without business values', 
   const result = await timeOrderRead(async () => {
     recordReadDuration('queue', 500);
     recordReadDuration('rpc', 25);
+    recordReadDuration('backoff', 1000);
     await measureRead('scans', async () => {
       countRead('scans');
     });
@@ -34,6 +35,8 @@ it('reports queue, RPC, event-scan and IPFS durations without business values', 
     return 'private';
   });
   expect(result.header).toContain('queue;dur=500.0');
+  expect(result.header).toContain('backoff;dur=1000.0');
+  expect(result.measurements).toMatchObject({ queue: 500, rpc: 25, backoff: 1000 });
   expect(result.header).toContain('rpc;desc="0 transports";dur=25.0');
   expect(result.header).toMatch(/scans;desc="1 log pages";dur=\d/);
   expect(result.header).toMatch(/ipfs;desc="1 downloads";dur=\d/);

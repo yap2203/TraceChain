@@ -201,6 +201,9 @@ Company authorization and the five-minute SIWE nonce expiry are unchanged.
 
 ## Development
 
+For a read-only Alchemy/Infura comparison **from the API host**, use the
+[deployed order benchmark](docs/DEPLOYMENT.md#order-read-benchmark). Local timings are not Render timings.
+
 | Command                               | Purpose                                              |
 | ------------------------------------- | ---------------------------------------------------- |
 | `npm run dev`                         | Web app and API together                             |
