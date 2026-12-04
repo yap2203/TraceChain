@@ -1149,7 +1149,11 @@ export function ShipmentsWorkspace({
   );
   return (
     <div className="shipment-workspace workspace-page grid min-w-0 gap-[12px]">
-      {!workflowDetail && !distributorIngredientDispatch && pageHeader}
+      {!workflowDetail &&
+        !distributorIngredientDispatch &&
+        !productDeliveryOrder &&
+        !reviewDeliveryOrder &&
+        pageHeader}
       {!section && (
         <nav className="workspace-task-toolbar" aria-label="Shipment actions">
           <Btn
@@ -1452,6 +1456,36 @@ export function ShipmentsWorkspace({
                 item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
                 onChanged={async () => {
                   await load(true);
+                }}
+                reconcile={async (ready, signal) => {
+                  await reconcileRecord(
+                    `product-delivery:${productDeliveryOrder.orderId}`,
+                    async () => {
+                      const next = await getOrders('order-detail', {
+                        orderId: productDeliveryOrder.orderId,
+                        refresh: true,
+                      });
+                      const target = next.orders.find((entry) =>
+                        same(entry.orderId, productDeliveryOrder.orderId),
+                      );
+                      if (!target || !ready(target)) {
+                        throw Object.assign(new Error('Delivery record still updating'), {
+                          status: 409,
+                          code: 'DELIVERY_INDEX_PENDING',
+                        });
+                      }
+                      return next;
+                    },
+                    signal,
+                    {
+                      delays: [1500, 3000, 5000],
+                      pendingCode: 'DELIVERY_INDEX_PENDING',
+                      message:
+                        'Your transaction is confirmed. The latest details are taking longer to appear.',
+                    },
+                  );
+                  await load(true);
+                  return true;
                 }}
                 initialQr={same(productDeliveryOrder.orderId, initialOrderId) ? initialQr : ''}
               />

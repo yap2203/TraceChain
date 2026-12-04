@@ -66,6 +66,7 @@ vi.mock('./orders.api', () => ({
   fetchCatalogueMedia: mocks.media,
   getOrders: mocks.get,
   getCustodyOffers: mocks.offers,
+  getPickupPlan: vi.fn().mockResolvedValue({ plan: null }),
   prepareLogistics: mocks.prepare,
   prepareOrder: mocks.prepare,
 }));
@@ -1402,4 +1403,33 @@ it('redirects distributor custody intake back to Incoming stock after receipt co
   await waitFor(() => expect(mocks.sign).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(screen.getByLabelText('Shipment route').textContent).toBe(''));
   expect(screen.queryAllByText('Confirmed. Updating your shipment…').length).toBeLessThanOrEqual(1);
+});
+
+it('renders a single Refresh button on product delivery order detail views', async () => {
+  const deliveryOrderId = hash('d');
+  const next = structuredClone(state);
+  next.catalogue[0].kind = 2;
+  next.orders = [
+    {
+      orderId: deliveryOrderId,
+      seller: manufacturer,
+      buyer: ordersAddress,
+      itemId: hash('5'),
+      requested: '10',
+      expiresAt: '2000000000',
+      productDelivery: { stage: 3, mode: 1, distributor: carrier },
+    },
+  ];
+  mocks.get.mockResolvedValueOnce(next);
+  render(
+    <MemoryRouter initialEntries={[`/distributor/product-shipments?orderId=${deliveryOrderId}`]}>
+      <ShipmentsWorkspace
+        role="distributor"
+        initialKind="product"
+        initialOrderId={deliveryOrderId}
+      />
+    </MemoryRouter>,
+  );
+  await screen.findByRole('heading', { name: 'Product order' });
+  expect(screen.getAllByRole('button', { name: 'Refresh' })).toHaveLength(1);
 });

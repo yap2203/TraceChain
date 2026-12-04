@@ -79,11 +79,14 @@ export function ProductDeliveryPanel({
     [notice, setNotice] = useState('');
   const [selectionConfirmed, setSelectionConfirmed] = useState(false);
   const [refreshRequired, setRefreshRequired] = useState(false);
+  const [confirmedAtStage, setConfirmedAtStage] = useState<number>();
   const [syncing, setSyncing] = useState<{ txHash?: string; status: 'syncing' | 'timeout' }>();
   const [credentialRequired, setCredentialRequired] = useState('');
+  const stageLocked = refreshRequired || !!syncing || confirmedAtStage === stage;
   const syncController = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
     setRefreshRequired(false);
+    setConfirmedAtStage(undefined);
     setSyncing(undefined);
   }, [stage]);
   const [pickupReady, setPickupReady] = useState(false);
@@ -115,6 +118,7 @@ export function ProductDeliveryPanel({
   useEffect(() => {
     setSelectionConfirmed(false);
     setRefreshRequired(false);
+    setConfirmedAtStage(undefined);
     setSyncing(undefined);
     syncController.current?.abort();
   }, [order.orderId, data.actor]);
@@ -140,7 +144,7 @@ export function ProductDeliveryPanel({
     if (initialQr && carrier && stage === 3) check(initialQr);
   }, [initialQr, carrier, stage]);
   const run = async (input: Record<string, unknown>) => {
-    if (lock.current || refreshRequired || !!syncing) return;
+    if (lock.current || stageLocked) return;
     lock.current = true;
     setBusy(true);
     setError('');
@@ -157,6 +161,7 @@ export function ProductDeliveryPanel({
       const receipt = await submitProductionTransaction(p.transaction, data.actor);
       mined = true;
       minedHash = receipt?.hash;
+      setConfirmedAtStage(stage);
       if (input.action === 'product-order-select') setSelectionConfirmed(true);
       setSyncing({ txHash: minedHash, status: 'syncing' });
       if (reconcile) {
@@ -178,7 +183,7 @@ export function ProductDeliveryPanel({
       }
       await onChanged();
       setSyncing(undefined);
-      setNotice('Product delivery action confirmed on-chain.');
+      if (reconcile) setNotice('Product delivery action confirmed on-chain.');
     } catch (cause) {
       if (mined) {
         setSyncing({ txHash: minedHash, status: 'timeout' });
@@ -424,7 +429,7 @@ export function ProductDeliveryPanel({
             <Btn
               disabled={
                 busy ||
-                refreshRequired ||
+                stageLocked ||
                 !data.productDeliverySupported ||
                 !from ||
                 !to ||
@@ -470,13 +475,13 @@ export function ProductDeliveryPanel({
         <div className="flex flex-wrap gap-[8px] action-row">
           <Btn
             variant="danger"
-            disabled={busy || refreshRequired}
+            disabled={busy || stageLocked}
             onClick={() => void run({ action: 'product-order-respond', accept: false })}
           >
             Decline product delivery
           </Btn>
           <Btn
-            disabled={busy || refreshRequired}
+            disabled={busy || stageLocked}
             onClick={() => void run({ action: 'product-order-respond', accept: true })}
           >
             Accept product delivery
@@ -618,7 +623,7 @@ export function ProductDeliveryPanel({
               icon={<Truck size={16} />}
               disabled={
                 busy ||
-                refreshRequired ||
+                stageLocked ||
                 !confirmed ||
                 !validTransport ||
                 proofBlocked ||
@@ -654,7 +659,7 @@ export function ProductDeliveryPanel({
       {((manufacturer && stage >= 2 && stage < 4) || (stage === 6 && r?.reservationActive)) && (
         <Btn
           variant="outline"
-          disabled={busy || refreshRequired}
+          disabled={busy || stageLocked}
           onClick={() => void run({ action: 'product-order-close' })}
         >
           {stage === 6

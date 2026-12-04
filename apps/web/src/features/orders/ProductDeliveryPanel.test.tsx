@@ -290,3 +290,26 @@ it('shows immediate confirmed-syncing feedback with tx hash, blocks duplicate su
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   expect(m.sign).toHaveBeenCalledTimes(1);
 });
+
+it('keeps confirm action disabled after mining even when stage has not advanced yet', async () => {
+  m.prepare.mockResolvedValue({
+    transaction: { chainId: 31337, to: distributor, data: '0x02', value: '0x0' },
+  });
+  m.sign.mockResolvedValue({ hash: '0x' + 'ef'.repeat(32), blockNumber: 12 });
+  const onChanged = vi.fn().mockResolvedValue(undefined);
+  render(
+    <ProductDeliveryPanel
+      data={{ ...base, actor: distributor, role: 'DISTRIBUTOR' }}
+      order={{ ...order, productDelivery: { stage: 2, mode: 1, distributor } }}
+      onChanged={onChanged}
+    />,
+  );
+  const accept = screen.getByRole('button', {
+    name: 'Accept product delivery',
+  }) as HTMLButtonElement;
+  fireEvent.click(accept);
+  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+  expect(accept.disabled).toBe(true);
+  fireEvent.click(accept);
+  expect(m.sign).toHaveBeenCalledTimes(1);
+});
