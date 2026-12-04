@@ -88,10 +88,10 @@ All company roles also have **Company identity** (your credential), **Profile & 
 2. Each company adds its locations in its profile page.
 3. Supplier registers an ingredient batch.
 4. Supplier sends stock to a Distributor warehouse. Distributor accepts, collects and confirms arrival.
-5. Manufacturer requests that ingredient. Supplier approves, which also releases the delivery to the Distributor. MetaMask asks once if the wallet can combine both (it may offer a smart account upgrade first), otherwise twice.
+5. Manufacturer requests that ingredient. Supplier chooses Approve and attach VC, reusing its registered Ingredient Batch VC, then separately chooses to release the delivery. Approval does not automatically open either of those wallet requests.
 6. Distributor delivers. Manufacturer scans and confirms receipt.
 7. Manufacturer creates a product batch from the received stock and prints its product QR code.
-8. Retailer requests the product from Distributor warehouse stock. Manufacturer approves, which also releases the delivery to the Distributor, with the same one or two MetaMask requests.
+8. Retailer requests the product from Distributor warehouse stock. Manufacturer chooses Approve and attach VC, reusing the registered Product Batch VC, then separately arranges delivery. These remain separate actions.
 9. Distributor dispatches. Retailer scans and confirms receipt.
 10. Anyone scans the product QR code to see the history.
 
@@ -121,3 +121,7 @@ All company roles also have **Company identity** (your credential), **Profile & 
 | Access pending, denied or expired | Check the application or credential status with the Admin                  |
 | Service busy                      | Wait a moment and choose Retry. Do not resubmit a transaction already sent |
 | Record not available to you       | Sign in with the wallet that is the intended participant                   |
+
+## Reusable batch evidence
+
+New product batches require explicit Batch VC registration after product creation. Use Continue to register Batch VC; rejection retries registration only. The batch detail page provides the same recovery control. An already-submitted registration offers Retry loading instead of another transaction. Approval of each order attaches the same batch credential ID after the confirmed decision is indexed. Total batch quantity and this order quantity are different values. Cancellation ends that order access; it does not revoke evidence used by other orders. Older batches without the new signed deployment bindings require an approved upgrade; new per-order credentials are not issued as a fallback.

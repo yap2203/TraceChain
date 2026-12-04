@@ -99,3 +99,4 @@ export type {
   IngredientOrderCredentialClaims,
   DisclosedIngredientOrderClaims,
 } from './credentials/ingredient-order-sd-jwt.js';
+export * from './credentials/batch-sd-jwt.js';

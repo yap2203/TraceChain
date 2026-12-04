@@ -120,7 +120,7 @@ describe('multi-ingredient production', () => {
     render(
       <CreateProductBatch resumeBatchId={batchId} onBack={mocks.back} onViewProduct={mocks.view} />,
     );
-    expect(screen.getByText('Product already created')).toBeTruthy();
+    expect(screen.getByText('Product batch recovery')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'View product' }));
     expect(mocks.view).toHaveBeenCalledWith(batchId);
     expect(mocks.prepare).not.toHaveBeenCalled();

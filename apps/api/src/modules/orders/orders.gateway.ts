@@ -1,5 +1,9 @@
 import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rpc-provider.js';
-import { queryContractEvents, syncContractEvents } from '../blockchain/contract-events.js';
+import {
+  queryContractEvents,
+  syncContractEvents,
+  confirmedEventIndexBlock,
+} from '../blockchain/contract-events.js';
 import { readFileSync } from 'node:fs';
 import { Contract, Interface, JsonRpcProvider } from 'ethers';
 import { waitForMinedBlockTime } from '@tracechain/shared';
@@ -7,6 +11,7 @@ import type { PreparedTransaction } from '../blockchain/blockchain-gateway.servi
 
 export type ChainRecord = Record<string, any>;
 export interface OrdersGateway {
+  actionIndexBlock?(): number | undefined;
   assertDeployment?(): Promise<void>;
   /** The configured credential registry has code and belongs to the configured stakeholder registry. */
   credentialRegistryLinked?(): Promise<boolean>;
@@ -53,6 +58,9 @@ function plain(value: any, outputs?: readonly any[]): any {
   return Array.from(value, (entry) => plain(entry));
 }
 export class EthersOrdersGateway implements OrdersGateway {
+  actionIndexBlock() {
+    return confirmedEventIndexBlock(this.provider);
+  }
   private deploymentVerification?: Promise<void>;
   async assertDeployment() {
     if (!this.deploymentVerification) {

@@ -8,6 +8,7 @@ import {
   configureEventIndexStore,
   queryContractEvents,
   syncContractEvents,
+  confirmedEventIndexBlock,
 } from './contract-events.js';
 
 const abi = new Interface([
@@ -80,6 +81,14 @@ function fixture(deployedAt = 12_000, chainId = 11155111n) {
 }
 
 describe('Public chain event pagination', () => {
+  it('exposes only verified confirmed progress without another RPC call', async () => {
+    const f = fixture();
+    expect(confirmedEventIndexBlock(f.provider as any)).toBeUndefined();
+    await queryContractEvents(f.contract, supplierAFilter);
+    const requests = f.provider.getBlockNumber.mock.calls.length;
+    expect(confirmedEventIndexBlock(f.provider as any)).toBe(24005);
+    expect(f.provider.getBlockNumber).toHaveBeenCalledTimes(requests);
+  });
   beforeEach(() => {
     vi.stubEnv('CHAIN_EVENT_START_BLOCK', '');
     vi.stubEnv('CHAIN_EVENT_CONFIRMATIONS', '0');

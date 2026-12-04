@@ -27,7 +27,8 @@
     "test:stakeholder-directory": "vitest run src/modules/stakeholder-directory/stakeholder-directory.test.ts",
     "test:ssi-api": "vitest run src/modules/ssi/ssi.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
-    "keys:restore": "tsx src/scripts/restore-admin-bundle.ts"
+    "keys:restore": "tsx src/scripts/restore-admin-bundle.ts",
+    "test:batch-credentials": "vitest run src/modules/order-credentials/batch-runtime.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1179.0",

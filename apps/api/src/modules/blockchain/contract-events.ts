@@ -7,6 +7,12 @@ import { isRpcLogRangeError } from './rpc-provider.js';
 const DEFAULT_PAGE_SIZE = 5_000;
 const deploymentBlocks = new WeakMap<Provider, Map<string, Promise<number>>>();
 const scanners = new WeakMap<Provider, ProviderScanner>();
+/** Read-only confirmed watermark of the existing verified indexes; never starts an RPC call. */
+export function confirmedEventIndexBlock(provider: Provider): number | undefined {
+  const indexes = [...(scanners.get(provider)?.indexes.values() ?? [])];
+  if (!indexes.length || indexes.some((index) => !index.ready || !index.verified)) return undefined;
+  return Math.min(...indexes.map((index) => index.lastProcessedBlock));
+}
 
 /** All contract indexes on one provider advance together through one multi-address log scan. */
 interface ProviderScanner {

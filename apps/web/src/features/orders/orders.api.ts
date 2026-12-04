@@ -1,5 +1,9 @@
 import { confirmedWrites, trackPageRefresh } from '../blockchain/transaction-progress';
-import { beginNavigationData, observeNavigationData } from '../workspaces/action-counts';
+import {
+  beginNavigationData,
+  observeNavigationData,
+  invalidateNavigationActions,
+} from '../workspaces/action-counts';
 import { apiErrorMessage } from '../../components/ui/feedback';
 import { authRequestScope } from '../auth/auth-request-scope';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
@@ -82,6 +86,8 @@ async function request<T>(
     throw cause;
   });
   if (method === 'GET') observeNavigationData(path, result, countScope);
+  else if (path === '/custody-offers' || /\/custody-offers\/[^/]+\/action$/.test(path))
+    invalidateNavigationActions(countScope);
   return result;
 }
 const ordersRequests = new Map<string, Promise<OrdersState>>();

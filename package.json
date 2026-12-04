@@ -41,7 +41,8 @@
     "format:check": "prettier --check .",
     "deploy:sepolia": "npm run deploy:sepolia --workspace @tracechain/contracts",
     "configure:sepolia": "npm run configure:sepolia --workspace @tracechain/contracts",
-    "keys:restore": "npm run keys:restore --workspace @tracechain/api --"
+    "keys:restore": "npm run keys:restore --workspace @tracechain/api --",
+    "test:batch-credentials": "npm run build --workspace @tracechain/shared && npm run build --workspace @tracechain/ssi && npm run test:batch-credentials --workspace @tracechain/api"
   },
   "engines": {
     "node": ">=22.0.0",

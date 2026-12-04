@@ -5,7 +5,10 @@ import {
   completePreparedWorkflow,
   submitProductionTransaction,
 } from '../production-flow/production-flow.transaction';
-import { createWalletPresentation } from '../production-flow/wallet-presentation';
+import {
+  createWalletPresentation,
+  createOrderBatchPresentation,
+} from '../production-flow/wallet-presentation';
 import {
   Alert,
   Badge,
@@ -70,12 +73,20 @@ function useAction(onDone: () => unknown) {
   return { busy, error, run };
 }
 
-function Values({ claims, keys }: { claims: Record<string, unknown>; keys: string[] }) {
+function Values({
+  claims,
+  keys,
+  batch = false,
+}: {
+  claims: Record<string, unknown>;
+  keys: string[];
+  batch?: boolean;
+}) {
   return (
     <dl className="request-detail-facts">
       {keys.map((key) => (
         <div key={key}>
-          <dt>{productClaimLabel(key)}</dt>
+          <dt>{batch && key === 'quantity' ? 'Total batch quantity' : productClaimLabel(key)}</dt>
           <dd>{claims[key] === undefined ? 'Not shared' : productClaimValue(key, claims[key])}</dd>
         </div>
       ))}
@@ -207,10 +218,19 @@ function RetailerShare({ request, actor, company, onChanged }: SideProps) {
       setConfirming(false);
       // Fresh signing context: the server only accepts a recently issued one.
       const fresh = (await getProductPresentationMaterial(request.requestId)).credentials.find(
-        (entry) => entry.credentialId === credential!.credentialId,
+        (entry) =>
+          entry.credentialId === credential!.credentialId && entry.orderId === credential!.orderId,
       );
       if (!fresh) throw new Error('This credential is no longer available. Refresh the request.');
-      const signed = await createWalletPresentation(fresh.sdJwt, selected, fresh.walletContext);
+      const signed =
+        fresh.model === 'batch-v1'
+          ? await createOrderBatchPresentation(
+              fresh.sdJwt,
+              selected,
+              fresh.walletContext,
+              fresh.orderId,
+            )
+          : await createWalletPresentation(fresh.sdJwt, selected, fresh.walletContext);
       try {
         // The second call confirms the same signed presentation; never sign again between them.
         await completePreparedWorkflow(async () => ({
@@ -320,8 +340,10 @@ function RetailerShare({ request, actor, company, onChanged }: SideProps) {
                             )
                           }
                         />
-                        {productClaimLabel(key)} ·{' '}
-                        {request.requiredClaims.includes(key) ? 'Required' : 'Optional'}
+                        {credential.model === 'batch-v1' && key === 'quantity'
+                          ? 'Total batch quantity'
+                          : productClaimLabel(key)}{' '}
+                        · {request.requiredClaims.includes(key) ? 'Required' : 'Optional'}
                       </label>
                     </dt>
                     <dd>
@@ -363,7 +385,17 @@ function RetailerShare({ request, actor, company, onChanged }: SideProps) {
       )}
       {confirming && credential && (
         <Modal title="Confirm shared fields" onClose={() => setConfirming(false)}>
-          <Values claims={credential.claims} keys={selected} />
+          <Values
+            claims={credential.claims}
+            keys={selected}
+            batch={credential.model === 'batch-v1'}
+          />
+          {credential.model === 'batch-v1' && (
+            <p>
+              You are authorizing access through your order, not taking custody of the issuer&apos;s
+              credential. Batch quantity is not your purchased quantity.
+            </p>
+          )}
           <p>{ALWAYS_SHARED}</p>
           <p>
             The requester's access ends at {when(request.expiresAt)}. MetaMask asks twice: once to
@@ -496,6 +528,7 @@ function RequesterReview({ request, actor, onChanged }: SideProps) {
           {shown.verified && shown.claims && (
             <Values
               claims={shown.claims}
+              batch={shown.model === 'batch-v1'}
               keys={[...request.requiredClaims, ...request.optionalClaims]}
             />
           )}

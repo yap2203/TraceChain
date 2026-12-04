@@ -3451,3 +3451,27 @@ describe('Focused display snapshots', () => {
     expect(catalogueView(scoped.body.catalogue)).toEqual(catalogueView(full.catalogue));
   });
 });
+
+describe('Workspace action summary authorization', () => {
+  it('rechecks authorization before returning cached counts', async () => {
+    const f = fixture();
+    const first = await request(f.app).get('/api/orders/action-counts').expect(200);
+    expect(first.body.actor).toBe(buyer);
+    expect(first.body).not.toHaveProperty('catalogue');
+    f.auth.getSession.mockResolvedValue({ authenticated: false, authorizationReady: false });
+    await request(f.app).get('/api/orders/action-counts').expect(403);
+  });
+});
+
+it('does not advertise complete counts before the confirmed event watermark reaches the receipt', async () => {
+  const f = fixture();
+  (f.gateway as any).actionIndexBlock = () => 10;
+  const pending = await request(f.app).get('/api/orders/action-counts?minimumBlock=11').expect(200);
+  expect(pending.body.updating).toBe(true);
+  expect(Object.values(pending.body.pages).every((value) => value === null)).toBe(true);
+  (f.gateway as any).actionIndexBlock = () => 11;
+  expect(
+    (await request(f.app).get('/api/orders/action-counts?minimumBlock=11').expect(200)).body
+      .updating,
+  ).toBe(false);
+});

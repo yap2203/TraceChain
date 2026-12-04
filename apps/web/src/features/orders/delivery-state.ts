@@ -1,3 +1,4 @@
+import { shipmentNeedsAction, orderNeedsAction } from '@tracechain/shared';
 import type { OrderRecord } from './orders.api';
 import { requestStatus } from '@tracechain/shared';
 import { orderSellerWording } from './order-wording';
@@ -8,7 +9,7 @@ export const sameWallet = (left?: string, right?: string) =>
 /** Presentation only; on-chain status and server pagination groups stay unchanged. */
 export function requestDisplayStatus(order: OrderRecord, actor?: string, item?: OrderRecord) {
   const state = requestStatus(order);
-  const needsAction = !!actor && sameWallet(order.seller, actor) && state.group === 'attention';
+  const needsAction = !!actor && orderNeedsAction(order, actor);
   if (actor && sameWallet(order.buyer, actor) && state.group === 'evidence')
     return { ...state, label: 'Company evidence requested', needsAction };
   if (actor && !sameWallet(order.seller, actor) && state.group === 'attention')
@@ -35,25 +36,7 @@ export function confirmedOrderShipment(order: OrderRecord | undefined, shipments
     .sort((left, right) => Number(right.dispatchedAt ?? 0) - Number(left.dispatchedAt ?? 0))[0];
 }
 
-export function shipmentNeedsAction(shipment: OrderRecord, actor?: string) {
-  if (!actor) return false;
-  if (shipment.workflowOrderId)
-    return (
-      sameWallet(shipment.productDelivery?.distributor, actor) &&
-      [2, 3].includes(Number(shipment.productDelivery?.stage))
-    );
-  if (shipment.pickupOfferId) return sameWallet(shipment.sender, actor);
-  if (sameWallet(shipment.recipient, actor))
-    return shipment.kind === 'product'
-      ? Number(shipment.status) === 1
-      : [1, 2].includes(Number(shipment.status));
-  return (
-    shipment.kind === 'ingredient' &&
-    Number(shipment.leg) === 1 &&
-    Number(shipment.status) === 4 &&
-    sameWallet(shipment.sender, actor)
-  );
-}
+export { shipmentNeedsAction } from '@tracechain/shared';
 
 /** Uses the same viewer eligibility as shipment filters and navigation counts. */
 export function shipmentNextAction(shipment: OrderRecord, actor: string) {

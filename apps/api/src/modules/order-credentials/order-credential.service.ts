@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import type { CompanyRole } from '@tracechain/shared';
 import type { TraceChainAgent } from '@tracechain/ssi';
+import type { BatchRuntime } from './batch-runtime.js';
 import { getAddress, hexlify } from 'ethers';
 
 import { assertAuthorizationAvailable, type AuthService } from '../auth/auth.service.js';
@@ -114,6 +115,40 @@ export abstract class OrderCredentialService<
   C extends { credentialId: string },
   G extends OrderCredentialGateway,
 > {
+  protected batchRuntime?: BatchRuntime;
+  configureBatchRuntime(runtime: BatchRuntime) {
+    this.batchRuntime = runtime;
+  }
+  protected async batchOrder(orderId: string, sessionId?: string, internal = false) {
+    if (!this.batchRuntime) return false;
+    if (!(await this.dependencies.repository.list())[this.key(orderId)]) return true;
+    return this.batchRuntime.isBatchOrder(orderId, sessionId, internal);
+  }
+  async approvalState(sessionId: string | undefined, orderId: string) {
+    if (await this.batchOrder(orderId, sessionId))
+      return this.batchRuntime!.approval(sessionId, orderId);
+  }
+  async batchReady(batchId: string, owner: string, allowLegacy = false) {
+    if (this.batchRuntime)
+      await this.batchRuntime.ready(
+        this.policy.credentialType === 2 ? 'ingredient' : 'product',
+        batchId,
+        owner,
+        allowLegacy,
+      );
+  }
+  async attachmentReady(sessionId: string | undefined, orderId: string) {
+    if (await this.batchOrder(orderId, sessionId)) {
+      const detail = await this.batchRuntime!.detail(sessionId, orderId);
+      if (!detail.attached || !detail.verification.verified)
+        throw this.error(
+          detail.attachmentPending ? 'BATCH_ATTACHMENT_SYNCING' : 'BATCH_EVIDENCE_REQUIRED',
+          detail.attachmentPending
+            ? 'Approval confirmed. Updating the existing Batch VC attachment; retry loading, not approval.'
+            : 'Verified batch evidence must be attached before arranging delivery.',
+        );
+    }
+  }
   private readonly pending = new Map<string, Promise<unknown>>();
   protected abstract readonly policy: OrderCredentialPolicy;
 
@@ -176,6 +211,15 @@ export abstract class OrderCredentialService<
   }
 
   async prepare(sessionId: string | undefined, orderId: string) {
+    if (this.batchRuntime) {
+      const detail = await this.detail(sessionId, orderId);
+      if (detail.model === 'batch-v1' && detail.verification?.verified)
+        return { state: 'REGISTERED' as const, credentialId: detail.credentialId };
+      throw this.error(
+        'BATCH_UPGRADE_REQUIRED',
+        'Per-order issuance is no longer available. Complete batch credential setup or request an approved upgrade.',
+      );
+    }
     const { codePrefix: p, label } = this.policy;
     const { gateway, order, actor } = await this.requireIssuer(sessionId, orderId);
     return this.serial(`order:${orderId.toLowerCase()}`, async () => {
@@ -265,8 +309,20 @@ export abstract class OrderCredentialService<
   }
 
   async prepareRevocation(sessionId: string | undefined, orderId: string) {
+    if (await this.batchOrder(orderId, sessionId)) {
+      await this.batchRuntime!.detail(sessionId, orderId);
+      throw this.error(
+        'SHARED_BATCH_REVOCATION_FORBIDDEN',
+        'Cancelling one order does not revoke shared batch evidence.',
+      );
+    }
     const { codePrefix: p } = this.policy;
     const { gateway, order, actor } = await this.requireIssuer(sessionId, orderId);
+    if (this.batchRuntime)
+      throw this.error(
+        'HISTORICAL_CREDENTIAL_READ_ONLY',
+        'Historical per-order credentials are read-only. Cancelling an order does not change shared evidence.',
+      );
     if (!this.isDead(order, this.now()))
       throw this.error(
         'ORDER_STILL_ACTIVE',
@@ -297,6 +353,8 @@ export abstract class OrderCredentialService<
 
   /** Full verification for the issuing Manufacturer and the holding Retailer only. */
   async detail(sessionId: string | undefined, orderId: string) {
+    if (await this.batchOrder(orderId, sessionId))
+      return this.batchRuntime!.detail(sessionId, orderId);
     const { label } = this.policy;
     const { gateway, order, actor } = await this.participant(sessionId, orderId);
     const key = this.key(orderId);
@@ -341,6 +399,8 @@ export abstract class OrderCredentialService<
       revocable = false;
     }
     const base = {
+      model: 'legacy-order' as const,
+      readOnly: !!this.batchRuntime,
       orderId,
       supported,
       status,
@@ -348,10 +408,11 @@ export abstract class OrderCredentialService<
       validUntil: record?.expiresAt,
       expired: !!record && record.expiresAt <= this.now(),
       orderDead,
-      revocationRequired: revocable,
+      revocationRequired: !this.batchRuntime && revocable,
       ...batchState.fields,
       // Offers the button only; prepare enforces every precondition.
-      replacementAvailable: status === 'REVOKED' && replacementBlockedReason === null,
+      replacementAvailable:
+        !this.batchRuntime && status === 'REVOKED' && replacementBlockedReason === null,
       replacementBlockedReason,
     };
     if (!record || !ours) return { ...base, verification: null };
@@ -420,6 +481,8 @@ export abstract class OrderCredentialService<
 
   /** Dispatch gate. Allowed on older deployments; RPC and record failures throw. */
   async dispatchState(orderId: string, order: { seller: string; buyer: string }) {
+    if (await this.batchOrder(orderId, undefined, true))
+      return this.batchRuntime!.dispatch(orderId, order);
     const gateway = this.dependencies.gateway();
     if (!(await gateway.supported())) return 'ALLOWED' as const;
     const key = this.key(orderId);

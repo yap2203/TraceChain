@@ -161,6 +161,7 @@ function OrderCredentialPanel({
   issuerName,
   holderName,
   compact = false,
+  onResolved,
 }: {
   kind: keyof typeof KINDS;
   /** Issuance after approval failed before the server saved a record. */
@@ -176,6 +177,7 @@ function OrderCredentialPanel({
   issuerName?: string;
   holderName?: string;
   compact?: boolean;
+  onResolved?: (value: OrderCredentialDetail) => void;
 }) {
   const config = KINDS[kind];
   const { name } = config;
@@ -189,6 +191,8 @@ function OrderCredentialPanel({
   const [error, setError] = useState('');
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const lock = useRef(false);
+  const resolvedCallback = useRef(onResolved);
+  resolvedCallback.current = onResolved;
 
   useEffect(() => {
     let active = true;
@@ -198,6 +202,7 @@ function OrderCredentialPanel({
       async (detail) => {
         if (!active || ownerScope !== authRequestScope()) return;
         setLoaded({ orderId, detail });
+        resolvedCallback.current?.(detail);
         if (kind !== 'product' || !detail.supported || !config.awaiting(orderId, detail.status))
           return;
         try {
@@ -277,12 +282,24 @@ function OrderCredentialPanel({
     );
 
   const { status } = detail;
+  if (detail.model === 'batch-v1')
+    return (
+      <BatchEvidenceCard
+        detail={detail}
+        kind={kind}
+        seller={seller}
+        revision={revision}
+        issuerName={issuerName}
+        failure={current?.failure}
+        onRetry={() => setReload((value) => value + 1)}
+      />
+    );
   // A revoked credential shows its status only: no checks and no claims.
   const revoked = status === 'REVOKED';
   const verification = revoked ? null : detail.verification;
   const credential = revoked ? undefined : detail.credential;
   const [label, variant] = statusBadge(status);
-  const actionable = ['NOT_ISSUED', 'PENDING', 'REGISTERED'].includes(status);
+  const actionable = !detail.readOnly && ['NOT_ISSUED', 'PENDING', 'REGISTERED'].includes(status);
   const unregistered = status === 'NOT_ISSUED' || status === 'PENDING';
   const disabled = busy || working;
   const replaceable = status === 'REVOKED' && !!detail.replacementAvailable;
@@ -472,7 +489,7 @@ function OrderCredentialPanel({
             </div>
           </>
         )}
-        {seller && !waiting && unregistered && !detail.orderDead && usable && (
+        {seller && !detail.readOnly && !waiting && unregistered && !detail.orderDead && usable && (
           <div className="action-row">
             <Btn loading={working} disabled={disabled} onClick={() => void run(config.register)}>
               {status === 'PENDING' || error || retry ? 'Retry registration' : `Register ${name}`}
@@ -592,6 +609,153 @@ function OrderCredentialPanel({
       </CredentialDetails>
       {kind === 'product' && seller && (
         <ProductAccessGrant compact={compact} orderId={orderId} revision={revision} />
+      )}
+    </section>
+  );
+}
+
+function BatchEvidenceCard({
+  detail,
+  kind,
+  seller,
+  revision,
+  issuerName,
+  failure,
+  onRetry,
+}: {
+  detail: OrderCredentialDetail;
+  kind: 'ingredient' | 'product';
+  seller: boolean;
+  revision: unknown;
+  issuerName?: string;
+  failure?: string;
+  onRetry: () => void;
+}) {
+  const c = detail.credential?.claims;
+  const valid = !!detail.verification?.verified && !detail.expired && !failure;
+  const prerequisite = failure
+    ? 'Batch evidence verification is unavailable. Retry loading before proceeding.'
+    : detail.attachmentPending
+      ? 'Approval confirmed. Updating the Batch VC attachment; do not approve again.'
+      : !valid
+        ? 'Complete valid batch credential registration before arranging delivery.'
+        : '';
+  return (
+    <section
+      aria-label="Batch credential"
+      className="grid min-w-0 gap-3 rounded-xl border border-[var(--c-border)] p-4"
+    >
+      <OrderCredentialPrerequisite message={prerequisite} />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="m-0">Batch credential</h3>
+        <Badge
+          label={
+            failure
+              ? 'Verification unavailable'
+              : detail.expired
+                ? 'Expired'
+                : detail.status === 'REGISTERED'
+                  ? valid
+                    ? 'Verification passed'
+                    : 'Verification failed'
+                  : detail.status === 'PENDING'
+                    ? 'Registration pending'
+                    : detail.status === 'REVOKED'
+                      ? 'Revoked'
+                      : 'Suspended'
+          }
+          variant={valid ? 'verified' : 'pending'}
+        />
+      </div>
+      {failure && <LoadFailed message={failure} onRetry={onRetry} />}
+      <p>
+        {issuerName ?? (kind === 'product' ? 'Manufacturer' : 'Supplier')}-issued batch evidence. It
+        does not transfer stock or confirm delivery.
+      </p>
+      {c && (
+        <dl className="request-detail-facts">
+          <div>
+            <dt>{kind === 'product' ? 'Product' : 'Ingredient'}</dt>
+            <dd>{String(c.name ?? c.ingredientName ?? '')}</dd>
+          </div>
+          <div>
+            <dt>Batch reference</dt>
+            <dd>{String(c.batchReference ?? '')}</dd>
+          </div>
+          <div>
+            <dt>Total batch quantity</dt>
+            <dd>
+              {String(c.totalRegisteredQuantity ?? c.quantity ?? '')} {String(c.unit ?? '')}
+            </dd>
+          </div>
+          <div>
+            <dt>This order</dt>
+            <dd>
+              {detail.orderedQuantity} {String(c.unit ?? '')}
+            </dd>
+          </div>
+          <div>
+            <dt>Valid until</dt>
+            <dd>
+              {detail.validUntil ? new Date(detail.validUntil * 1000).toLocaleDateString() : ''}
+            </dd>
+          </div>
+        </dl>
+      )}
+      {detail.attachmentPending ? (
+        <Alert
+          type="info"
+          message="Approval confirmed. Updating the batch credential attachment; do not approve again."
+        />
+      ) : (
+        <p role="status">
+          {detail.attached
+            ? 'Existing Batch VC attached to this order.'
+            : 'Approval will attach this existing Batch VC. No new credential transaction is required.'}
+        </p>
+      )}
+      {!valid && !failure && (
+        <Alert
+          type="warning"
+          message={
+            detail.status === 'PENDING'
+              ? 'Complete batch credential registration from the batch details before approving this request.'
+              : detail.expired
+                ? 'Batch evidence has expired. Delivery cannot be dispatched using it.'
+                : 'Batch evidence is not currently valid. Refresh its status before proceeding.'
+          }
+        />
+      )}
+      <details>
+        <summary className="cursor-pointer font-semibold">View credential details</summary>
+        {kind === 'product' && (c?.quality !== undefined || c?.certifications !== undefined) && (
+          <p>Quality information is Manufacturer-provided, not independent certification.</p>
+        )}
+        <TechnicalDetails
+          fields={[
+            { label: 'Credential ID', value: detail.credentialId ?? '' },
+            { label: 'Issuer wallet (custodian)', value: detail.issuerWallet ?? '' },
+            ...Object.entries(detail.verification?.checks ?? {}).map(([label, value]) => ({
+              label,
+              value: value ? 'Passed' : 'Failed',
+            })),
+          ]}
+        />
+        {c && (
+          <dl className="request-detail-facts">
+            {Object.entries(c)
+              .filter(([key]) => !['cnf', 'credentialId', 'iss', 'vct'].includes(key))
+              .map(([key, value]) => (
+                <div key={key}>
+                  <dt>{readable(key)}</dt>
+                  <dd className="break-words">{readable(value)}</dd>
+                </div>
+              ))}
+          </dl>
+        )}
+      </details>
+      {kind === 'product' && seller && detail.attached && !failure && (
+        <ProductAccessGrant compact orderId={detail.orderId} revision={revision} />
       )}
     </section>
   );

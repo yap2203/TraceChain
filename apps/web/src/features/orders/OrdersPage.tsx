@@ -1,3 +1,4 @@
+import type { OrderCredentialDetail } from './order-credential.api';
 import { getConnectedWalletProvider } from '../auth/metamask-connection';
 import { useListState, useRecordId } from '../../components/ui/ListNavigation';
 import { signCompanyPresentation } from '../production-flow/company-presentation';
@@ -30,12 +31,9 @@ import {
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ClipboardList, RefreshCw } from 'lucide-react';
-import { BrowserProvider, Contract } from 'ethers';
 import { targetChainId } from '../../config/chain';
-import { canSendBatch, sendPreparedBatch } from '../blockchain/wallet-batch';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
-import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import {
   getOrders,
   prepareOrder,
@@ -70,7 +68,6 @@ import { EvidenceRequestModal } from './EvidenceRequestModal';
 import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
 import { IngredientCredentialPanel, ProductCredentialPanel } from './ProductCredentialPanel';
-import { getIngredientCredential, registerIngredientCredential } from './ingredient-credential.api';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { ManufacturerIngredientOrderDetail } from './ManufacturerIngredientOrderDetail';
 import {
@@ -95,17 +92,6 @@ const orderError = (cause: unknown) => {
     return 'The order service is unavailable. Try again shortly.';
   return message;
 };
-/** Chain check for a batched approval; approval and release are atomic, so one answer covers both. */
-async function isApproved(ordersAddress: string, orderId: string) {
-  const orders = new Contract(
-    ordersAddress,
-    ['function requestDecision(bytes32) view returns (uint8, bytes32, string, uint64)'],
-    new BrowserProvider(getConnectedWalletProvider()!),
-  );
-  const decision = await orders.getFunction('requestDecision')(orderId);
-  return Number(decision[0]) === 1;
-}
-
 export function OrdersPage({
   role,
   initialOrderId = '',
@@ -125,12 +111,11 @@ export function OrdersPage({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  // The approval succeeded but its credential did not: a warning, never a failed approval.
-  const [credentialWarning, setCredentialWarning] = useState<{
-    orderId: string;
-    message: string;
-    retry: boolean;
-  }>();
+  const [batchPreview, setBatchPreview] = useState<OrderCredentialDetail>();
+  const resolveBatchPreview = useCallback(
+    (value: OrderCredentialDetail) => setBatchPreview(value),
+    [],
+  );
   const [busy, setBusy] = useState(false);
   const [requestPhase, setRequestPhase] = useState('');
   const [availableRequest, setAvailableRequest] = useState('');
@@ -168,7 +153,6 @@ export function OrdersPage({
   useEffect(() => {
     setReceiptConfirmed(false);
     setCompanyRequestOpen(false);
-    setCredentialWarning(undefined);
   }, [selected]);
   const [form, setForm] = useState<Record<string, string>>({
     quantity: '',
@@ -311,7 +295,6 @@ export function OrdersPage({
     setBusy(true);
     setError('');
     setNotice('');
-    setCredentialWarning(undefined);
     const ownerScope = authRequestScope();
     try {
       await operation();
@@ -444,10 +427,11 @@ export function OrdersPage({
   const ingredientCredential = order &&
     data &&
     Number(item?.kind) === 1 &&
-    Number(order.decision?.status) === 1 &&
+    [0, 1].includes(Number(order.decision?.status)) &&
     (seller || buyer) &&
     !evidenceOnly && (
       <IngredientCredentialPanel
+        onResolved={resolveBatchPreview}
         compact
         issuerName={order.sellerName}
         holderName={order.buyerName}
@@ -457,13 +441,9 @@ export function OrdersPage({
         seller={seller}
         revision={data}
         busy={busy}
-        onDone={() => setCredentialWarning(undefined)}
-        retry={!!credentialWarning?.retry && credentialWarning.orderId === order.orderId}
       />
     );
   // The contracts need a second seller transaction before the Distributor can dispatch.
-  const releasesIngredient =
-    !!order?.custodyOrder && !order.custodyOrder.arranged && !!data?.shipmentReviewSupported;
   const productRoute = {
     distributor: order?.details?.custodySource?.distributor,
     fromLocation: order?.details?.custodySource?.location,
@@ -473,7 +453,6 @@ export function OrdersPage({
     Object.values(productRoute).every(Boolean) &&
     !order?.productDelivery &&
     !!data?.productDeliverySupported;
-  const releasesDelivery = releasesIngredient || releasesProduct;
   const activeOrder =
     !!order &&
     Number(order.status) < 3 &&
@@ -720,7 +699,6 @@ export function OrdersPage({
           }
         />
       )}
-      {credentialWarning && <Alert type="warning" message={credentialWarning.message} />}
       {!data &&
         !error &&
         (tab === 'orders' ? (
@@ -965,16 +943,16 @@ export function OrdersPage({
                 )}
                 <OrderDetailRegion area="credential">{ingredientCredential}</OrderDetailRegion>
                 {Number(item?.kind) === 2 &&
-                  Number(order.decision?.status) === 1 &&
+                  [0, 1].includes(Number(order.decision?.status)) &&
                   (seller || buyer) &&
                   !evidenceOnly && (
                     <OrderDetailRegion area="credential">
                       <ProductCredentialPanel
+                        onResolved={resolveBatchPreview}
                         compact
                         issuerName={order.sellerName}
                         holderName={order.buyerName}
                         key={`product-credential:${order.orderId}`}
-                        onDone={() => setCredentialWarning(undefined)}
                         orderId={order.orderId}
                         actor={data.actor}
                         seller={seller}
@@ -986,6 +964,11 @@ export function OrdersPage({
                 {Number(item?.kind) === 2 && Number(order.decision?.status) === 1 && (
                   <OrderDetailRegion area="action">
                     <ProductDeliveryPanel
+                      credentialReady={
+                        batchPreview?.orderId !== order.orderId ||
+                        batchPreview?.model !== 'batch-v1' ||
+                        (!!batchPreview.attached && !!batchPreview.verification?.verified)
+                      }
                       embedded
                       key={`product-delivery:${order.orderId}`}
                       data={data}
@@ -1016,7 +999,10 @@ export function OrdersPage({
                         seller &&
                         Number(order.decision?.status) === 1 &&
                         !order.custodyOrder.arranged &&
-                        activeOrder && (
+                        activeOrder &&
+                        (batchPreview?.orderId !== order.orderId ||
+                          batchPreview?.model !== 'batch-v1' ||
+                          (!!batchPreview.attached && !!batchPreview.verification?.verified)) && (
                           <Btn
                             disabled={busy || !data.shipmentReviewSupported}
                             onClick={() =>
@@ -1035,6 +1021,11 @@ export function OrdersPage({
                 {order.delivery && !order.custodyOrder && (
                   <OrderDetailRegion area="action">
                     <IngredientDeliveryPanel
+                      credentialReady={
+                        batchPreview?.orderId !== order.orderId ||
+                        batchPreview?.model !== 'batch-v1' ||
+                        (!!batchPreview.attached && !!batchPreview.verification?.verified)
+                      }
                       embedded
                       key={order.orderId}
                       data={data}
@@ -1247,6 +1238,9 @@ export function OrdersPage({
                           </Btn>
                           <Btn
                             disabled={
+                              (batchPreview?.orderId === order.orderId &&
+                                batchPreview?.model === 'batch-v1' &&
+                                !batchPreview?.verification?.verified) ||
                               busy ||
                               !!pendingDecision ||
                               !activeOrder ||
@@ -1255,11 +1249,22 @@ export function OrdersPage({
                             }
                             onClick={() => {
                               setError('');
+                              if (
+                                batchPreview?.orderId === order.orderId &&
+                                batchPreview?.model === 'batch-v1' &&
+                                !batchPreview?.verification?.verified
+                              ) {
+                                setError('Verify the Batch VC before approving this request.');
+                                return;
+                              }
                               setPendingDecision(1);
                               setDecisionReason('Request approved');
                             }}
                           >
-                            Approve
+                            {batchPreview?.orderId === order.orderId &&
+                            batchPreview?.model === 'batch-v1'
+                              ? 'Approve and attach VC'
+                              : 'Approve'}
                           </Btn>
                         </>
                       )}
@@ -1273,17 +1278,10 @@ export function OrdersPage({
                       >
                         {error && <Alert type="error" announce={false} message={error} />}
                         <p>
-                          {pendingDecision === 1 && releasesDelivery
-                            ? 'Approving also releases the delivery to the Distributor. MetaMask asks once if your wallet can combine both, and may offer to upgrade it to a smart account; that is your choice. Otherwise it asks twice. No stock moves yet.'
-                            : 'Records your decision. No payment or stock movement.'}
+                          {batchPreview?.model === 'batch-v1'
+                            ? 'Approves this order and attaches its existing Batch VC. No new credential is issued and no stock moves.'
+                            : 'Records your decision only. Credential registration and delivery arrangement are separate actions. No stock moves.'}
                         </p>
-                        {pendingDecision === 1 && [1, 2].includes(Number(item?.kind)) && (
-                          <p>
-                            Where {Number(item?.kind) === 1 ? 'Ingredient' : 'Product'} Credentials
-                            are supported, MetaMask then asks once more to register this
-                            order&apos;s credential.
-                          </p>
-                        )}
                         <Input
                           label="Decision reason"
                           value={decisionReason}
@@ -1305,111 +1303,19 @@ export function OrdersPage({
                             disabled={busy || !decisionReason.trim()}
                             onClick={() =>
                               void run(async () => {
-                                const release = pendingDecision === 1 && releasesDelivery;
-                                const progress = release
-                                  ? beginWorkflowProgress(['Approve request', 'Release delivery'])
-                                  : undefined;
-                                let releaseFailed = false;
-                                let releaseReason = '';
-                                try {
-                                  const wallet = getConnectedWalletProvider();
-                                  const batch =
-                                    release && !!wallet && (await canSendBatch(wallet, data.actor));
-                                  const prepared = await prepareOrder({
-                                    action: 'decide-request',
-                                    operationId: crypto.randomUUID(),
-                                    orderId: order.orderId,
-                                    decision: pendingDecision,
-                                    reason: decisionReason.trim(),
-                                    ...(batch ? { withRelease: true } : {}),
-                                  });
-                                  const batched =
-                                    batch &&
-                                    !!prepared.releaseTransaction &&
-                                    (await sendPreparedBatch(
-                                      wallet!,
-                                      data.actor,
-                                      [prepared.transaction, prepared.releaseTransaction],
-                                      () => isApproved(prepared.transaction.to, order.orderId),
-                                    )) === 'confirmed';
-                                  // Asked and got none: the server says this order needs no release.
-                                  const noRelease = batch && !prepared.releaseTransaction;
-                                  if (!batched)
-                                    await submitProductionTransaction(
-                                      prepared.transaction,
-                                      data.actor,
-                                    );
-                                  progress?.advance();
-                                  if (batched || noRelease) progress?.advance();
-                                  setConfirmedDecision({
-                                    orderId: order.orderId,
-                                    status: pendingDecision,
-                                  });
-                                  setPendingDecision(undefined);
-                                  if (release && !batched && !noRelease) {
-                                    try {
-                                      await releaseDelivery(order.orderId);
-                                      progress?.advance();
-                                    } catch (cause) {
-                                      releaseFailed = true;
-                                      releaseReason = (cause as Error).message;
-                                    }
-                                  }
-                                } finally {
-                                  progress?.finish();
-                                }
-                                // A separate transaction: the server needs the approval on-chain first.
-                                let credentialFailure = '';
-                                let credentialRetry = false;
-                                // Product registration is an explicit next action, never a surprise second wallet popup.
-                                if (pendingDecision === 1 && Number(item?.kind) === 1) {
-                                  const name = 'Ingredient Credential';
-                                  const register = registerIngredientCredential;
-                                  try {
-                                    // An unreadable status still tries; the server refuses what it cannot issue.
-                                    const credential = await getIngredientCredential(
-                                      order.orderId,
-                                    ).catch(() => undefined);
-                                    if (
-                                      credential?.supported !== false &&
-                                      credential?.productTransferable !== false &&
-                                      credential?.ingredientSourceValid !== false &&
-                                      [undefined, 'NOT_ISSUED', 'PENDING'].includes(
-                                        credential?.status,
-                                      )
-                                    )
-                                      await register(order.orderId, data.actor).catch(
-                                        async (cause) => {
-                                          // The API can lag a block; a refusal opened no prompt.
-                                          if (cause.code !== 'ORDER_NOT_APPROVED') throw cause;
-                                          await new Promise((resolve) =>
-                                            setTimeout(resolve, 3_000),
-                                          );
-                                          await register(order.orderId, data.actor);
-                                        },
-                                      );
-                                  } catch (cause) {
-                                    const failure = cause as Error & {
-                                      code?: string;
-                                      confirmationSucceeded?: boolean;
-                                    };
-                                    if (failure.confirmationSucceeded)
-                                      credentialFailure = failure.message;
-                                    else if (failure.code === 'ORDER_NOT_APPROVED')
-                                      credentialFailure = `Request approved. The approval is still being confirmed; use Retry under ${name} shortly.`;
-                                    else if (
-                                      !failure.code?.endsWith('_CREDENTIAL_UPGRADE_REQUIRED')
-                                    )
-                                      credentialFailure = `Request approved, but the ${name} is not registered. Retry it under ${name}; do not approve again. ${failure.message}`;
-                                    credentialRetry = !failure.confirmationSucceeded;
-                                  }
-                                }
-                                if (credentialFailure)
-                                  setCredentialWarning({
-                                    orderId: order.orderId,
-                                    message: credentialFailure,
-                                    retry: credentialRetry,
-                                  });
+                                const prepared = await prepareOrder({
+                                  action: 'decide-request',
+                                  operationId: crypto.randomUUID(),
+                                  orderId: order.orderId,
+                                  decision: pendingDecision,
+                                  reason: decisionReason.trim(),
+                                });
+                                await submitProductionTransaction(prepared.transaction, data.actor);
+                                setConfirmedDecision({
+                                  orderId: order.orderId,
+                                  status: pendingDecision,
+                                });
+                                setPendingDecision(undefined);
                                 try {
                                   await load();
                                 } catch {
@@ -1417,15 +1323,15 @@ export function OrdersPage({
                                     'Order decision confirmed. Refresh records; do not repeat approval.',
                                   );
                                 }
-                                if (releaseFailed)
-                                  throw new Error(
-                                    `Request approved, but the delivery was not released. Choose "Release delivery to Distributor" to retry. ${releaseReason}`,
-                                  );
                                 setNotice('Decision recorded. Dispatch is separate.');
                               })
                             }
                           >
-                            Confirm {pendingDecision === 1 ? 'approval' : 'rejection'}
+                            {pendingDecision === 1 &&
+                            batchPreview?.orderId === order.orderId &&
+                            batchPreview?.model === 'batch-v1'
+                              ? 'Approve and attach VC'
+                              : `Confirm ${pendingDecision === 1 ? 'approval' : 'rejection'}`}
                           </Btn>
                         </div>
                       </Modal>

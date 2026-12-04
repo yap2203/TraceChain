@@ -583,7 +583,7 @@ describe('unified warehouse shipments', () => {
       ),
     ).toBeNull();
   });
-  it('uses only the header Refresh to reconcile a pickup offer into its confirmed shipment', async () => {
+  it('refreshes a confirmed handoff in place and opens tracking only on explicit request', async () => {
     const offerId = hash('a');
     const scheduled = {
       offerId,
@@ -613,6 +613,9 @@ describe('unified warehouse shipments', () => {
     const initialReads = mocks.get.mock.calls.length;
     const initialOffers = mocks.offers.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByText('Handoff confirmed. View the shipment to track delivery.');
+    expect(screen.queryByRole('heading', { name: 'Delivery Tracking' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'View shipment' }));
     await screen.findByRole('heading', { name: 'Delivery Tracking' });
     expect(mocks.offers).toHaveBeenCalledTimes(initialOffers + 1);
     const refreshedReads = mocks.get.mock.calls

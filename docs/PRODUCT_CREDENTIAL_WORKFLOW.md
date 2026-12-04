@@ -1,93 +1,27 @@
-# Product evidence for Retailer orders
+# Product Batch VC workflow
 
-A Product VC is Manufacturer-signed evidence about a product for one approved Retailer order.
-It binds the issuer, holder wallet, order, product batch and ecosystem to signed product details,
-quantity/unit, production/expiry dates and any recorded optional quality claims. The existing Veramo
-service signs with the Manufacturer's managed issuer DID; the Manufacturer's MetaMask transaction
-registers the credential hash and reference. This is separate from company identity evidence.
+A Product Batch VC is Manufacturer-signed evidence issued once for a product batch. It is reused by approved Retailer orders. It is not stock transfer, physical receipt or independent quality certification. Manufacturer-provided quality claims retain that meaning.
 
-Registration is not verification, stock transfer or physical receipt. Quality/test information is
-Manufacturer-provided; a valid signature does not establish independent laboratory certification.
+## Create, register, attach
 
-## Enforcement
+1. Create the product using received ingredients. The encrypted product metadata anchors the prepared Batch VC ID, hash, CID and registry.
+2. Product creation confirms first. Explicitly choose Continue to register Batch VC for the separate MetaMask registration. Rejection retries only registration, using its original ID and expiry. Existing batch details expose the recovery control. A known submitted transaction offers Retry loading, not another issuance.
+3. For each order choose Approve and attach VC. A confirmed approval event and exact order/batch/party bindings attach the existing credential. No credential transaction or delivery release follows automatically.
+4. Arrange/dispatch delivery separately. Live registry, signature, expiry, issuer, batch/product state, permissions, stock and order checks remain required. Cancellation of one order never revokes the shared VC.
 
-| Check                                                                                          | API                                                                                             | Contracts                                                                                                      |
-| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Active session, issuer/holder ownership and role permissions                                   | Verified on protected operations                                                                | Transaction sender/role and registration permissions checked independently                                     |
-| Approval, stock, locations, product transferability and delivery stage                         | Validated before preparing unsigned calldata                                                    | Existing order, ProductDelivery, inventory and product rules enforce their respective state transitions        |
-| VC registration, lifecycle and issuer/subject/type/hash                                        | Live registry reads, matched to the saved credential and current order                          | CredentialRegistry enforces its registration and lifecycle rules                                               |
-| SD-JWT signature, issuer DID, holder, ecosystem, order/batch, expiry and stored-copy integrity | Checked on evidence reads and Product VC dispatch gate                                          | Solidity does not verify the SD-JWT                                                                            |
-| Required Product VC before ProductDelivery dispatch                                            | API gate, on supported deployments; failure refuses preparation                                 | ProductDelivery has no per-order Product VC requirement: direct-contract callers can bypass this API-only gate |
-| Retailer disclosure challenge, audience, purpose, deadline and requested fields                | Verified before publishing/accepting evidence                                                   | CompanyProofRegistry records its request/response/decision bindings; it does not verify SD-JWT cryptography    |
-| Manufacturer grant to current assigned Distributor                                             | Checked on each protected read, including assignment marker, role, revocation and access window | Off-chain grant is not enforced by Solidity                                                                    |
+## Two different access paths
 
-The existing capability probe checks `CredentialRegistry.productCredentialPolicy`. Verified older
-registries retain their compatibility behavior; unsupported deployments do not acquire this API gate
-by changing UI labels. RPC/configuration failures throw rather than silently selecting the old policy.
-No deployed RPC/bytecode audit was performed for this change: source ABI, capability code and local
-fixtures were inspected. Confirm the selected deployment before claiming live enforcement.
+- Manufacturer to assigned Distributor: Manage shared fields grants this order's current carrier selected claims. Mandatory quantity/unit remain selected; signed total batch quantity and ordered quantity are shown separately. A grant includes deployment, order, credential ID/hash and confirmed carrier assignment. Carrier replacement, revocation, expiry and the 30-day post-delivery window are rechecked. Only selected fields are returned; no full SD-JWT/private documents.
+- Retailer to requester: Evidence Exchange requests named fields for a purpose/audience/deadline. The Retailer signs a distinct order-authorized batch presentation, not a false issuer-holder presentation. It contains request-limited disclosures and mandatory proof bindings. Order-specific challenge, current approved attachment, wallet, deployment, signature and lifecycle are revalidated. Preview/technical verification do not accept evidence or confirm receipt.
 
-## Two separate sharing paths
+Full disclosure bundles remain encrypted on the backend. A normal order detail returns a permitted business summary. Request signing material includes only requested disclosures. Revoking access cannot erase content already downloaded.
 
-- **Manufacturer → assigned Distributor:** the Manufacturer chooses delivery evidence fields in
-  Carrier access. Order/product/issuer/holder bindings and quantity/unit identify the evidence and
-  cannot be removed. Only granted fields are returned; the carrier does not receive an SD-JWT.
-  Access requires the current confirmed carrier assignment and lasts at most 30 days after delivery.
-  Credential expiry/invalidity is shown separately from permission to view the access summary.
-- **Retailer → requester:** a request names required/optional fields, purpose, audience and expiry.
-  The Retailer chooses optional disclosures and explicitly signs the request-bound presentation.
-  The signing material contains the request's fields only, plus mandatory cryptographic bindings;
-  unrequested disclosures stay off the browser. A request for every field deliberately requests
-  every optional disclosure; it does not authorize sending unrelated credentials or documents.
-  The requester sees only actually disclosed fields. Verification and evidence acceptance remain
-  separate from order approval and delivery receipt.
+## Enforcement and limitations
 
-Normal Product VC detail responses contain decoded permitted claims, never reusable full credentials.
-Both the Manufacturer and Retailer may inspect their order's signed evidence. Distributor responses
-contain only the Manufacturer-granted claims. Raw signed credentials stay in encrypted backend storage;
-request-scoped partial signing material is used only for the holder's existing presentation flow.
-No new credential download/export is added. Access expiry/revocation cannot erase downloaded information.
+CredentialRegistry enforces its own registration permissions and lifecycle. Order/delivery contracts enforce their own stage, role, inventory and location rules. SD-JWT validity and required Product Batch VC checks are application gates; direct contract callers can bypass those API-only evidence requirements. No contract modification is included.
 
-## Registration and recovery
+Old saved buyer-bound per-order credentials are historical read-only evidence with the original verifier. Older batches without the new anchored signed bindings require an approved upgrade; no per-order issuance fallback is used for new orders. No historical records are changed.
 
-After approval confirms, use **Register Product Credential** as an explicit next action. It requires
-a separate MetaMask registration transaction; approval is not repeated. Preparation reuses the saved
-credential ID and original expiry. A replacement is a distinct, existing revocation workflow, subject
-to administrator restrictions; it is not a routine retry.
+Confirmed batch anchors and shared encrypted content permit recovery without a copied product creation journal. Original issuer material remains necessary to issue new evidence or recover an unsubmitted draft. Distributor grants still use existing API-local JSON storage and are not automatically shared by independent API directories. Same-Distributor reassignment before confirmed assignment events advance retains the documented timing limitation; explicitly revoke access first when necessary. RPC, issuer-resolution or content outages remain errors rather than empty success.
 
-A mined registration awaiting API visibility shows an updating message and blocks another signature.
-Bounded, deduplicated read-only retries reuse the location/order reconciliation helper (eight attempts,
-90-second overall deadline, 10-second read deadline). A timeout offers Refresh status, never an automatic
-new registration. Reload recovery relies on the existing saved issuance record and fresh registry reads.
-Wallet/session scope separates in-memory confirmation markers; no new business source of truth is added.
-
-## Remaining limits
-
-- Issuance and access-grant journals use the existing API data directory. Preserve it across API
-  restarts. Independent empty API directories do not automatically recover these journals/grants.
-  Per-process JSON serialization is not a multi-instance transaction lock.
-- Declining and reselecting the **same** Distributor before confirmed events update the assignment
-  marker can temporarily retain its previous access. Explicitly revoke the old grant first when
-  immediate withdrawal matters, then wait for assignment confirmation before sharing again.
-- Product lifecycle and credential verification remain separate: a recalled product can have a
-  cryptographically valid credential, but dispatch is refused. Expired/revoked evidence must not be
-  presented as currently verified. RPC/issuer/storage outages are unavailable, not invalid evidence.
-
-## Deployed demonstration (operator actions)
-
-1. Use the same deployment and persistent API with Manufacturer, assigned Distributor and Retailer
-   sessions. Open an approved product order; check issuer/holder names and registration state.
-2. Manufacturer: approve if required, then separately choose Register Product Credential and confirm
-   MetaMask. Check that the ID/expiry stay unchanged when resuming an interrupted registration.
-3. Retailer: open the order and inspect signed details, validity and verification checks. Do not mark
-   receipt merely because this evidence is registered or verified.
-4. Manufacturer: after the existing carrier assignment, share quantity/unit and one optional field.
-   Distributor: check that only these fields appear. Revoke access and refresh the carrier view to
-   observe refusal; prior downloads remain outside revocation's control.
-5. Requester: request selected Product VC fields through Evidence Exchange. Retailer: inspect recipient,
-   purpose, expiry and selected fields, then sign/share explicitly. Requester: preview verification and
-   disclosures before accepting or rejecting. Unselected fields must remain absent.
-6. Use a permitted test order to observe rejection of missing/expired/revoked evidence at API dispatch
-   preparation. Do not change real lifecycle records just for this demonstration without approval.
-
-No live transaction or deployed-system demonstration was executed by this implementation.
+See [runtime and migration boundaries](BATCH_CREDENTIAL_MIGRATION_PLAN.md) for the implemented two-order demonstration and testing limits. Use one shared deployed backend for the grant demonstration. Physical device/browser tests and live writes were not performed during implementation.

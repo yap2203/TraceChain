@@ -1,5 +1,6 @@
 import {
   Children,
+  Fragment,
   createContext,
   isValidElement,
   useContext,
@@ -183,23 +184,32 @@ export function OrderDetailLayout({
           </div>
         </section>
         <OrderLifecycle order={order} item={item} actor={data.actor} role={role} embedded />
-        <section
-          aria-label="Next action"
-          className="grid min-w-0 gap-3 rounded-xl border border-[var(--c-border)] p-4"
-        >
-          <h3>Next action</h3>
-          <p role="status">{prerequisite || next}</p>
-          <div ref={setTarget} className="grid min-w-0 gap-3" />
-          {sections.action}
-          {onOpenShipment && (
-            <div>
-              <Btn variant="outline" onClick={onOpenShipment}>
-                View shipment &amp; receipt
-              </Btn>
-            </div>
-          )}
-        </section>
-        {sections.credential}
+        {[
+          Number(order.decision?.status) === 0 ? (
+            <Fragment key="credentials">{sections.credential}</Fragment>
+          ) : null,
+          <section
+            key="next-action"
+            aria-label="Next action"
+            className="grid min-w-0 gap-3 rounded-xl border border-[var(--c-border)] p-4"
+          >
+            {(prerequisite || (next !== 'Review request' ? next : '')) && (
+              <p role="status">{prerequisite || next}</p>
+            )}
+            <div ref={setTarget} className="grid min-w-0 gap-3" />
+            {sections.action}
+            {onOpenShipment && (
+              <div>
+                <Btn variant="outline" onClick={onOpenShipment}>
+                  View shipment &amp; receipt
+                </Btn>
+              </div>
+            )}
+          </section>,
+          Number(order.decision?.status) !== 0 ? (
+            <Fragment key="credentials">{sections.credential}</Fragment>
+          ) : null,
+        ]}
         {sections.secondary.length > 0 && (
           <details className="min-w-0 rounded-xl border border-[var(--c-border)] p-4">
             <summary className="cursor-pointer font-semibold">More order information</summary>

@@ -52,6 +52,7 @@ export interface CustodyOffer {
   pickupArrangedAt?: string;
 }
 interface Dependencies {
+  batchReady?: (kind: 1 | 2, batchId: string, owner: string) => Promise<void>;
   gateway: OrdersGateway;
   repository: ProductionFlowRepository;
   store: CredentialContentStore;
@@ -293,6 +294,7 @@ export class CustodyOffers {
           'SOURCE_UNAVAILABLE',
           'The source batch is not active and unexpired.',
         );
+      await this.dependencies.batchReady?.(input.kind, input.batchId, session.address);
       if (
         !(await gateway.read('stakeholders', 'isAuthorized', [input.distributor, 4])) ||
         !same(
@@ -485,6 +487,7 @@ export class CustodyOffers {
         );
       await this.dependencies.proofCheck(sessionId, offer);
       // Only the Distributor arranges vehicle and arrival, with the pickup.
+      await this.dependencies.batchReady?.(offer.kind, offer.batchId, offer.sender);
       const { vehicle, expectedAt } = offer;
       if (!vehicle || !expectedAt)
         throw new CustodyOfferError(

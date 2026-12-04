@@ -1,5 +1,9 @@
 import { authRequestScope, resetAuthRequestScope } from '../auth/auth-request-scope';
-import { beginNavigationData, observeNavigationData } from './action-counts';
+import {
+  beginNavigationData,
+  observeNavigationData,
+  refreshWorkspaceActions,
+} from './action-counts';
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
@@ -104,7 +108,7 @@ it('toggles the whole parent row without navigating and opens the selected child
   expect(screen.getByLabelText('Route').textContent).toBe('/manufacturer/product-orders');
 });
 
-it('synchronizes child links and page tabs, preserving list state and browser Back/Forward without fetching', () => {
+it('synchronizes child links and page tabs, preserving list state and browser Back/Forward without destination-list fetches', () => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
   render(
@@ -127,7 +131,7 @@ it('synchronizes child links and page tabs, preserving list state and browser Ba
   expect(screen.getByLabelText('Route').textContent).toBe('/manufacturer/product-orders');
   fireEvent.click(screen.getByRole('button', { name: 'Browser Forward' }));
   expect(screen.getByLabelText('Route').textContent).toBe('/manufacturer/orders');
-  expect(fetch).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(1);
   vi.unstubAllGlobals();
 });
 
@@ -270,19 +274,19 @@ describe('workspace navigation and guidance', () => {
     show('product-orders', 'manufacturer');
     const navigation = screen.getByRole('navigation', { name: 'Manufacturer navigation' });
     const orders = within(navigation).getByRole('button', {
-      name: 'Collapse Orders, action count unavailable',
+      name: /^Collapse Orders/,
     });
     expect(orders.getAttribute('aria-expanded')).toBe('true');
     expect(orders.querySelector('a')).toBeNull();
     expect(
       within(navigation)
-        .getByRole('link', { name: 'Product requests, action count unavailable' })
+        .getByRole('link', { name: /^Product requests/ })
         .getAttribute('aria-current'),
     ).toBe('page');
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Orders');
     expect(
       screen
-        .getByRole('tab', { name: 'Product requests from Retailers, action count unavailable' })
+        .getByRole('tab', { name: /^Product requests from Retailers/ })
         .getAttribute('aria-selected'),
     ).toBe('true');
     expect(screen.getByRole('tab', { name: 'Ingredient requests to Suppliers' })).toBeTruthy();
@@ -290,7 +294,7 @@ describe('workspace navigation and guidance', () => {
   it('moves focus between section tabs with arrow keys without opening them', () => {
     show('product-orders', 'manufacturer');
     const selling = screen.getByRole('tab', {
-      name: 'Product requests from Retailers, action count unavailable',
+      name: /^Product requests from Retailers/,
     });
     const buying = screen.getByRole('tab', { name: 'Ingredient requests to Suppliers' });
     expect(selling.tabIndex).toBe(0);
@@ -332,9 +336,7 @@ describe('workspace navigation and guidance', () => {
   it('uses role-specific sidebar destinations instead of a page guidance panel', () => {
     show('orders');
     expect(screen.queryByText('How to use this page')).toBeNull();
-    expect(
-      screen.getByRole('button', { name: 'Expand Evidence Exchange, action count unavailable' }),
-    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Expand Evidence Exchange/ })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Sent requests' })).toBeNull();
   });
   it('closes mobile navigation with Escape and restores focus and scroll', () => {
@@ -359,7 +361,7 @@ describe('workspace navigation and guidance', () => {
     expect(document.activeElement).toBe(screen.getByRole('link', { name: /TraceChain/ }));
     fireEvent.click(
       screen.getByRole('link', {
-        name: 'Ingredient requests from Manufacturers, action count unavailable',
+        name: /^Ingredient requests from Manufacturers/,
       }),
     );
     expect(
@@ -380,85 +382,66 @@ describe('workspace navigation and guidance', () => {
   });
 });
 
-it('shares an accessible red needs-action count between sidebar and destination tabs', async () => {
+const countReply = (count: number) => ({
+  ok: true,
+  json: async () => ({
+    actor: wallet,
+    role: 'manufacturer',
+    chainId: 31337,
+    ordersAddress: wallet,
+    pages: {
+      orders: [],
+      'product-orders': Array.from({ length: count }, (_, i) => 'order:' + i),
+      shipments: [],
+      'product-shipments': [],
+      transfers: [],
+      requests: [],
+      'sent-requests': [],
+    },
+  }),
+});
+it('shares workspace counts between sidebar and tabs and represents unavailable/zero states honestly', async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(countReply(1))
+    .mockResolvedValueOnce({ ok: false })
+    .mockResolvedValue(countReply(0));
+  vi.stubGlobal('fetch', fetch);
   show('product-orders', 'manufacturer');
-  const pending = {
-    orderId: 'only-once',
-    seller: wallet,
-    buyer: 'other',
-    status: 1,
-    decision: { status: 0 },
-    expiresAt: Date.now() / 1000 + 3600,
-  };
-  act(() =>
-    observeNavigationData(
-      '?scope=order-list&direction=received',
-      { actor: wallet, orders: [pending, pending] },
-      authRequestScope(),
-    ),
-  );
-  expect(screen.getByRole('button', { name: 'Collapse Orders, 1 action required' })).toBeTruthy();
+  expect(
+    await screen.findByRole('button', { name: 'Collapse Orders, 1 action required' }),
+  ).toBeTruthy();
   expect(
     screen.getByRole('tab', { name: 'Product requests from Retailers, 1 action required' }),
   ).toBeTruthy();
-  act(() =>
-    observeNavigationData(
-      '?scope=order-list&direction=received',
-      undefined,
-      authRequestScope(),
-      true,
-    ),
-  );
+  await act(async () => {
+    await refreshWorkspaceActions(undefined, true);
+  });
   expect(
     screen.getByRole('button', { name: 'Collapse Orders, action count unavailable' }),
   ).toBeTruthy();
-  act(() =>
-    observeNavigationData(
-      '?scope=order-list&direction=received',
-      { actor: wallet, orders: [{ ...pending, decision: { status: 1 } }] },
-      authRequestScope(),
-    ),
-  );
-  expect(screen.getByRole('button', { name: /^Collapse Orders/ })).toBeTruthy();
+  await act(async () => {
+    await refreshWorkspaceActions(undefined, true);
+  });
   expect(document.querySelector('.workspace-action-count')).toBeNull();
 });
-
 it.each(['orders', 'product-orders'])(
-  'keeps loading and known counts consistent on a direct %s load',
-  (page) => {
+  'loads counts without opening the other tab from %s',
+  async (page) => {
+    const fetch = vi.fn(async () => countReply(2));
+    vi.stubGlobal('fetch', fetch);
     const view = show(page, 'manufacturer');
-    const tabs = screen.getByRole('tablist', { name: 'Orders' });
-    expect(tabs.classList.contains('workspace-status-tabs--tabs')).toBe(true);
-    const selected = within(tabs)
-      .getAllByRole('tab')
-      .find((tab) => tab.getAttribute('aria-selected') === 'true');
-    expect(selected?.tabIndex).toBe(0);
-    expect(tabs.querySelectorAll('.workspace-action-slot')).toHaveLength(2);
-    act(() => beginNavigationData('?scope=order-list&direction=received'));
     expect(
-      screen.getByRole('button', { name: 'Collapse Orders, loading action count' }),
+      await screen.findByRole('button', { name: 'Collapse Orders, 2 actions required' }),
     ).toBeTruthy();
     expect(
-      screen.getByRole('tab', { name: 'Product requests from Retailers, loading action count' }),
-    ).toBeTruthy();
-    act(() =>
-      observeNavigationData(
-        '?scope=order-list&direction=received',
-        { actor: wallet, orders: [], pagination: { counts: { attention: 2 } } },
-        authRequestScope(),
-      ),
-    );
-    expect(
-      screen.getByRole('button', { name: 'Collapse Orders, 2 actions required' }),
+      screen.getByRole('tab', { name: 'Product requests from Retailers, 2 actions required' }),
     ).toBeTruthy();
     view.unmount();
     show(page === 'orders' ? 'product-orders' : 'orders', 'manufacturer');
     expect(
-      screen.getByRole('tab', { name: 'Product requests from Retailers, 2 actions required' }),
-    ).toBeTruthy();
-    expect(
       screen.getByRole('button', { name: 'Collapse Orders, 2 actions required' }),
     ).toBeTruthy();
-    expect(screen.queryByText('?')).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
   },
 );

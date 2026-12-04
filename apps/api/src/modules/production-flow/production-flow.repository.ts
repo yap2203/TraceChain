@@ -47,7 +47,7 @@ export interface EvidenceWorkflowRecord {
 }
 
 export interface PrivateWorkflowRecord {
-  recordType?: 'custody-offer';
+  recordType?: 'custody-offer' | 'batch-credential-draft';
   participants?: string[];
   cid: string;
   id: string;

@@ -5,7 +5,11 @@ import {
 
 /** The Manufacturer's grant to one order's Distributor. Validity is derived from the chain. */
 export interface ProductAccessGrant {
-  version: 1;
+  version: 1 | 2;
+  credentialModel?: 'batch-v1';
+  credentialHash?: string;
+  chainId?: number;
+  ordersContract?: string;
   grantId: string;
   grantorWallet: string;
   granteeWallet: string;

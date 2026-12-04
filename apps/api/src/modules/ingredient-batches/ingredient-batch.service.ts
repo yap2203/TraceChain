@@ -44,6 +44,12 @@ export class IngredientBatchApiError extends Error {
 }
 
 interface Dependencies {
+  batchContext?: () => Promise<{
+    ecosystemId: string;
+    chainId: number;
+    credentialRegistry: string;
+    batchRegistry: string;
+  }>;
   agentProvider: TraceChainAgentProvider;
   authService: AuthService;
   clock?: () => Date;
@@ -56,6 +62,9 @@ interface Dependencies {
 }
 
 export class IngredientBatchService {
+  configureBatchContext(context: NonNullable<Dependencies['batchContext']>) {
+    this.dependencies.batchContext = context;
+  }
   private readonly clock: () => Date;
   private readonly pending = new Map<string, Promise<unknown>>();
 
@@ -535,11 +544,13 @@ export class IngredientBatchService {
     canonicalMetadata: string,
   ) {
     const issuer = await createOrGetSupplierIssuerDid(agent, input.supplierWallet);
+    const context = await this.dependencies.batchContext?.();
     const messagingIdentity = { did: walletAddressToDid(input.supplierWallet) };
     {
       const credentialUrn = `urn:tracechain:ingredient:${batchId}`;
       const sdJwt = await issueIngredientSdJwt(agent, {
         claims: {
+          ...(context ? { credentialModel: 'batch-v1', ...context } : {}),
           policyVersion: 2,
           supplierDid: walletAddressToDid(input.supplierWallet),
           allergenDeclaration: input.allergenInformation || undefined,

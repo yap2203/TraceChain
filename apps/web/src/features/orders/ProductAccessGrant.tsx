@@ -137,8 +137,24 @@ export function ProductAccessGrant({
           message="The Product Credential has expired. Shared evidence cannot pass current verification."
         />
       )}
+      {data?.model === 'batch-v1' && (
+        <p>
+          Quantity means the signed total batch quantity. This order?s purchased quantity is
+          recorded separately.
+        </p>
+      )}
       {grant?.active && (
-        <p>The carrier can currently see: {grant.claims.map(productClaimLabel).join(', ')}.</p>
+        <p>
+          The carrier can currently see:{' '}
+          {grant.claims
+            .map((field) =>
+              data?.model === 'batch-v1' && field === 'quantity'
+                ? 'Total batch quantity'
+                : productClaimLabel(field),
+            )
+            .join(', ')}
+          .
+        </p>
       )}
       {!!grant?.revokedAt && !grant.active && (
         <p>Access was revoked on {new Date(grant.revokedAt * 1000).toLocaleString()}.</p>
@@ -176,7 +192,9 @@ export function ProductAccessGrant({
                       )
                     }
                   />
-                  {label}
+                  {data?.model === 'batch-v1' && key === 'quantity'
+                    ? 'Total batch quantity'
+                    : label}
                   {ALWAYS_SHARED.includes(key) && ' · Always shared'}
                 </label>
               ))}
@@ -301,6 +319,9 @@ export function SharedProductDetails({
           {data.productTransferable === false && (
             <Alert type="warning" message="This product cannot currently be transferred." />
           )}
+          {data.model === 'batch-v1' && data.orderedQuantity && (
+            <p>Order quantity: {data.orderedQuantity}</p>
+          )}
           <p>
             {verified
               ? 'Signature and current credential checks passed.'
@@ -315,7 +336,11 @@ export function SharedProductDetails({
               <dl className="request-detail-facts">
                 {PRODUCT_CLAIMS.filter(([key]) => claims[key] !== undefined).map(([key, title]) => (
                   <div key={key}>
-                    <dt>{title}</dt>
+                    <dt>
+                      {data?.model === 'batch-v1' && key === 'quantity'
+                        ? 'Total batch quantity'
+                        : title}
+                    </dt>
                     <dd style={{ overflowWrap: 'anywhere' }}>
                       {productClaimValue(key, claims[key])}
                     </dd>

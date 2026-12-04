@@ -1187,10 +1187,10 @@ describe('browse and request-only UI', () => {
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });
   it.each([
-    ['Approve', 'Confirm approval', 1],
+    ['Approve', 'Confirm approval', 0],
     ['Reject', 'Confirm rejection', 0],
   ])(
-    'releases a Retailer custody request only when the owner chooses %s',
+    'does not automatically release a Retailer custody request after %s',
     async (choice, confirm, releases) => {
       api.prepareLogistics.mockReset();
       api.getOrders.mockResolvedValue({
@@ -1247,11 +1247,11 @@ describe('browse and request-only UI', () => {
     },
   );
   it.each([
-    ['confirmed', true, 1, 0],
-    ['unsupported', true, 1, 1],
+    ['confirmed', true, 0, 0],
+    ['unsupported', true, 0, 0],
     ['no release needed', false, 0, 0],
   ])(
-    'approves a custody request as one batch and falls back as needed: %s',
+    'keeps custody approval separate even if a wallet can batch: %s',
     async (outcome, hasRelease, batches, separateReleases) => {
       batch.supported.mockResolvedValue(true);
       batch.send.mockReset().mockResolvedValue(outcome);
@@ -1285,7 +1285,7 @@ describe('browse and request-only UI', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
       fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
       await waitFor(() => expect(api.getOrders.mock.calls.length).toBeGreaterThan(1));
-      expect(api.prepareOrder).toHaveBeenCalledWith(expect.objectContaining({ withRelease: true }));
+      expect(api.prepareOrder.mock.calls[0][0]).not.toHaveProperty('withRelease');
       expect(batch.send).toHaveBeenCalledTimes(batches);
       expect(api.prepareLogistics).toHaveBeenCalledTimes(separateReleases);
     },

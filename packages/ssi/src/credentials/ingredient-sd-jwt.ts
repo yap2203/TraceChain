@@ -23,6 +23,7 @@ import { z } from 'zod';
 import type { TraceChainAgent } from '../agent/tracechain-agent.js';
 
 export const INGREDIENT_SD_JWT_VCT_V3 = 'urn:tracechain:credential:ingredient:sd-jwt:v3';
+export const INGREDIENT_BATCH_VCT = 'urn:tracechain:credential:ingredient-batch:sd-jwt:v2';
 export const INGREDIENT_SD_JWT_VCT_V2 = 'urn:tracechain:credential:ingredient:sd-jwt:v2';
 export const INGREDIENT_SD_JWT_VCT = 'urn:tracechain:credential:ingredient:sd-jwt:v1';
 
@@ -37,6 +38,17 @@ const issuanceInputSchema = z
   .object({
     claims: z
       .object({
+        credentialModel: z.literal('batch-v1').optional(),
+        ecosystemId: claimText(128).optional(),
+        chainId: z.number().int().positive().optional(),
+        credentialRegistry: z
+          .string()
+          .regex(/^0x[0-9a-fA-F]{40}$/)
+          .optional(),
+        batchRegistry: z
+          .string()
+          .regex(/^0x[0-9a-fA-F]{40}$/)
+          .optional(),
         policyVersion: z.literal(2).optional(),
         supplierDid: z.string().startsWith('did:').optional(),
         processingCountry: z
@@ -75,6 +87,11 @@ const issuanceInputSchema = z
       .catchall(z.unknown())
       .superRefine((claims, ctx) => {
         const known = [
+          'credentialModel',
+          'ecosystemId',
+          'chainId',
+          'credentialRegistry',
+          'batchRegistry',
           'policyVersion',
           'supplierDid',
           'processingCountry',
@@ -241,6 +258,15 @@ export async function issueIngredientSdJwt(
   input: IssueIngredientSdJwtInput,
 ) {
   issuanceInputSchema.parse(input);
+  if (
+    input.claims.credentialModel === 'batch-v1' &&
+    (!input.holderWallet ||
+      !input.claims.ecosystemId ||
+      !input.claims.chainId ||
+      !input.claims.credentialRegistry ||
+      !input.claims.batchRegistry)
+  )
+    throw new Error('Batch evidence requires deployment, ecosystem and issuer custody bindings.');
   const binding = input.holderWallet
     ? { wallet: getAddress(input.holderWallet), proof: WALLET_HOLDER_BINDING }
     : { jwk: await holderPublicJwk(input.holderDid!) };
@@ -260,11 +286,14 @@ export async function issueIngredientSdJwt(
     iat: input.issuedAt,
     iss: input.issuerDid,
     sub: input.claims.supplierWallet.toLowerCase(),
-    vct: input.holderWallet
-      ? INGREDIENT_SD_JWT_VCT_V3
-      : input.claims.policyVersion === 2
-        ? INGREDIENT_SD_JWT_VCT_V2
-        : INGREDIENT_SD_JWT_VCT,
+    vct:
+      input.claims.credentialModel === 'batch-v1'
+        ? INGREDIENT_BATCH_VCT
+        : input.holderWallet
+          ? INGREDIENT_SD_JWT_VCT_V3
+          : input.claims.policyVersion === 2
+            ? INGREDIENT_SD_JWT_VCT_V2
+            : INGREDIENT_SD_JWT_VCT,
     ...input.claims,
   };
   const disclosed = Object.keys(payload).filter(
@@ -309,7 +338,12 @@ export async function verifyIngredientSdJwtPresentation(
         }
       : {}),
     currentDate: input.now,
-    expectedVct: [INGREDIENT_SD_JWT_VCT, INGREDIENT_SD_JWT_VCT_V2, INGREDIENT_SD_JWT_VCT_V3],
+    expectedVct: [
+      INGREDIENT_SD_JWT_VCT,
+      INGREDIENT_SD_JWT_VCT_V2,
+      INGREDIENT_SD_JWT_VCT_V3,
+      INGREDIENT_BATCH_VCT,
+    ],
     requiredClaimKeys: [
       'iss',
       'vct',
@@ -329,10 +363,11 @@ export async function verifyIngredientSdJwtPresentation(
       ),
     ],
   });
+  validateBatchBindings(result.payload);
   const binding = result.payload.cnf as { wallet?: string; proof?: string };
   if (wallet) {
     if (
-      result.payload.vct !== INGREDIENT_SD_JWT_VCT_V3 ||
+      ![INGREDIENT_SD_JWT_VCT_V3, INGREDIENT_BATCH_VCT].includes(String(result.payload.vct)) ||
       binding.proof !== WALLET_HOLDER_BINDING ||
       !binding.wallet ||
       !input.walletDomain ||
@@ -354,7 +389,7 @@ export async function verifyIngredientSdJwtPresentation(
       now: input.now,
       expiresAt: Math.min(input.context.expiresAt, Number(result.payload.exp)),
     });
-  } else if (result.payload.vct === INGREDIENT_SD_JWT_VCT_V3)
+  } else if ([INGREDIENT_SD_JWT_VCT_V3, INGREDIENT_BATCH_VCT].includes(String(result.payload.vct)))
     throw new Error('A wallet-bound credential requires the TraceChain EIP-712 holder proof.');
   validateCertificationDisclosure(result.payload, input.requiredClaims);
   if (input.context && !wallet) {
@@ -390,12 +425,19 @@ export async function verifyIngredientSdJwtPresentation(
 export async function verifyIssuedIngredientSdJwt(
   agent: TraceChainAgent,
   credential: string,
-  input: { now: number; supplierWallet: string },
+  input: { now: number; supplierWallet: string; propagateResolutionErrors?: boolean },
 ) {
-  const result = await verifierInstance(agent).verify(credential, {
+  const result = await verifierInstance(agent, {
+    propagateResolutionErrors: input.propagateResolutionErrors,
+  }).verify(credential, {
     allowedIssuerAlgorithms: ['ES256K', 'ES256K-R'],
     currentDate: input.now,
-    expectedVct: [INGREDIENT_SD_JWT_VCT, INGREDIENT_SD_JWT_VCT_V2, INGREDIENT_SD_JWT_VCT_V3],
+    expectedVct: [
+      INGREDIENT_SD_JWT_VCT,
+      INGREDIENT_SD_JWT_VCT_V2,
+      INGREDIENT_SD_JWT_VCT_V3,
+      INGREDIENT_BATCH_VCT,
+    ],
     requiredClaimKeys: [
       'iss',
       'vct',
@@ -408,7 +450,30 @@ export async function verifyIssuedIngredientSdJwt(
   });
   if (String(result.payload.supplierWallet).toLowerCase() !== input.supplierWallet.toLowerCase())
     throw new Error('The SD-JWT credential belongs to a different Supplier.');
+  validateBatchBindings(result.payload);
   return result;
+}
+
+function validateBatchBindings(p: Record<string, unknown>) {
+  if (p.vct !== INGREDIENT_BATCH_VCT) return;
+  const binding = p.cnf as { wallet?: string; proof?: string };
+  if (
+    p.credentialModel !== 'batch-v1' ||
+    typeof p.ecosystemId !== 'string' ||
+    !p.ecosystemId.trim() ||
+    !Number.isSafeInteger(p.chainId) ||
+    Number(p.chainId) <= 0 ||
+    !/^0x[\da-f]{64}$/i.test(String(p.batchId)) ||
+    typeof p.batchReference !== 'string' ||
+    id(p.batchReference).toLowerCase() !== String(p.batchId).toLowerCase() ||
+    p.credentialId !== `urn:tracechain:ingredient:${p.batchId}` ||
+    binding?.proof !== WALLET_HOLDER_BINDING ||
+    getAddress(String(binding.wallet)) !== getAddress(String(p.supplierWallet))
+  )
+    throw new Error('Invalid ingredient batch bindings.');
+  for (const field of ['credentialRegistry', 'batchRegistry'])
+    if (getAddress(String(p[field])) === '0x0000000000000000000000000000000000000000')
+      throw new Error('Invalid registry binding.');
 }
 
 export function selectivePresentationFrame(claims: string[]) {
@@ -439,7 +504,10 @@ export function issuerInstance(agent: TraceChainAgent, keyRef: string) {
   });
 }
 
-export function verifierInstance(agent: TraceChainAgent) {
+export function verifierInstance(
+  agent: TraceChainAgent,
+  options: { propagateResolutionErrors?: boolean } = {},
+) {
   return new SDJwtInstance<Record<string, unknown>>({
     hashAlg: 'sha-256',
     hasher,
@@ -482,12 +550,27 @@ export function verifierInstance(agent: TraceChainAgent) {
           // External issuers fall back to normal DID resolution below.
         }
         if (methods.length === 0) {
-          const resolved = await agent.resolveDid({ didUrl: issuer });
+          let resolved;
+          try {
+            resolved = await agent.resolveDid({ didUrl: issuer });
+            if (!resolved.didDocument) throw new Error('DID unavailable');
+          } catch {
+            if (options.propagateResolutionErrors)
+              throw Object.assign(new Error('Issuer DID resolution is unavailable.'), {
+                code: 'ISSUER_DID_UNAVAILABLE',
+              });
+            return false;
+          }
           methods = (resolved.didDocument?.verificationMethod ?? []) as typeof methods;
         }
         verifyJWS(`${data}.${signature}`, methods);
         return true;
-      } catch {
+      } catch (error) {
+        if (
+          options.propagateResolutionErrors &&
+          (error as { code?: string }).code === 'ISSUER_DID_UNAVAILABLE'
+        )
+          throw error;
         return false;
       }
     },

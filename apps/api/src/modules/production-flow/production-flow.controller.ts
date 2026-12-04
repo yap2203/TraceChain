@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { ZodError, z } from 'zod';
 
 import { AuthError } from '../auth/auth.service.js';
+import { OrderCredentialError } from '../order-credentials/order-credential.service.js';
 import {
   distributorTransferRequestSchema,
   companyIdentityPresentationSchema,
@@ -171,7 +172,11 @@ export class ProductionFlowController {
           });
           return;
         }
-        if (error instanceof AuthError || error instanceof ProductionFlowApiError) {
+        if (
+          error instanceof AuthError ||
+          error instanceof ProductionFlowApiError ||
+          error instanceof OrderCredentialError
+        ) {
           response.status(error.status).json({
             error: { code: error.code, message: error.message },
           });

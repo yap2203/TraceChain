@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { BatchRuntime } from '../order-credentials/batch-runtime.js';
+import { JsonProductionFlowRepository } from '../production-flow/production-flow.repository.js';
+import { JsonProductAccessRepository } from '../product-credentials/product-access.repository.js';
 import { ingredientBatchRequestSchema } from './ingredient-batch.schema.js';
 import {
   certificationClaim,
@@ -317,6 +320,118 @@ describe('Supplier ingredient-batch API', () => {
     expect(sharedContent.retrieveAndDecrypt).toHaveBeenCalledWith(document.cid);
     expect(await deviceB.find(batchId)).toBeUndefined();
     expect(await deviceB.findAttachment(documentId)).toBeUndefined();
+  });
+
+  it('issues one deployment-bound batch VC and attaches that same credential to two ingredient orders', async () => {
+    service.configureBatchContext(async () => ({
+      ecosystemId: 'test-food',
+      chainId: CHAIN_ID,
+      credentialRegistry: CREDENTIAL_ADDRESS,
+      batchRegistry: INGREDIENT_ADDRESS,
+    }));
+    const store = vi.spyOn(dependencies.contentStore, 'encryptAndStore');
+    const input = ingredientBatchRequestSchema.parse(BODY);
+    const prepared = await service.prepare('session', input),
+      record = [...records.values()][0];
+    await service.prepare('session', input);
+    expect(store).toHaveBeenCalledTimes(1);
+    const payload = await readIngredientSdJwtClaims(JSON.parse(serialized).sdJwt);
+    expect(payload).toMatchObject({
+      credentialModel: 'batch-v1',
+      ecosystemId: 'test-food',
+      chainId: CHAIN_ID,
+      credentialRegistry: CREDENTIAL_ADDRESS,
+      batchRegistry: INGREDIENT_ADDRESS,
+    });
+    const chainBatch = {
+      supplier: SUPPLIER,
+      credentialId: record.credentialId,
+      metadataHash: record.metadataHash,
+      encryptedCid: record.encryptedCid,
+      totalQuantity: record.quantity,
+      availableQuantity: record.quantity,
+      unit: encodeBytes32String(record.unit),
+      producedAt: record.producedAt,
+      expiresAt: record.expiresAt,
+      status: 1,
+    };
+    const a = id('ingredient-order-A'),
+      b = id('ingredient-order-B');
+    let cancelled = false;
+    const chain: any = {
+      chainId: CHAIN_ID,
+      address: STAKEHOLDER_ADDRESS,
+      assertDeployment: async () => {},
+      prepare: vi.fn(),
+      events: async (_c: string, _e: string, args: string[]) => [
+        { requestId: args[0], status: 1, transactionHash: id('approval:' + args[0]) },
+      ],
+      read: async (_c: string, method: string, args: any[] = []) => {
+        if (method === 'ingredients') return INGREDIENT_ADDRESS;
+        if (method === 'credentials') return CREDENTIAL_ADDRESS;
+        if (method === 'getBatch') return chainBatch;
+        if (method === 'credentialTypeOf') return 2;
+        if (method === 'getCredential')
+          return {
+            issuer: SUPPLIER,
+            subject: SUPPLIER,
+            credentialType: 2,
+            credentialHash: record.credentialHash,
+            encryptedCid: record.encryptedCid,
+            expiresAt: record.expiresAt,
+            status: 1,
+          };
+        if (method === 'getOrder')
+          return {
+            seller: SUPPLIER,
+            buyer: '0x6000000000000000000000000000000000000006',
+            itemId: id('item'),
+            status: cancelled && args[0] === a ? 3 : 1,
+            requested: '2',
+            dispatched: '0',
+            expiresAt: record.expiresAt,
+          };
+        if (method === 'getItem') return { kind: 1 };
+        if (method === 'requestedBatch') return record.batchId;
+        if (method === 'requestDecision') return { status: 1 };
+        if (['isCredentialValid', 'isAuthorized', 'isValidTraceabilitySource'].includes(method))
+          return true;
+        throw new Error('Unexpected read ' + method);
+      },
+    };
+    const runtime = new BatchRuntime({
+      gateway: () => chain,
+      agentProvider: async () => agent,
+      authService: {
+        getSession: async () => ({
+          authenticated: true,
+          authorizationReady: true,
+          address: SUPPLIER,
+          role: CompanyRole.SUPPLIER,
+        }),
+      } as any,
+      contentStore: { ...dependencies.contentStore, retrieveAndDecrypt: async () => serialized },
+      repository: new JsonProductionFlowRepository(join(directory, 'batch-runtime-empty.json')),
+      grants: new JsonProductAccessRepository(join(directory, 'batch-runtime-grants.json')),
+      ecosystemId: () => 'test-food',
+      clock: () => NOW.getTime() / 1000,
+    });
+    const first = await runtime.detail('session', a),
+      second = await runtime.detail('session', b);
+    expect(first.credentialId).toBe(prepared.credentialId);
+    expect(second.credentialId).toBe(first.credentialId);
+    expect(first.attached && second.attached).toBe(true);
+    expect(first.verification.verified && second.verification.verified).toBe(true);
+    cancelled = true;
+    expect(
+      await runtime.dispatch(a, {
+        seller: SUPPLIER,
+        buyer: '0x6000000000000000000000000000000000000006',
+      }),
+    ).toBe('REQUIRED');
+    expect((await runtime.detail('session', b)).verification.verified).toBe(true);
+    expect(store).toHaveBeenCalledTimes(1);
+    expect(chain.prepare).not.toHaveBeenCalled();
   });
 
   it.each([0, 1, 3])(

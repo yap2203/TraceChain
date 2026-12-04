@@ -1,3 +1,4 @@
+import { readActionSummary } from './action-summary.js';
 import { createHash } from 'node:crypto';
 import { productRequestStatus } from '../product-credentials/product-presentation.request.js';
 import {
@@ -75,6 +76,9 @@ export interface ApplicationLogoSource {
 const same = (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase();
 /** One reader per item kind: Product Credentials and per-order Ingredient Credentials. */
 export interface ProductCredentialReader {
+  attachmentReady?(sessionId: string | undefined, orderId: string): Promise<void>;
+  batchReady?(batchId: string, owner: string, allowLegacy?: boolean): Promise<void>;
+  approvalState?(sessionId: string | undefined, orderId: string): Promise<unknown>;
   /** False only on a verified older deployment; throws when that cannot be established. */
   supported(): Promise<boolean>;
   dispatchState(
@@ -86,6 +90,80 @@ export interface ProductCredentialReader {
 }
 export class OrdersService {
   private summaryReader?: OrderSummaryReader;
+  private actionSnapshots = new DisplaySnapshots<Awaited<ReturnType<typeof readActionSummary>>>();
+  async actionCounts(sessionId: string | undefined, refresh = false, minimumBlock?: number) {
+    const session = await this.session(sessionId);
+    const role = String(session.role).toLowerCase();
+    const key =
+      this.gateway.chainId +
+      ':' +
+      this.gateway.address.toLowerCase() +
+      ':' +
+      session.address.toLowerCase() +
+      ':' +
+      role;
+    const snapshot = await this.actionSnapshots.get(
+      key,
+      () =>
+        readActionSummary({
+          gateway: this.gateway,
+          actor: session.address,
+          role,
+          refresh,
+          reader: this.summaries(),
+          offers: () => this.offers().list(sessionId),
+          company: () =>
+            this.flow
+              ? this.flow.companyActionReferences(sessionId, async (workflow) => {
+                  if (workflow.deliveryOrderId) {
+                    const offer = await this.offers().lookup(
+                      workflow.deliveryOrderId,
+                      session.address,
+                    );
+                    return (
+                      !!offer &&
+                      [workflow.requester, workflow.supplier].every((wallet) =>
+                        [offer.sender, offer.distributor].some((participant) =>
+                          same(participant, wallet),
+                        ),
+                      )
+                    );
+                  }
+                  const context = await this.gateway.read(
+                    workflow.orderContext ? 'orders' : 'evidence',
+                    workflow.orderContext ? 'getOrder' : 'getRequest',
+                    [workflow.requestId],
+                  );
+                  return (
+                    same(
+                      workflow.requester,
+                      workflow.orderContext ? context.buyer : context.requester,
+                    ) &&
+                    same(
+                      workflow.supplier,
+                      workflow.orderContext ? context.seller : context.supplier,
+                    )
+                  );
+                })
+              : Promise.reject(new Error('Company counts unavailable')),
+        }),
+      refresh,
+    );
+    const updating =
+      minimumBlock !== undefined && (this.gateway.actionIndexBlock?.() ?? 0) < minimumBlock;
+    return {
+      ...snapshot.value,
+      updating,
+      ...(updating || snapshot.readModel.stale || snapshot.readModel.refreshFailed
+        ? {
+            pages: Object.fromEntries(
+              Object.keys(snapshot.value.pages).map((page) => [page, null]),
+            ),
+          }
+        : {}),
+      readModel: snapshot.readModel,
+    };
+  }
   private displaySnapshots = new DisplaySnapshots<ChainRecord & { shipments: ChainRecord[] }>();
   async listOrders(sessionId: string | undefined, query: OrderListQuery) {
     const session = await this.session(sessionId);
@@ -95,6 +173,11 @@ export class OrdersService {
         'Sign in with an authorized company role.',
         403,
       );
+    return this.withProductCredentials(
+      await this.summaries().list(session.address, session.role, query),
+    );
+  }
+  private summaries() {
     this.summaryReader ??= new OrderSummaryReader(this.gateway, this.directory, async (row) => {
       const requested = await this.optionalRead('orders', 'requestedBatch', [row.orderId]);
       const batchId =
@@ -117,9 +200,7 @@ export class OrdersService {
         batchReference: summary.batchReference,
       };
     });
-    return this.withProductCredentials(
-      await this.summaryReader.list(session.address, session.role, query),
-    );
+    return this.summaryReader;
   }
   /** Added after any display cache, for the order's buyer and seller only. */
   private async withProductCredentials<T extends { actor: string; orders: ChainRecord[] }>(
@@ -159,6 +240,12 @@ export class OrdersService {
       gateway: this.gateway,
       repository: this.repository,
       store: this.store,
+      batchReady: (kind, batchId, owner) =>
+        (kind === 1 ? this.ingredientCredentials : this.productCredentials)?.batchReady?.(
+          batchId,
+          owner,
+          true,
+        ) ?? Promise.resolve(),
       session: async (sessionId) => {
         const session = await this.session(sessionId);
         return { address: session.address, role: session.role };
@@ -510,6 +597,7 @@ export class OrdersService {
     const session = await this.session(sessionId);
     this.displaySnapshots.invalidate();
     this.summaryReader?.invalidate();
+    this.actionSnapshots.invalidate();
     if (
       input.action === 'product-order-select' ||
       input.action === 'product-order-respond' ||
@@ -588,6 +676,7 @@ export class OrdersService {
         order.buyer,
       );
       method = 'arrangeFromCustody';
+      await this.ingredientCredentials?.attachmentReady?.(sessionId, input.orderId);
       args = [input.orderId, input.positionId, input.receivingLocation];
     } else if (input.action === 'arrange-delivery') {
       if (session.role !== CompanyRole.SUPPLIER)
@@ -602,6 +691,7 @@ export class OrdersService {
         session.address,
       );
       args = [input.orderId];
+      await this.ingredientCredentials?.attachmentReady?.(sessionId, input.orderId);
     } else if (input.action === 'warehouse-decision') {
       if (session.role !== CompanyRole.DISTRIBUTOR)
         throw new OrdersError(
@@ -731,6 +821,7 @@ export class OrdersService {
         );
       if (input.action === 'product-dispatch') {
         const product = await this.gateway.read('products', 'getProduct', [input.batchId]);
+        await this.productCredentials?.batchReady?.(input.batchId, product.manufacturer, true);
         if (session.role === CompanyRole.MANUFACTURER)
           this.requireResourceOwner(product.manufacturer, session.address);
         else if (
@@ -966,6 +1057,7 @@ export class OrdersService {
           403,
         );
       method = 'select';
+      await this.productCredentials?.attachmentReady?.(sessionId, input.orderId);
       args = await this.productSelectArgs(session.address, order, input);
     } else if (input.action === 'product-order-respond') {
       if (!isCarrier)
@@ -1437,6 +1529,7 @@ export class OrdersService {
         409,
       );
     this.summaryReader?.invalidate();
+    this.actionSnapshots.invalidate();
     this.displaySnapshots.invalidate();
     return {
       actor: session.address,
@@ -1607,6 +1700,7 @@ export class OrdersService {
         : undefined;
     this.displaySnapshots.invalidate();
     this.summaryReader?.invalidate();
+    this.actionSnapshots.invalidate();
     return {
       wallet: session.address,
       chainId: this.gateway.chainId,
@@ -3912,6 +4006,7 @@ export class OrdersService {
   async prepare(sessionId: string | undefined, input: OrderAction) {
     const session = await this.session(sessionId);
     this.summaryReader?.invalidate();
+    this.actionSnapshots.invalidate();
     this.displaySnapshots.invalidate();
     const operationKey = id(
       `${this.gateway.chainId}:${this.gateway.address}:${session.address.toLowerCase()}:${input.operationId}`,
@@ -4262,7 +4357,18 @@ export class OrdersService {
           'REQUEST_ALREADY_DECIDED',
           'A final decision is already recorded. Refresh this request.',
         );
-      // Checked first, so a release that cannot go ahead stores no decision record.
+      if (input.decision === 1) {
+        const item = await this.gateway.read('orders', 'getItem', [order.itemId]);
+        const attached = await (
+          Number(item.kind) === 1 ? this.ingredientCredentials : this.productCredentials
+        )?.approvalState?.(sessionId, input.orderId);
+        if (attached && input.withRelease)
+          throw new OrdersError(
+            'DELIVERY_ACTION_SEPARATE',
+            'Approve and attach the existing Batch VC first. Arrange delivery as a separate action.',
+          );
+      }
+      // Legacy combined callers retain their existing policy; normal approval never requests it.
       if (input.withRelease && input.decision === 1)
         releaseTransaction = await this.releaseAfterApproval(session, input.orderId, order);
       const details = { requestId: input.orderId, decision: input.decision, reason: input.reason };
@@ -4405,6 +4511,10 @@ export class OrdersService {
       const item = batch
         ? { unit: batch.unit }
         : await this.gateway.read('orders', 'getItem', [input.itemId]);
+      if (batch && input.batchId && input.kind)
+        await (
+          input.kind === 1 ? this.ingredientCredentials : this.productCredentials
+        )?.batchReady?.(input.batchId, input.kind === 1 ? batch.supplier : batch.manufacturer);
       if (this.batchUnit(item.unit) !== input.unit)
         throw new OrdersError(
           'ORDER_UNIT_MISMATCH',

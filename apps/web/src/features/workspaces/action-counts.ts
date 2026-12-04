@@ -1,5 +1,6 @@
-import { useSyncExternalStore } from 'react';
-import { authRequestScope } from '../auth/auth-request-scope';
+import { ingredientEvidenceActionGroup, companyEvidenceNeedsAction } from '@tracechain/shared';
+import { useEffect, useSyncExternalStore } from 'react';
+import { authRequestScope, subscribeAuthRequestScope } from '../auth/auth-request-scope';
 import { requestDisplayStatus, sameWallet, shipmentNeedsAction } from '../orders/delivery-state';
 import type { OrderRecord } from '../orders/orders.api';
 import { chainConfig } from '../../config/network';
@@ -14,6 +15,12 @@ type Entry = {
   pending: Map<string, string[]>;
   snapshot: Pages;
   ordersAddress?: string;
+  refresh?: (force?: boolean) => void;
+  summaryGeneration?: number;
+  summaryPromise?: Promise<void>;
+  summaryQueued?: Promise<void>;
+  summaryAt?: number;
+  minimumBlock?: number;
 };
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
@@ -39,6 +46,14 @@ function initialPages(role: string): Pages {
 }
 
 function publish(entry: Entry) {
+  const workspace = entry.sources.get('workspace');
+  if (workspace) {
+    entry.snapshot = Object.fromEntries(
+      Object.entries(workspace.pages).map(([page, ids]) => [page, workspace.failed ? null : ids]),
+    );
+    for (const listener of listeners) listener();
+    return;
+  }
   const pages: Pages = {};
   for (const source of entry.sources.values())
     for (const [page, ids] of Object.entries(source.pages)) {
@@ -87,8 +102,31 @@ export function registerActionCountScope(wallet: string, role: string, scope = a
 }
 
 export function useNavigationActions(wallet?: string, role = '') {
-  const scope = authRequestScope();
+  const scope = useSyncExternalStore(subscribeAuthRequestScope, authRequestScope, authRequestScope);
   const entry = wallet ? registerActionCountScope(wallet, role, scope) : undefined;
+  useEffect(() => {
+    if (!entry || role === 'admin') return;
+    const refresh = (force = false) => {
+      void refreshWorkspaceActions(scope, force);
+    };
+    entry.refresh = refresh;
+    refresh();
+    const resume = () => {
+      if (
+        !entry.summaryPromise &&
+        document.visibilityState !== 'hidden' &&
+        Date.now() - (entry.summaryAt ?? 0) > 30_000
+      )
+        refresh(true);
+    };
+    window.addEventListener('focus', resume);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      if (entry.refresh === refresh) entry.refresh = undefined;
+      window.removeEventListener('focus', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [entry, scope, role]);
   return useSyncExternalStore(
     subscribe,
     () => entry?.snapshot ?? empty,
@@ -130,30 +168,15 @@ export function beginNavigationData(path: string, scope = authRequestScope()) {
   publish(entry);
 }
 
-export function ingredientEvidenceActionGroup(
-  row: { status: number; dueAt: number },
-  side: 'received' | 'sent',
-) {
-  if (Number(row.status) === 1 && Number(row.dueAt) * 1000 > Date.now())
-    return side === 'received' ? ('action' as const) : ('open' as const);
-  if (Number(row.status) === 2) return side === 'sent' ? ('action' as const) : ('open' as const);
-  return 'closed' as const;
-}
+export { ingredientEvidenceActionGroup, companyEvidenceNeedsAction } from '@tracechain/shared';
 
-export function companyEvidenceNeedsAction(row: OrderRecord) {
-  return (
-    Number(row.expiresAt) * 1000 > Date.now() &&
-    (row.direction === 'received'
-      ? ['REQUESTED', 'PENDING'].includes(row.status)
-      : ['PRESENTED', 'SHARED'].includes(row.status))
-  );
-}
-
-export function invalidateNavigationActions(scope = authRequestScope()) {
+export function invalidateNavigationActions(scope = authRequestScope(), minimumBlock?: number) {
   const entry = entries.get(scope);
   if (!entry) return;
+  if (minimumBlock) entry.minimumBlock = Math.max(entry.minimumBlock ?? 0, minimumBlock);
   for (const source of entry.sources.values()) source.failed = true;
   publish(entry);
+  entry.refresh?.(true);
 }
 
 /** Observe existing authorized queries only. This module never fetches or polls. */
@@ -334,7 +357,122 @@ export function observeNavigationData(
 ) {
   try {
     collectNavigationData(path, data, scope, failed);
+    const entry = entries.get(scope);
+    if (
+      !failed &&
+      scope === authRequestScope() &&
+      entry?.sources.has('workspace') &&
+      !entry.summaryPromise &&
+      Date.now() - (entry.summaryAt ?? 0) > 5000 &&
+      (!path ||
+        path.startsWith('?') ||
+        ['/custody-offers', '/information-requests', '/operations', '/evidence-requests'].includes(
+          path,
+        ))
+    )
+      entry.refresh?.(true);
   } catch {
     invalidateNavigationActions(scope);
   }
+}
+
+/** One authorized lightweight summary, shared by sidebar and tabs. No destination-list requests. */
+export function refreshWorkspaceActions(scope = authRequestScope(), force = false): Promise<void> {
+  const entry = entries.get(scope);
+  if (!entry || scope !== authRequestScope()) return Promise.resolve();
+  if (entry.summaryPromise) {
+    if (!force) return entry.summaryPromise;
+    if (entry.summaryQueued) return entry.summaryQueued;
+    entry.summaryGeneration = (entry.summaryGeneration ?? 0) + 1;
+    entry.sources.set('workspace', {
+      pages: Object.fromEntries(
+        Object.entries(initialPages(entry.role)).map(([page, initial]) => [
+          page,
+          Array.isArray(initial) ? [] : 'loading',
+        ]),
+      ),
+    });
+    publish(entry);
+    const queued = entry.summaryPromise.then(() => {
+      entry.summaryPromise = undefined;
+      entry.summaryQueued = undefined;
+      return scope === authRequestScope() ? refreshWorkspaceActions(scope, true) : undefined;
+    });
+    entry.summaryQueued = queued;
+    return queued;
+  }
+  if (!force && Date.now() - (entry.summaryAt ?? 0) < 5000) return Promise.resolve();
+  const generation = (entry.summaryGeneration ?? 0) + 1;
+  entry.summaryGeneration = generation;
+  entry.sources.set('workspace', {
+    pages: Object.fromEntries(
+      Object.entries(initialPages(entry.role)).map(([page, initial]) => [
+        page,
+        Array.isArray(initial) ? [] : 'loading',
+      ]),
+    ),
+  });
+  publish(entry);
+  const active = () =>
+    scope === authRequestScope() &&
+    entries.get(scope) === entry &&
+    entry.summaryGeneration === generation;
+  const base = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '');
+  const pending = (async () => {
+    try {
+      let result;
+      for (const delay of [0, 1500, 3000, 5000]) {
+        if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+        if (!active()) return;
+        const query = new URLSearchParams({
+          ...(force ? { refresh: '1' } : {}),
+          ...(entry.minimumBlock ? { minimumBlock: String(entry.minimumBlock) } : {}),
+        });
+        const response = await fetch(base + '/api/orders/action-counts?' + query, {
+          credentials: 'include',
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!response.ok) throw new Error('Action summary unavailable');
+        result = await response.json();
+        if (!result.updating) break;
+      }
+      if (result?.updating) throw new Error('Confirmed records are still updating');
+      if (!active()) return;
+      if (
+        !sameWallet(result.actor, entry.wallet) ||
+        result.role !== entry.role ||
+        Number(result.chainId) !== chainConfig.chainId ||
+        (entry.ordersAddress && !sameWallet(result.ordersAddress, entry.ordersAddress))
+      )
+        throw new Error('Action summary scope mismatch');
+      if (!result.ordersAddress || !result.pages) throw new Error('Incomplete action summary');
+      entry.ordersAddress = result.ordersAddress.toLowerCase();
+      entry.minimumBlock = undefined;
+      const pages: Pages = {};
+      for (const page of Object.keys(initialPages(entry.role))) {
+        const ids = result.pages[page];
+        pages[page] =
+          Array.isArray(ids) && ids.every((id) => typeof id === 'string')
+            ? [...new Set(ids as string[])]
+            : null;
+      }
+      entry.sources.set('workspace', { pages });
+    } catch {
+      if (active())
+        entry.sources.set('workspace', {
+          pages: Object.fromEntries(
+            Object.keys(initialPages(entry.role)).map((page) => [page, null]),
+          ),
+          failed: true,
+        });
+    } finally {
+      if (active()) {
+        entry.summaryAt = Date.now();
+        entry.summaryPromise = undefined;
+        publish(entry);
+      }
+    }
+  })();
+  entry.summaryPromise = pending;
+  return pending;
 }

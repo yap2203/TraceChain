@@ -7,6 +7,7 @@ import {
 } from './orders.schema.js';
 import { OrdersError, type OrdersService } from './orders.service.js';
 import { AuthError } from '../auth/auth.service.js';
+import { OrderCredentialError } from '../order-credentials/order-credential.service.js';
 import { ProductionFlowApiError } from '../production-flow/production-flow.service.js';
 import { DidCommError } from '../didcomm/didcomm.service.js';
 import { evidenceRequestSchema } from '../production-flow/production-flow.schema.js';
@@ -46,6 +47,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
             .json({ error: { code: 'INVALID_REQUEST', message: error.issues[0]?.message } });
         if (
           error instanceof OrdersError ||
+          error instanceof OrderCredentialError ||
           error instanceof AuthError ||
           error instanceof ProductionFlowApiError ||
           error instanceof DidCommError ||
@@ -119,6 +121,16 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
         z.enum(['1']).optional().parse(request.query.refresh) === '1',
       );
     }),
+  );
+  router.get(
+    '/action-counts',
+    action((service, session, request) =>
+      service.actionCounts(
+        session,
+        z.enum(['1']).optional().parse(request.query.refresh) === '1',
+        z.coerce.number().int().positive().optional().parse(request.query.minimumBlock),
+      ),
+    ),
   );
   const hash = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
   router.get(

@@ -52,6 +52,54 @@ export async function createFullWalletPresentation(
   return signPresentationContent(credential, context);
 }
 
+/** Separate order-authorized attestation; never relaxes createWalletPresentation's holder check. */
+export async function createOrderBatchPresentation(
+  credential: string,
+  claims: string[],
+  context: WalletProofContext,
+  orderId: string,
+) {
+  const instance = new SDJwtInstance<Record<string, unknown>>({
+    hashAlg: 'sha-256',
+    hasher: async (value) =>
+      new Uint8Array(
+        await crypto.subtle.digest(
+          'SHA-256',
+          typeof value === 'string' ? new TextEncoder().encode(value) : new Uint8Array(value),
+        ),
+      ),
+  });
+  const payload = await instance.getClaims(credential);
+  const binding = payload.cnf as { wallet?: string; proof?: string };
+  if (
+    payload.vct !== 'urn:tracechain:credential:product-batch:sd-jwt:v1' ||
+    payload.credentialModel !== 'batch-v1' ||
+    binding?.proof !== WALLET_HOLDER_BINDING ||
+    !binding.wallet ||
+    getAddress(binding.wallet) !== getAddress(String(payload.issuerWallet)) ||
+    String(payload.batchId).toLowerCase() !== context.batchId.toLowerCase() ||
+    Number(payload.chainId) !== context.chainId ||
+    !context.challenge.endsWith(':' + orderId.toLowerCase())
+  )
+    throw new Error('Unsupported order-authorized batch evidence.');
+  const mapping: Record<string, string> = {
+    productName: 'name',
+    quantity: 'totalRegisteredQuantity',
+    manufacturingDate: 'producedAt',
+    expiryDate: 'expiresAt',
+    ingredientBatchIds: 'ingredientLinks',
+  };
+  const partial = await instance.present(
+    credential,
+    Object.fromEntries(claims.map((field) => [mapping[field] ?? field, true])) as never,
+  );
+  return JSON.stringify({
+    format: 'tracechain:order-authorized-batch-evidence:v1',
+    orderId,
+    presentation: await signPresentationContent(partial, context),
+  });
+}
+
 async function signPresentationContent(sdJwt: string, context: WalletProofContext) {
   const walletProvider = getConnectedWalletProvider();
   if (!walletProvider) throw new Error('Connect MetaMask before sharing.');

@@ -159,6 +159,10 @@ class SharedProductRequest extends ProductionFlowApiError {
 }
 
 export class ProductionFlowService {
+  private batchRuntime?: BatchRuntime;
+  configureBatchRuntime(runtime: BatchRuntime) {
+    this.batchRuntime = runtime;
+  }
   async validateOrderIdentityPresentation(
     sessionId: string | undefined,
     orderId: string,
@@ -2236,7 +2240,7 @@ export class ProductionFlowService {
         400,
       );
     const batchId = id(input.batchReference);
-    const metadata = canonical({
+    let metadata = canonical({
       batchReference: input.batchReference,
       ...(input.category ? { category: input.category } : {}),
       ...(input.quality ? { quality: input.quality } : {}),
@@ -2255,7 +2259,7 @@ export class ProductionFlowService {
         : {}),
       ...(input.price !== undefined ? { price: input.price, currency: input.currency } : {}),
     });
-    const metadataHash = sha256(metadata);
+    let metadataHash = sha256(metadata);
     const operationHash = sha256(
       canonical({
         ...input,
@@ -2266,6 +2270,31 @@ export class ProductionFlowService {
     let workflow = await this.dependencies.repository.findPrivate('products', batchId);
     const existing = await this.safeGateway(() => this.dependencies.gateway.getProduct(batchId));
     if (existing) {
+      if (this.batchRuntime) {
+        const saved = await this.batchRuntime.productMetadata(batchId, existing);
+        const links = await this.dependencies.gateway.getProductLinks(batchId);
+        const production = await this.dependencies.gateway.getProductionRecord?.(batchId);
+        if (
+          saved.batchCredential?.model !== 'batch-v1' ||
+          saved.creationInputHash !== operationHash ||
+          !sameAddress(existing.manufacturer, session.address) ||
+          existing.totalQuantity !== input.quantity ||
+          existing.producedAt !== producedAt ||
+          existing.expiresAt !== expiresAt ||
+          canonical(links) !== canonical(input.ingredientLinks) ||
+          (input.productionLocation &&
+            production?.location?.toLowerCase() !== input.productionLocation.toLowerCase())
+        )
+          throw this.recordMismatch('The confirmed product does not match this creation request.');
+        return {
+          actorWallet: session.address,
+          batchId,
+          links,
+          production,
+          state: 'COMPLETE' as const,
+          status: existing.status,
+        };
+      }
       if (
         !workflow ||
         workflow.operationHash !== operationHash ||
@@ -2342,6 +2371,32 @@ export class ProductionFlowService {
           409,
         );
       }
+    }
+    if (this.batchRuntime) {
+      const reference = await this.batchRuntime.prepareProductDraft(session.address, {
+        batchId,
+        batchReference: input.batchReference,
+        productName: input.productName,
+        quantity: input.quantity,
+        unit: input.unit,
+        producedAt,
+        expiresAt,
+        ingredientLinks: input.ingredientLinks,
+        operationHash,
+        presentation: {
+          ...(input.category ? { category: input.category } : {}),
+          ...(input.productionLocationName
+            ? { productionLocationName: input.productionLocationName }
+            : {}),
+          ...(input.quality ? { quality: input.quality } : {}),
+        },
+      });
+      metadata = canonical({
+        ...JSON.parse(metadata),
+        batchCredential: reference,
+        creationInputHash: operationHash,
+      });
+      metadataHash = sha256(metadata);
     }
     if (!workflow) {
       const stored = await this.store(metadata, batchId);
@@ -2498,6 +2553,7 @@ export class ProductionFlowService {
     const inventory = await this.safeGateway(() =>
       this.dependencies.gateway.getInventory(input.productBatchId, session.address),
     );
+    await this.batchRuntime?.ready('product', input.productBatchId, product.manufacturer, true);
     const available = inventory.initialized
       ? BigInt(inventory.available)
       : BigInt(product.totalQuantity);
@@ -2626,6 +2682,7 @@ export class ProductionFlowService {
         409,
       );
     }
+    await this.batchRuntime?.ready('product', input.productBatchId, product.manufacturer, true);
     const expectedAt = Math.floor(input.expectedAt.getTime() / 1_000);
     if (expectedAt < this.nowSeconds()) {
       throw new ProductionFlowApiError(
@@ -3643,6 +3700,87 @@ export class ProductionFlowService {
       prepare: (method, args) => source.prepare(method, args),
     };
   }
+  /** Public status/binding only; no IPFS documents or disclosures are retrieved for badges. */
+  async companyActionReferences(
+    sessionId?: string,
+    legacyContext?: (workflow: EvidenceWorkflowRecord) => Promise<boolean>,
+  ) {
+    const session = await this.dependencies.authService.getSession(sessionId, {
+      includeCompanyIdentity: false,
+    });
+    if (!session.authenticated || !session.authorizationReady || !session.address)
+      throw new ProductionFlowApiError(
+        'AUTHORIZATION_REQUIRED',
+        'An authorized company session is required.',
+        403,
+      );
+    const references = this.sharedCompanyReferences();
+    if (!references)
+      throw new ProductionFlowApiError(
+        'COMPANY_REGISTRY_UNAVAILABLE',
+        'Company action counts are unavailable.',
+        503,
+      );
+    const ids = await references.list(session.address);
+    const rows = await Promise.all(
+      [...new Set(ids)].map(async (requestId) => ({
+        requestId,
+        reference: await references.get(requestId),
+      })),
+    );
+    // Legacy challenges are local workflow metadata. Do not fetch their proofs/documents for a badge.
+    const local = (await this.dependencies.repository.listEvidence?.()) ?? [];
+    for (const workflow of local) {
+      const proof = workflow.identityProof;
+      if (
+        !proof ||
+        workflow.sharedIdentity ||
+        rows.some((row) => row.requestId === workflow.requestId) ||
+        ![workflow.requester, workflow.supplier].some(
+          (wallet) => wallet.toLowerCase() === session.address!.toLowerCase(),
+        )
+      )
+        continue;
+      if (!legacyContext || !(await legacyContext(workflow)))
+        throw new ProductionFlowApiError(
+          'LEGACY_ACTIONS_UNAVAILABLE',
+          'Legacy company request counts are unavailable.',
+          503,
+        );
+      rows.push({
+        requestId: workflow.requestId,
+        reference: {
+          presenter: proof.presenterWallet ?? workflow.requester,
+          verifier: workflow.supplier,
+          expiresAt: proof.expiresAt,
+          status:
+            (
+              {
+                REQUESTED: 1,
+                PENDING: 1,
+                PRESENTED: 2,
+                SHARED: 2,
+                VERIFIED: 3,
+                DECLINED: 4,
+                REJECTED: 5,
+              } as Record<string, number>
+            )[proof.status] ?? 0,
+          challengeHash: '',
+          requestHash: '',
+          requestCid: '',
+          responseHash: '',
+          responseCid: '',
+        },
+      });
+    }
+    return rows.filter(
+      (row) =>
+        row.reference &&
+        [row.reference.presenter, row.reference.verifier].some(
+          (wallet) => wallet.toLowerCase() === session.address!.toLowerCase(),
+        ),
+    );
+  }
   private async safeGateway<T>(operation: () => Promise<T>) {
     try {
       return await operation();
@@ -3679,6 +3817,17 @@ export class ProductionFlowService {
         requiredClaims: [],
         now: this.nowSeconds(),
       });
+      if (result.payload.credentialModel === 'batch-v1' && this.batchRuntime) {
+        const context = await this.batchRuntime.context('ingredient');
+        if (
+          result.payload.ecosystemId !== context.ecosystemId ||
+          Number(result.payload.chainId) !== context.chainId ||
+          String(result.payload.credentialRegistry).toLowerCase() !==
+            context.credentialRegistry.toLowerCase() ||
+          String(result.payload.batchRegistry).toLowerCase() !== context.batchRegistry.toLowerCase()
+        )
+          throw new Error('The batch evidence belongs to another ecosystem or deployment.');
+      }
       if (input.policy) {
         const selectable = [
           'countryOfOrigin',
@@ -4168,3 +4317,4 @@ function unmetIngredientClaims(payload: Record<string, unknown>, required: strin
     )
     .map((claim) => `${ingredientClaimLabel(claim)} is required.`);
 }
+import type { BatchRuntime } from '../order-credentials/batch-runtime.js';

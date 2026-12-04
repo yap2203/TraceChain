@@ -1,4 +1,5 @@
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
+import { ProductBatchCredential } from '../../../orders/ProductBatchCredential';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { useEffect, useRef, useState } from 'react';
 import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
@@ -158,6 +159,7 @@ export function ProductBatchDetail({
     <div className="workspace-flow-page">
       <BackNavigation onClick={onBack}>Back to products</BackNavigation>
       {listingError && <Alert type="warning" message={listingError} />}
+      <ProductBatchCredential batchId={batchId} />
       <div className="workspace-record-heading">
         <div className="workspace-record-heading__identity">
           <span className="workspace-record-heading__eyebrow">Finished product</span>

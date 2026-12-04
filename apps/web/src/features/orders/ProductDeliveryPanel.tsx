@@ -37,6 +37,7 @@ export function ProductDeliveryPanel({
   onChanged,
   initialQr = '',
   embedded = false,
+  credentialReady = true,
 }: {
   data: OrdersState;
   order: OrderRecord;
@@ -44,6 +45,7 @@ export function ProductDeliveryPanel({
   onChanged: () => Promise<void>;
   initialQr?: string;
   embedded?: boolean;
+  credentialReady?: boolean;
 }) {
   const r = order.productDelivery;
   const manufacturer = same(order.seller, data.actor),
@@ -302,7 +304,7 @@ export function ProductDeliveryPanel({
           </a>
         </div>
       )}
-      {manufacturer && stage === 1 && !selectionConfirmed && (
+      {manufacturer && credentialReady && stage === 1 && !selectionConfirmed && (
         <div className="delivery-action-section grid gap-[12px] sm:grid-cols-2">
           <h4 className="col-span-full">Arrange delivery</h4>
           <SelectField

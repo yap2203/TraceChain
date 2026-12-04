@@ -124,66 +124,49 @@ afterEach(() => {
 const prepare = 'ingredient-credentials/request/prepare';
 
 describe('Ingredient Credential on the order detail', () => {
-  it('issues the credential after the approval is confirmed', async () => {
-    submit.mockResolvedValueOnce({}).mockImplementationOnce(mine({ status: 'REGISTERED' }));
+  it('approves once without issuing a credential or releasing delivery', async () => {
     open('supplier', 0);
     await approve();
-    expect(await screen.findByText('Registered')).toBeTruthy();
-    expect(submit).toHaveBeenCalledTimes(2);
-    expect(posts).toEqual([prepare, prepare]);
+    await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(2));
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(api.prepareLogistics).not.toHaveBeenCalled();
+    expect(posts).toEqual([]);
+    expect(
+      await screen.findByRole('button', { name: 'Register Ingredient Credential' }),
+    ).toBeTruthy();
   });
 
-  it('issues after a wallet batch that approves and releases the delivery', async () => {
+  it('does not batch approval with delivery or credential writes even on a batch-capable wallet', async () => {
     provider.current = {};
     wallet.canSendBatch.mockResolvedValue(true);
-    wallet.sendPreparedBatch.mockResolvedValue('confirmed');
     api.prepareOrder.mockResolvedValue({ transaction, releaseTransaction: transaction });
-    submit.mockImplementationOnce(mine({ status: 'REGISTERED' }));
     open('supplier', 0, {
       order: { custodyOrder: { arranged: false, dispatched: '0', received: '0' } },
       data: { shipmentReviewSupported: true },
     });
     await approve();
-    expect(await screen.findByText('Registered')).toBeTruthy();
-    expect(api.prepareOrder).toHaveBeenCalledWith(expect.objectContaining({ withRelease: true }));
-    expect(wallet.sendPreparedBatch).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(2));
+    expect(api.prepareOrder.mock.calls[0][0]).not.toHaveProperty('withRelease');
+    expect(wallet.sendPreparedBatch).not.toHaveBeenCalled();
+    expect(api.prepareLogistics).not.toHaveBeenCalled();
     expect(submit).toHaveBeenCalledTimes(1);
-    expect(posts).toEqual([prepare, prepare]);
+    expect(posts).toEqual([]);
   });
 
-  it('keeps the approval successful and retryable when the second prompt is rejected', async () => {
+  it('preserves approval when explicit historical credential registration is rejected and retried', async () => {
     submit
       .mockResolvedValueOnce({})
-      .mockImplementationOnce(async () => {
-        server = detail({ status: 'PENDING' });
-        throw new Error('The MetaMask request was cancelled.');
-      })
+      .mockRejectedValueOnce(new Error('The MetaMask request was cancelled.'))
       .mockImplementationOnce(mine({ status: 'REGISTERED' }));
     open('supplier', 0);
     await approve();
-    expect(await screen.findByText(/do not approve again/)).toBeTruthy();
-    expect(screen.getAllByText(/Decision recorded/).length).toBeGreaterThan(0);
-    fireEvent.click(await screen.findByRole('button', { name: 'Retry registration' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Register Ingredient Credential' }));
+    expect(await screen.findByRole('button', { name: 'Retry registration' })).toBeTruthy();
+    expect(api.prepareOrder).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry registration' }));
     expect(await screen.findByText('Registered')).toBeTruthy();
     expect(api.prepareOrder).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.queryByText(/do not approve again/)).toBeNull());
-  });
-
-  it('offers Retry when the ingredient details cannot be retrieved', async () => {
-    vi.mocked(fetch).mockImplementation(async (_url, init) =>
-      init?.method === 'GET'
-        ? (reply(server) as Response)
-        : ({
-            ok: false,
-            json: async () => ({
-              error: { code: 'INGREDIENT_METADATA_UNAVAILABLE', message: 'Details unavailable.' },
-            }),
-          } as Response),
-    );
-    open('supplier', 0);
-    await approve();
-    expect(await screen.findByRole('button', { name: 'Retry registration' })).toBeTruthy();
-    expect(submit).toHaveBeenCalledTimes(1);
+    expect(api.prepareLogistics).not.toHaveBeenCalled();
   });
 
   it('shows and requests nothing when unsupported', async () => {

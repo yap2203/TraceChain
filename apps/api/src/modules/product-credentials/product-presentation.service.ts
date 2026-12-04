@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { BATCH_ORDER_PROOF, type BatchRuntime } from '../order-credentials/batch-runtime.js';
 
 import { parseWalletPresentation } from '@tracechain/shared';
 import {
@@ -55,6 +56,8 @@ const issuerSigned = (sdJwt: string) => sdJwt.split('~')[0];
 function walletProof(presentation: string) {
   let proof;
   try {
+    const outer = JSON.parse(presentation);
+    if (outer.format === BATCH_ORDER_PROOF) presentation = outer.presentation;
     proof = parseWalletPresentation(presentation);
   } catch {
     throw invalid();
@@ -83,6 +86,10 @@ export interface CreateProductRequest {
  * locally.
  */
 export class ProductPresentationService {
+  private batchRuntime?: BatchRuntime;
+  configureBatchRuntime(runtime: BatchRuntime) {
+    this.batchRuntime = runtime;
+  }
   constructor(private readonly dependencies: Dependencies) {}
 
   async create(sessionId: string | undefined, input: CreateProductRequest) {
@@ -177,6 +184,8 @@ export class ProductPresentationService {
         )
         .map(async ([key, record]) => {
           const orderId = key.slice(gateway.deployment.length + 1);
+          if (this.batchRuntime && (await this.batchRuntime.isBatchOrder(orderId, sessionId)))
+            return undefined;
           const skip = (error: unknown) => {
             console.warn('A product credential could not be offered', {
               name: (error as Error)?.name,
@@ -239,7 +248,12 @@ export class ProductPresentationService {
     );
     return {
       ...this.summary(request, reference),
-      credentials: candidates.filter((candidate) => candidate !== undefined),
+      credentials: [
+        ...candidates.filter((candidate) => candidate !== undefined),
+        ...(this.batchRuntime
+          ? await this.batchRuntime.presentationCandidates(actor, request, this.references().domain)
+          : []),
+      ],
       skippedCredentials: skipped,
     };
   }
@@ -305,6 +319,7 @@ export class ProductPresentationService {
     return {
       ...this.summary(request, reference),
       verified: result.verified,
+      model: result.model,
       checks: result.checks,
       ...result.productState,
       // Never returned for a revoked, replaced, expired or unverifiable credential, once rejected,
@@ -331,6 +346,21 @@ export class ProductPresentationService {
   }
 
   private async check(request: ProductProofRequest, presentation: string, signedAt: number) {
+    if (this.batchRuntime) {
+      let format: string | undefined;
+      try {
+        format = JSON.parse(presentation).format;
+      } catch {
+        throw invalid();
+      }
+      if (format === BATCH_ORDER_PROOF)
+        return this.batchRuntime.checkPresentation(
+          request,
+          presentation,
+          this.references().domain,
+          signedAt,
+        );
+    }
     // Unverified peek, only to find the record; every value is checked again below.
     const proof = walletProof(presentation);
     const peek = await readIngredientSdJwtClaims(proof.presentation).catch(() => {
@@ -346,6 +376,8 @@ export class ProductPresentationService {
       !same(record.holderWallet, request.presenter) ||
       !same(record.productBatchId, request.productBatchId)
     )
+      throw invalid();
+    if (this.batchRuntime && (await this.batchRuntime.isBatchOrder(orderId, undefined, true)))
       throw invalid();
     const credentialCurrent = same(String(peek.credentialId), record.credentialId);
     const state = await this.chainState(orderId, record);
@@ -386,6 +418,7 @@ export class ProductPresentationService {
       disclosureMatchesRequest: !!disclosed && !disclosed.missing.length && !disclosed.unrequested,
     };
     return {
+      model: 'legacy-order' as const,
       verified: Object.values(checks).every(Boolean) && all.disclosureMatchesRequest,
       checks: all,
       claims,
@@ -393,7 +426,7 @@ export class ProductPresentationService {
     };
   }
 
-  private disclosure(request: ProductProofRequest, claims: DisclosedProductClaims) {
+  private disclosure(request: ProductProofRequest, claims: Record<string, any>) {
     const requested = [...request.requiredClaims, ...request.optionalClaims];
     return {
       missing: request.requiredClaims.filter(

@@ -5,6 +5,13 @@ import { authRequestScope } from '../auth/auth-request-scope';
 
 /** Fields shared by the per-order Product and Ingredient Credential detail responses. */
 export interface OrderCredentialDetail {
+  model?: 'batch-v1' | 'legacy-order';
+  readOnly?: boolean;
+  attached?: boolean;
+  attachmentPending?: boolean;
+  orderedQuantity?: string;
+  issuerWallet?: string;
+  batchValid?: boolean;
   orderId: string;
   supported: boolean;
   /** The server may add statuses; any not listed here gets no action. */

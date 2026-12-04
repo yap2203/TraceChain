@@ -119,3 +119,16 @@ it('does not turn event-sync failure into cache success or hide live RPC failure
     vi.restoreAllMocks();
   }
 });
+
+it('reuses the workspace action snapshot when opening an order list without another history read', async () => {
+  const f = fixture(false);
+  const actions = await f.reader.actions(actor, 'SUPPLIER');
+  expect(actions.value).toHaveLength(1);
+  const reads = f.read.mock.calls.length;
+  const scans = f.inner.events.mock.calls.length;
+  const list = await f.reader.list(actor, 'SUPPLIER', query);
+  expect(list.orders[0].orderId).toBe(orderId);
+  expect(list.pagination.counts.attention).toBe(1);
+  expect(f.read).toHaveBeenCalledTimes(reads);
+  expect(f.inner.events).toHaveBeenCalledTimes(scans);
+});

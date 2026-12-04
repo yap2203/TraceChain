@@ -29,6 +29,7 @@ export interface ProductPresentationRequest {
   expiresAt: number;
 }
 export interface ProductPresentationCredential {
+  model?: 'batch-v1';
   orderId: string;
   credentialId: string;
   sdJwt: string;
@@ -36,6 +37,7 @@ export interface ProductPresentationCredential {
   walletContext: WalletProofContext;
 }
 export interface ProductPresentationVerification extends ProductPresentationRequest {
+  model?: 'batch-v1' | 'legacy-order';
   verified: boolean;
   checks: Record<string, boolean>;
   productStatus?: ProductCredentialDetail['productStatus'];
@@ -95,6 +97,7 @@ export const rejectProductPresentation = (requestId: string, reason: string) =>
   presentation<{ transaction: PreparedTransaction }>(one(requestId, '/reject'), 'POST', { reason });
 
 export interface ProductAccessGrantState {
+  model?: 'batch-v1';
   available: boolean;
   assignedDistributorWallet?: string | null;
   grant: null | {
@@ -108,6 +111,8 @@ export interface ProductAccessGrantState {
   };
 }
 export interface SharedProductCredential {
+  model?: 'batch-v1';
+  orderedQuantity?: string;
   orderId: string;
   productBatchId: string;
   status: string;

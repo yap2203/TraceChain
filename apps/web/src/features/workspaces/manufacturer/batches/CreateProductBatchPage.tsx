@@ -1,4 +1,5 @@
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
+import { ProductBatchCredential } from '../../../orders/ProductBatchCredential';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { AsyncFieldStatus } from '../../../../components/ui/AsyncFieldStatus';
 import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
@@ -476,8 +477,11 @@ export function CreateProductBatch({
   if (recoveredBatchId)
     return (
       <Card>
-        <h2>Product already created</h2>
-        <p>Open product details to add or replace its image. Do not create the batch again.</p>
+        <h2>Product batch recovery</h2>
+        <ProductBatchCredential batchId={recoveredBatchId} />
+        <p>
+          Check the confirmed batch records before continuing. Do not submit product creation again.
+        </p>
         <Btn onClick={() => onViewProduct(recoveredBatchId)}>View product</Btn>
         <Btn variant="outline" onClick={onBack}>
           Back to products
@@ -488,6 +492,7 @@ export function CreateProductBatch({
     return (
       <div className="workspace-editor product-success">
         <h2>Product batch created</h2>
+        <ProductBatchCredential batchId={createdProduct.batchId} />
         <Alert
           type="success"
           message="Confirmed on-chain. The permanent product traceability QR is ready."

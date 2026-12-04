@@ -153,6 +153,9 @@ export function ShipmentsWorkspace({
     setSelectedDeliveryOrder(orderId);
     const next = new URLSearchParams(routeParams);
     next.delete('shipmentId');
+    next.delete('offerId');
+    next.delete('reviewOrderId');
+    next.delete('qr');
     if (orderId) next.set('orderId', orderId);
     else next.delete('orderId');
     setRouteParams(next);
@@ -266,16 +269,6 @@ export function ShipmentsWorkspace({
   const shipment = shipments.find((entry) => same(entry.shipmentId, selected));
   const workflowDetail = view === 'shipments' && !!shipment;
   const pickupOffer = custodyOffers.find((offer) => same(offer.offerId, pickupOfferId));
-  // Once the handoff is recorded the offer's shipment takes over.
-  useEffect(() => {
-    if (
-      pickupOffer?.shipmentId &&
-      shipments.some((entry) => same(entry.shipmentId, pickupOffer.shipmentId))
-    ) {
-      setSelected(pickupOffer.shipmentId);
-      setPickupOfferId('');
-    }
-  }, [pickupOffer?.shipmentId, shipments.length]);
   // One status per shipment for the list and the detail page.
   const listStatus = (entry: OrderRecord) =>
     entry.workflowLabel ??
@@ -323,10 +316,13 @@ export function ShipmentsWorkspace({
     (entry) =>
       same(entry.orderId, selectedDeliveryOrder) && (entry.productDelivery || entry.delivery),
   );
+  const resolvedInitialOrder = useRef(false);
   useEffect(() => {
+    if (resolvedInitialOrder.current || !data || !initialOrderId) return;
+    resolvedInitialOrder.current = true;
     const recorded = confirmedOrderShipment(productDeliveryOrder, shipments);
     if (recorded && !selected) navigateShipment(recorded.shipmentId, true);
-  }, [productDeliveryOrder?.orderId, productDeliveryOrder?.productDelivery?.transferId, shipments]);
+  }, [data, initialOrderId]);
   const linkedCustodyOffer = custodyOffers.find(
     (offer) =>
       same(offer.shipmentId, shipment?.shipmentId) &&
@@ -413,7 +409,7 @@ export function ShipmentsWorkspace({
       });
       if (!shipments.some((entry) => same(entry.shipmentId, decoded.shipmentId)))
         throw new Error('This shipment is unavailable to your company.');
-      setSelected(decoded.shipmentId);
+      navigateShipment(decoded.shipmentId);
       setChecked(value);
       // Pre-fill what is expected in the same update; the receiver only corrects differences.
       const arriving = shipments.find((entry) => same(entry.shipmentId, decoded.shipmentId))!;
@@ -625,12 +621,12 @@ export function ShipmentsWorkspace({
         expectedAt: expected,
       });
       setView('shipments');
-      setSelected(result.resultId);
+      navigateShipment(result.resultId);
     });
   const compose = (type: 'ingredient' | 'product') => {
     setKind(type);
     setView('transfer');
-    setSelected('');
+    navigateShipment('');
     setBatchId('');
     setOrderId('');
     setFrom('');
@@ -1096,7 +1092,7 @@ export function ShipmentsWorkspace({
             aria-pressed={view === 'shipments'}
             onClick={() => {
               setView('shipments');
-              setSelected('');
+              navigateShipment('');
             }}
           >
             Shipments
@@ -1113,7 +1109,7 @@ export function ShipmentsWorkspace({
             variant="outline"
             onClick={() => {
               setView('locations');
-              setSelected('');
+              navigateShipment('');
             }}
           >
             Locations
@@ -1269,8 +1265,15 @@ export function ShipmentsWorkspace({
           ) : (
             <Alert
               type="info"
-              message="This custody offer has no pickup waiting. Open it from Custody offers to see its current stage."
+              message={
+                pickupOffer.shipmentId
+                  ? 'Handoff confirmed. View the shipment to track delivery.'
+                  : 'No pickup is waiting for this offer.'
+              }
             />
+          )}
+          {pickupOffer.shipmentId && (
+            <Btn onClick={() => navigateShipment(pickupOffer.shipmentId!)}>View shipment</Btn>
           )}
         </div>
       )}
@@ -1287,6 +1290,14 @@ export function ShipmentsWorkspace({
             data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId)),
           )}
           onBack={() => navigateShipment('')}
+          onOpenShipment={
+            confirmedOrderShipment(productDeliveryOrder, shipments)
+              ? () =>
+                  navigateShipment(
+                    confirmedOrderShipment(productDeliveryOrder, shipments)!.shipmentId,
+                  )
+              : undefined
+          }
           backLabel="Back to shipments"
           onRefresh={() => void load()}
           busy={busy}

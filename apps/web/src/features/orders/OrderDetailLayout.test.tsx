@@ -12,6 +12,41 @@ import { nextAction } from './RequestsOverview';
 import type { OrdersState, OrderRecord } from './orders.api';
 
 afterEach(cleanup);
+it('preserves evidence panel state when approval moves it below the next action', () => {
+  const draw = (decision: number) => (
+    <MemoryRouter>
+      <OrderDetailLayout
+        enabled
+        data={
+          {
+            actor: 'seller',
+            orders: [],
+            catalogue: [],
+            shipments: [],
+            locations: [],
+          } as unknown as OrdersState
+        }
+        order={{ ...base, decision: { status: decision } }}
+        item={item}
+        role="manufacturer"
+        busy={false}
+        actionMessage="Review request"
+        onBack={() => {}}
+        onRefresh={() => {}}
+      >
+        <OrderDetailRegion area="credential">
+          <input aria-label="Evidence selection" defaultValue="original" />
+        </OrderDetailRegion>
+      </OrderDetailLayout>
+    </MemoryRouter>
+  );
+  const view = render(draw(0));
+  const input = screen.getByLabelText('Evidence selection') as HTMLInputElement;
+  input.value = 'retained';
+  view.rerender(draw(1));
+  expect(screen.getByLabelText('Evidence selection')).toBe(input);
+  expect(input.value).toBe('retained');
+});
 const base = {
   orderId: 'order',
   itemId: 'item',
@@ -99,9 +134,10 @@ it.each([
   'keeps type %s and stakeholder %s review direction correct',
   (kind, actor, expected) => {
     open({ ...base, kind, decision: { status: 0 } }, actor);
-    expect(
-      within(screen.getByRole('region', { name: 'Next action' })).getByText(expected),
-    ).toBeTruthy();
+    const action = within(screen.getByRole('region', { name: 'Next action' }));
+    if (expected === 'Review request')
+      expect(action.getByRole('button', { name: 'Existing workflow action' })).toBeTruthy();
+    else expect(action.getByText(expected)).toBeTruthy();
     expect(screen.queryByText('No records')).toBeNull();
   },
 );

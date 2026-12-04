@@ -506,6 +506,16 @@ export function createApp({
     return ordersGateway;
   };
   let productCredentialGateway: ProductCredentialGateway | undefined;
+  const productGrants = new JsonProductAccessRepository(dataFile('issuance/access-grants.json'));
+  const batchRuntime = new BatchRuntime({
+    gateway: resolveOrdersGateway,
+    agentProvider: defaultSsi.agentProvider,
+    authService: resolvedAuthService,
+    contentStore: lazyCredentialContentStore,
+    repository: new JsonProductionFlowRepository(didCommStorage.productionWorkflowStorePath),
+    grants: productGrants,
+    ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
+  });
   const productCredentialRepository = new JsonProductCredentialRepository(
     dataFile('issuance/product-credentials.json'),
   );
@@ -528,7 +538,7 @@ export function createApp({
       (productCredentialGateway ??= new ProductCredentialGateway(resolveOrdersGateway())),
     products: new JsonProductionFlowRepository(didCommStorage.productionWorkflowStorePath),
     repository: productCredentialRepository,
-    grants: new JsonProductAccessRepository(dataFile('issuance/access-grants.json')),
+    grants: productGrants,
   });
   let ingredientCredentialGateway: IngredientCredentialGateway | undefined;
   const ingredientCredentialService = new IngredientCredentialService({
@@ -545,7 +555,10 @@ export function createApp({
       dataFile('issuance/ingredient-order-credentials.json'),
     ),
   });
+  productPresentationService.configureBatchRuntime(batchRuntime);
   let ordersService: OrdersService | undefined;
+  productCredentialService.configureBatchRuntime(batchRuntime);
+  ingredientCredentialService.configureBatchRuntime(batchRuntime);
   resolveOrders = () => {
     if (!ordersService) {
       ordersService = new OrdersService(
@@ -637,6 +650,10 @@ export function createApp({
     resolvedIngredientBatchService,
     env.AUTH_COOKIE_NAME,
   );
+  if (!ingredientBatchService)
+    resolvedIngredientBatchService.configureBatchContext?.(() =>
+      batchRuntime.context('ingredient'),
+    );
   const documentExtractionController = new DocumentExtractionController(
     documentExtractionService ??
       new DocumentExtractionService({ access: resolvedIngredientBatchService }),
@@ -666,6 +683,7 @@ export function createApp({
     resolvedProductionFlowService,
     env.AUTH_COOKIE_NAME,
   );
+  if (!productionFlowService) resolvedProductionFlowService.configureBatchRuntime?.(batchRuntime);
   const didCommService = new DidCommService(
     resolvedAuthService,
     didCommRepository,
@@ -753,6 +771,25 @@ export function createApp({
   );
   app.use('/api/ssi', express.json({ limit: '256kb' }), createSsiRouter(ssiController));
   app.use('/api/orders', express.json({ limit: '4mb' }), ordersRouter);
+  app.use(
+    '/api/product-batch-credentials',
+    express.json({ limit: '2kb' }),
+    createOrderCredentialRouter(
+      () => ({
+        detail: (session, batchId) => batchRuntime.productDetail(session, batchId),
+        prepare: (session, batchId) => batchRuntime.registerProduct(session, batchId),
+        prepareRevocation: async () => {
+          throw new OrderCredentialError(
+            'BATCH_LIFECYCLE_SEPARATE',
+            'Batch lifecycle changes are separate from order cancellation.',
+            409,
+          );
+        },
+      }),
+      env.AUTH_COOKIE_NAME,
+      { code: 'BATCH_EVIDENCE_UNAVAILABLE', message: 'Batch evidence is temporarily unavailable.' },
+    ),
+  );
   // A request with every field and a non-Latin purpose can pass 1 KB; a presentation is larger still.
   app.post('/api/product-credentials/presentation-requests', express.json({ limit: '4kb' }));
   app.post(
@@ -1272,3 +1309,6 @@ async function withCredentialContentStore<T>(
 }
 
 export const app = createApp();
+import { BatchRuntime } from './modules/order-credentials/batch-runtime.js';
+import { OrderCredentialError } from './modules/order-credentials/order-credential.service.js';
+import { createOrderCredentialRouter } from './modules/order-credentials/order-credential.routes.js';

@@ -27,6 +27,10 @@ export class OrderSummaryReader {
   invalidate() {
     this.snapshots.invalidate();
   }
+  async actions(actor: string, role: string, refresh = false) {
+    const key = `${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${actor.toLowerCase()}:${role}`;
+    return this.snapshots.get(key, () => this.read(actor, role, undefined, false), refresh);
+  }
   private async optional(contract: string, method: string, args: unknown[] = []) {
     try {
       return await this.gateway.read(contract, method, args);
@@ -48,11 +52,11 @@ export class OrderSummaryReader {
       key,
       () =>
         this.gateway.display
-          ? this.gateway.display(() => this.read(actor, role), query.refresh)
-          : this.read(actor, role),
+          ? this.gateway.display(() => this.read(actor, role, undefined, false), query.refresh)
+          : this.read(actor, role, undefined, false),
       query.refresh,
     );
-    const rows = snapshot.value
+    let rows = snapshot.value
       .filter((row) =>
         query.direction === 'sent'
           ? same(row.buyer, actor)
@@ -75,6 +79,7 @@ export class OrderSummaryReader {
     const counts = { all: rows.length, attention: 0, evidence: 0, approved: 0, closed: 0 };
     for (const row of rows) counts[requestStatus(row).group]++;
     const search = query.search.trim().toLowerCase();
+    if (search) rows = await this.labelRows(rows);
     // Name/reference searching must cover the complete authorized set, not just this page.
     // Resolve optional display metadata only when it is needed for a search.
     if (search && this.describe) {
@@ -131,7 +136,8 @@ export class OrderSummaryReader {
         return difference || a.orderId.localeCompare(b.orderId);
       });
     const page = Math.min(query.page, Math.max(1, Math.ceil(filtered.length / query.pageSize)));
-    const orders = filtered.slice((page - 1) * query.pageSize, page * query.pageSize);
+    const selected = filtered.slice((page - 1) * query.pageSize, page * query.pageSize);
+    const orders = search ? selected : await this.labelRows(selected);
     return {
       actor,
       role,
@@ -146,6 +152,19 @@ export class OrderSummaryReader {
     };
   }
 
+  private async labelRows(rows: ChainRecord[]): Promise<ChainRecord[]> {
+    const identities =
+      (await this.directory?.resolveMany([
+        ...new Set(rows.flatMap((row) => [row.buyer, row.seller])),
+      ])) ?? [];
+    const name = (wallet: string) =>
+      identities.find((identity) => same(identity.walletAddress, wallet))?.companyName;
+    return rows.map((row) => ({
+      ...row,
+      buyerName: name(row.buyer),
+      sellerName: name(row.seller),
+    }));
+  }
   async confirmed(actor: string, role: string, orderId: string, transactionHash?: string) {
     const event = (await this.gateway.events('orders', 'OrderRequested', [orderId])).find(
       (entry) =>
@@ -158,7 +177,7 @@ export class OrderSummaryReader {
     return row ? { ...row, transactionHash: event.transactionHash } : undefined;
   }
 
-  private async read(actor: string, role: string, exact?: ChainRecord[]) {
+  private async read(actor: string, role: string, exact?: ChainRecord[], labels = true) {
     const admin = role === CompanyRole.SYSTEM_ADMIN;
     const [events, listed, approved, ingredient, product] = await Promise.all([
       exact ?? this.gateway.events('orders', 'OrderRequested'),
@@ -310,8 +329,9 @@ export class OrderSummaryReader {
       ),
     );
     const identities =
-      (await this.directory?.resolveMany([...new Set(rows.flatMap((r) => [r.buyer, r.seller]))])) ??
-      [];
+      (labels
+        ? await this.directory?.resolveMany([...new Set(rows.flatMap((r) => [r.buyer, r.seller]))])
+        : []) ?? [];
     const name = (wallet: string) =>
       identities.find((i) => same(i.walletAddress, wallet))?.companyName;
     return rows.map((row) => ({

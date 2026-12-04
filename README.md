@@ -52,9 +52,10 @@ keeps its detail view open; use **View shipment** to follow the resulting shipme
 
 Wallet private keys never reach TraceChain. Scanning a QR code never moves goods by itself.
 
-Product Credentials are signed evidence for a Retailer order, not delivery confirmation or independent
-quality certification. After approval, the Manufacturer explicitly registers the evidence in a separate
-MetaMask transaction. [Product evidence and sharing](docs/PRODUCT_CREDENTIAL_WORKFLOW.md) explains
+New Ingredient and Product Batch VCs are issued once per batch and reused by approved orders.
+Product creation is followed by an explicit, resumable Batch VC registration transaction. Approval
+attaches that existing credential through the confirmed order decision; it never issues another VC,
+releases delivery or confirms receipt. Cancelling an order does not revoke shared batch evidence. [Product evidence and sharing](docs/PRODUCT_CREDENTIAL_WORKFLOW.md) explains
 verification, Distributor grants, Retailer disclosure, retry/resume and API-only enforcement limits.
 
 ## Set up TraceChain

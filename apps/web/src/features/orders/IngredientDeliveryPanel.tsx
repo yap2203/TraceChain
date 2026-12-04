@@ -37,6 +37,7 @@ export function IngredientDeliveryPanel({
   initialQr = '',
   reader,
   embedded = false,
+  credentialReady = true,
 }: {
   data: OrdersState;
   order: OrderRecord;
@@ -45,6 +46,7 @@ export function IngredientDeliveryPanel({
   initialQr?: string;
   reader?: TransferQrReader;
   embedded?: boolean;
+  credentialReady?: boolean;
 }) {
   const [clock, setClock] = useState(Date.now());
   const delivery = order.delivery;
@@ -280,7 +282,7 @@ export function IngredientDeliveryPanel({
       ) : (
         <p>Delivery completed. Confirmed stock is available to the Manufacturer for production.</p>
       )}
-      {supplier && stage === 1 && (
+      {supplier && credentialReady && stage === 1 && (
         <section
           className="grid gap-[12px] rounded-lg border border-[var(--c-border)] p-[16px]"
           aria-label="Choose delivery mode"
