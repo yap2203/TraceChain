@@ -318,4 +318,55 @@ describe('on-chain warehouse views', () => {
       readLogistics(f, manufacturer, false, false, false, false, 'browse'),
     ).rejects.toThrow('RPC timeout');
   });
+
+  it('skips validity, authorization, and locationStock reads in shipments view while keeping carrier visibility', async () => {
+    const f = gateway();
+    const events = f.events.getMockImplementation()!;
+    const read = f.read.getMockImplementation()!;
+    const carrier = '0x00000000000000000000000000000000000000aa';
+    const other = '0x00000000000000000000000000000000000000bb';
+    f.events.mockImplementation(async (contract, event) => {
+      if (event === 'CustodyPositionCreated') return [{ positionId: id('pos-1') }];
+      if (event === 'TransferCreated')
+        return [
+          { transferId: id('t-direct'), recipient: distributor },
+          { transferId: id('t-carrier'), recipient: other },
+        ];
+      return events(contract, event);
+    });
+    f.read.mockImplementation(async (contract, method, args) => {
+      if (method === 'getPosition')
+        return {
+          position: { batchId: id('ing-1'), supplier, distributor, location, unit: id('kg') },
+          reserved: '0',
+          available: '10',
+        };
+      if (method === 'getTransfer')
+        return args?.[0] === id('t-direct')
+          ? { productBatchId: id('p1'), sender: supplier, recipient: distributor, status: 2 }
+          : { productBatchId: id('p2'), sender: supplier, recipient: other, status: 1 };
+      if (method === 'productDeliveryCarrier')
+        return args?.[0] === id('t-carrier')
+          ? carrier
+          : '0x0000000000000000000000000000000000000000';
+      if (
+        [
+          'vehicleRegistration',
+          'dispatchLocation',
+          'receivingLocation',
+          'dispatchConfirmedBy',
+        ].includes(method)
+      )
+        return '';
+      if (method === 'reportedDispatchAt') return '100';
+      return read(contract, method, args);
+    });
+
+    const res = await readLogistics(f, carrier, false, false, true, false, 'shipments');
+    expect(res.productPositions).toEqual([]);
+    expect(res.shipments.map((s) => s.shipmentId)).toEqual([id('t-carrier')]);
+    expect(f.read.mock.calls.filter(([, m]) => m === 'isValidTraceabilitySource')).toHaveLength(0);
+    expect(f.read.mock.calls.filter(([, m]) => m === 'isAuthorized')).toHaveLength(0);
+    expect(f.read.mock.calls.filter(([, m]) => m === 'locationStock')).toHaveLength(0);
+  });
 });

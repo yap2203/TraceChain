@@ -1365,7 +1365,67 @@ export function ShipmentsWorkspace({
               offer={pickupOffer}
               data={data}
               onChanged={async () => {
-                await Promise.all([loadOffers(), load(true)]);
+                const ownerScope = authRequestScope();
+                const [offersResult, stateResult] = await Promise.all([
+                  getCustodyOffers(),
+                  load(true),
+                ]);
+                if (ownerScope !== authRequestScope()) return;
+                setCustodyOffers(offersResult.offers);
+                let target = offersResult.offers.find((entry) =>
+                  same(entry.offerId, pickupOffer.offerId),
+                );
+                let nextState = stateResult;
+                if (!target || target.status === 'SCHEDULED' || !target.shipmentId) {
+                  syncController.current?.abort();
+                  const controller = new AbortController();
+                  syncController.current = controller;
+                  const reconciled = await reconcileRecord(
+                    `custody-handoff:${pickupOffer.offerId}`,
+                    async () => {
+                      const [nextOffers, nextOrders] = await Promise.all([
+                        getCustodyOffers(),
+                        getOrders(focusedList ? 'shipment-workspace' : undefined, {
+                          refresh: true,
+                        }),
+                      ]);
+                      const updatedOffer = nextOffers.offers.find((entry) =>
+                        same(entry.offerId, pickupOffer.offerId),
+                      );
+                      if (
+                        !updatedOffer ||
+                        (updatedOffer.status === 'SCHEDULED' && !updatedOffer.shipmentId)
+                      ) {
+                        throw Object.assign(new Error('Handoff shipment still updating'), {
+                          status: 409,
+                          code: 'HANDOFF_INDEX_PENDING',
+                        });
+                      }
+                      return { nextOffers, nextOrders, updatedOffer };
+                    },
+                    controller.signal,
+                    {
+                      delays: [1500, 3000, 5000],
+                      pendingCode: 'HANDOFF_INDEX_PENDING',
+                      message:
+                        'Confirmed, but records are still updating. Retry loading; do not submit the handoff again.',
+                    },
+                  );
+                  if (ownerScope !== authRequestScope()) return;
+                  setCustodyOffers(reconciled.nextOffers.offers);
+                  setData(reconciled.nextOrders);
+                  target = reconciled.updatedOffer;
+                  nextState = reconciled.nextOrders;
+                }
+                if (target?.shipmentId) {
+                  const hasShipment = (nextState?.logistics?.shipments ?? []).some((entry) =>
+                    same(entry.shipmentId, target!.shipmentId),
+                  );
+                  if (hasShipment || target.status !== 'SCHEDULED') {
+                    setPickupOfferId('');
+                    navigateShipment(target.shipmentId);
+                  }
+                }
               }}
             />
           ) : (

@@ -62,7 +62,11 @@ it('keeps a confirmed handoff locked when refreshing its shipment fails', async 
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm handoff with MetaMask' }));
   });
-  expect(screen.getByText('Shipment refresh unavailable. Use Refresh above.')).toBeTruthy();
+  expect(
+    screen.getByText(
+      /Confirmed, but records are still updating\. Retry loading; do not submit the handoff again\./,
+    ),
+  ).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Confirm handoff with MetaMask' })).toBeNull();
   await act(async () => {
     expect(screen.queryByRole('button', { name: 'Refresh records' })).toBeNull();
@@ -196,4 +200,37 @@ it('never asks the sender for vehicle or arrival when the Distributor has not ar
     (screen.getByRole('button', { name: 'Confirm handoff with MetaMask' }) as HTMLButtonElement)
       .disabled,
   ).toBe(true);
+});
+
+it('shows read-only Retry loading on refresh timeout after confirmed handoff without re-submitting', async () => {
+  const arranged = { ...offer, vehicle: 'VAB 1234', expectedAt: offer.pickupAt + 7200 };
+  vi.mocked(prepareCustodyOffer).mockResolvedValueOnce({
+    transaction: { to: offer.sender, data: '0x01', chainId: 31337, value: '0x0' },
+  } as any);
+  vi.mocked(submitProductionTransaction).mockResolvedValueOnce({
+    hash: '0x' + 'aa'.repeat(32),
+  } as any);
+  const onChanged = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Confirmed, but records are still updating.'))
+    .mockResolvedValueOnce(undefined);
+
+  render(<CustodyPickupPanel offer={arranged} data={state(sender)} onChanged={onChanged} />);
+  fireEvent.click(screen.getByRole('checkbox'));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm handoff with MetaMask' }));
+  });
+
+  expect(
+    screen.getByText(
+      /Confirmed, but records are still updating\. Retry loading; do not submit the handoff again\./,
+    ),
+  ).toBeTruthy();
+  expect(submitProductionTransaction).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
+  });
+  expect(onChanged).toHaveBeenCalledTimes(2);
+  expect(submitProductionTransaction).toHaveBeenCalledTimes(1);
 });

@@ -129,10 +129,13 @@ export async function readLogistics(
     keptPositions,
     LOGISTICS_READ_CONCURRENCY,
     async ({ entry, result }) => {
-      const [sourceValid, distributorValid] = await Promise.all([
-        checkSource(String(result.position.batchId)),
-        checkDistributor(String(result.position.distributor)),
-      ]);
+      const [sourceValid, distributorValid] =
+        view === 'shipments'
+          ? [false, false]
+          : await Promise.all([
+              checkSource(String(result.position.batchId)),
+              checkDistributor(String(result.position.distributor)),
+            ]);
       return {
         ...result.position,
         positionId: entry.positionId,
@@ -271,11 +274,14 @@ export async function readLogistics(
   }
 
   // Phase 2c: fetch receivingLocation for received transfers (status === 2) to warehouse distributors.
-  const receivedForWarehouses = keptTransfers.filter(
-    ({ record }) =>
-      Number(record.status) === 2 &&
-      warehouseDistributors.has(String(record.recipient ?? '').toLowerCase()),
-  );
+  const receivedForWarehouses =
+    view === 'shipments'
+      ? []
+      : keptTransfers.filter(
+          ({ record }) =>
+            Number(record.status) === 2 &&
+            warehouseDistributors.has(String(record.recipient ?? '').toLowerCase()),
+        );
   const receivingLocationsByTransfer = new Map<string, string>();
   await mapBounded(receivedForWarehouses, LOGISTICS_READ_CONCURRENCY, async ({ event }) => {
     const location = String(await gateway.read('custody', 'receivingLocation', [event.transferId]));
@@ -350,13 +356,17 @@ export async function readLogistics(
     const withCarrier = await mapBounded(
       keptTransfers,
       LOGISTICS_READ_CONCURRENCY,
-      async ({ event, record }) => ({
-        event,
-        record,
-        carrier: productDeliverySupported
-          ? await gateway.read('custody', 'productDeliveryCarrier', [event.transferId])
-          : undefined,
-      }),
+      async ({ event, record }) => {
+        const directVisible = admin || same(record.sender, actor) || same(record.recipient, actor);
+        return {
+          event,
+          record,
+          carrier:
+            productDeliverySupported && !directVisible
+              ? await gateway.read('custody', 'productDeliveryCarrier', [event.transferId])
+              : undefined,
+        };
+      },
     );
     const visibleTransfers = withCarrier.filter(
       ({ record, carrier }) =>
@@ -371,19 +381,25 @@ export async function readLogistics(
       LOGISTICS_READ_CONCURRENCY,
       async ({ event, record, carrier }) => {
         const cachedTo = receivingLocationsByTransfer.get(String(event.transferId).toLowerCase());
-        const [vehicle, fromLocation, toLocation, confirmedBy, dispatchedAt] = await Promise.all([
-          gateway.read('custody', 'vehicleRegistration', [event.transferId]),
-          gateway.read('custody', 'dispatchLocation', [event.transferId]),
-          cachedTo !== undefined
-            ? Promise.resolve(cachedTo)
-            : gateway.read('custody', 'receivingLocation', [event.transferId]),
-          gateway.read('custody', 'dispatchConfirmedBy', [event.transferId]),
-          gateway.read('custody', 'reportedDispatchAt', [event.transferId]),
-        ]);
+        const [resolvedCarrier, vehicle, fromLocation, toLocation, confirmedBy, dispatchedAt] =
+          await Promise.all([
+            carrier !== undefined
+              ? Promise.resolve(carrier)
+              : productDeliverySupported
+                ? gateway.read('custody', 'productDeliveryCarrier', [event.transferId])
+                : Promise.resolve(undefined),
+            gateway.read('custody', 'vehicleRegistration', [event.transferId]),
+            gateway.read('custody', 'dispatchLocation', [event.transferId]),
+            cachedTo !== undefined
+              ? Promise.resolve(cachedTo)
+              : gateway.read('custody', 'receivingLocation', [event.transferId]),
+            gateway.read('custody', 'dispatchConfirmedBy', [event.transferId]),
+            gateway.read('custody', 'reportedDispatchAt', [event.transferId]),
+          ]);
         return {
           ...record,
           kind: 'product',
-          carrier,
+          carrier: resolvedCarrier,
           shipmentId: event.transferId,
           batchId: record.productBatchId,
           received: record.usable,
