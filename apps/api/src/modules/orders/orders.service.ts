@@ -4309,14 +4309,6 @@ export class OrdersService {
                         ? [{ resourceType: 'ORDER' as const, resourceId: shipment.orderId }]
                         : []),
                     ],
-                    linkedResources: [
-                      ...(linkedOfferId
-                        ? [{ resourceType: 'CUSTODY_OFFER' as const, resourceId: linkedOfferId }]
-                        : []),
-                      ...(typeof shipment.orderId === 'string' && shipment.orderId && !same(shipment.orderId, ZeroHash)
-                        ? [{ resourceType: 'ORDER' as const, resourceId: shipment.orderId }]
-                        : []),
-                    ],
                     batchId: shipmentBatchId,
                     ...(isProductShipment
                       ? { manufacturerWallet: shipment.sender }

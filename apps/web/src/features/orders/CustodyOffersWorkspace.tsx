@@ -1058,14 +1058,14 @@ export function CustodyOffersWorkspace({
             tabs={[
               {
                 value: 'current',
-                label: 'Ongoing custody',
+                label: 'Current',
                 count: receiver
                   ? matching.filter((row) => !row.history).length
                   : visible.filter((offer) => !isHistoryOffer(offer)).length,
               },
               {
                 value: 'history',
-                label: 'Past history',
+                label: 'History',
                 count: receiver
                   ? matching.filter((row) => row.history).length
                   : visible.filter((offer) => isHistoryOffer(offer)).length,
@@ -1170,7 +1170,7 @@ export function CustodyOffersWorkspace({
                       <EmptyState
                         icon={receiver ? <Inbox size={38} /> : <Package size={38} />}
                         title={
-                          tab === 'history' ? 'No past custody offers' : 'No ongoing custody offers'
+                          tab === 'history' ? 'No custody history' : 'No current custody offers'
                         }
                         sub={
                           tab === 'history'
