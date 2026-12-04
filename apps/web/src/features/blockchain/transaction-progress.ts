@@ -3,18 +3,20 @@ const pending = new Map<symbol, Stage>();
 const listeners = new Set<() => void>();
 let flow: { token: symbol; steps: string[]; completed: number; preparingLabel: string } | undefined;
 export const workflowProgress = () => flow;
-export type TransactionResult = { status: 'success' } | { status: 'failed'; reason: string };
+export type TransactionResult =
+  { status: 'success'; txHash?: string } | { status: 'failed'; reason: string };
 let result: TransactionResult | undefined;
 let resultTimer: ReturnType<typeof setTimeout> | undefined;
 /** Transactions confirmed since the last result, counting steps a resumed workflow had done. */
 let confirmed = 0;
+let lastTxHash: string | undefined;
 export const transactionResult = () => result;
 const publish = () => listeners.forEach((listener) => listener());
 /** Count of confirmed transactions; data read before the latest one is out of date. */
 let writes = 0;
 export const confirmedWrites = () => writes;
 /** Set between the confirmation and the page showing it; keeps the finished step names. */
-let update: { steps: string[] } | undefined;
+let update: { steps: string[]; txHash?: string } | undefined;
 export const pageUpdate = () => update;
 let refreshes = 0;
 let graceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -30,8 +32,10 @@ function clearResult() {
   update = undefined;
 }
 function showSuccess() {
+  const txHash = update?.txHash ?? lastTxHash;
   clearResult();
-  result = { status: 'success' };
+  result = { status: 'success', ...(txHash ? { txHash } : {}) };
+  lastTxHash = undefined;
   resultTimer = setTimeout(dismissTransactionResult, SUCCESS_MS);
   publish();
 }
@@ -53,7 +57,7 @@ export function dismissTransactionResult() {
 function showSuccessWhenIdle(steps: string[] = []) {
   if (!confirmed || pending.size || flow || result) return;
   confirmed = 0;
-  update = { steps };
+  update = { steps, ...(lastTxHash ? { txHash: lastTxHash } : {}) };
   graceTimer = setTimeout(() => {
     if (!refreshes) showSuccess();
   }, UPDATE_GRACE_MS);
@@ -137,10 +141,11 @@ export function beginTransaction() {
       pending.set(key, 'confirming');
       publish();
     },
-    succeed: () =>
+    succeed: (txHash?: string) =>
       settle(() => {
         confirmed += 1;
         writes += 1;
+        if (txHash) lastTxHash = txHash;
         showSuccessWhenIdle();
       }),
     fail: (reason: string) =>

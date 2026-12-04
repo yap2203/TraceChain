@@ -19,6 +19,7 @@ import {
   qrImageErrorMessage,
 } from '../custody-transfers/qr-reader';
 import { prepareLogistics, type OrdersState, type OrderRecord } from './orders.api';
+import { shortTxHash, transactionExplorerUrl } from '../blockchain/tx-explorer';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { PickupPlanPanel } from './PickupPlanPanel';
@@ -35,6 +36,7 @@ export function ProductDeliveryPanel({
   order,
   item,
   onChanged,
+  reconcile,
   initialQr = '',
   embedded = false,
   credentialReady = true,
@@ -43,6 +45,7 @@ export function ProductDeliveryPanel({
   order: OrderRecord;
   item?: OrderRecord;
   onChanged: () => Promise<void>;
+  reconcile?: (ready: (order: OrderRecord) => boolean, signal: AbortSignal) => Promise<boolean>;
   initialQr?: string;
   embedded?: boolean;
   credentialReady?: boolean;
@@ -76,9 +79,12 @@ export function ProductDeliveryPanel({
     [notice, setNotice] = useState('');
   const [selectionConfirmed, setSelectionConfirmed] = useState(false);
   const [refreshRequired, setRefreshRequired] = useState(false);
+  const [syncing, setSyncing] = useState<{ txHash?: string; status: 'syncing' | 'timeout' }>();
   const [credentialRequired, setCredentialRequired] = useState('');
+  const syncController = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
     setRefreshRequired(false);
+    setSyncing(undefined);
   }, [stage]);
   const [pickupReady, setPickupReady] = useState(false);
   const [requestEvidence, setRequestEvidence] = useState(false);
@@ -93,6 +99,7 @@ export function ProductDeliveryPanel({
       attempt.current++;
       uploadAttempt.current++;
       stop.current?.();
+      syncController.current?.abort();
     },
     [],
   );
@@ -108,6 +115,8 @@ export function ProductDeliveryPanel({
   useEffect(() => {
     setSelectionConfirmed(false);
     setRefreshRequired(false);
+    setSyncing(undefined);
+    syncController.current?.abort();
   }, [order.orderId, data.actor]);
   const check = (value: string) => {
     try {
@@ -131,13 +140,14 @@ export function ProductDeliveryPanel({
     if (initialQr && carrier && stage === 3) check(initialQr);
   }, [initialQr, carrier, stage]);
   const run = async (input: Record<string, unknown>) => {
-    if (lock.current || refreshRequired) return;
+    if (lock.current || refreshRequired || !!syncing) return;
     lock.current = true;
     setBusy(true);
     setError('');
     setNotice('');
     setCredentialRequired('');
     let mined = false;
+    let minedHash: string | undefined;
     try {
       const p = await prepareLogistics({
         ...input,
@@ -146,23 +156,39 @@ export function ProductDeliveryPanel({
       });
       const receipt = await submitProductionTransaction(p.transaction, data.actor);
       mined = true;
+      minedHash = receipt?.hash;
       if (input.action === 'product-order-select') setSelectionConfirmed(true);
-      setNotice(
-        `Product delivery action confirmed${receipt?.blockNumber ? ` in block #${receipt.blockNumber}` : ''} — syncing confirmed records…`,
-      );
+      setSyncing({ txHash: minedHash, status: 'syncing' });
+      if (reconcile) {
+        syncController.current?.abort();
+        const controller = new AbortController();
+        syncController.current = controller;
+        const action = String(input.action ?? '');
+        const ready = (nextOrder: OrderRecord) => {
+          const nextStage = Number(nextOrder.productDelivery?.stage ?? 0);
+          if (action === 'product-order-select') return nextStage >= 2;
+          if (action === 'product-order-respond')
+            return input.accept ? nextStage >= 3 : nextStage !== 2;
+          if (action === 'product-order-dispatch') return nextStage >= 4;
+          if (action === 'product-order-close')
+            return nextStage === 6 || Number(nextOrder.status) === 3;
+          return true;
+        };
+        await reconcile(ready, controller.signal);
+      }
       await onChanged();
+      setSyncing(undefined);
       setNotice('Product delivery action confirmed on-chain.');
     } catch (cause) {
-      if (mined) setRefreshRequired(true);
+      if (mined) {
+        setSyncing({ txHash: minedHash, status: 'timeout' });
+        setRefreshRequired(true);
+      }
       if ((cause as { code?: string }).code === 'PRODUCT_CREDENTIAL_REQUIRED') {
         setCredentialRequired((cause as Error).message);
         return;
       }
-      setError(
-        mined
-          ? 'Confirmed, but refresh failed. Refresh before submitting another action.'
-          : reportError(cause, 'Product delivery failed.'),
-      );
+      if (!mined) setError(reportError(cause, 'Product delivery failed.'));
     } finally {
       lock.current = false;
       setBusy(false);
@@ -274,10 +300,52 @@ export function ProductDeliveryPanel({
         </>
       )}
       {error && <Alert type="error" announce={false} message={error} />}
-      {refreshRequired && (
+      {syncing && (
+        <div className="grid gap-2" aria-live="polite">
+          <Alert
+            type={syncing.status === 'timeout' ? 'warning' : 'info'}
+            message={
+              syncing.status === 'timeout'
+                ? 'Confirmed, but records are still updating. Retry loading; do not submit again.'
+                : 'Transaction confirmed — updating records'
+            }
+          />
+          {(() => {
+            const url = transactionExplorerUrl(syncing.txHash);
+            const label = shortTxHash(syncing.txHash);
+            return url ? (
+              <a href={url} target="_blank" rel="noopener noreferrer">
+                View transaction ({label})
+              </a>
+            ) : label ? (
+              <small>Transaction: {label}</small>
+            ) : null;
+          })()}
+          {syncing.status === 'timeout' && (
+            <div>
+              <Btn
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  void onChanged()
+                    .then(() => {
+                      setSyncing(undefined);
+                      setRefreshRequired(false);
+                      setError('');
+                    })
+                    .catch(() => undefined)
+                }
+              >
+                Retry loading
+              </Btn>
+            </div>
+          )}
+        </div>
+      )}
+      {refreshRequired && !syncing && (
         <Alert
           type="info"
-          message="Transaction confirmed. Use Refresh above to update the delivery."
+          message="Confirmed, but records are still updating. Use Refresh above to update the delivery."
         />
       )}
       {notice && <Alert type="success" message={notice} />}

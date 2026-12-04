@@ -249,3 +249,42 @@ it('explains a dispatch refused until the Product Credential is registered', asy
   ).toBeTruthy();
   expect(m.sign).not.toHaveBeenCalled();
 });
+
+it('shows immediate confirmed-syncing feedback with tx hash, blocks duplicate submits and supports read-only retry on timeout', async () => {
+  const txHash = '0x' + 'cd'.repeat(32);
+  m.sign.mockResolvedValue({ hash: txHash, blockNumber: 9001 });
+  m.prepare.mockResolvedValue({
+    transaction: { chainId: 31337, to: distributor, data: '0x02', value: '0x0' },
+  });
+  let rejectReconcile!: (error: Error) => void;
+  const reconcile = vi.fn(
+    () =>
+      new Promise<boolean>((_resolve, reject) => {
+        rejectReconcile = reject;
+      }),
+  );
+  const onChanged = vi.fn().mockResolvedValue(undefined);
+  render(
+    <ProductDeliveryPanel
+      data={{ ...base, actor: distributor, role: 'DISTRIBUTOR' }}
+      order={{ ...order, productDelivery: { stage: 2, mode: 1, distributor } }}
+      onChanged={onChanged}
+      reconcile={reconcile}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Accept product delivery' }));
+  expect(await screen.findByText('Transaction confirmed — updating records')).toBeTruthy();
+  expect(screen.getByText(/0xcdcdcdcd/)).toBeTruthy();
+  expect(
+    (screen.getByRole('button', { name: 'Accept product delivery' }) as HTMLButtonElement).disabled,
+  ).toBe(true);
+  expect(m.sign).toHaveBeenCalledTimes(1);
+
+  rejectReconcile(new Error('timeout'));
+  expect(
+    await screen.findByText(/Confirmed, but records are still updating\. Retry loading/),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
+  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+  expect(m.sign).toHaveBeenCalledTimes(1);
+});

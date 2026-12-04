@@ -1287,3 +1287,83 @@ it('ignores an older upload failure, verifies the latest file and requires physi
   expect(mocks.prepare).not.toHaveBeenCalled();
   expect(mocks.sign).not.toHaveBeenCalled();
 });
+
+it('shows Transaction confirmed — updating records on receipt refresh failure with read-only retry and no resend', async () => {
+  const productShipmentId = '0x' + '55'.repeat(32);
+  const qr = encodeShipmentQr({
+    shipmentId: productShipmentId as `0x${string}`,
+    kind: 'product',
+    chainId: 31337,
+    ordersAddress,
+    publicAppUrl: 'http://localhost:5173',
+  });
+  const baseState = {
+    actor: manufacturer,
+    chainId: 31337,
+    ordersAddress,
+    warehouseSupported: true,
+    shipmentReviewSupported: true,
+    productDeliverySupported: true,
+    locations: [{ location: 'loc-1', company: manufacturer, label: 'Retail Store' }],
+    catalogue: [{ itemId: 'p1', name: 'Cocoa Bar', kind: 2, unit: 'each', batches: ['b1'] }],
+    orders: [],
+    logistics: {
+      warehouses: [],
+      positions: [],
+      productStock: [],
+      shipments: [
+        {
+          shipmentId: productShipmentId,
+          kind: 'product',
+          batchId: 'b1',
+          sender: supplier,
+          recipient: manufacturer,
+          quantity: '5',
+          received: '0',
+          unit: 'each',
+          status: 1,
+          toLocation: 'loc-1',
+        },
+      ],
+    },
+  };
+  mocks.get
+    .mockResolvedValueOnce(baseState)
+    .mockRejectedValueOnce(new Error('index lag'))
+    .mockResolvedValueOnce({
+      ...baseState,
+      logistics: {
+        ...baseState.logistics,
+        shipments: [{ ...baseState.logistics.shipments[0], status: 3, received: '5' }],
+      },
+    });
+  mocks.prepare.mockResolvedValue({
+    transaction: { chainId: 31337, to: manufacturer, data: '0x03', value: '0x0' },
+  });
+  mocks.sign.mockResolvedValue({ hash: '0x' + 'ee'.repeat(32), blockNumber: 42 });
+
+  render(
+    <ShipmentsWorkspace
+      role="retailer"
+      initialKind="product"
+      initialShipmentId={productShipmentId}
+      initialQr={qr}
+    />,
+  );
+  await screen.findByRole('button', { name: 'Confirm receipt with MetaMask' });
+  fireEvent.change(screen.getByLabelText(/Quantity physically received/), {
+    target: { value: '5' },
+  });
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }));
+
+  expect(
+    await screen.findByText(/Confirmed, but records are still updating\. Retry loading/),
+  ).toBeTruthy();
+  expect(screen.getByText(/0xeeeeeeee/)).toBeTruthy();
+  expect(mocks.sign).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
+  await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(3));
+  expect(mocks.sign).toHaveBeenCalledTimes(1);
+});

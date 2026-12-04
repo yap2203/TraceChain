@@ -220,7 +220,7 @@ function OrderCredentialPanel({
               {
                 pendingCode: 'BATCH_ATTACHMENT_PENDING',
                 message:
-                  'Approval confirmed. Updating the batch credential attachment; retry loading, do not approve again.',
+                  'Confirmed, but records are still updating. Retry loading; do not approve again.',
               },
             );
             if (active && ownerScope === authRequestScope()) {
@@ -231,7 +231,7 @@ function OrderCredentialPanel({
           } catch {
             if (active && ownerScope === authRequestScope())
               setError(
-                'Approval confirmed. Updating the batch credential attachment; retry loading, do not approve again.',
+                'Confirmed, but records are still updating. Retry loading; do not approve again.',
               );
           }
           return;

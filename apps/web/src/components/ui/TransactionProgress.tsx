@@ -9,6 +9,7 @@ import {
   transactionResult,
   workflowProgress,
 } from '../../features/blockchain/transaction-progress';
+import { shortTxHash, transactionExplorerUrl } from '../../features/blockchain/tx-explorer';
 import './transaction-progress.css';
 
 const STAGES = {
@@ -59,7 +60,7 @@ export function TransactionProgress() {
       aria-busy={Boolean(stage || update) && !failed}
       onCancel={(event) => {
         event.preventDefault();
-        if (failed) dismissTransactionResult();
+        if (failed || (update && !stage && !result)) dismissTransactionResult();
       }}
     >
       <div role={failed ? 'alert' : 'status'} aria-live="polite">
@@ -90,6 +91,24 @@ export function TransactionProgress() {
           ))}
         </ol>
       </div>
+      {update && !stage && !result && (
+        <div className="action-row">
+          {(() => {
+            const url = transactionExplorerUrl(update.txHash);
+            const label = shortTxHash(update.txHash);
+            return url ? (
+              <a href={url} target="_blank" rel="noopener noreferrer">
+                View transaction ({label})
+              </a>
+            ) : label ? (
+              <small>Tx: {label}</small>
+            ) : null;
+          })()}
+          <Button variant="secondary" onClick={dismissTransactionResult}>
+            Continue in background
+          </Button>
+        </div>
+      )}
       {failed && (
         <div className="action-row">
           <Button autoFocus onClick={dismissTransactionResult}>
@@ -115,7 +134,7 @@ function progressRows(
         state: 'active',
         title: 'Updating the page',
         detail:
-          'Your transaction is confirmed. New records can take about half a minute to appear.',
+          'Transaction confirmed — updating records. New records can take about half a minute to appear.',
       },
     ];
   if (result?.status === 'failed')

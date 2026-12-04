@@ -28,6 +28,9 @@ import {
   submitProductionTransaction,
   WorkflowRefreshPendingError,
 } from '../production-flow/production-flow.transaction';
+import { reconcileRecord } from '../blockchain/reconcile-record';
+import { shortTxHash, transactionExplorerUrl } from '../blockchain/tx-explorer';
+import { authRequestScope } from '../auth/auth-request-scope';
 import { ProductQrDisplay } from '../product-traceability/ProductQrDisplay';
 import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
@@ -175,6 +178,8 @@ export function ShipmentsWorkspace({
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState<{ txHash?: string; status: 'syncing' | 'timeout' }>();
+  const syncController = useRef<AbortController | undefined>(undefined);
   const [custodyOffers, setCustodyOffers] = useState<CustodyOffer[]>([]),
     [pickupOfferId, setPickupOfferId] = useState(initialOfferId);
   // Offers also name the other company's sites, so load them wherever shipments are listed.
@@ -238,6 +243,7 @@ export function ShipmentsWorkspace({
       try {
         const result = await getOrders(focusedList ? 'shipment-workspace' : undefined, { refresh });
         if (generation === loadGeneration.current) setData(result);
+        return result;
       } catch (cause) {
         if (generation === loadGeneration.current) setRefreshFailed(true);
         throw cause;
@@ -258,6 +264,7 @@ export function ShipmentsWorkspace({
       cameraAttempt.current++;
       uploadAttempt.current++;
       stop.current?.();
+      syncController.current?.abort();
     };
   }, [load]);
   const warehouse = data?.logistics;
@@ -357,7 +364,7 @@ export function ShipmentsWorkspace({
   const item = (id?: string) =>
     data?.catalogue.find((entry) => entry.batches?.some((batch: string) => same(batch, id)));
   const shipmentItem = item(shipment?.batchId);
-  const run = async (operation: () => Promise<void>) => {
+  const run = async (operation: () => Promise<unknown>) => {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -372,21 +379,76 @@ export function ShipmentsWorkspace({
       lock.current = false;
     }
   };
-  const sign = async (prepared: Awaited<ReturnType<typeof prepareOrder>>) => {
-    await submitProductionTransaction(prepared.transaction, data!.actor);
-    setNotice('Transaction confirmed.');
-    // Chain events count after the confirmation window; refresh once it passes.
-    setTimeout(() => void load(true).catch(() => undefined), 30_000);
+  const sign = async (
+    prepared: Awaited<ReturnType<typeof prepareOrder>>,
+    expectStatusChange = true,
+  ) => {
+    const previousStatus = shipment?.status;
+    const targetShipmentId = shipment?.shipmentId;
+    const ownerScope = authRequestScope();
+    const receipt = await submitProductionTransaction(prepared.transaction, data!.actor);
+    setSyncing({ txHash: receipt?.hash, status: 'syncing' });
+    setNotice('Transaction confirmed — updating records');
+    let refreshed: OrdersState | undefined;
     try {
-      await load(true);
+      refreshed = await load(true);
     } catch {
+      setSyncing({ txHash: receipt?.hash, status: 'timeout' });
       throw new WorkflowRefreshPendingError();
     }
+    if (expectStatusChange && targetShipmentId && previousStatus !== undefined) {
+      const currentRow = refreshed?.logistics?.shipments.find((entry) =>
+        same(entry.shipmentId, targetShipmentId),
+      );
+      if (currentRow && Number(currentRow.status) === Number(previousStatus)) {
+        syncController.current?.abort();
+        const controller = new AbortController();
+        syncController.current = controller;
+        void (async () => {
+          try {
+            const reconciled = await reconcileRecord(
+              `shipment:${targetShipmentId}`,
+              async () => {
+                const next = await getOrders(focusedList ? 'shipment-workspace' : undefined, {
+                  refresh: true,
+                });
+                const row = next.logistics?.shipments.find((entry) =>
+                  same(entry.shipmentId, targetShipmentId),
+                );
+                if (!row || Number(row.status) === Number(previousStatus)) {
+                  throw Object.assign(new Error('Shipment still updating'), {
+                    status: 409,
+                    code: 'SHIPMENT_INDEX_PENDING',
+                  });
+                }
+                return next;
+              },
+              controller.signal,
+              {
+                pendingCode: 'SHIPMENT_INDEX_PENDING',
+                message:
+                  'Confirmed, but records are still updating. Retry loading; do not submit again.',
+              },
+            );
+            if (ownerScope === authRequestScope()) {
+              setData(reconciled);
+              setSyncing(undefined);
+            }
+          } catch {
+            if (ownerScope === authRequestScope()) {
+              setSyncing({ txHash: receipt?.hash, status: 'timeout' });
+            }
+          }
+        })();
+        return;
+      }
+    }
+    if (ownerScope === authRequestScope()) setSyncing(undefined);
   };
   const submit = async (values: Record<string, unknown>) => {
     const prepared = await prepareLogistics({ operationId: crypto.randomUUID(), ...values });
     try {
-      await sign(prepared);
+      await sign(prepared, values.action !== 'warehouse-decision');
     } catch (cause) {
       if (
         cause instanceof WorkflowRefreshPendingError &&
@@ -548,7 +610,7 @@ export function ShipmentsWorkspace({
   const stock =
     kind === 'ingredient'
       ? stockItems.find((entry) => entry.batchId === batchId)
-      : warehouse?.productStock.find((entry) => entry.batchId === batchId);
+      : (warehouse?.productStock ?? []).find((entry) => entry.batchId === batchId);
   const distributorWarehouse = (warehouse?.warehouses ?? []).find((entry) =>
     same(entry.distributor, distributor),
   );
@@ -1118,6 +1180,47 @@ export function ShipmentsWorkspace({
       )}
       {error && <Alert type="error" announce={false} message={error} />}{' '}
       {notice && <Alert type="success" message={notice} />}
+      {syncing && (
+        <div role="status" className="grid gap-2">
+          <Alert
+            type={syncing.status === 'timeout' ? 'warning' : 'info'}
+            message={
+              syncing.status === 'timeout'
+                ? 'Confirmed, but records are still updating. Retry loading; do not submit again.'
+                : 'Transaction confirmed — updating records'
+            }
+          />
+          {(() => {
+            const url = transactionExplorerUrl(syncing.txHash);
+            const label = shortTxHash(syncing.txHash);
+            return url ? (
+              <a href={url} target="_blank" rel="noopener noreferrer">
+                View transaction ({label})
+              </a>
+            ) : label ? (
+              <small>Transaction: {label}</small>
+            ) : null;
+          })()}
+          {syncing.status === 'timeout' && (
+            <div>
+              <Btn
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  void load(true)
+                    .then(() => {
+                      setSyncing(undefined);
+                      setError('');
+                    })
+                    .catch(() => undefined)
+                }
+              >
+                Retry loading
+              </Btn>
+            </div>
+          )}
+        </div>
+      )}
       {!data.shipmentReviewSupported && (
         <Alert
           type="warning"
@@ -1224,7 +1327,7 @@ export function ShipmentsWorkspace({
                       label: siteName.trim(),
                       address: siteAddress.trim(),
                     });
-                    await sign(prepared);
+                    await sign(prepared, false);
                     location = prepared.resultId;
                     setExistingSite(location);
                   }
@@ -1309,7 +1412,9 @@ export function ShipmentsWorkspace({
                 data={data}
                 order={productDeliveryOrder}
                 item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
-                onChanged={load}
+                onChanged={async () => {
+                  await load(true);
+                }}
                 initialQr={same(productDeliveryOrder.orderId, initialOrderId) ? initialQr : ''}
               />
             ) : (
@@ -1318,7 +1423,9 @@ export function ShipmentsWorkspace({
                 data={data}
                 order={productDeliveryOrder}
                 item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
-                onChanged={load}
+                onChanged={async () => {
+                  await load(true);
+                }}
               />
             )}
           </OrderDetailRegion>

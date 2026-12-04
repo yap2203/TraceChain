@@ -5,6 +5,7 @@ import { Alert, Btn, TechnicalDetails } from '../workspaces/shared/ui';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { authRequestScope, subscribeAuthRequestScope } from '../auth/auth-request-scope';
 import { reconcileRecord } from '../blockchain/reconcile-record';
+import { shortTxHash, transactionExplorerUrl } from '../blockchain/tx-explorer';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { apiBase, failRequest } from './order-credential.api';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
@@ -25,6 +26,7 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
   const [detail, setDetail] = useState<Detail>(),
     [error, setError] = useState(''),
     [phase, setPhase] = useState(''),
+    [txHash, setTxHash] = useState<string>(),
     [reload, setReload] = useState(0),
     [pending, setPending] = useState(false);
   const active = useRef(0),
@@ -63,12 +65,22 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
     setDetail(undefined);
     setError('');
     setPhase('');
+    setTxHash(undefined);
     setPending(false);
     read(abort.signal).then(
       (d) => {
         if (active.current !== generation) return;
         setDetail(d);
-        setPending(marker(d) && d.status === 'PENDING');
+        const hasMarker = marker(d) && d.status === 'PENDING';
+        setPending(hasMarker);
+        if (hasMarker) {
+          try {
+            const saved = JSON.parse(sessionStorage.getItem(key(d)) ?? 'null') as {
+              hash?: string;
+            } | null;
+            if (saved?.hash) setTxHash(saved.hash);
+          } catch {}
+        }
         if (d.status !== 'PENDING') save(d);
       },
       (e) => {
@@ -95,8 +107,7 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
       controller.current!.signal,
       {
         pendingCode: 'BATCH_INDEX_PENDING',
-        message:
-          'The registration transaction is known, but its status has not updated. Retry loading; do not register again.',
+        message: 'Confirmed, but records are still updating. Retry loading; do not register again.',
       },
     );
     if (generation === active.current) {
@@ -114,7 +125,7 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
     setError('');
     try {
       if (marker(d)) {
-        setPhase('Updating credential records…');
+        setPhase('Transaction confirmed — updating records');
         let tracked: { hash?: string } | undefined;
         try {
           tracked = JSON.parse(sessionStorage.getItem(key(d)) ?? 'null');
@@ -157,20 +168,23 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
       if (!prepared.transaction) throw new Error('The registration transaction was not provided.');
       setPhase('Confirm Batch VC registration in MetaMask');
       let submittedHash: string | undefined;
-      await submitProductionTransaction(prepared.transaction, d.actorWallet, {
+      const receipt = await submitProductionTransaction(prepared.transaction, d.actorWallet, {
         onSubmitted: (hash) => {
           submittedHash = hash;
           save(d, { phase: 'submitted', hash, batchId });
           if (generation === active.current) {
+            setTxHash(hash);
             setPending(true);
             setPhase('Waiting for confirmation…');
           }
         },
       });
-      save(d, { phase: 'confirmed', hash: submittedHash, batchId });
+      const confirmedHash = receipt?.hash ?? submittedHash;
+      save(d, { phase: 'confirmed', hash: confirmedHash, batchId });
       if (generation !== active.current) return;
+      if (confirmedHash) setTxHash(confirmedHash);
       setPending(true);
-      setPhase('Transaction confirmed. Updating credential records…');
+      setPhase('Transaction confirmed — updating records');
       await reconcile(d, generation);
     } catch (e) {
       if (generation === active.current) {
@@ -204,9 +218,24 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
       )}
       {error && <Alert type="warning" message={error} />}
       {phase && <p role="status">{phase}</p>}
+      {txHash &&
+        (pending || phase) &&
+        (() => {
+          const url = transactionExplorerUrl(txHash);
+          const label = shortTxHash(txHash);
+          return url ? (
+            <p>
+              <a href={url} target="_blank" rel="noopener noreferrer">
+                View transaction ({label})
+              </a>
+            </p>
+          ) : label ? (
+            <p>Transaction: {label}</p>
+          ) : null;
+        })()}
       {pending && !phase && (
         <p role="status">
-          Registration submitted. Retry loading to check its result; do not register again.
+          Confirmed, but records are still updating. Retry loading; do not register again.
         </p>
       )}
       {detail?.expired && (

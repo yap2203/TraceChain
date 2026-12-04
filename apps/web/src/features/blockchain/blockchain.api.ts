@@ -336,7 +336,7 @@ export async function sendPreparedTransaction(
         try {
           const receipt = await wait(...args);
           if (receipt?.status === 1) {
-            progress.succeed();
+            progress.succeed(receipt.hash);
             invalidateNavigationActions(undefined, receipt.blockNumber);
           } else if (receipt?.status === 0)
             progress.fail('The mined transaction failed. Refresh the record before retrying.');
