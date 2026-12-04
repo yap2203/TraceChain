@@ -85,6 +85,8 @@ const statusVariant: Record<CustodyOffer['status'], BadgeVariant> = {
 };
 const inShipment = (offer: CustodyOffer) =>
   ['SCHEDULED', 'DISPATCHED', 'RECEIVED'].includes(offer.status);
+const isHistoryOffer = (offer: CustodyOffer) =>
+  ['RECEIVED', 'REJECTED', 'EXPIRED'].includes(offer.status);
 // Whose move it is on this page: only the Distributor, until pickup is arranged.
 const isMyTurn = (offer: CustodyOffer, receiver: boolean) =>
   receiver && ['REQUESTED', 'ACCEPTED'].includes(offer.status);
@@ -668,7 +670,8 @@ export function CustodyOffersWorkspace({
       .includes(needle),
   );
   const shownRows = matching.filter((row) => row.history === (tab === 'history'));
-  const resultCount = receiver ? shownRows.length : visible.length;
+  const shownOffers = visible.filter((offer) => isHistoryOffer(offer) === (tab === 'history'));
+  const resultCount = receiver ? shownRows.length : shownOffers.length;
   const stockOptions: EntityOption[] = stock.map((item) => {
     const detail = item.batchDetails?.find((entry: { batchId?: string }) =>
       same(entry.batchId, item.batchId),
@@ -1048,25 +1051,27 @@ export function CustodyOffersWorkspace({
               )}
             </Card>
           )}
-          {receiver && (
-            <StatusTabs
-              label="Custody records"
-              value={tab}
-              onChange={setTab}
-              tabs={[
-                {
-                  value: 'current',
-                  label: 'Current',
-                  count: matching.filter((row) => !row.history).length,
-                },
-                {
-                  value: 'history',
-                  label: 'History',
-                  count: matching.filter((row) => row.history).length,
-                },
-              ]}
-            />
-          )}
+          <StatusTabs
+            label={receiver ? 'Custody records' : 'Custody offers'}
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              {
+                value: 'current',
+                label: 'Ongoing custody',
+                count: receiver
+                  ? matching.filter((row) => !row.history).length
+                  : visible.filter((offer) => !isHistoryOffer(offer)).length,
+              },
+              {
+                value: 'history',
+                label: 'Past history',
+                count: receiver
+                  ? matching.filter((row) => row.history).length
+                  : visible.filter((offer) => isHistoryOffer(offer)).length,
+              },
+            ]}
+          />
           <Card padding="0">
             {receiver ? (
               <PaginatedRecords
@@ -1154,17 +1159,23 @@ export function CustodyOffersWorkspace({
                 }
               </PaginatedRecords>
             ) : (
-              <PaginatedRecords records={visible} resetKey={search} label="Custody offer pages">
+              <PaginatedRecords
+                records={shownOffers}
+                resetKey={`${tab}:${search}`}
+                label="Custody offer pages"
+              >
                 {(page) => (
                   <>
-                    {!visible.length ? (
+                    {!shownOffers.length ? (
                       <EmptyState
                         icon={receiver ? <Inbox size={38} /> : <Package size={38} />}
-                        title="No custody offers"
+                        title={
+                          tab === 'history' ? 'No past custody offers' : 'No ongoing custody offers'
+                        }
                         sub={
-                          receiver
-                            ? 'Offers from Suppliers and Manufacturers will appear here.'
-                            : 'Your custody offers and their pickup stages will appear here.'
+                          tab === 'history'
+                            ? 'Completed, rejected, or expired custody offers will appear here.'
+                            : 'Active custody offers and their pickup stages will appear here.'
                         }
                       />
                     ) : (

@@ -480,6 +480,7 @@ function canActorRequestVp(
 export function buildCredentialPanel(input: {
   resourceType: CustodyVpResourceType;
   resourceId: string;
+  linkedResources?: Array<{ resourceType: CustodyVpResourceType; resourceId: string }>;
   batchId?: string;
   supplierWallet?: string;
   manufacturerWallet?: string;
@@ -491,14 +492,20 @@ export function buildCredentialPanel(input: {
 }): CredentialPanel {
   const actorRole = normalizeActorRole(input.actorRole);
   const items: CredentialPanelItem[] = [];
+  const matchesResource = (vp: CustodyVpRequestSummary) =>
+    (vp.resourceType === input.resourceType && same(vp.resourceId, input.resourceId)) ||
+    (input.linkedResources ?? []).some(
+      (linked) => vp.resourceType === linked.resourceType && same(vp.resourceId, linked.resourceId),
+    );
   const vps = (input.vpRequests ?? []).filter(
     (vp) =>
-      (vp.resourceType === input.resourceType && same(vp.resourceId, input.resourceId)) ||
+      matchesResource(vp) ||
       ((vp.credentialKind === 'INGREDIENT_BATCH' || vp.credentialKind === 'PRODUCT_BATCH') &&
         !!input.batchId &&
         !!vp.batchId &&
         same(vp.batchId, input.batchId) &&
-        same(vp.resourceId, input.resourceId)),
+        (same(vp.resourceId, input.resourceId) ||
+          (input.linkedResources ?? []).some((linked) => same(vp.resourceId, linked.resourceId)))),
   );
 
   const pickLatestVp = (kind: CustodyVpCredentialKind, holderWallet: string) => {
@@ -583,7 +590,9 @@ export function buildCredentialPanel(input: {
     items.push({
       id: `company:${company.roleLabel.toLowerCase()}:${company.wallet.toLowerCase()}`,
       credentialKind: 'COMPANY_ROLE',
-      label: `${company.roleLabel} Company Role`,
+      label: company.companyName
+        ? `${company.roleLabel}: ${company.companyName}`
+        : `${company.roleLabel} Company Role`,
       holderWallet: company.wallet,
       holderRole,
       mandatory: false,
@@ -660,6 +669,25 @@ export class CustodyCredentialVpService
     });
 
     const now = this.now();
+    const existing = await this.listForActor(actor);
+    const duplicate = existing.find(
+      (vp) =>
+        (vp.status === 'REQUESTED' || vp.status === 'SUBMITTED') &&
+        vp.expiresAt > now &&
+        vp.resourceType === input.resourceType &&
+        same(vp.resourceId, input.resourceId) &&
+        same(vp.holderWallet, holderWallet) &&
+        vp.credentialKind === input.credentialKind &&
+        (!resolvedBatchId || !vp.batchId || same(vp.batchId, resolvedBatchId)),
+    );
+    if (duplicate) {
+      throw new CustodyCredentialVpError(
+        'VP_REQUEST_ALREADY_PENDING',
+        'A verifiable presentation request is already pending or awaiting verification for this credential.',
+        409,
+      );
+    }
+
     const expiresAt = input.expiresAt ?? now + DAY;
     if (expiresAt <= now || expiresAt > now + 7 * DAY) {
       throw new CustodyCredentialVpError(

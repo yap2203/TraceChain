@@ -656,8 +656,10 @@ it('surfaces Custody VP list errors and formats structured claims, friendly labe
   fireEvent.click(screen.getByRole('button', { name: /Review custody VP request/ }));
   expect(await screen.findByText('Select claims to disclose')).toBeTruthy();
 
-  // Mandatory always-claims (ingredientName) are excluded from the selectable toggle list
-  expect(screen.queryByRole('switch', { name: /Share Ingredient name/i })).toBeNull();
+  // Mandatory always-claims (ingredientName) are shown as locked required switches
+  const ingredientSwitch = screen.getByRole('switch', { name: /Share Ingredient name/i }) as HTMLButtonElement;
+  expect(ingredientSwitch.disabled).toBe(true);
+  expect(ingredientSwitch.getAttribute('aria-checked')).toBe('true');
   expect(screen.getByRole('switch', { name: /Share Country of origin/i }).getAttribute('aria-checked')).toBe('true');
 
   // Structured claims are formatted cleanly without [object Object]

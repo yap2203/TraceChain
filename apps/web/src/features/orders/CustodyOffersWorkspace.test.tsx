@@ -403,7 +403,7 @@ it('shows Supplier and Manufacturer handovers once each, including ones with no 
       <CustodyOffersWorkspace role="distributor" receiver />
     </MemoryRouter>,
   );
-  fireEvent.click(await screen.findByRole('button', { name: /History\s*2/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /Past history\s*2/i }));
   expect(screen.getByText('Chain ingredient')).toBeTruthy();
   expect(screen.getByText('Actual product')).toBeTruthy();
   expect(screen.getByText('Supplier')).toBeTruthy();

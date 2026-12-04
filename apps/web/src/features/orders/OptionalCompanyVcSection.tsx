@@ -86,12 +86,12 @@ export function lifecycleStatusBadge(
 
 const VP_STATUS_BADGE: Record<CredentialVpStatus, { label: string; variant: BadgeVariant }> = {
   NOT_DISCLOSED: { label: 'Not disclosed', variant: 'default' },
-  REQUEST_PENDING: { label: 'Request pending', variant: 'requested' },
+  REQUEST_PENDING: { label: 'Request pending', variant: 'pending' },
   REJECTED: { label: 'Rejected', variant: 'rejected' },
-  SUBMITTED: { label: 'Submitted', variant: 'pending' },
+  SUBMITTED: { label: 'Submitted', variant: 'shared' },
   VERIFIED: { label: 'Verified', variant: 'verified' },
   VERIFICATION_FAILED: { label: 'Verification failed', variant: 'invalid' },
-  EXPIRED: { label: 'Expired', variant: 'expired' },
+  EXPIRED: { label: 'Expired', variant: 'rejected' },
   REVOKED: { label: 'Revoked', variant: 'revoked' },
 };
 

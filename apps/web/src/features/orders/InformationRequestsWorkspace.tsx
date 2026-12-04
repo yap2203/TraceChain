@@ -60,9 +60,13 @@ import {
 } from '../production-flow/production-flow.api';
 import { workspaceSection, type WorkspaceRole } from '../workspaces/workspace-navigation';
 import { workspacePath } from '../workspaces/workspace-paths';
-import { Building2, ClipboardList } from 'lucide-react';
+import { Building2, ClipboardList, FileCheck2, Package, ShieldCheck } from 'lucide-react';
 import {
+  EvidenceCard,
+  EvidenceOutcome,
   EvidenceSummaryCard,
+  FieldPairs,
+  IdentifierFields,
   IssuerCard,
   RequestSummary,
   evidenceDateFields,
@@ -90,6 +94,7 @@ import {
   EvidenceNextStep,
   SharedClaims,
   friendlyClaim,
+  technicalClaim,
   DeadlineCell,
   EvidenceStatusSelect,
   matchesStatusFilter,
@@ -1199,10 +1204,10 @@ const RESOURCE_TYPE_LABELS: Record<string, string> = {
 
 function vpStatusVariant(status: CustodyVpRequest['status']) {
   if (status === 'VERIFIED') return 'verified' as const;
-  if (status === 'EXPIRED') return 'expired' as const;
+  if (status === 'EXPIRED' || status === 'REJECTED' || status === 'VERIFICATION_FAILED')
+    return 'rejected' as const;
   if (status === 'REVOKED') return 'revoked' as const;
-  if (status === 'REJECTED' || status === 'VERIFICATION_FAILED') return 'rejected' as const;
-  if (status === 'REQUESTED') return 'requested' as const;
+  if (status === 'SUBMITTED') return 'shared' as const;
   return 'pending' as const;
 }
 
@@ -1348,7 +1353,7 @@ function CustodyVpRequestRow({
       </td>
       <td>
         <span className="evidence-table__stack">
-          <Badge size="xs" variant="default" label={vpCategoryLabel(req.credentialKind)} />
+          <strong>{vpCategoryLabel(req.credentialKind)}</strong>
           <small title={req.purpose}>{req.purpose}</small>
         </span>
       </td>
@@ -1532,6 +1537,9 @@ function CustodyVpDetailCard({
 
   const alwaysClaims = vpAlwaysClaims(req.credentialKind);
   const alwaysSet = new Set(alwaysClaims);
+  const mandatoryKeys = material
+    ? Object.keys(material.claims ?? {}).filter((key) => alwaysSet.has(key))
+    : [];
   const selectableKeys = material
     ? Object.keys(material.claims ?? {}).filter(
         (key) =>
@@ -1541,170 +1549,235 @@ function CustodyVpDetailCard({
             (req.requestedClaims.includes('certifications') && key.startsWith('certification_'))),
       )
     : [];
+  const source = vpResourceLink(role, req);
+  const isCompany = req.credentialKind === 'COMPANY_ROLE';
+  const HeaderIcon = isCompany ? Building2 : Package;
+  const issuerDid =
+    (typeof material?.claims?.issuerDid === 'string' && material.claims.issuerDid) ||
+    (typeof req.disclosedClaims?.issuerDid === 'string' && req.disclosedClaims.issuerDid) ||
+    '';
+  const issuerName =
+    (typeof material?.claims?.issuerName === 'string' && material.claims.issuerName) ||
+    (typeof req.disclosedClaims?.issuerName === 'string' && req.disclosedClaims.issuerName) ||
+    undefined;
+  const disclosedEntries = Object.entries(req.disclosedClaims ?? {}).filter(
+    ([key]) => key !== 'issuerDid' && key !== 'issuerName',
+  );
+  const readableDisclosed = disclosedEntries
+    .filter(([key]) => !technicalClaim(key))
+    .map(([key, value]) => ({
+      label: vpClaimLabel(req.credentialKind, key),
+      value: formatStructuredClaimValue(key, value) ?? 'Undisclosed',
+    }));
+  const technicalDisclosed = disclosedEntries
+    .filter(([key]) => technicalClaim(key))
+    .map(([key, value]) => ({
+      label: vpClaimLabel(req.credentialKind, key),
+      value: formatStructuredClaimValue(key, value) ?? '',
+    }));
+
+  const requestSummary = (
+    <RequestSummary
+      requester={{
+        name: isHolder ? counterparty.name : 'Your company',
+        wallet: isHolder ? req.requester : actor,
+      }}
+      provider={{
+        name: isHolder ? 'Your company' : counterparty.name,
+        wallet: isHolder ? actor : req.holderWallet,
+      }}
+      facts={[
+        {
+          label: 'Request for',
+          value: source.to ? (
+            <Link to={source.to} style={{ color: 'var(--c-teal)', fontWeight: 600 }}>
+              {source.label} →
+            </Link>
+          ) : (
+            source.label
+          ),
+        },
+        {
+          label: 'Request deadline',
+          value: new Date(req.expiresAt * 1000).toLocaleString(),
+        },
+      ]}
+      purpose={req.purpose}
+      requested={req.requestedClaims.map((c) => ({
+        claim: c,
+        label: vpClaimLabel(req.credentialKind, c),
+        required: true,
+        state:
+          req.status === 'VERIFIED' || req.status === 'SUBMITTED'
+            ? ('shared' as const)
+            : req.status === 'REJECTED'
+              ? ('notShared' as const)
+              : ('requested' as const),
+      }))}
+    />
+  );
 
   return (
-    <Card>
-      <div style={{ display: 'grid', gap: '1rem' }}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'flex-start',
-            gap: '0.75rem',
-            flexWrap: 'wrap',
-          }}
+    <EvidenceDetailLayout aside={requestSummary} asideTitle="Request summary" asideIcon={ClipboardList}>
+      <EvidenceSummaryCard
+        icon={HeaderIcon}
+        title={isHolder ? `Requested by ${counterparty.name}` : `Requested from ${counterparty.name}`}
+        subtitle={counterparty.meta}
+        context={vpCategoryLabel(req.credentialKind)}
+        badges={<Badge variant={vpStatusVariant(req.status)} label={vpStatusLabel(req.status)} />}
+      >
+        <EvidenceOutcome
+          tone={
+            req.status === 'VERIFIED'
+              ? 'done'
+              : req.status === 'REJECTED' || req.status === 'EXPIRED' || req.status === 'VERIFICATION_FAILED'
+                ? 'closed'
+                : (isRequester && req.status === 'SUBMITTED') || (isHolder && req.status === 'REQUESTED')
+                  ? 'action'
+                  : 'waiting'
+          }
+          title={
+            req.status === 'VERIFIED'
+              ? 'Presentation verified'
+              : req.status === 'SUBMITTED'
+                ? isRequester
+                  ? 'Ready to verify presentation'
+                  : 'Presentation submitted'
+                : req.status === 'REQUESTED'
+                  ? isHolder
+                    ? 'Review and select claims to disclose'
+                    : 'Waiting for holder response'
+                  : vpStatusLabel(req.status)
+          }
+          message={
+            req.status === 'VERIFIED'
+              ? 'Verification is complete. No further action is required for this request.'
+              : req.status === 'SUBMITTED'
+                ? isRequester
+                  ? 'The holder submitted a verifiable presentation. Verify it to complete this request.'
+                  : 'Waiting for the requester to verify the submitted presentation.'
+                : req.status === 'REQUESTED'
+                  ? isHolder
+                    ? 'Mandatory binding fields stay locked. Toggle the requested fields you choose to share.'
+                    : 'The holder will review your request and respond with a verifiable presentation.'
+                  : 'This request is closed.'
+          }
+        />
+      </EvidenceSummaryCard>
+
+      {notice && <Alert type="success" message={notice} />}
+      {error && <Alert type="error" message={error} />}
+
+      {issuerDid && <IssuerCard issuer={{ did: issuerDid, name: issuerName }} />}
+
+      {disclosedEntries.length > 0 && (
+        <EvidenceCard
+          icon={ShieldCheck}
+          title={isCompany ? 'Shared company information' : 'Shared credential information'}
+          meta={`${disclosedEntries.length} ${disclosedEntries.length === 1 ? 'field' : 'fields'} shared`}
         >
-          <div style={{ display: 'grid', gap: '0.35rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <Badge size="xs" variant="default" label={vpCategoryLabel(req.credentialKind)} />
-              <span style={{ fontSize: '0.84rem', color: 'var(--c-text2)' }}>
-                {RESOURCE_TYPE_LABELS[req.resourceType] ?? formatRole(req.resourceType)}
-              </span>
-              {vpResourceLink(role, req).to && (
-                <Link
-                  to={vpResourceLink(role, req).to!}
-                  style={{ fontSize: '0.84rem', color: 'var(--c-teal)', fontWeight: 600 }}
-                >
-                  Open {vpResourceLink(role, req).label.toLowerCase()} →
-                </Link>
-              )}
-            </div>
-            <h2 style={{ margin: 0, fontSize: '1.125rem' }}>
-              {isHolder ? `Requested by ${counterparty.name}` : `Requested from ${counterparty.name}`}
-            </h2>
-            {counterparty.meta && (
-              <span style={{ fontSize: '0.84rem', color: 'var(--c-text2)' }}>
-                {counterparty.meta}
-              </span>
-            )}
-          </div>
-          <Badge variant={vpStatusVariant(req.status)} label={vpStatusLabel(req.status)} />
-        </div>
+          {readableDisclosed.length > 0 && <FieldPairs fields={readableDisclosed} />}
+          {technicalDisclosed.length > 0 && (
+            <IdentifierFields title="Digital identity & batch identifiers" fields={technicalDisclosed} />
+          )}
+        </EvidenceCard>
+      )}
 
-        <div style={{ display: 'grid', gap: '0.35rem' }}>
-          <strong style={{ fontSize: '0.84rem', color: 'var(--c-text2)' }}>Purpose</strong>
-          <p style={{ margin: 0, fontSize: '0.9375rem', color: 'var(--c-text)' }}>{req.purpose}</p>
-        </div>
-
-        {req.requestedClaims.length > 0 && (
-          <div style={{ display: 'grid', gap: '0.35rem' }}>
-            <strong style={{ fontSize: '0.84rem', color: 'var(--c-text2)' }}>
-              Requested claims
-            </strong>
-            <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text)' }}>
-              {req.requestedClaims.map((c) => vpClaimLabel(req.credentialKind, c)).join(', ')}
-            </p>
-          </div>
-        )}
-
-        {notice && <Alert type="success" message={notice} />}
-        {error && <Alert type="error" message={error} />}
-
-        {isHolder && req.status === 'REQUESTED' && (
-          <>
-            {materialLoading ? (
-              <LoadingIndicator label="Loading credential claims…" />
-            ) : (
-              material && (
-                <div
-                  style={{
-                    border: '1px solid var(--c-border)',
-                    borderRadius: '8px',
-                    background: 'var(--c-surface2)',
-                    padding: '0.85rem',
-                    display: 'grid',
-                    gap: '0.6rem',
-                  }}
-                >
-                  <strong style={{ fontSize: '0.875rem' }}>Select claims to disclose</strong>
-                  <div style={{ display: 'grid', gap: '0.5rem' }}>
-                    {selectableKeys.length === 0 ? (
-                      <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
-                        No optional requested claims to toggle; mandatory credential binding claims are included automatically.
-                      </p>
-                    ) : (
-                      selectableKeys.map((key) => {
-                        const formattedValue =
-                          formatStructuredClaimValue(key, material.claims[key]) ?? '';
-                        return (
-                          <ClaimRow
-                            key={key}
-                            label={vpClaimLabel(req.credentialKind, key)}
-                            value={formattedValue || 'Undisclosed'}
-                            requirement="required"
-                            requirementLabel="Requested"
-                            included={selectedClaims.includes(key)}
-                            onToggle={() =>
-                              setSelectedClaims((prev) =>
-                                prev.includes(key)
-                                  ? prev.filter((item) => item !== key)
-                                  : [...prev, key],
-                              )
-                            }
-                          />
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              )
-            )}
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: '0.5rem',
-                flexWrap: 'wrap',
-              }}
+      {isHolder && req.status === 'REQUESTED' && (
+        <EvidenceCard icon={FileCheck2} title="Select claims to disclose">
+          {materialLoading ? (
+            <LoadingIndicator label="Loading credential claims…" />
+          ) : (
+            material && (
+              <div style={{ display: 'grid', gap: '0.5rem' }}>
+                {mandatoryKeys.map((key) => {
+                  const formattedValue = formatStructuredClaimValue(key, material.claims[key]) ?? '';
+                  return (
+                    <ClaimRow
+                      key={key}
+                      label={vpClaimLabel(req.credentialKind, key)}
+                      value={formattedValue || 'Required'}
+                      requirement="always"
+                      requirementLabel="Required"
+                      included
+                      locked
+                      technical={technicalClaim(key)}
+                    />
+                  );
+                })}
+                {selectableKeys.map((key) => {
+                  const formattedValue = formatStructuredClaimValue(key, material.claims[key]) ?? '';
+                  return (
+                    <ClaimRow
+                      key={key}
+                      label={vpClaimLabel(req.credentialKind, key)}
+                      value={formattedValue || 'Undisclosed'}
+                      requirement="required"
+                      requirementLabel="Requested"
+                      included={selectedClaims.includes(key)}
+                      technical={technicalClaim(key)}
+                      onToggle={() =>
+                        setSelectedClaims((prev) =>
+                          prev.includes(key)
+                            ? prev.filter((item) => item !== key)
+                            : [...prev, key],
+                        )
+                      }
+                    />
+                  );
+                })}
+                {mandatoryKeys.length === 0 && selectableKeys.length === 0 && (
+                  <p style={{ margin: 0, fontSize: 'var(--text-body, 14px)', color: 'var(--c-text2)' }}>
+                    No selectable claims available for this credential.
+                  </p>
+                )}
+              </div>
+            )
+          )}
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'flex-end',
+              gap: '0.5rem',
+              flexWrap: 'wrap',
+              marginTop: '0.5rem',
+            }}
+          >
+            <Btn
+              size="sm"
+              variant="danger"
+              loading={busy === 'reject'}
+              disabled={busy !== null}
+              onClick={() => void handleReject()}
             >
+              Reject
+            </Btn>
+            {material && (
               <Btn
                 size="sm"
-                variant="danger"
-                loading={busy === 'reject'}
+                loading={busy === 'approve'}
                 disabled={busy !== null}
-                onClick={() => void handleReject()}
+                onClick={() => void handleApprove()}
               >
-                Reject
+                Approve &amp; disclose
               </Btn>
-              {material && (
-                <Btn
-                  size="sm"
-                  loading={busy === 'approve'}
-                  disabled={busy !== null}
-                  onClick={() => void handleApprove()}
-                >
-                  Approve &amp; disclose
-                </Btn>
-              )}
-            </div>
-          </>
-        )}
-
-        {isRequester && req.status === 'SUBMITTED' && (
-          <div style={{ display: 'grid', gap: '0.75rem' }}>
-            <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
-              The holder submitted a verifiable presentation. Verify it to complete this request.
-            </p>
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: '0.5rem',
-                flexWrap: 'wrap',
-              }}
-            >
-              <Btn
-                size="sm"
-                loading={busy === 'verify'}
-                disabled={busy !== null}
-                onClick={() => void handleVerify()}
-              >
-                Verify VP
-              </Btn>
-            </div>
+            )}
           </div>
-        )}
-      </div>
-    </Card>
+        </EvidenceCard>
+      )}
+
+      {isRequester && req.status === 'SUBMITTED' && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <Btn
+            size="sm"
+            loading={busy === 'verify'}
+            disabled={busy !== null}
+            onClick={() => void handleVerify()}
+          >
+            Verify VP
+          </Btn>
+        </div>
+      )}
+    </EvidenceDetailLayout>
   );
 }

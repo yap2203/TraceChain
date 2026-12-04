@@ -29,6 +29,7 @@ export type AttachedCredentialStatus =
 export interface AttachedCompanyCredentialView {
   wallet: string;
   roleLabel: string;
+  companyName?: string;
   credentialId: string | null;
   attached: boolean;
   status: AttachedCredentialStatus | null;

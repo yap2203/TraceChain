@@ -4259,8 +4259,8 @@ export class OrdersService {
                     this.attachedCompanyCredentials(
                       shipment.shipmentId,
                       [
-                        { wallet: shipment.sender, roleLabel: 'Sender' },
-                        { wallet: shipment.recipient, roleLabel: 'Recipient' },
+                        { wallet: shipment.sender, roleLabel: 'Sender', companyName: name(shipment.sender) },
+                        { wallet: shipment.recipient, roleLabel: 'Recipient', companyName: name(shipment.recipient) },
                       ],
                       companyCredentialResolver,
                       await transferFallback(),
@@ -4272,6 +4272,11 @@ export class OrdersService {
                       ? resolveBatchProductCredential(shipmentBatchId)
                       : Promise.resolve(undefined),
                   ]);
+                const linkedOfferId =
+                  (typeof shipment.offerId === 'string' && shipment.offerId) ||
+                  storedOffers.find(
+                    (offer) => !!offer.shipmentId && same(offer.shipmentId, shipment.shipmentId),
+                  )?.offerId;
                 return {
                   ...shipment,
                   senderName: name(shipment.sender),
@@ -4296,6 +4301,22 @@ export class OrdersService {
                   credentialPanel: buildCredentialPanel({
                     resourceType: isProductShipment ? 'CUSTODY_TRANSFER' : 'SHIPMENT',
                     resourceId: shipment.shipmentId,
+                    linkedResources: [
+                      ...(linkedOfferId
+                        ? [{ resourceType: 'CUSTODY_OFFER' as const, resourceId: linkedOfferId }]
+                        : []),
+                      ...(typeof shipment.orderId === 'string' && shipment.orderId && !same(shipment.orderId, ZeroHash)
+                        ? [{ resourceType: 'ORDER' as const, resourceId: shipment.orderId }]
+                        : []),
+                    ],
+                    linkedResources: [
+                      ...(linkedOfferId
+                        ? [{ resourceType: 'CUSTODY_OFFER' as const, resourceId: linkedOfferId }]
+                        : []),
+                      ...(typeof shipment.orderId === 'string' && shipment.orderId && !same(shipment.orderId, ZeroHash)
+                        ? [{ resourceType: 'ORDER' as const, resourceId: shipment.orderId }]
+                        : []),
+                    ],
                     batchId: shipmentBatchId,
                     ...(isProductShipment
                       ? { manufacturerWallet: shipment.sender }
@@ -4535,8 +4556,8 @@ export class OrdersService {
           companyCredentials: await this.attachedCompanyCredentials(
             shipment.shipmentId,
             [
-              { wallet: shipment.sender, roleLabel: 'Sender' },
-              { wallet: shipment.recipient, roleLabel: 'Recipient' },
+              { wallet: shipment.sender, roleLabel: 'Sender', companyName: name(shipment.sender) },
+              { wallet: shipment.recipient, roleLabel: 'Recipient', companyName: name(shipment.recipient) },
             ],
             companyCredentialResolver,
             shipmentFallbackCredentials(shipment),
@@ -4581,14 +4602,15 @@ export class OrdersService {
   }
   private async attachedCompanyCredentials(
     resourceId: string,
-    participants: Array<{ wallet: string; roleLabel: string }>,
+    participants: Array<{ wallet: string; roleLabel: string; companyName?: string }>,
     resolver: ReturnType<typeof createCompanyCredentialResolver>,
     fallbackCredentialIds?: Map<string, string>,
   ): Promise<AttachedCompanyCredentialView[]> {
     return Promise.all(
-      participants.map(async ({ wallet, roleLabel }) => {
+      participants.map(async ({ wallet, roleLabel, companyName }) => {
         if (!wallet || same(wallet, ZeroAddress)) {
-          return resolver(wallet || ZeroAddress, roleLabel, ZeroHash);
+          const resolved = await resolver(wallet || ZeroAddress, roleLabel, ZeroHash);
+          return companyName ? { ...resolved, companyName } : resolved;
         }
         let credentialId: unknown;
         try {
@@ -4606,7 +4628,8 @@ export class OrdersService {
         const fallbackId = fallbackCredentialIds?.get(wallet.toLowerCase());
         const resolvedId =
           onChainId ?? (fallbackId && !same(fallbackId, ZeroHash) ? fallbackId : ZeroHash);
-        return resolver(wallet, roleLabel, resolvedId);
+        const resolved = await resolver(wallet, roleLabel, resolvedId);
+        return companyName ? { ...resolved, companyName } : resolved;
       }),
     );
   }
