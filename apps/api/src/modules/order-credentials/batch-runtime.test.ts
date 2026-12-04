@@ -551,3 +551,51 @@ it('refuses a changed registry binding and distinguishes DID outages from invali
     status: 503,
   });
 });
+it('resolves batch context once per detail call and never falls back to legacy on invalid batch evidence', async () => {
+  const f = fixture();
+  await f.create();
+  const a = f.order('single-pass');
+  f.decisions.set(a, { status: 1 });
+  const { ProductCredentialService } =
+    await import('../product-credentials/product-credential.service.js');
+  const deployment = `11155111:${f.gateway.address.toLowerCase()}`;
+  const legacyRepo = {
+    list: async () => ({
+      [`${deployment}:${a.toLowerCase()}`]: {
+        orderId: a,
+        credentialId: '0x' + '11'.repeat(32),
+      },
+    }),
+    save: async () => undefined,
+    update: async () => undefined,
+  };
+  const service = new ProductCredentialService({
+    agentProvider: async () => agent,
+    authService: f.authService as any,
+    contentStore: f.contentStore as any,
+    ecosystemId: () => 'eco-1',
+    gateway: () => ({ deployment, supported: async () => true }) as any,
+    products: f.repository as any,
+    repository: legacyRepo as any,
+    grants: f.grants as any,
+  });
+  service.configureBatchRuntime(f.runtime);
+
+  f.gateway.read.mockClear();
+  const detail = await service.detail('session', a);
+  expect(detail.model).toBe('batch-v1');
+  expect(f.gateway.read.mock.calls.filter(([, m]) => m === 'getOrder')).toHaveLength(1);
+  expect(f.gateway.read.mock.calls.filter(([, m]) => m === 'getProduct')).toHaveLength(1);
+
+  // Tampered metadata hash must fail closed, never fall back to legacy.
+  const origRead = f.gateway.read.getMockImplementation()!;
+  f.gateway.read.mockImplementation(async (c: string, m: string, args: any[]) => {
+    const res = await origRead(c, m, args);
+    if (c === 'products' && m === 'getProduct')
+      return { ...res, metadataHash: '0x' + 'ff'.repeat(32) };
+    return res;
+  });
+  await expect(service.detail('session', a)).rejects.toMatchObject({
+    code: 'BATCH_METADATA_INVALID',
+  });
+});

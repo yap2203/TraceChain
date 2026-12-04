@@ -29,7 +29,14 @@ export class OrderSummaryReader {
   }
   async actions(actor: string, role: string, refresh = false) {
     const key = `${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${actor.toLowerCase()}:${role}`;
-    return this.snapshots.get(key, () => this.read(actor, role, undefined, false), refresh);
+    return this.snapshots.get(
+      key,
+      () =>
+        this.gateway.display
+          ? this.gateway.display(() => this.read(actor, role, undefined, false), refresh)
+          : this.read(actor, role, undefined, false),
+      refresh,
+    );
   }
   private async optional(contract: string, method: string, args: unknown[] = []) {
     try {

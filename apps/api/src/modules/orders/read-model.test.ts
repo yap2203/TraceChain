@@ -175,4 +175,25 @@ describe('ReadModelGateway', () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it('deduplicates concurrent syncs and allows forced sync after 1s without waiting 5s', async () => {
+    vi.useFakeTimers();
+    try {
+      const { inner } = fakeGateway();
+      const gateway = new ReadModelGateway(inner);
+      await gateway.display(() => gateway.read('orders', 'getOrder', [order]), false);
+      expect(inner.syncEvents).toHaveBeenCalledTimes(1);
+      // Within 1s, even forced refresh reuses the recent sync.
+      await gateway.display(() => gateway.read('orders', 'getOrder', [order]), true);
+      expect(inner.syncEvents).toHaveBeenCalledTimes(1);
+      // After 1.1s (<5s), forced refresh syncs again, while normal cached read does not.
+      await vi.advanceTimersByTimeAsync(1_100);
+      await gateway.display(() => gateway.read('orders', 'getOrder', [order]), false);
+      expect(inner.syncEvents).toHaveBeenCalledTimes(1);
+      await gateway.display(() => gateway.read('orders', 'getOrder', [order]), true);
+      expect(inner.syncEvents).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

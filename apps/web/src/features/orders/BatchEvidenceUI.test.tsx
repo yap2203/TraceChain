@@ -183,3 +183,70 @@ it('does not retain a passed badge when background verification fails', async ()
   expect(screen.getAllByText('Chocolate').length).toBeGreaterThan(0);
   expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
 });
+it('reconciles batch-v1 attachmentPending and notifies onResolved once attached', async () => {
+  mock.credential
+    .mockResolvedValueOnce({
+      orderId: 'request',
+      supported: true,
+      model: 'batch-v1',
+      status: 'REGISTERED',
+      expired: false,
+      orderDead: false,
+      attached: false,
+      attachmentPending: true,
+      orderedQuantity: '2',
+      issuerWallet: actor,
+      holderWallet: actor,
+      credentialId: '0x' + 'aa'.repeat(32),
+      validUntil: 1800000000,
+      verification: { verified: true, checks: { signatureValid: true } },
+      credential: {
+        claims: {
+          name: 'Chocolate',
+          batchReference: 'CHOC-1',
+          totalRegisteredQuantity: '123',
+          unit: 'each',
+        },
+      },
+    })
+    .mockResolvedValueOnce({
+      orderId: 'request',
+      supported: true,
+      model: 'batch-v1',
+      status: 'REGISTERED',
+      expired: false,
+      orderDead: false,
+      attached: true,
+      attachmentPending: false,
+      orderedQuantity: '2',
+      issuerWallet: actor,
+      holderWallet: actor,
+      credentialId: '0x' + 'aa'.repeat(32),
+      validUntil: 1800000000,
+      verification: { verified: true, checks: { signatureValid: true } },
+      credential: {
+        claims: {
+          name: 'Chocolate',
+          batchReference: 'CHOC-1',
+          totalRegisteredQuantity: '123',
+          unit: 'each',
+        },
+      },
+    });
+  const onResolved = vi.fn();
+  render(
+    <ProductCredentialPanel
+      orderId="request"
+      actor={actor}
+      seller
+      revision={1}
+      busy={false}
+      compact
+      onResolved={onResolved}
+    />,
+  );
+  await screen.findByText(/Existing Batch VC attached to this order/);
+  expect(onResolved).toHaveBeenLastCalledWith(
+    expect.objectContaining({ attached: true, attachmentPending: false }),
+  );
+});

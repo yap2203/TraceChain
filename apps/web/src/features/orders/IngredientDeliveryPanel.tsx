@@ -145,11 +145,14 @@ export function IngredientDeliveryPanel({
         orderId: order.orderId,
         operationId: crypto.randomUUID(),
       });
-      await submitProductionTransaction(prepared.transaction, data.actor);
+      const receipt = await submitProductionTransaction(prepared.transaction, data.actor);
       submitted = true;
       setConfirmed(false);
-      setNotice('Delivery action confirmed on-chain.');
+      setNotice(
+        `Delivery action confirmed${receipt?.blockNumber ? ` in block #${receipt.blockNumber}` : ''} — syncing confirmed records…`,
+      );
       await onChanged();
+      setNotice('Delivery action confirmed on-chain.');
     } catch (cause) {
       setError(
         submitted

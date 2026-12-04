@@ -122,14 +122,19 @@ export abstract class OrderCredentialService<
   configureBatchRuntime(runtime: BatchRuntime) {
     this.batchRuntime = runtime;
   }
-  protected async batchOrder(orderId: string, sessionId?: string, internal = false) {
-    if (!this.batchRuntime) return false;
-    if (!(await this.dependencies.repository.list())[this.key(orderId)]) return true;
-    return this.batchRuntime.isBatchOrder(orderId, sessionId, internal);
+  protected async resolveBatchIfPresent(
+    orderId: string,
+    options: { sessionId?: string; internal?: boolean; allowGrant?: boolean } = {},
+  ) {
+    if (!this.batchRuntime) return { useBatch: false as const };
+    if (!(await this.dependencies.repository.list())[this.key(orderId)])
+      return { useBatch: true as const, resolved: undefined };
+    const resolved = await this.batchRuntime.resolveOrderIfBatch(orderId, options);
+    return resolved ? { useBatch: true as const, resolved } : { useBatch: false as const };
   }
   async approvalState(sessionId: string | undefined, orderId: string) {
-    if (await this.batchOrder(orderId, sessionId))
-      return this.batchRuntime!.approval(sessionId, orderId);
+    const batch = await this.resolveBatchIfPresent(orderId, { sessionId });
+    if (batch.useBatch) return this.batchRuntime!.approval(sessionId, orderId, batch.resolved);
   }
   async batchReady(batchId: string, owner: string, allowLegacy = false) {
     if (this.batchRuntime)
@@ -141,8 +146,9 @@ export abstract class OrderCredentialService<
       );
   }
   async attachmentReady(sessionId: string | undefined, orderId: string) {
-    if (await this.batchOrder(orderId, sessionId)) {
-      const detail = await this.batchRuntime!.detail(sessionId, orderId);
+    const batch = await this.resolveBatchIfPresent(orderId, { sessionId });
+    if (batch.useBatch) {
+      const detail = await this.batchRuntime!.detail(sessionId, orderId, batch.resolved);
       if (!detail.attached || !detail.verification.verified)
         throw this.error(
           detail.attachmentPending ? 'BATCH_ATTACHMENT_SYNCING' : 'BATCH_EVIDENCE_REQUIRED',
@@ -316,8 +322,9 @@ export abstract class OrderCredentialService<
   }
 
   async prepareRevocation(sessionId: string | undefined, orderId: string) {
-    if (await this.batchOrder(orderId, sessionId)) {
-      await this.batchRuntime!.detail(sessionId, orderId);
+    const batch = await this.resolveBatchIfPresent(orderId, { sessionId });
+    if (batch.useBatch) {
+      await this.batchRuntime!.detail(sessionId, orderId, batch.resolved);
       throw this.error(
         'SHARED_BATCH_REVOCATION_FORBIDDEN',
         'Cancelling one order does not revoke shared batch evidence.',
@@ -360,8 +367,8 @@ export abstract class OrderCredentialService<
 
   /** Full verification for the issuing Manufacturer and the holding Retailer only. */
   async detail(sessionId: string | undefined, orderId: string) {
-    if (await this.batchOrder(orderId, sessionId))
-      return this.batchRuntime!.detail(sessionId, orderId);
+    const batch = await this.resolveBatchIfPresent(orderId, { sessionId });
+    if (batch.useBatch) return this.batchRuntime!.detail(sessionId, orderId, batch.resolved);
     const { label } = this.policy;
     const { gateway, order, actor } = await this.participant(sessionId, orderId);
     const key = this.key(orderId);
@@ -488,8 +495,8 @@ export abstract class OrderCredentialService<
 
   /** Dispatch gate. Allowed on older deployments; RPC and record failures throw. */
   async dispatchState(orderId: string, order: { seller: string; buyer: string }) {
-    if (await this.batchOrder(orderId, undefined, true))
-      return this.batchRuntime!.dispatch(orderId, order);
+    const batch = await this.resolveBatchIfPresent(orderId, { internal: true });
+    if (batch.useBatch) return this.batchRuntime!.dispatch(orderId, order, batch.resolved);
     const gateway = this.dependencies.gateway();
     if (!(await gateway.supported())) return 'ALLOWED' as const;
     const key = this.key(orderId);

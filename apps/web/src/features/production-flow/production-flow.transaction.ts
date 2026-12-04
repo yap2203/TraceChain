@@ -173,7 +173,7 @@ export async function submitProductionTransaction(
           'mined',
         );
       confirmedReceipt = receipt;
-      invalidateNavigationActions();
+      invalidateNavigationActions(undefined, receipt.blockNumber);
       notify('Blockchain transaction confirmed.', 'success');
       if (workflowKey) {
         confirmedWorkflowSteps.add(workflowKey);

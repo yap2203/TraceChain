@@ -226,16 +226,18 @@ export class ProductCredentialService
 
   /** The order's Manufacturer reads its grant. */
   async accessGrant(sessionId: string | undefined, orderId: string) {
-    if (await this.batchOrder(orderId, sessionId))
-      return this.batchRuntime!.grant(sessionId, orderId);
+    const batch = await this.resolveBatchIfPresent(orderId, { sessionId });
+    if (batch.useBatch)
+      return this.batchRuntime!.grant(sessionId, orderId, undefined, false, batch.resolved);
     const { gateway, order } = await this.requireIssuer(sessionId, orderId);
     return this.grantView(gateway, order, orderId);
   }
 
   /** Creates or replaces the grant for the carrier the chain currently assigns. */
   async saveAccessGrant(sessionId: string | undefined, orderId: string, claims: string[]) {
-    if (await this.batchOrder(orderId, sessionId))
-      return this.batchRuntime!.grant(sessionId, orderId, claims);
+    const batch = await this.resolveBatchIfPresent(orderId, { sessionId });
+    if (batch.useBatch)
+      return this.batchRuntime!.grant(sessionId, orderId, claims, false, batch.resolved);
     const { gateway, order, actor } = await this.requireIssuer(sessionId, orderId);
     const key = this.key(orderId);
     await this.serial(`grant:${key}`, async () => {
@@ -285,8 +287,9 @@ export class ProductCredentialService
 
   /** Ends the grant, never the credential. Repeating it keeps the first revocation time. */
   async revokeAccessGrant(sessionId: string | undefined, orderId: string) {
-    if (await this.batchOrder(orderId, sessionId))
-      return this.batchRuntime!.grant(sessionId, orderId, undefined, true);
+    const batch = await this.resolveBatchIfPresent(orderId, { sessionId });
+    if (batch.useBatch)
+      return this.batchRuntime!.grant(sessionId, orderId, undefined, true, batch.resolved);
     const { gateway, order } = await this.requireIssuer(sessionId, orderId);
     const key = this.key(orderId);
     await this.serial(`grant:${key}`, async () => {
@@ -302,8 +305,8 @@ export class ProductCredentialService
 
   /** The granted Distributor's view: chosen disclosures only, never the full SD-JWT. */
   async shared(sessionId: string | undefined, orderId: string) {
-    if (await this.batchOrder(orderId, sessionId))
-      return this.batchRuntime!.shared(sessionId, orderId);
+    const batch = await this.resolveBatchIfPresent(orderId, { sessionId, allowGrant: true });
+    if (batch.useBatch) return this.batchRuntime!.shared(sessionId, orderId, batch.resolved);
     const session = await this.product.authService.getSession(sessionId, {
       includeCompanyIdentity: false,
     });

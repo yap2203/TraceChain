@@ -17,6 +17,7 @@ import type { ChainRecord, OrdersGateway } from './orders.gateway.js';
 // shortcut: on-chain views that change with time alone (no event) can lag up to this; lower it if one does.
 const MAX_AGE_MS = 10 * 60_000;
 const SYNC_INTERVAL_MS = 5_000;
+const FORCED_SYNC_MIN_INTERVAL_MS = 1_000;
 const SAVE_DELAY_MS = 1_000;
 
 interface Entry {
@@ -143,7 +144,7 @@ type Mode = 'cached' | 'refresh';
 export class ReadModelGateway implements OrdersGateway {
   private mode = new AsyncLocalStorage<Mode>();
   private inflight = new Map<string, Promise<unknown>>();
-  private synced?: { at: number; promise: Promise<void> };
+  private synced?: { at: number; promise?: Promise<void> };
 
   constructor(private inner: OrdersGateway & { syncEvents(): Promise<void> }) {
     const current = `${inner.chainId}:${inner.address.toLowerCase()}`;
@@ -181,22 +182,31 @@ export class ReadModelGateway implements OrdersGateway {
 
   async display<T>(build: () => Promise<T>, refresh = false): Promise<T> {
     try {
-      await this.sync();
+      await this.sync(refresh);
     } catch {
       return build(); // cannot confirm the cache is current, so read the live chain
     }
     return this.mode.run(refresh ? 'refresh' : 'cached', build);
   }
 
-  private sync() {
-    if (!this.synced || Date.now() - this.synced.at > SYNC_INTERVAL_MS) {
+  private sync(refresh = false) {
+    if (this.synced?.promise) return this.synced.promise;
+    const minInterval = refresh ? FORCED_SYNC_MIN_INTERVAL_MS : SYNC_INTERVAL_MS;
+    if (!this.synced || Date.now() - this.synced.at >= minInterval) {
       const promise = this.inner.syncEvents();
       this.synced = { at: Date.now(), promise };
-      promise.catch(() => {
-        if (this.synced?.promise === promise) this.synced = undefined;
-      });
+      void promise.then(
+        () => {
+          if (this.synced?.promise === promise)
+            this.synced = { at: Date.now(), promise: undefined };
+        },
+        () => {
+          if (this.synced?.promise === promise) this.synced = undefined;
+        },
+      );
+      return promise;
     }
-    return this.synced.promise;
+    return Promise.resolve();
   }
 
   async read(contract: string, method: string, args: unknown[] = []) {

@@ -509,18 +509,19 @@ export class BatchRuntime {
     const kind =
       Number(item.kind) === 1 ? 'ingredient' : Number(item.kind) === 2 ? 'product' : undefined;
     if (!kind) return fail('BATCH_TYPE_INVALID', 'Unsupported batch type.');
-    const evidence = await this.resolve(kind, batchId, order.seller);
-    const event =
+    const [evidence, decisionEvents, productOrder] = await Promise.all([
+      this.resolve(kind, batchId, order.seller),
       Number(decision.status) === 1
-        ? (await g.events('orders', 'RequestDecided', [orderId])).find(
-            (row) => same(row.requestId, orderId) && Number(row.status) === 1,
-          )
-        : undefined;
-    const delivered = BigInt(order.dispatched ?? '0') > 0n;
-    const productOrder =
+        ? g.events('orders', 'RequestDecided', [orderId])
+        : Promise.resolve(undefined),
       kind === 'product'
-        ? await new ProductCredentialGateway(g).productOrder(orderId, order)
-        : undefined;
+        ? new ProductCredentialGateway(g).productOrder(orderId, order)
+        : Promise.resolve(undefined),
+    ]);
+    const event = decisionEvents?.find(
+      (row) => same(row.requestId, orderId) && Number(row.status) === 1,
+    );
+    const delivered = BigInt(order.dispatched ?? '0') > 0n;
     const closed = productOrder
       ? isDeadProductOrder(productOrder, this.now())
       : Number(decision.status) === 2 ||
@@ -552,9 +553,49 @@ export class BatchRuntime {
       throw e;
     }
   }
-  async detail(sessionId: string | undefined, orderId: string) {
-    const actor = await this.actor(sessionId);
-    const c = await this.orderContext(orderId, actor.address),
+  /** Resolves actor and orderContext once; returns undefined ONLY on BATCH_UPGRADE_REQUIRED. */
+  async resolveOrderIfBatch(
+    orderId: string,
+    options: { sessionId?: string; internal?: boolean; allowGrant?: boolean } = {},
+  ) {
+    let actor: Awaited<ReturnType<BatchRuntime['actor']>> | undefined;
+    if (!options.internal) {
+      actor = await this.actor(options.sessionId);
+      if (options.allowGrant) {
+        const grant = (await this.d.grants.list())[this.key(orderId)];
+        if (!(
+          actor.role === CompanyRole.DISTRIBUTOR &&
+          grant &&
+          same(grant.granteeWallet, actor.address)
+        )) {
+          const order = await this.d.gateway().read('orders', 'getOrder', [orderId]);
+          if (!same(actor.address, order.seller) && !same(actor.address, order.buyer))
+            return fail('NOT_FOUND', 'Order evidence not found.', 404);
+        }
+      }
+    }
+    try {
+      const context = await this.orderContext(
+        orderId,
+        options.internal || options.allowGrant ? undefined : actor!.address,
+      );
+      return { actor, context };
+    } catch (e) {
+      if (e instanceof OrderCredentialError && e.code === 'BATCH_UPGRADE_REQUIRED')
+        return undefined;
+      throw e;
+    }
+  }
+  async detail(
+    sessionId: string | undefined,
+    orderId: string,
+    pre?: {
+      actor?: Awaited<ReturnType<BatchRuntime['actor']>>;
+      context: Awaited<ReturnType<BatchRuntime['orderContext']>>;
+    },
+  ) {
+    const actor = pre?.actor ?? (await this.actor(sessionId));
+    const c = pre?.context ?? (await this.orderContext(orderId, actor.address)),
       e = c.evidence;
     if (
       actor.role !==
@@ -611,9 +652,16 @@ export class BatchRuntime {
         : undefined,
     };
   }
-  async approval(sessionId: string | undefined, orderId: string) {
-    const actor = await this.actor(sessionId),
-      c = await this.orderContext(orderId, actor.address);
+  async approval(
+    sessionId: string | undefined,
+    orderId: string,
+    pre?: {
+      actor?: Awaited<ReturnType<BatchRuntime['actor']>>;
+      context: Awaited<ReturnType<BatchRuntime['orderContext']>>;
+    },
+  ) {
+    const actor = pre?.actor ?? (await this.actor(sessionId)),
+      c = pre?.context ?? (await this.orderContext(orderId, actor.address));
     if (!same(c.order.seller, actor.address))
       return fail('SELLER_REQUIRED', 'Only the selling company approves this request.', 403);
     if (c.closed || !c.evidence.valid)
@@ -623,8 +671,12 @@ export class BatchRuntime {
       );
     return c.evidence.reference;
   }
-  async dispatch(orderId: string, expected: { seller: string; buyer: string }) {
-    const c = await this.orderContext(orderId);
+  async dispatch(
+    orderId: string,
+    expected: { seller: string; buyer: string },
+    pre?: { context: Awaited<ReturnType<BatchRuntime['orderContext']>> },
+  ) {
+    const c = pre?.context ?? (await this.orderContext(orderId));
     if (!same(c.order.seller, expected.seller) || !same(c.order.buyer, expected.buyer))
       return 'REQUIRED' as const;
     if (c.evidence.status === 'SUSPENDED') return 'SUSPENDED' as const;
@@ -696,9 +748,18 @@ export class BatchRuntime {
         e.status === 'PENDING' && !e.expired && e.transferable && e.issuerActive,
     };
   }
-  async grant(sessionId: string | undefined, orderId: string, fields?: string[], revoke = false) {
-    const actor = await this.actor(sessionId),
-      c = await this.orderContext(orderId, actor.address),
+  async grant(
+    sessionId: string | undefined,
+    orderId: string,
+    fields?: string[],
+    revoke = false,
+    pre?: {
+      actor?: Awaited<ReturnType<BatchRuntime['actor']>>;
+      context: Awaited<ReturnType<BatchRuntime['orderContext']>>;
+    },
+  ) {
+    const actor = pre?.actor ?? (await this.actor(sessionId)),
+      c = pre?.context ?? (await this.orderContext(orderId, actor.address)),
       g = this.d.gateway();
     if (!same(c.order.seller, actor.address) || c.evidence.kind !== 'product')
       return fail('MANUFACTURER_REQUIRED', 'Only this Manufacturer manages shared fields.', 403);
@@ -793,8 +854,15 @@ export class BatchRuntime {
         : null,
     };
   }
-  async shared(sessionId: string | undefined, orderId: string) {
-    const actor = await this.actor(sessionId),
+  async shared(
+    sessionId: string | undefined,
+    orderId: string,
+    pre?: {
+      actor?: Awaited<ReturnType<BatchRuntime['actor']>>;
+      context: Awaited<ReturnType<BatchRuntime['orderContext']>>;
+    },
+  ) {
+    const actor = pre?.actor ?? (await this.actor(sessionId)),
       grant = (await this.d.grants.list())[this.key(orderId)];
     if (
       actor.role !== CompanyRole.DISTRIBUTOR ||
@@ -806,7 +874,7 @@ export class BatchRuntime {
         'No evidence is shared with this company for this order.',
         404,
       );
-    const c = await this.orderContext(orderId),
+    const c = pre?.context ?? (await this.orderContext(orderId)),
       gateway = new ProductCredentialGateway(this.d.gateway());
     const order = await gateway.productOrder(orderId, c.order),
       assignment = await gateway.assignment(orderId);
