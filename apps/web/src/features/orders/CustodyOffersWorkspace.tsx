@@ -7,7 +7,7 @@ import { formatLocationLabel } from './location-format';
 import { CatalogueImage } from './CatalogueMedia';
 import { reportError } from '../../components/ui/feedback';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   CalendarClock,
@@ -527,6 +527,21 @@ export function CustodyOffersWorkspace({
     [quantity, setQuantity] = useState(''),
     [deadline, setDeadline] = useState(''),
     [pickup, setPickup] = useState('');
+  const requestedBatchId = params.get('batchId') ?? '';
+  const preselectedBatch = useRef('');
+  useEffect(() => {
+    if (!requestedBatchId || receiver || !data || same(preselectedBatch.current, requestedBatchId))
+      return;
+    const match = (data.catalogue ?? []).find((item) =>
+      (item.batches ?? []).some((id: string) => same(id, requestedBatchId)),
+    );
+    const exactId = match?.batches?.find((id: string) => same(id, requestedBatchId));
+    if (exactId) {
+      preselectedBatch.current = requestedBatchId;
+      setBatch(exactId);
+      setQuantity('');
+    }
+  }, [requestedBatchId, receiver, data]);
   const load = useCallback(async () => {
     const [result, state] = await Promise.all([
       getCustodyOffers(),
@@ -685,7 +700,8 @@ export function CustodyOffersWorkspace({
     };
   });
   const warehouseOptions: EntityOption[] = warehouses.map((site) => {
-    const address = data?.locations.find((entry) => same(entry.location, site.location))?.address;
+    const address =
+      site.address ?? data?.locations.find((entry) => same(entry.location, site.location))?.address;
     return {
       id: site.location,
       title: site.name,

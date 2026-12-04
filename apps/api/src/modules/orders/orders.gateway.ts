@@ -19,6 +19,12 @@ export interface OrdersGateway {
   address: string;
   read(contract: string, method: string, args?: unknown[]): Promise<any>;
   events(contract: string, event: string, indexed?: unknown[]): Promise<ChainRecord[]>;
+  /** Decodes a confirmed event directly from a mined transaction receipt before the block-lagged index catches up. */
+  receiptEvent?(
+    contract: string,
+    event: string,
+    transactionHash: string,
+  ): Promise<ChainRecord | undefined>;
   /** Runs page-display reads through the local read model when the gateway has one. */
   display?<T>(build: () => Promise<T>, refresh?: boolean): Promise<T>;
   prepare(
@@ -178,6 +184,31 @@ export class EthersOrdersGateway implements OrdersGateway {
   /** Scans every contract this gateway has read so far up to the confirmed head. */
   async syncEvents() {
     await Promise.all([...this.contracts.values()].map((contract) => syncContractEvents(contract)));
+  }
+  async receiptEvent(
+    name: string,
+    eventName: string,
+    transactionHash: string,
+  ): Promise<ChainRecord | undefined> {
+    const receipt = await this.provider.getTransactionReceipt(transactionHash);
+    if (!receipt || receipt.status !== 1) return undefined;
+    const contract = await this.contract(name);
+    const target = String(contract.target).toLowerCase();
+    for (const log of receipt.logs) {
+      if (log.address.toLowerCase() !== target) continue;
+      try {
+        const parsed = contract.interface.parseLog({ topics: [...log.topics], data: log.data });
+        if (!parsed || parsed.name !== eventName) continue;
+        return {
+          ...plain(parsed.args, parsed.fragment.inputs),
+          blockNumber: log.blockNumber,
+          transactionHash: log.transactionHash,
+        };
+      } catch {
+        continue;
+      }
+    }
+    return undefined;
   }
   async encode(name: string, method: string, args: unknown[]) {
     const contract = await this.contract(name);

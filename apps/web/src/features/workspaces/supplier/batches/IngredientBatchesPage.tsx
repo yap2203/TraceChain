@@ -7,6 +7,8 @@ import { PaginationBar, usePagination } from '../../../../components/ui/Paginate
 import './ingredients.css';
 import { hasPresentationValue } from '../../shared/operational-format';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { workspacePath } from '../../workspace-paths';
 import {
   Archive,
   ArrowRightLeft,
@@ -790,12 +792,12 @@ function IngredientDetailPage({
                 <FileText size={15} aria-hidden="true" /> Signed details & certificates
               </a>
               {item.inventoryStatus !== 'archived' && (
-                <a
+                <Link
                   className="ingredient-detail__link"
-                  href={'/supplier/transfers?batchId=' + encodeURIComponent(item.batchId)}
+                  to={`${workspacePath('supplier', 'transfers')}?batchId=${encodeURIComponent(item.batchId)}`}
                 >
                   <ArrowRightLeft size={15} aria-hidden="true" /> Send to custody
-                </a>
+                </Link>
               )}
             </div>
           </div>

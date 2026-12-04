@@ -302,13 +302,17 @@ export class OrdersService {
         this.locationAddress(
           offer.fromLocation,
           offer.sender,
-          events.find((e) => same(e.location, offer.fromLocation))?.detailsHash,
+          events.find(
+            (e) => same(e.location, offer.fromLocation) && same(e.company, offer.sender),
+          )?.detailsHash,
         ),
         locationName(offer.toLocation, offer.distributor),
         this.locationAddress(
           offer.toLocation,
           offer.distributor,
-          events.find((e) => same(e.location, offer.toLocation))?.detailsHash,
+          events.find(
+            (e) => same(e.location, offer.toLocation) && same(e.company, offer.distributor),
+          )?.detailsHash,
         ),
       ]);
     return {
@@ -1615,7 +1619,7 @@ export class OrdersService {
         'A registration transaction reference is required.',
         400,
       );
-    const event = (
+    let event = (
       await this.gateway.events('orders', 'LocationRegistered', [location, session.address])
     ).find(
       (entry) =>
@@ -1623,6 +1627,16 @@ export class OrdersService {
         same(entry.company, session.address) &&
         (!transactionHash || same(entry.transactionHash, transactionHash)),
     );
+    if (!event && transactionHash) {
+      const mined = await this.gateway.receiptEvent?.(
+        'orders',
+        'LocationRegistered',
+        transactionHash,
+      );
+      if (mined && same(mined.location, location) && same(mined.company, session.address)) {
+        event = mined;
+      }
+    }
     if (!event)
       throw new OrdersError(
         'LOCATION_INDEX_PENDING',
@@ -1648,7 +1662,7 @@ export class OrdersService {
     ) {
       const state = await this.gateway.read('delivery', 'warehouses', [location]);
       if (warehouseTransaction || same(state.distributor, session.address)) {
-        const registered = (
+        let registered = (
           await this.gateway.events('delivery', 'WarehouseRegistered', [location, session.address])
         ).some(
           (entry) =>
@@ -1656,6 +1670,16 @@ export class OrdersService {
             same(entry.distributor, session.address) &&
             (!warehouseTransaction || same(entry.transactionHash, warehouseTransaction)),
         );
+        if (!registered && warehouseTransaction) {
+          const mined = await this.gateway.receiptEvent?.(
+            'delivery',
+            'WarehouseRegistered',
+            warehouseTransaction,
+          );
+          registered = Boolean(
+            mined && same(mined.location, location) && same(mined.distributor, session.address),
+          );
+        }
         if (warehouseTransaction && (!registered || !same(state.distributor, session.address)))
           throw new OrdersError(
             'LOCATION_INDEX_PENDING',
@@ -3860,10 +3884,25 @@ export class OrdersService {
       logistics: logistics
         ? {
             ...logistics,
-            warehouses: logistics.warehouses.map((warehouse) => ({
-              ...warehouse,
-              distributorName: name(warehouse.distributor),
-            })),
+            warehouses: await Promise.all(
+              logistics.warehouses.map(async (warehouse) => {
+                const registered = locations.find(
+                  (entry) =>
+                    same(entry.location, warehouse.location) &&
+                    same(entry.company, warehouse.distributor),
+                );
+                const address = await this.locationAddress(
+                  warehouse.location,
+                  warehouse.distributor,
+                  registered?.detailsHash,
+                );
+                return {
+                  ...warehouse,
+                  distributorName: name(warehouse.distributor),
+                  ...(address ? { address } : {}),
+                };
+              }),
+            ),
             productPositions: logistics.productPositions
               .filter(
                 (position) =>

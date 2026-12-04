@@ -433,3 +433,37 @@ it('uses scoped orders reads for sender browse and distributor shipment-workspac
   );
   await waitFor(() => expect(api.orders).toHaveBeenCalledWith('shipment-workspace'));
 });
+
+it('pre-selects the batch from ?batchId= when navigating from My ingredients', async () => {
+  const batchId = '0x' + 'aa'.repeat(32);
+  const supplierWallet = '0x1111111111111111111111111111111111111111';
+  api.list.mockResolvedValue({ offers: [] });
+  api.orders.mockResolvedValue({
+    actor: supplierWallet,
+    role: 'SUPPLIER',
+    catalogue: [
+      {
+        itemId: 'item-1',
+        kind: 1,
+        active: true,
+        seller: supplierWallet,
+        name: 'Organic Cocoa',
+        unit: 'kg',
+        batches: [batchId],
+        batchDetails: [{ batchId, status: 1, supplierAvailable: '120', expiresAt: 2_000_000_000 }],
+      },
+    ],
+    locations: [],
+    orders: [],
+    logistics: { warehouses: [], positions: [], productStock: [], shipments: [] },
+  });
+
+  render(
+    <MemoryRouter initialEntries={[`/supplier/transfers?batchId=${batchId}`]}>
+      <CustodyOffersWorkspace role="supplier" />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText(/Organic Cocoa/)).toBeTruthy();
+  expect(screen.getByText(/New custody offer/)).toBeTruthy();
+});
