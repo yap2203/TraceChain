@@ -9,7 +9,6 @@ import {
   transactionResult,
   workflowProgress,
 } from '../../features/blockchain/transaction-progress';
-import { shortTxHash, transactionExplorerUrl } from '../../features/blockchain/tx-explorer';
 import './transaction-progress.css';
 
 const STAGES = {
@@ -93,17 +92,6 @@ export function TransactionProgress() {
       </div>
       {update && !stage && !result && (
         <div className="action-row">
-          {(() => {
-            const url = transactionExplorerUrl(update.txHash);
-            const label = shortTxHash(update.txHash);
-            return url ? (
-              <a href={url} target="_blank" rel="noopener noreferrer">
-                View transaction ({label})
-              </a>
-            ) : label ? (
-              <small>Tx: {label}</small>
-            ) : null;
-          })()}
           <Button variant="secondary" onClick={dismissTransactionResult}>
             Continue in background
           </Button>

@@ -388,7 +388,6 @@ export function ShipmentsWorkspace({
     const ownerScope = authRequestScope();
     const receipt = await submitProductionTransaction(prepared.transaction, data!.actor);
     setSyncing({ txHash: receipt?.hash, status: 'syncing' });
-    setNotice('Transaction confirmed — updating records');
     let refreshed: OrdersState | undefined;
     try {
       refreshed = await load(true);
@@ -1114,6 +1113,10 @@ export function ShipmentsWorkspace({
               setReceiveVehicle('');
               setConfirmed(false);
               setQuantity('');
+              if (!returning && section === 'intake') {
+                navigateShipment('');
+                setChecked('');
+              }
             })
           }
         >

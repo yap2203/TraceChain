@@ -405,3 +405,31 @@ it('shows Supplier and Manufacturer handovers once each, including ones with no 
   expect(screen.queryByText('Retailer goods')).toBeNull();
   expect(screen.getByRole('table').textContent).not.toContain('0x');
 });
+
+it('uses scoped orders reads for sender browse and distributor shipment-workspace views', async () => {
+  api.list.mockResolvedValue({ offers: [] });
+  api.orders.mockResolvedValue({
+    actor: sender,
+    chainId: 31337,
+    ordersAddress: '0x3000000000000000000000000000000000000003',
+    catalogue: [],
+    locations: [],
+    orders: [],
+    logistics: { warehouses: [], positions: [], productStock: [], shipments: [] },
+  });
+  const first = render(
+    <MemoryRouter>
+      <CustodyOffersWorkspace role="manufacturer" />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(api.orders).toHaveBeenCalledWith('browse'));
+  first.unmount();
+
+  api.orders.mockClear();
+  render(
+    <MemoryRouter>
+      <CustodyOffersWorkspace role="distributor" receiver />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(api.orders).toHaveBeenCalledWith('shipment-workspace'));
+});

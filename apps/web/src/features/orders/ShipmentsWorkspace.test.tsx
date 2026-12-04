@@ -1367,3 +1367,39 @@ it('shows Transaction confirmed — updating records on receipt refresh failure 
   await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(3));
   expect(mocks.sign).toHaveBeenCalledTimes(1);
 });
+
+it('redirects distributor custody intake back to Incoming stock after receipt confirmation', async () => {
+  const qr = encodeShipmentQr({
+    shipmentId: shipmentId as `0x${string}`,
+    kind: 'ingredient',
+    chainId: 31337,
+    ordersAddress,
+    publicAppUrl: 'http://localhost:5173',
+  });
+  mocks.image.mockResolvedValue(qr);
+  mocks.prepare.mockResolvedValue({
+    transaction: { chainId: 31337, to: carrier, data: '0x04', value: '0x0' },
+  });
+  mocks.sign.mockResolvedValue({ hash: '0x' + 'ff'.repeat(32), blockNumber: 45 });
+
+  render(
+    <MemoryRouter initialEntries={[`/distributor/arrivals?shipmentId=${shipmentId}`]}>
+      <ShipmentRouteProbe />
+      <ShipmentsWorkspace role="distributor" section="intake" initialShipmentId={shipmentId} />
+    </MemoryRouter>,
+  );
+
+  const upload = await screen.findByLabelText('Upload QR image');
+  fireEvent.change(upload, {
+    target: { files: [new File(['qr'], 'readable.png', { type: 'image/png' })] },
+  });
+  await screen.findByLabelText(/I physically received/);
+  fireEvent.click(screen.getByLabelText(/I physically received/));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }));
+
+  await waitFor(() => expect(mocks.sign).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.getByLabelText('Shipment route').textContent).toBe(''));
+  expect(
+    screen.queryAllByText('Transaction confirmed — updating records').length,
+  ).toBeLessThanOrEqual(1);
+});

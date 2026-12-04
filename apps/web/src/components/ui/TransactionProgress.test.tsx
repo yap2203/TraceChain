@@ -169,7 +169,7 @@ it('stops waiting for a reload that never finishes', async () => {
   await act(async () => release());
 });
 
-it('shows Transaction confirmed — updating records with tx hash and allows continuing in background', () => {
+it('shows Transaction confirmed — updating records without View transaction during loading and allows continuing in background', () => {
   render(<TransactionProgress />);
   const txHash = '0x' + 'ab'.repeat(32);
   act(() => {
@@ -177,7 +177,8 @@ it('shows Transaction confirmed — updating records with tx hash and allows con
     trackPageRefresh(new Promise<void>(() => undefined));
   });
   expect(screen.getByText(/Transaction confirmed — updating records/)).toBeTruthy();
-  expect(screen.getByText(/0xabababab/)).toBeTruthy();
+  expect(screen.queryByText(/View transaction/)).toBeNull();
+  expect(screen.queryByText(/0xabababab/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Continue in background' }));
   expect(screen.queryByRole('dialog')).toBeNull();
 });

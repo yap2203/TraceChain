@@ -526,10 +526,13 @@ export function CustodyOffersWorkspace({
     [deadline, setDeadline] = useState(''),
     [pickup, setPickup] = useState('');
   const load = useCallback(async () => {
-    const [result, state] = await Promise.all([getCustodyOffers(), getOrders()]);
+    const [result, state] = await Promise.all([
+      getCustodyOffers(),
+      getOrders(receiver ? 'shipment-workspace' : 'browse'),
+    ]);
     setOffers(result.offers);
     setData(state);
-  }, []);
+  }, [receiver]);
   useEffect(() => {
     let active = true;
     void load()
