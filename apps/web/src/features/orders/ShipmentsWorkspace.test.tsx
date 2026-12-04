@@ -66,6 +66,7 @@ vi.mock('./orders.api', () => ({
   fetchCatalogueMedia: mocks.media,
   getOrders: mocks.get,
   getCustodyOffers: mocks.offers,
+  getPickupPlan: vi.fn().mockResolvedValue({ plan: null }),
   prepareLogistics: mocks.prepare,
   prepareOrder: mocks.prepare,
 }));
@@ -1286,4 +1287,149 @@ it('ignores an older upload failure, verifies the latest file and requires physi
   ).toBe(true);
   expect(mocks.prepare).not.toHaveBeenCalled();
   expect(mocks.sign).not.toHaveBeenCalled();
+});
+
+it('shows Transaction confirmed — updating records on receipt refresh failure with read-only retry and no resend', async () => {
+  const productShipmentId = '0x' + '55'.repeat(32);
+  const qr = encodeShipmentQr({
+    shipmentId: productShipmentId as `0x${string}`,
+    kind: 'product',
+    chainId: 31337,
+    ordersAddress,
+    publicAppUrl: 'http://localhost:5173',
+  });
+  const baseState = {
+    actor: manufacturer,
+    chainId: 31337,
+    ordersAddress,
+    warehouseSupported: true,
+    shipmentReviewSupported: true,
+    productDeliverySupported: true,
+    locations: [{ location: 'loc-1', company: manufacturer, label: 'Retail Store' }],
+    catalogue: [{ itemId: 'p1', name: 'Cocoa Bar', kind: 2, unit: 'each', batches: ['b1'] }],
+    orders: [],
+    logistics: {
+      warehouses: [],
+      positions: [],
+      productStock: [],
+      shipments: [
+        {
+          shipmentId: productShipmentId,
+          kind: 'product',
+          batchId: 'b1',
+          sender: supplier,
+          recipient: manufacturer,
+          quantity: '5',
+          received: '0',
+          unit: 'each',
+          status: 1,
+          toLocation: 'loc-1',
+        },
+      ],
+    },
+  };
+  mocks.get
+    .mockResolvedValueOnce(baseState)
+    .mockRejectedValueOnce(new Error('index lag'))
+    .mockResolvedValueOnce({
+      ...baseState,
+      logistics: {
+        ...baseState.logistics,
+        shipments: [{ ...baseState.logistics.shipments[0], status: 3, received: '5' }],
+      },
+    });
+  mocks.prepare.mockResolvedValue({
+    transaction: { chainId: 31337, to: manufacturer, data: '0x03', value: '0x0' },
+  });
+  mocks.sign.mockResolvedValue({ hash: '0x' + 'ee'.repeat(32), blockNumber: 42 });
+
+  render(
+    <ShipmentsWorkspace
+      role="retailer"
+      initialKind="product"
+      initialShipmentId={productShipmentId}
+      initialQr={qr}
+    />,
+  );
+  await screen.findByRole('button', { name: 'Confirm receipt with MetaMask' });
+  fireEvent.change(screen.getByLabelText(/Quantity physically received/), {
+    target: { value: '5' },
+  });
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }));
+
+  expect(
+    await screen.findByText(
+      'Your transaction is confirmed. The latest details are taking longer to appear.',
+    ),
+  ).toBeTruthy();
+  expect(screen.getByText(/0xeeeeeeee/)).toBeTruthy();
+  expect(mocks.sign).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+  await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(3));
+  expect(mocks.sign).toHaveBeenCalledTimes(1);
+});
+
+it('redirects distributor custody intake back to Incoming stock after receipt confirmation', async () => {
+  const qr = encodeShipmentQr({
+    shipmentId: shipmentId as `0x${string}`,
+    kind: 'ingredient',
+    chainId: 31337,
+    ordersAddress,
+    publicAppUrl: 'http://localhost:5173',
+  });
+  mocks.image.mockResolvedValue(qr);
+  mocks.prepare.mockResolvedValue({
+    transaction: { chainId: 31337, to: carrier, data: '0x04', value: '0x0' },
+  });
+  mocks.sign.mockResolvedValue({ hash: '0x' + 'ff'.repeat(32), blockNumber: 45 });
+
+  render(
+    <MemoryRouter initialEntries={[`/distributor/arrivals?shipmentId=${shipmentId}`]}>
+      <ShipmentRouteProbe />
+      <ShipmentsWorkspace role="distributor" section="intake" initialShipmentId={shipmentId} />
+    </MemoryRouter>,
+  );
+
+  const upload = await screen.findByLabelText('Upload QR image');
+  fireEvent.change(upload, {
+    target: { files: [new File(['qr'], 'readable.png', { type: 'image/png' })] },
+  });
+  await screen.findByLabelText(/I physically received/);
+  fireEvent.click(screen.getByLabelText(/I physically received/));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }));
+
+  await waitFor(() => expect(mocks.sign).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.getByLabelText('Shipment route').textContent).toBe(''));
+  expect(screen.queryAllByText('Confirmed. Updating your shipment…').length).toBeLessThanOrEqual(1);
+});
+
+it('renders a single Refresh button on product delivery order detail views', async () => {
+  const deliveryOrderId = hash('d');
+  const next = structuredClone(state);
+  next.catalogue[0].kind = 2;
+  next.orders = [
+    {
+      orderId: deliveryOrderId,
+      seller: manufacturer,
+      buyer: ordersAddress,
+      itemId: hash('5'),
+      requested: '10',
+      expiresAt: '2000000000',
+      productDelivery: { stage: 3, mode: 1, distributor: carrier },
+    },
+  ];
+  mocks.get.mockResolvedValueOnce(next);
+  render(
+    <MemoryRouter initialEntries={[`/distributor/product-shipments?orderId=${deliveryOrderId}`]}>
+      <ShipmentsWorkspace
+        role="distributor"
+        initialKind="product"
+        initialOrderId={deliveryOrderId}
+      />
+    </MemoryRouter>,
+  );
+  await screen.findByRole('heading', { name: 'Product order' });
+  expect(screen.getAllByRole('button', { name: 'Refresh' })).toHaveLength(1);
 });

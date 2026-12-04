@@ -227,7 +227,7 @@ export function OptionalCompanyVcSection({
   resourceId: string;
   actor: string;
   credentials?: AttachedCompanyCredentialView[];
-  onAttached?: () => Promise<void> | void;
+  onAttached?: () => Promise<unknown> | void;
   onRequestVp?: (wallet: string) => void;
 }) {
   const [identity, setIdentity] = useState<CompanyIdentityResponse['identity'] | null>(null);

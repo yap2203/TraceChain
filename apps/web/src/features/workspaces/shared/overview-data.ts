@@ -82,6 +82,10 @@ export const loadMyOrders = () =>
 /** Product and ingredient names for batch IDs (display only). */
 export const loadCatalogue = () => getOrders('catalogue').then((result) => result.catalogue);
 
+/** Scoped catalogue names for Distributor overview, sharing the shipment-workspace cache. */
+export const loadShipmentCatalogue = () =>
+  getOrders('shipment-workspace').then((result) => result.catalogue);
+
 export function catalogueItem(catalogue: OrderRecord[] | undefined, batchId: string) {
   return catalogue?.find((entry) =>
     entry.batches?.some((batch: string) => batch.toLowerCase() === batchId.toLowerCase()),

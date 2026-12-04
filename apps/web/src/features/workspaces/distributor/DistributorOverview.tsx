@@ -8,9 +8,9 @@ import {
   OFFER_STATUS,
   catalogueItem,
   identityTasks,
-  loadCatalogue,
   loadCustodyOffers,
   loadIdentityRequests,
+  loadShipmentCatalogue,
   offerTasks,
   useOverviewSource,
 } from '../shared/overview-data';
@@ -22,7 +22,7 @@ export function DistributorOverview({ onNav }: { onNav: (tab: string) => void })
     loadIdentityRequests,
     'Evidence requests could not be loaded.',
   );
-  const catalogue = useOverviewSource(loadCatalogue, 'Product names could not be loaded.');
+  const catalogue = useOverviewSource(loadShipmentCatalogue, 'Product names could not be loaded.');
 
   const transfers = operational.data.transfers;
   const arrivals = transfers.filter(

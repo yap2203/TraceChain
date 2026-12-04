@@ -12,11 +12,8 @@ import {
 import './transaction-progress.css';
 
 const STAGES = {
-  wallet: ['Confirm in MetaMask', 'Review and approve the transaction in your wallet.'],
-  confirming: [
-    'Waiting for blockchain confirmation',
-    'Your transaction has been submitted and is waiting to be included in a block.',
-  ],
+  wallet: ['Confirm in MetaMask.', 'Review and approve the transaction in your wallet.'],
+  confirming: ['Waiting for confirmation…', 'Your transaction has been submitted.'],
 } as const;
 
 interface Row {
@@ -59,7 +56,7 @@ export function TransactionProgress() {
       aria-busy={Boolean(stage || update) && !failed}
       onCancel={(event) => {
         event.preventDefault();
-        if (failed) dismissTransactionResult();
+        if (failed || (update && !stage && !result)) dismissTransactionResult();
       }}
     >
       <div role={failed ? 'alert' : 'status'} aria-live="polite">
@@ -90,6 +87,13 @@ export function TransactionProgress() {
           ))}
         </ol>
       </div>
+      {update && !stage && !result && (
+        <div className="action-row">
+          <Button variant="secondary" onClick={dismissTransactionResult}>
+            Continue in background
+          </Button>
+        </div>
+      )}
       {failed && (
         <div className="action-row">
           <Button autoFocus onClick={dismissTransactionResult}>
@@ -114,8 +118,7 @@ function progressRows(
       {
         state: 'active',
         title: 'Updating the page',
-        detail:
-          'Your transaction is confirmed. New records can take about half a minute to appear.',
+        detail: 'Confirmed. Updating your records…',
       },
     ];
   if (result?.status === 'failed')

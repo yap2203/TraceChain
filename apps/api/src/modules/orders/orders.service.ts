@@ -3156,7 +3156,15 @@ export class OrdersService {
             browseOnly ? 'browse' : shipmentOnly ? 'shipments' : 'workspace',
           )
         : undefined;
-    const focusedOrders = new Map<string, ChainRecord>();
+    const focusedOrders = new Map<
+      string,
+      {
+        order: ChainRecord;
+        delivery?: ChainRecord;
+        productDelivery?: ChainRecord;
+        requestedBatch?: unknown;
+      }
+    >();
     const focusedBatches = new Set<string>();
     if (shipmentOnly) {
       // Resolve only batches used by this company's orders, rather than the whole catalogue.
@@ -3172,13 +3180,15 @@ export class OrdersService {
           )
             return undefined;
           const order = await this.gateway.read('orders', 'getOrder', [event.orderId]);
+          let ingredient: ChainRecord | undefined;
+          let product: ChainRecord | undefined;
           if (
             !same(order.buyer, session.address) &&
             !same(order.seller, session.address) &&
             session.role !== CompanyRole.SYSTEM_ADMIN
           ) {
             if (session.role !== CompanyRole.DISTRIBUTOR) return undefined;
-            const [ingredient, product] = await Promise.all([
+            [ingredient, product] = await Promise.all([
               this.optionalRead('delivery', 'get', [event.orderId]),
               this.optionalRead('productDelivery', 'get', [event.orderId]),
             ]);
@@ -3191,12 +3201,23 @@ export class OrdersService {
           const requested = approvedReceiptsSupported
             ? await this.optionalRead('orders', 'requestedBatch', [event.orderId])
             : undefined;
-    return { orderId: event.orderId as string, order, requested };
+          return {
+            orderId: event.orderId as string,
+            order,
+            delivery: ingredient,
+            productDelivery: product,
+            requested,
+          };
         }),
       );
       for (const entry of focused) {
         if (!entry) continue;
-        focusedOrders.set(entry.orderId, entry.order);
+        focusedOrders.set(entry.orderId, {
+          order: entry.order,
+          delivery: entry.delivery,
+          productDelivery: entry.productDelivery,
+          requestedBatch: entry.requested,
+        });
         focusedBatches.add(entry.order.proposedBatch);
         if (entry.requested) focusedBatches.add(entry.requested);
       }
@@ -3603,19 +3624,23 @@ export class OrdersService {
     // Orders are read concurrently in dependent phases so each phase batches into few RPC calls.
     const orderRecords = await Promise.all(
       orderEvents.map(async (event) => {
-        if (shipmentOnly && !focusedOrders.has(event.orderId)) return undefined;
+        const focusedEntry = focusedOrders.get(event.orderId);
+        if (shipmentOnly && !focusedEntry) return undefined;
         const [order, custody, delivery, productDelivery] = await Promise.all([
-          focusedOrders.get(event.orderId) ??
-            this.gateway.read('orders', 'getOrder', [event.orderId]),
+          focusedEntry?.order ?? this.gateway.read('orders', 'getOrder', [event.orderId]),
           warehouseSupported
             ? this.gateway.read('delivery', 'custodyOrders', [event.orderId])
             : undefined,
-          ingredientDeliverySupported
-            ? this.gateway.read('delivery', 'get', [event.orderId])
-            : undefined,
-          productDeliverySupported
-            ? this.gateway.read('productDelivery', 'get', [event.orderId])
-            : undefined,
+          focusedEntry?.delivery !== undefined
+            ? Promise.resolve(focusedEntry.delivery)
+            : ingredientDeliverySupported
+              ? this.gateway.read('delivery', 'get', [event.orderId])
+              : undefined,
+          focusedEntry?.productDelivery !== undefined
+            ? Promise.resolve(focusedEntry.productDelivery)
+            : productDeliverySupported
+              ? this.gateway.read('productDelivery', 'get', [event.orderId])
+              : undefined,
         ]);
         const custodyPosition =
           custody && logistics?.positions.find((entry) => entry.positionId === custody.positionId);
@@ -3661,9 +3686,11 @@ export class OrdersService {
           shipmentOnly
             ? undefined
             : this.gateway.read('orders', 'getOrderEvidence', [event.orderId]),
-          approvedReceiptsSupported
-            ? this.gateway.read('orders', 'requestedBatch', [event.orderId])
-            : undefined,
+          focusedEntry && 'requestedBatch' in focusedEntry
+            ? Promise.resolve(focusedEntry.requestedBatch)
+            : approvedReceiptsSupported
+              ? this.gateway.read('orders', 'requestedBatch', [event.orderId])
+              : undefined,
           approvedReceiptsSupported
             ? this.gateway.read('orders', 'approvedReceivedQuantity', [event.orderId])
             : undefined,

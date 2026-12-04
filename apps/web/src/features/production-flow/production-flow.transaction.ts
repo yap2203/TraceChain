@@ -4,6 +4,7 @@ import { BrowserProvider, getAddress, Interface, type TransactionReceipt } from 
 import { BlockchainTimeWaitError, waitForMinedBlockTime } from '@tracechain/shared';
 import { notify } from '../../components/ui/feedback';
 import { beginWorkflowProgress } from '../blockchain/transaction-progress';
+import { reconcileRecord } from '../blockchain/reconcile-record';
 import { authRequestScope } from '../auth/auth-request-scope';
 import { getAuthSession } from '../auth/auth.api';
 
@@ -264,13 +265,31 @@ export async function completePreparedWorkflow<
   const first = await prepare();
   if (first.state === 'COMPLETE') return first;
   if (!first.transaction) throw new Error('The API did not return the required transaction.');
-  await submitProductionTransaction(first.transaction, first.actorWallet);
-  let confirmed: T;
+  const receipt = await submitProductionTransaction(first.transaction, first.actorWallet);
+  const controller = new AbortController();
   try {
-    confirmed = await prepare();
+    return await reconcileRecord(
+      `workflow:${first.actorWallet.toLowerCase()}:${receipt?.hash ?? first.transaction.data.slice(0, 18)}`,
+      async () => {
+        const next = await prepare();
+        if (next.state !== 'COMPLETE') {
+          throw Object.assign(new Error('Workflow state still updating'), {
+            status: 409,
+            code: 'WORKFLOW_INDEX_PENDING',
+          });
+        }
+        return next;
+      },
+      controller.signal,
+      {
+        pendingCode: 'WORKFLOW_INDEX_PENDING',
+        delays: [0, 1500, 3000, 5000],
+        message: 'Confirmed, but records are still updating.',
+      },
+    );
   } catch {
     throw new WorkflowRefreshPendingError(first);
+  } finally {
+    controller.abort();
   }
-  if (confirmed.state !== 'COMPLETE') throw new WorkflowRefreshPendingError(first);
-  return confirmed;
 }

@@ -120,7 +120,11 @@ it.each([
       </MemoryRouter>,
     );
     const approve = await screen.findByRole('button', { name: 'Approve and attach VC' });
-    expect(screen.getByRole('region', { name: 'Batch credential' })).toBeTruthy();
+    expect(
+      screen.getByRole('region', {
+        name: role === 'manufacturer' ? 'Product credential' : 'Ingredient credential',
+      }),
+    ).toBeTruthy();
     expect(screen.getByText('Total batch quantity')).toBeTruthy();
     fireEvent.click(approve);
     expect(mock.prepare).not.toHaveBeenCalled();
@@ -151,7 +155,7 @@ it('keeps signed batch quantity distinct from purchased quantity and hides detai
   await screen.findByText('Total batch quantity');
   expect(screen.getByText('123 each')).toBeTruthy();
   expect(screen.getByText('2 each')).toBeTruthy();
-  const details = screen.getByText('View credential details').closest('details');
+  const details = screen.getByText('View credential').closest('details');
   expect(details?.open).toBe(false);
   expect(screen.queryByRole('button', { name: /Register|Issue replacement|Revoke/ })).toBeNull();
 });
@@ -166,7 +170,7 @@ it('does not retain a passed badge when background verification fails', async ()
       compact
     />,
   );
-  await screen.findByText('Verification passed');
+  await screen.findByText('Verified');
   mock.credential.mockRejectedValue(new Error('Evidence service unavailable'));
   view.rerender(
     <ProductCredentialPanel
@@ -178,8 +182,8 @@ it('does not retain a passed badge when background verification fails', async ()
       compact
     />,
   );
-  await screen.findByText('Verification unavailable');
-  expect(screen.queryByText('Verification passed')).toBeNull();
+  await screen.findByText('Unavailable');
+  expect(screen.queryByText('Verified')).toBeNull();
   expect(screen.getAllByText('Chocolate').length).toBeGreaterThan(0);
   expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
 });
@@ -245,7 +249,7 @@ it('reconciles batch-v1 attachmentPending and notifies onResolved once attached'
       onResolved={onResolved}
     />,
   );
-  await screen.findByText(/Existing Batch VC attached to this order/);
+  await screen.findByText(/Attached to this order\./);
   expect(onResolved).toHaveBeenLastCalledWith(
     expect.objectContaining({ attached: true, attachmentPending: false }),
   );

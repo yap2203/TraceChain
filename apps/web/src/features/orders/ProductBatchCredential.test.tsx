@@ -55,21 +55,21 @@ it('never opens a wallet request until Continue is explicitly pressed, and submi
     current = { ...pending, status: 'REGISTERED', valid: true, registrationAvailable: false };
   });
   render(<ProductBatchCredential batchId={batchId} />);
-  const next = await screen.findByRole('button', { name: 'Continue to register Batch VC' });
+  const next = await screen.findByRole('button', { name: 'Register product credential' });
   expect(posts).toBe(0);
   expect(mock.submit).not.toHaveBeenCalled();
   fireEvent.click(next);
   fireEvent.click(next);
-  expect(await screen.findByText(/Batch VC registered/)).toBeTruthy();
+  expect(await screen.findByText(/Product credential registered/)).toBeTruthy();
   expect(posts).toBe(1);
   expect(mock.submit).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole('button', { name: 'Continue to register Batch VC' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Register product credential' })).toBeNull();
   expect(sessionStorage.length).toBe(0);
 });
 it('keeps the existing product and allows retrying only registration after wallet rejection', async () => {
   mock.submit.mockRejectedValue(new Error('The wallet request was rejected.'));
   render(<ProductBatchCredential batchId={batchId} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Continue to register Batch VC' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Register product credential' }));
   expect(await screen.findByText('The wallet request was rejected.')).toBeTruthy();
   expect(screen.getByText(/Product creation/).textContent).toContain('Complete');
   expect(posts).toBe(1);
@@ -81,15 +81,15 @@ it('preserves a known submission across remount and retries reads without submit
     throw new Error('Confirmation is temporarily unavailable.');
   });
   const view = render(<ProductBatchCredential batchId={batchId} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Continue to register Batch VC' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Register product credential' }));
   await screen.findByText('Confirmation is temporarily unavailable.');
   view.unmount();
   render(<ProductBatchCredential batchId={batchId} />);
-  await screen.findByRole('button', { name: 'Retry loading' });
-  expect(screen.queryByRole('button', { name: 'Continue to register Batch VC' })).toBeNull();
+  await screen.findByRole('button', { name: 'Check for updates' });
+  expect(screen.queryByRole('button', { name: 'Register product credential' })).toBeNull();
   current = { ...pending, status: 'REGISTERED', valid: true, registrationAvailable: false };
-  fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
-  await screen.findByText(/Batch VC registered/);
+  fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+  await screen.findByText(/Product credential registered/);
   expect(posts).toBe(1);
   expect(mock.submit).toHaveBeenCalledTimes(1);
 });
@@ -98,11 +98,11 @@ it('does not offer a second signature after a confirmed-but-delayed readback', a
     options.onSubmitted('0x' + 'c'.repeat(64)),
   );
   render(<ProductBatchCredential batchId={batchId} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Continue to register Batch VC' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Register product credential' }));
   await waitFor(() =>
-    expect(screen.queryByRole('button', { name: 'Continue to register Batch VC' })).toBeNull(),
+    expect(screen.queryByRole('button', { name: 'Register product credential' })).toBeNull(),
   );
-  await screen.findByRole('button', { name: 'Retry loading' });
+  await screen.findByRole('button', { name: 'Check for updates' });
   expect(posts).toBe(1);
   expect(sessionStorage.length).toBe(1);
 });
@@ -118,6 +118,6 @@ it('shows an honest upgrade/unavailable error instead of inventing a batch crede
   } as Response);
   render(<ProductBatchCredential batchId={batchId} />);
   expect(await screen.findByText('This older batch requires an approved upgrade.')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Continue to register Batch VC' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Register product credential' })).toBeNull();
   expect(mock.submit).not.toHaveBeenCalled();
 });

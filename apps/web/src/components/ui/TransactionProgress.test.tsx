@@ -33,7 +33,7 @@ it('stays up from the first transaction of a workflow to the last', () => {
   act(() => {
     transaction = beginTransaction();
   });
-  expect(screen.getByText('Confirm in MetaMask', { selector: 'strong' })).toBeTruthy();
+  expect(screen.getByText('Confirm in MetaMask.', { selector: 'strong' })).toBeTruthy();
   act(() => transaction.confirming());
   act(() => {
     transaction.finish();
@@ -88,9 +88,7 @@ it('opens a blocking modal, prevents Escape dismissal and restores the screen on
   fireEvent(dialog, cancel);
   expect(cancel.defaultPrevented).toBe(true);
   act(() => progress.confirming());
-  expect(
-    screen.getByText('Waiting for blockchain confirmation', { selector: 'strong' }),
-  ).toBeTruthy();
+  expect(screen.getByText('Waiting for confirmation…', { selector: 'strong' })).toBeTruthy();
   act(() => progress.finish());
   expect(close).toHaveBeenCalledOnce();
   expect(screen.queryByRole('dialog')).toBeNull();
@@ -167,4 +165,18 @@ it('stops waiting for a reload that never finishes', async () => {
   act(() => vi.advanceTimersByTime(UPDATE_LIMIT_MS));
   expect(screen.getByText('Transaction confirmed')).toBeTruthy();
   await act(async () => release());
+});
+
+it('shows Confirmed. Updating your records… without View transaction during loading and allows continuing in background', () => {
+  render(<TransactionProgress />);
+  const txHash = '0x' + 'ab'.repeat(32);
+  act(() => {
+    beginTransaction().succeed(txHash);
+    trackPageRefresh(new Promise<void>(() => undefined));
+  });
+  expect(screen.getByText('Confirmed. Updating your records…')).toBeTruthy();
+  expect(screen.queryByText(/View transaction/)).toBeNull();
+  expect(screen.queryByText(/0xabababab/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Continue in background' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
 });

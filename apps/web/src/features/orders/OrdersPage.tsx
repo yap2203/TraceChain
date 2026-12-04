@@ -21,6 +21,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { authRequestScope, subscribeAuthRequestScope } from '../auth/auth-request-scope';
 import { invalidateOperationalData } from '../blockchain/useOperationalData';
 import { invalidateNavigationActions } from '../workspaces/action-counts';
+import { reconcileRecord } from '../blockchain/reconcile-record';
+import { TransactionSyncBanner } from './TransactionSyncBanner';
 import {
   trackRequest,
   forgetRequest,
@@ -147,6 +149,8 @@ export function OrdersPage({
   const summaryList = !selected && !evidenceOnly && tab === 'orders' && role !== 'distributor';
   const browseView = !selected && !evidenceOnly && tab === 'catalogue' && role !== 'distributor';
   const loadGeneration = useRef(0);
+  const decisionSyncController = useRef<AbortController | null>(null);
+  useEffect(() => () => decisionSyncController.current?.abort(), []);
   const listLoadStart = useRef<number | undefined>(undefined);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [pendingDecision, setPendingDecision] = useState<1 | 2>();
@@ -161,7 +165,12 @@ export function OrdersPage({
     quantity: '',
     unit: 'g',
   });
-  const [confirmedDecision, setConfirmedDecision] = useState<{ orderId: string; status: number }>();
+  const [confirmedDecision, setConfirmedDecision] = useState<{
+    orderId: string;
+    status: number;
+    txHash?: string;
+    timedOut?: boolean;
+  }>();
   const [identityMaterial, setIdentityMaterial] = useState<any>();
   const [optionalIdentityClaims, setOptionalIdentityClaims] = useState<string[]>([]);
   const [identitySelectedClaims, setIdentitySelectedClaims] = useState<string[]>([]);
@@ -377,6 +386,7 @@ export function OrdersPage({
         };
         trackRequest(pending);
         setRequestPhase('Confirm request in MetaMask…');
+        let receiptBlockNumber: number | undefined;
         try {
           const receipt = await submitProductionTransaction(prepared.transaction, binding.wallet, {
             onSubmitted: (hash) => {
@@ -386,6 +396,7 @@ export function OrdersPage({
                 setRequestPhase('Waiting for transaction confirmation…');
             },
           });
+          receiptBlockNumber = receipt?.blockNumber;
           pending = {
             ...pending,
             stage: receipt?.status === 1 ? 'confirmed' : 'submitted',
@@ -419,7 +430,7 @@ export function OrdersPage({
         if (ownerScope !== authRequestScope()) return;
         invalidateOrderCaches();
         invalidateOperationalData();
-        invalidateNavigationActions();
+        invalidateNavigationActions(undefined, receiptBlockNumber);
         if (mode === 'browse') navigate(workspacePath(role, 'orders'));
         else {
           setTab('orders');
@@ -690,6 +701,11 @@ export function OrdersPage({
       {notice && <Alert type="success" message={notice} />}
       {tab === 'orders' && reconciliation.pending && (
         <div role="status" className="space-y-2">
+          {!reconciliation.error && reconciliation.pending.stage === 'confirmed' && (
+            <p className="m-0 text-xs font-medium text-[var(--c-text2)]">
+              Confirmed. Updating your order…
+            </p>
+          )}
           <Alert
             type={reconciliation.error ? 'warning' : 'info'}
             message={
@@ -699,21 +715,24 @@ export function OrdersPage({
                 : 'Checking your submitted request…')
             }
           />
-          {reconciliation.error && (
-            <Btn variant="outline" onClick={reconciliation.retry}>
-              Retry loading
-            </Btn>
-          )}
-          {reconciliation.pending.transactionHash &&
-            reconciliation.pending.chainId === 11155111 && (
-              <a
-                href={`https://sepolia.etherscan.io/tx/${reconciliation.pending.transactionHash}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                View transaction
-              </a>
+          <div className="flex flex-wrap items-center gap-3">
+            {reconciliation.error && (
+              <Btn variant="outline" onClick={reconciliation.retry}>
+                Check for updates
+              </Btn>
             )}
+            {reconciliation.pending.transactionHash &&
+              reconciliation.pending.chainId === 11155111 && (
+                <a
+                  href={`https://sepolia.etherscan.io/tx/${reconciliation.pending.transactionHash}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--c-accent)] hover:underline"
+                >
+                  View transaction
+                </a>
+              )}
+          </div>
           <TechnicalDetails
             fields={[
               { label: 'Request ID', value: reconciliation.pending.requestId },
@@ -1268,6 +1287,17 @@ export function OrdersPage({
                         message="Deploy the updated registry suite to enable order decisions. Existing records remain unchanged."
                       />
                     )}
+                    {confirmedDecision &&
+                      confirmedDecision.orderId === order.orderId &&
+                      Number(order.decision?.status) === 0 && (
+                        <TransactionSyncBanner
+                          status={confirmedDecision.timedOut ? 'timeout' : 'syncing'}
+                          syncingMessage="Confirmed. Updating your order…"
+                          txHash={confirmedDecision.txHash}
+                          busy={busy}
+                          onRetry={() => void load()}
+                        />
+                      )}
                     <div className="action-row">
                       {Number(order.decision?.status) === 0 && (
                         <>
@@ -1276,6 +1306,7 @@ export function OrdersPage({
                             disabled={
                               busy ||
                               !!pendingDecision ||
+                              confirmedDecision?.orderId === order.orderId ||
                               !activeOrder ||
                               !order.isRequestOnly ||
                               Number(order.decision?.status) !== 0
@@ -1295,6 +1326,7 @@ export function OrdersPage({
                                 !batchPreview?.verification?.verified) ||
                               busy ||
                               !!pendingDecision ||
+                              confirmedDecision?.orderId === order.orderId ||
                               !activeOrder ||
                               !order.isRequestOnly ||
                               Number(order.decision?.status) !== 0
@@ -1369,17 +1401,70 @@ export function OrdersPage({
                                 setConfirmedDecision({
                                   orderId: order.orderId,
                                   status: pendingDecision,
+                                  txHash: receipt?.hash,
                                 });
                                 setPendingDecision(undefined);
-                                setNotice(
-                                  `Decision confirmed${receipt?.blockNumber ? ` in block #${receipt.blockNumber}` : ''} — syncing confirmed records. Do not repeat approval.`,
-                                );
+                                setNotice('Confirmed. Updating your order…');
+                                let refreshed: OrdersState | undefined;
                                 try {
-                                  await load();
+                                  refreshed = await load();
                                 } catch {
-                                  throw new Error(
-                                    'Order decision confirmed. Refresh records; do not repeat approval.',
+                                  setConfirmedDecision((current) =>
+                                    current && current.orderId === order.orderId
+                                      ? { ...current, timedOut: true }
+                                      : current,
                                   );
+                                  throw new Error(
+                                    'Confirmed, but records are still updating. Retry loading; do not repeat approval.',
+                                  );
+                                }
+                                const updated = refreshed?.orders.find((entry) =>
+                                  same(entry.orderId, order.orderId),
+                                );
+                                const ownerScope = authRequestScope();
+                                if (updated && Number(updated.decision?.status) === 0) {
+                                  decisionSyncController.current?.abort();
+                                  const controller = new AbortController();
+                                  decisionSyncController.current = controller;
+                                  void (async () => {
+                                    try {
+                                      const reconciled = await reconcileRecord(
+                                        `decision:${order.orderId}`,
+                                        async () => {
+                                          const next = await getOrders('order-detail', {
+                                            orderId: order.orderId,
+                                            refresh: true,
+                                          });
+                                          const row = next.orders.find((entry) =>
+                                            same(entry.orderId, order.orderId),
+                                          );
+                                          if (!row || Number(row.decision?.status) === 0) {
+                                            throw Object.assign(
+                                              new Error('Decision index still updating'),
+                                              { status: 409, code: 'DECISION_INDEX_PENDING' },
+                                            );
+                                          }
+                                          return next;
+                                        },
+                                        controller.signal,
+                                        {
+                                          delays: [1500, 3000, 5000],
+                                          pendingCode: 'DECISION_INDEX_PENDING',
+                                          message:
+                                            'Confirmed, but records are still updating. Retry loading; do not repeat approval.',
+                                        },
+                                      );
+                                      if (ownerScope === authRequestScope()) setData(reconciled);
+                                    } catch {
+                                      if (ownerScope === authRequestScope()) {
+                                        setConfirmedDecision((current) =>
+                                          current && current.orderId === order.orderId
+                                            ? { ...current, timedOut: true }
+                                            : current,
+                                        );
+                                      }
+                                    }
+                                  })();
                                 }
                                 setNotice(
                                   'Decision recorded — syncing confirmed records if still updating. Dispatch is separate.',

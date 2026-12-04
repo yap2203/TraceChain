@@ -19,6 +19,7 @@ import {
   qrImageErrorMessage,
 } from '../custody-transfers/qr-reader';
 import { prepareLogistics, type OrdersState, type OrderRecord } from './orders.api';
+import { TransactionSyncBanner } from './TransactionSyncBanner';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { PickupPlanPanel } from './PickupPlanPanel';
@@ -35,6 +36,7 @@ export function ProductDeliveryPanel({
   order,
   item,
   onChanged,
+  reconcile,
   initialQr = '',
   embedded = false,
   credentialReady = true,
@@ -43,6 +45,7 @@ export function ProductDeliveryPanel({
   order: OrderRecord;
   item?: OrderRecord;
   onChanged: () => Promise<void>;
+  reconcile?: (ready: (order: OrderRecord) => boolean, signal: AbortSignal) => Promise<boolean>;
   initialQr?: string;
   embedded?: boolean;
   credentialReady?: boolean;
@@ -76,9 +79,15 @@ export function ProductDeliveryPanel({
     [notice, setNotice] = useState('');
   const [selectionConfirmed, setSelectionConfirmed] = useState(false);
   const [refreshRequired, setRefreshRequired] = useState(false);
+  const [confirmedAtStage, setConfirmedAtStage] = useState<number>();
+  const [syncing, setSyncing] = useState<{ txHash?: string; status: 'syncing' | 'timeout' }>();
   const [credentialRequired, setCredentialRequired] = useState('');
+  const stageLocked = refreshRequired || !!syncing || confirmedAtStage === stage;
+  const syncController = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
     setRefreshRequired(false);
+    setConfirmedAtStage(undefined);
+    setSyncing(undefined);
   }, [stage]);
   const [pickupReady, setPickupReady] = useState(false);
   const [requestEvidence, setRequestEvidence] = useState(false);
@@ -93,6 +102,7 @@ export function ProductDeliveryPanel({
       attempt.current++;
       uploadAttempt.current++;
       stop.current?.();
+      syncController.current?.abort();
     },
     [],
   );
@@ -108,6 +118,9 @@ export function ProductDeliveryPanel({
   useEffect(() => {
     setSelectionConfirmed(false);
     setRefreshRequired(false);
+    setConfirmedAtStage(undefined);
+    setSyncing(undefined);
+    syncController.current?.abort();
   }, [order.orderId, data.actor]);
   const check = (value: string) => {
     try {
@@ -131,13 +144,14 @@ export function ProductDeliveryPanel({
     if (initialQr && carrier && stage === 3) check(initialQr);
   }, [initialQr, carrier, stage]);
   const run = async (input: Record<string, unknown>) => {
-    if (lock.current || refreshRequired) return;
+    if (lock.current || stageLocked) return;
     lock.current = true;
     setBusy(true);
     setError('');
     setNotice('');
     setCredentialRequired('');
     let mined = false;
+    let minedHash: string | undefined;
     try {
       const p = await prepareLogistics({
         ...input,
@@ -146,23 +160,40 @@ export function ProductDeliveryPanel({
       });
       const receipt = await submitProductionTransaction(p.transaction, data.actor);
       mined = true;
+      minedHash = receipt?.hash;
+      setConfirmedAtStage(stage);
       if (input.action === 'product-order-select') setSelectionConfirmed(true);
-      setNotice(
-        `Product delivery action confirmed${receipt?.blockNumber ? ` in block #${receipt.blockNumber}` : ''} — syncing confirmed records…`,
-      );
+      setSyncing({ txHash: minedHash, status: 'syncing' });
+      if (reconcile) {
+        syncController.current?.abort();
+        const controller = new AbortController();
+        syncController.current = controller;
+        const action = String(input.action ?? '');
+        const ready = (nextOrder: OrderRecord) => {
+          const nextStage = Number(nextOrder.productDelivery?.stage ?? 0);
+          if (action === 'product-order-select') return nextStage >= 2;
+          if (action === 'product-order-respond')
+            return input.accept ? nextStage >= 3 : nextStage !== 2;
+          if (action === 'product-order-dispatch') return nextStage >= 4;
+          if (action === 'product-order-close')
+            return nextStage === 6 || Number(nextOrder.status) === 3;
+          return true;
+        };
+        await reconcile(ready, controller.signal);
+      }
       await onChanged();
-      setNotice('Product delivery action confirmed on-chain.');
+      setSyncing(undefined);
+      if (reconcile) setNotice('Product delivery action confirmed on-chain.');
     } catch (cause) {
-      if (mined) setRefreshRequired(true);
+      if (mined) {
+        setSyncing({ txHash: minedHash, status: 'timeout' });
+        setRefreshRequired(true);
+      }
       if ((cause as { code?: string }).code === 'PRODUCT_CREDENTIAL_REQUIRED') {
         setCredentialRequired((cause as Error).message);
         return;
       }
-      setError(
-        mined
-          ? 'Confirmed, but refresh failed. Refresh before submitting another action.'
-          : reportError(cause, 'Product delivery failed.'),
-      );
+      if (!mined) setError(reportError(cause, 'Product delivery failed.'));
     } finally {
       lock.current = false;
       setBusy(false);
@@ -274,10 +305,28 @@ export function ProductDeliveryPanel({
         </>
       )}
       {error && <Alert type="error" announce={false} message={error} />}
-      {refreshRequired && (
+      {syncing && (
+        <TransactionSyncBanner
+          announce={false}
+          status={syncing.status}
+          syncingMessage="Confirmed. Updating your order…"
+          txHash={syncing.txHash}
+          busy={busy}
+          onRetry={() =>
+            void onChanged()
+              .then(() => {
+                setSyncing(undefined);
+                setRefreshRequired(false);
+                setError('');
+              })
+              .catch(() => undefined)
+          }
+        />
+      )}
+      {refreshRequired && !syncing && (
         <Alert
           type="info"
-          message="Transaction confirmed. Use Refresh above to update the delivery."
+          message="Your transaction is confirmed. The latest details are taking longer to appear."
         />
       )}
       {notice && <Alert type="success" message={notice} />}
@@ -380,7 +429,7 @@ export function ProductDeliveryPanel({
             <Btn
               disabled={
                 busy ||
-                refreshRequired ||
+                stageLocked ||
                 !data.productDeliverySupported ||
                 !from ||
                 !to ||
@@ -426,13 +475,13 @@ export function ProductDeliveryPanel({
         <div className="flex flex-wrap gap-[8px] action-row">
           <Btn
             variant="danger"
-            disabled={busy || refreshRequired}
+            disabled={busy || stageLocked}
             onClick={() => void run({ action: 'product-order-respond', accept: false })}
           >
             Decline product delivery
           </Btn>
           <Btn
-            disabled={busy || refreshRequired}
+            disabled={busy || stageLocked}
             onClick={() => void run({ action: 'product-order-respond', accept: true })}
           >
             Accept product delivery
@@ -574,7 +623,7 @@ export function ProductDeliveryPanel({
               icon={<Truck size={16} />}
               disabled={
                 busy ||
-                refreshRequired ||
+                stageLocked ||
                 !confirmed ||
                 !validTransport ||
                 proofBlocked ||
@@ -610,7 +659,7 @@ export function ProductDeliveryPanel({
       {((manufacturer && stage >= 2 && stage < 4) || (stage === 6 && r?.reservationActive)) && (
         <Btn
           variant="outline"
-          disabled={busy || refreshRequired}
+          disabled={busy || stageLocked}
           onClick={() => void run({ action: 'product-order-close' })}
         >
           {stage === 6

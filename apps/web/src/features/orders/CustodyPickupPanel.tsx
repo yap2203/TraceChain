@@ -5,6 +5,7 @@ import { reportError, notify } from '../../components/ui/feedback';
 import { Alert, Badge, Btn, Card, TechnicalDetails } from '../workspaces/shared/ui';
 import { ProductQrDisplay } from '../product-traceability/ProductQrDisplay';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
+import { TransactionSyncBanner } from './TransactionSyncBanner';
 import { prepareCustodyOffer, type CustodyOffer, type OrdersState } from './orders.api';
 
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -54,10 +55,12 @@ export function CustodyPickupPanel({
   const [confirmed, setConfirmed] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
-    [confirmedOffer, setConfirmedOffer] = useState<string>();
+    [confirmedOffer, setConfirmedOffer] = useState<string>(),
+    [syncTimedOut, setSyncTimedOut] = useState(false);
   const [phase, setPhase] = useState<'waiting' | 'simulating' | 'submitting'>('waiting');
   useEffect(() => {
     setBusy(false);
+    setSyncTimedOut(false);
     return () => {
       attempt.current?.abort();
       attempt.current = undefined;
@@ -91,6 +94,7 @@ export function CustodyPickupPanel({
       confirmedOnChain = true;
       setConfirmedOffer(offer.offerId);
       setConfirmed(false);
+      setSyncTimedOut(false);
       notify(
         'Handoff recorded. The Distributor scans the label at its warehouse to confirm receipt.',
         'success',
@@ -98,18 +102,34 @@ export function CustodyPickupPanel({
       await onChanged();
     } catch (cause) {
       if (attempt.current !== controller) return;
-      setError(
-        confirmedOnChain
-          ? 'Shipment refresh unavailable. Use Refresh above.'
-          : controller.signal.aborted
+      if (confirmedOnChain) {
+        setSyncTimedOut(true);
+        setError('');
+      } else {
+        setError(
+          controller.signal.aborted
             ? 'Handoff preparation cancelled. Retry keeps the captured handoff time.'
             : reportError(cause, 'The handoff could not be recorded.'),
-      );
+        );
+      }
     } finally {
       if (attempt.current === controller) {
         attempt.current = undefined;
         setBusy(false);
       }
+    }
+  };
+  const retryLoad = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onChanged();
+      setSyncTimedOut(false);
+    } catch {
+      setSyncTimedOut(true);
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -158,16 +178,11 @@ export function CustodyPickupPanel({
         {error && <Alert type="error" message={error} />}
         {offer.shipmentId || receiptConfirmed ? (
           // Prepared and signed; the offer moves to the shipment once the chain confirms it.
-          <div>
-            <Alert
-              type="info"
-              message={
-                receiptConfirmed
-                  ? 'Handoff confirmed. Updating shipment… Do not submit the handoff again.'
-                  : 'Handoff recorded. Updating shipment… Do not submit the handoff again.'
-              }
-            />
-          </div>
+          syncTimedOut ? (
+            <TransactionSyncBanner status="timeout" busy={busy} onRetry={() => void retryLoad()} />
+          ) : (
+            <Alert type="info" message="Confirmed. Updating your shipment…" />
+          )
         ) : !sender ? (
           <div className="workspace-custody-detail__next-copy">
             <span aria-hidden="true">
