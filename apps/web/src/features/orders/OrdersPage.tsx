@@ -1069,7 +1069,7 @@ export function OrdersPage({
                 </OrderDetailRegion>
                 {order.custodyOrder && !manufacturerIngredientDetail && (
                   <OrderDetailRegion area="action">
-                    <section className="grid gap-[12px] rounded-lg border border-[var(--c-border)] p-[16px]">
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
                       <Btn
                         variant="outline"
                         onClick={() =>
@@ -1102,7 +1102,7 @@ export function OrdersPage({
                             Release delivery to Distributor
                           </Btn>
                         )}
-                    </section>
+                    </div>
                   </OrderDetailRegion>
                 )}
                 {order.delivery && !order.custodyOrder && (

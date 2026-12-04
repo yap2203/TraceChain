@@ -157,22 +157,22 @@ export function OrderDetailLayout({
               </p>
               <dl className="mt-3 grid min-w-0 grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
-                  <dt className="text-ws-text2">Quantity</dt>
-                  <dd>
+                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">Quantity</dt>
+                  <dd className="m-0 font-semibold">
                     {order.requested} {item?.unit ?? order.item?.unit}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-ws-text2">Buyer</dt>
-                  <dd>{order.buyerName ?? 'Requesting company'}</dd>
+                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">Buyer</dt>
+                  <dd className="m-0 font-semibold">{order.buyerName ?? 'Requesting company'}</dd>
                 </div>
                 <div>
-                  <dt className="text-ws-text2">{wording.company}</dt>
-                  <dd>{order.sellerName ?? wording.company}</dd>
+                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">{wording.company}</dt>
+                  <dd className="m-0 font-semibold">{order.sellerName ?? wording.company}</dd>
                 </div>
                 <div>
-                  <dt className="text-ws-text2">Destination</dt>
-                  <dd>
+                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">Destination</dt>
+                  <dd className="m-0 font-semibold">
                     {destination?.label ??
                       destination?.name ??
                       order.details?.receivingLocationName ??
@@ -184,32 +184,38 @@ export function OrderDetailLayout({
           </div>
         </section>
         <OrderLifecycle order={order} item={item} actor={data.actor} role={role} embedded />
-        {[
-          Number(order.decision?.status) === 0 ? (
-            <Fragment key="credentials">{sections.credential}</Fragment>
-          ) : null,
-          <section
-            key="next-action"
-            aria-label="Next action"
-            className="grid min-w-0 gap-3 rounded-xl border border-[var(--c-border)] p-4"
-          >
-            {(prerequisite || (next !== 'Review request' ? next : '')) && (
-              <p role="status">{prerequisite || next}</p>
-            )}
-            <div ref={setTarget} className="grid min-w-0 gap-3" />
-            {sections.action}
-            {onOpenShipment && (
-              <div>
-                <Btn variant="outline" onClick={onOpenShipment}>
-                  View shipment &amp; receipt
-                </Btn>
-              </div>
-            )}
-          </section>,
-          Number(order.decision?.status) !== 0 ? (
-            <Fragment key="credentials">{sections.credential}</Fragment>
-          ) : null,
-        ]}
+        <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:items-start">
+          <div className="grid min-w-0 gap-4">
+            <section
+              key="next-action"
+              aria-label="Next action"
+              className="grid min-w-0 gap-3 rounded-xl border border-[var(--c-border)] p-4"
+            >
+              <h3 className="m-0 text-[length:var(--text-section,16px)] font-bold text-ws-navy">
+                Next action
+              </h3>
+              {(prerequisite || (next !== 'Review request' ? next : '')) && (
+                <p role="status" className="m-0 text-[length:var(--text-body,14px)] text-ws-text2">
+                  {prerequisite || next}
+                </p>
+              )}
+              <div ref={setTarget} className="grid min-w-0 gap-3" />
+              {sections.action}
+              {onOpenShipment && (
+                <div className="flex flex-wrap gap-2">
+                  <Btn variant="outline" onClick={onOpenShipment}>
+                    View shipment &amp; receipt
+                  </Btn>
+                </div>
+              )}
+            </section>
+          </div>
+          {sections.credential.length > 0 && (
+            <div className="grid min-w-0 gap-4" key="credentials">
+              {sections.credential}
+            </div>
+          )}
+        </div>
         {sections.secondary.length > 0 && (
           <details className="min-w-0 rounded-xl border border-[var(--c-border)] p-4">
             <summary className="cursor-pointer font-semibold">More order information</summary>
