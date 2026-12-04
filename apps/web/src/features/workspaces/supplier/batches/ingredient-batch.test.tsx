@@ -52,35 +52,20 @@ describe('Supplier ingredient batch workflow', () => {
     expect(prepareWorkflow.mock.calls[0][0].description).toBe('Natural cocoa for baking.');
   });
 
-  it('sends optional quality details and resends the same value on retry', async () => {
-    const prepareWorkflow = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ...BASE_WORKFLOW,
-        state: 'CREDENTIAL_REGISTRATION_REQUIRED',
-        transaction: TRANSACTION,
-      })
-      .mockResolvedValue({ ...BASE_WORKFLOW, state: 'COMPLETE' });
-    const submitTransaction = vi.fn().mockImplementationOnce(async (_t, _w, stage) => {
-      stage('submitted');
-      throw new Error('Connection lost.');
-    });
+  it('offers no quality input and sends no quality', async () => {
+    const prepareWorkflow = vi.fn().mockResolvedValue({ ...BASE_WORKFLOW, state: 'COMPLETE' });
     render(
       <RegisterBatch
         onBack={vi.fn()}
         prepareWorkflow={prepareWorkflow}
-        submitTransaction={submitTransaction}
+        submitTransaction={vi.fn()}
       />,
     );
     completeForm();
-    fireEvent.click(screen.getByRole('button', { name: 'Edit quality' }));
-    fireEvent.change(screen.getByLabelText(/Quality status/), { target: { value: ' Passed ' } });
-    fireEvent.click(screen.getByRole('button', { name: /Save and return to review/ }));
+    expect(screen.queryByRole('button', { name: 'Edit quality' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Register with MetaMask' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Retry registration/ }));
-    await waitFor(() => expect(prepareWorkflow).toHaveBeenCalledTimes(2));
-    expect(prepareWorkflow.mock.calls[0][0].quality).toEqual({ status: 'Passed', tests: [] });
-    expect(prepareWorkflow.mock.calls[1][0].quality).toEqual({ status: 'Passed', tests: [] });
+    await waitFor(() => expect(prepareWorkflow).toHaveBeenCalledOnce());
+    expect(prepareWorkflow.mock.calls[0][0]).not.toHaveProperty('quality');
   });
 
   it('stops when the second approval is rejected and resumes only the remaining batch transaction', async () => {
@@ -318,7 +303,7 @@ describe('Supplier ingredient batch workflow', () => {
       .mockRejectedValue(
         new batchApi.IngredientBatchRequestError(
           'WORKFLOW_CONFLICT',
-          'This batch ID already has a different registration workflow.',
+          'This batch reference is already held on the blockchain.',
           409,
         ),
       );
@@ -335,9 +320,7 @@ describe('Supplier ingredient batch workflow', () => {
     const reference = (await screen.findByLabelText(
       /Supplier batch reference/,
     )) as HTMLInputElement;
-    expect(screen.getAllByText(/is already used by another registration/).length).toBeGreaterThan(
-      0,
-    );
+    expect(screen.getAllByText(/is already held on the blockchain/).length).toBeGreaterThan(0);
     expect(reference.closest('fieldset')?.disabled).toBe(false);
     expect(submitTransaction).not.toHaveBeenCalled();
   });

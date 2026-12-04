@@ -3037,3 +3037,9 @@ The Admin application, credential, access-control, discrepancy, and audit screen
   workspaces. These screens load on entry, refresh after confirmed writes and expose manual Refresh;
   they no longer issue background RPC reads while idle. The ingredient-delivery deadline clock still
   updates locally and does not call the API.
+
+## 2026-12-04 - Nothing private saved before chain confirmation (orders, custody, issuance)
+
+- Private order records, company logo, company-role issuance and custody handoff time/shipment are no longer saved before their transaction confirms. The issuance journal is written from the chain reference after approval.
+- Custody company-proof gate reads the registry directly. Delivery proof requests send the registry transaction before the delivery challenge.
+- `OPERATION_CONFLICT` and `HANDOFF_TIME_RECOVERY_REQUIRED` are no longer returned; this supersedes the 2026-11-28 saved handoff timestamp.

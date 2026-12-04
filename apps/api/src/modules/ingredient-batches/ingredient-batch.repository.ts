@@ -31,7 +31,8 @@ export interface IngredientBatchWorkflowRepository {
   saveAttachment?(record: CertificationFileRecord): Promise<void>;
   find(batchId: string): Promise<IngredientBatchWorkflowRecord | undefined>;
   listForSupplier(supplierWallet: string): Promise<IngredientBatchWorkflowRecord[]>;
-  save(record: IngredientBatchWorkflowRecord): Promise<void>;
+  /** `replaces` names the unconfirmed record this confirmed one may overwrite. */
+  save(record: IngredientBatchWorkflowRecord, replaces?: string): Promise<void>;
 }
 export interface CertificationFileRecord {
   id: string;
@@ -89,13 +90,13 @@ export class JsonIngredientBatchWorkflowRepository implements IngredientBatchWor
     );
   }
 
-  async save(record: IngredientBatchWorkflowRecord) {
+  async save(record: IngredientBatchWorkflowRecord, replaces?: string) {
     this.writeQueue = this.writeQueue
       .catch(() => undefined)
       .then(async () => {
         const state = await this.read();
         const current = state[record.batchId.toLowerCase()];
-        if (current && current.credentialId !== record.credentialId) {
+        if (current && ![record.credentialId, replaces].includes(current.credentialId)) {
           throw new Error('A different workflow already exists for this ingredient batch.');
         }
         state[record.batchId.toLowerCase()] = record;

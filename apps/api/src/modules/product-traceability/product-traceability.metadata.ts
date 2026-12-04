@@ -17,8 +17,13 @@ export class RepositoryTraceabilityMetadataReader implements TraceabilityMetadat
   ) {}
 
   async product(batchId: string) {
-    const record = await this.products.findPrivate('products', batchId);
-    const reference = !record ? await this.references?.product(batchId) : undefined;
+    const reference = await this.references?.product(batchId);
+    const local = await this.products.findPrivate('products', batchId);
+    // A local record the chain does not confirm is stale and never read.
+    const record =
+      !this.references || local?.contentHash.toLowerCase() === reference?.contentHash.toLowerCase()
+        ? local
+        : undefined;
     if (!record && !reference) return undefined;
     if (!record && !this.contentStore.retrieveAndDecrypt)
       throw new Error('Encrypted product metadata recovery is unavailable.');
@@ -50,8 +55,13 @@ export class RepositoryTraceabilityMetadataReader implements TraceabilityMetadat
   }
 
   async ingredientReference(batchId: string) {
-    const record = await this.ingredients.find(batchId);
-    const reference = !record ? await this.references?.ingredient(batchId) : undefined;
+    const reference = await this.references?.ingredient(batchId);
+    const local = await this.ingredients.find(batchId);
+    // A local record the chain does not confirm is stale and never read.
+    const record =
+      !this.references || local?.metadataHash.toLowerCase() === reference?.contentHash.toLowerCase()
+        ? local
+        : undefined;
     if (!record && !reference) return undefined;
     if (!record && !this.contentStore.retrieveAndDecrypt)
       throw new Error('Encrypted ingredient metadata recovery is unavailable.');

@@ -486,6 +486,145 @@ describe('Wallet exchange across independent API data directories', () => {
       .expect(200);
     await expect(f.store.retrieveAndDecrypt('b' + 'z'.repeat(24))).rejects.toThrow();
   });
+  it('saves no company request before its transaction and ignores a stale local one', async () => {
+    const f = await setup();
+    const a = f.service('API-A', f.agentA);
+    const repository = (a as any).dependencies.repository;
+    const verifier = f.supplier,
+      presenter = f.manufacturer;
+    f.setVerifier(verifier.address);
+    const requestId = id('cancelled-request');
+    const context = () => ({
+      orderId: requestId,
+      buyer: presenter.address,
+      seller: verifier.address,
+      batchId: f.batchId,
+      purpose: 'First purpose',
+      expiresAt: f.now + 600,
+      requiredClaims: [] as string[],
+      selectiveDisclosure: true,
+    });
+    const first = await a.startOrderIdentity(verifier.address, context());
+    expect(await repository.findEvidence(requestId)).toBeUndefined();
+    // A same-value retry keeps the challenge that another contract may already hold.
+    expect((await a.startOrderIdentity(verifier.address, context())).challenge).toBe(
+      first.challenge,
+    );
+    const stale = {
+      orderContext: true,
+      batchId: f.batchId,
+      requestId,
+      requester: presenter.address,
+      supplier: verifier.address,
+      operationId: requestId,
+      challengeHash: id('stale'),
+      claimsHash: id('stale'),
+      dueAt: f.now + 600,
+      requestCid: 'stale',
+      identityProof: {
+        audience: verifier.address,
+        challenge: 'stale',
+        expiresAt: f.now + 600,
+        presenterRole: CompanyRole.MANUFACTURER,
+        presenterWallet: presenter.address,
+        purpose: 'Stale',
+        status: 'REQUESTED' as const,
+      },
+    };
+    await repository.saveEvidence(stale);
+    // No chain record: nothing may be presented or declined, and nothing is written.
+    await expect(a.declineCompanyIdentityProof(presenter.address, requestId)).rejects.toMatchObject(
+      { code: 'SHARED_REQUEST_PUBLICATION_REQUIRED' },
+    );
+    await expect(
+      a.presentCompanyIdentityProof(presenter.address, requestId, 'anything'),
+    ).rejects.toMatchObject({ code: 'SHARED_REQUEST_PUBLICATION_REQUIRED' });
+    await expect(a.companyIdentityProofOutcome(requestId, presenter.address)).rejects.toMatchObject(
+      { code: 'REQUEST_NOT_FOUND' },
+    );
+    expect(await repository.findEvidence(requestId)).toEqual(stale);
+    const changed = await a.startOrderIdentity(verifier.address, {
+      ...context(),
+      purpose: 'Second purpose',
+    });
+    expect(changed.challenge).not.toBe(first.challenge);
+    f.apply(changed.referenceTransaction);
+    // After a restart the anchored request is reused as is; changed values are refused.
+    const restarted = f.service('API-D', f.agentA);
+    const again = { ...context(), purpose: 'Second purpose' };
+    expect(await restarted.startOrderIdentity(verifier.address, again)).toMatchObject({
+      challenge: changed.challenge,
+      referenceTransaction: undefined,
+    });
+    await expect(
+      restarted.startOrderIdentity(verifier.address, { ...again, purpose: 'Third purpose' }),
+    ).rejects.toMatchObject({ code: 'IDENTITY_REQUEST_EXISTS' });
+    // An API that never read the request still sees it, with its anchored deadline, so it gates.
+    expect(
+      await f.service('API-C', f.agentA).companyIdentityProofOutcome(requestId, presenter.address),
+    ).toMatchObject({ status: 'REQUESTED', expiresAt: f.now + 600 });
+    // Confirmed: rebuilt from the chain CID, without touching the stale local copy.
+    expect((await a.companyIdentityProofOutcome(requestId, presenter.address)).status).toBe(
+      'REQUESTED',
+    );
+    expect(await repository.findEvidence(requestId)).toEqual(stale);
+  });
+  it('offers holder signing again after a cancelled evidence response', async () => {
+    const f = await setup();
+    const a = f.service('API-A', f.agentA);
+    const prepared = await a.prepareEvidenceRequest(f.manufacturer.address, {
+      operationId: crypto.randomUUID(),
+      batchId: f.batchId,
+      dueAt: new Date((f.now + 600) * 1000),
+      claims: ['countryOfOrigin'],
+      requiredClaims: [],
+      reason: 'Origin check',
+      policy: { policyVersion: 2, template: 'custom', allowUnknownAllergens: false },
+    } as any);
+    f.apply(prepared.transaction);
+    const b = f.service('API-B', f.agentB);
+    const repository = (b as any).dependencies.repository;
+    // A cancelled Supplier company request leaves nothing, and new values are used.
+    f.setVerifier(f.supplier.address);
+    await b.requestCompanyIdentityProof(f.supplier.address, prepared.requestId, {
+      purpose: 'First',
+    });
+    await expect(
+      b.requestCompanyIdentityProof(f.supplier.address, prepared.requestId, { purpose: 'Second' }),
+    ).resolves.toMatchObject({ purpose: 'Second', status: 'REQUESTED' });
+    expect(await repository.findEvidence(prepared.requestId)).toBeUndefined();
+    const respond = async (selected: string[]) => {
+      const material: any = await b.prepareEvidenceResponse(f.supplier.address, prepared.requestId);
+      expect(material.state).toBe('HOLDER_SIGNATURE_REQUIRED');
+      const presentation = await f.sign(material.holderSigning, f.supplier, selected);
+      return b.prepareEvidenceResponse(f.supplier.address, prepared.requestId, { presentation });
+    };
+    await respond([]); // cancelled in MetaMask
+    expect(await repository.findEvidence(prepared.requestId)).toBeUndefined();
+    // A response journal left by the earlier behaviour is ignored.
+    await repository.saveEvidence({
+      ...(await (b as any).requireWorkflow(prepared.requestId)),
+      response: {
+        credentialId: id('stale'),
+        presentationCid: 'stale',
+        presentationHash: id('stale'),
+        presentationExpiresAt: f.now + 600,
+      },
+    });
+    const second = await respond(['countryOfOrigin']);
+    f.apply(second.transaction);
+    await expect(
+      b.prepareEvidenceResponse(f.supplier.address, prepared.requestId),
+    ).resolves.toMatchObject({ state: 'COMPLETE' });
+    const view = await a.reviewEvidence(f.manufacturer.address, prepared.requestId);
+    expect(view.sharedClaims).toHaveProperty('countryOfOrigin');
+    // Verifying saves a result without deleting a stale proof that reads ignore.
+    const own = (a as any).dependencies.repository;
+    const identityProof = { challenge: 'stale', status: 'REQUESTED' };
+    await own.saveEvidence({ ...(await own.findEvidence(prepared.requestId)), identityProof });
+    await a.verifyEvidence(f.manufacturer.address, prepared.requestId);
+    expect((await own.findEvidence(prepared.requestId)).identityProof).toEqual(identityProof);
+  });
   it('accepts a response that withholds a required field and reports it as unmet', async () => {
     const f = await setup();
     const a = f.service('API-A', f.agentA);
@@ -906,13 +1045,6 @@ describe('Wallet exchange across independent API data directories', () => {
       optionalClaims: ['businessAddress', 'walletAddress'],
       selectiveDisclosure: true,
     });
-    // A request stored under the earlier normalisation stays retryable with the same challenge.
-    const repository = (a as any).dependencies.repository;
-    const stored = await repository.findEvidence(requestId);
-    const current = stored.identityProof.requiredClaims;
-    stored.identityProof.requiredClaims = ['companyName', 'role', 'walletAddress', 'id'];
-    stored.identityProof.optionalClaims = ['businessAddress'];
-    await repository.saveEvidence(stored);
     const context = {
       orderId: requestId,
       buyer: presenter.address,
@@ -924,16 +1056,24 @@ describe('Wallet exchange across independent API data directories', () => {
       optionalClaims: ['businessAddress', 'walletAddress'],
       selectiveDisclosure: true,
     };
+    // A request anchored under the earlier normalisation stays retryable with the same challenge.
+    f.apply(started.referenceTransaction);
+    const reference = (await f.refs.get(requestId))!;
+    const current = { cid: reference.requestCid, hash: reference.requestHash };
+    const old = JSON.parse(await f.store.retrieveAndDecrypt(current.cid));
+    old.identityProof.requiredClaims = ['companyName', 'role', 'walletAddress', 'id'];
+    old.identityProof.optionalClaims = ['businessAddress'];
+    const serialized = JSON.stringify(old);
+    reference.requestCid = (await f.store.encryptAndStore(serialized, 'old')).cid;
+    reference.requestHash = '0x' + createHash('sha256').update(serialized).digest('hex');
     expect((await a.startOrderIdentity(verifier.address, { ...context })).challenge).toBe(
       started.challenge,
     );
     await expect(
       a.startOrderIdentity(verifier.address, { ...context, requiredClaims: ['companyId'] }),
     ).rejects.toMatchObject({ code: 'IDENTITY_REQUEST_EXISTS' });
-    stored.identityProof.requiredClaims = current;
-    stored.identityProof.optionalClaims = ['businessAddress', 'walletAddress'];
-    await repository.saveEvidence(stored);
-    f.apply(started.referenceTransaction);
+    reference.requestCid = current.cid;
+    reference.requestHash = current.hash;
     const material: any = await a.getCompanyIdentityProofMaterial(presenter.address, requestId);
     const elsewhere = f.service('API-A', f.agentA, f.issuerDid, undefined, 'other-ecosystem');
     await expect(

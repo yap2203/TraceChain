@@ -16,8 +16,10 @@ import {
   canonicalIngredientMetadata,
   walletAddressToDid,
   createOrGetSupplierIssuerDid,
+  findSupplierIssuerDid,
   ingredientCredentialSchema,
   issueIngredientSdJwt,
+  readIngredientSdJwtClaims,
   verifyIngredientCredential,
   verifyIssuedIngredientSdJwt,
   type TraceChainAgent,
@@ -115,33 +117,135 @@ export class IngredientBatchService {
         ? credentialMetadata
         : JSON.stringify({ ...JSON.parse(credentialMetadata), description: input.description });
     const metadataHash = `0x${createHash('sha256').update(canonicalMetadata).digest('hex')}`;
-    let record = await this.dependencies.repository.find(batchId);
+    // Nothing is persisted until a transaction for it is confirmed: the chain decides the stage.
+    const batch = await this.safeGateway(() => this.dependencies.gateway.getBatch(batchId));
+    if (batch && getAddress(batch.supplier) !== supplierWallet) throw heldByAnotherCompany();
+    const local = await this.dependencies.repository.find(batchId);
+    let credentialId = batch?.credentialId ?? id(`urn:tracechain:ingredient:${batchId}`);
+    let credential = await this.safeGateway(() =>
+      this.dependencies.gateway.getCredential(credentialId),
+    );
+    // Drafts from older versions used a random credential ID; resume them if it was confirmed.
+    if (!credential && !batch && local && (await this.isConfirmed(local))) {
+      credentialId = local.credentialId;
+      credential = await this.safeGateway(() =>
+        this.dependencies.gateway.getCredential(credentialId),
+      );
+    }
     const agent = await this.dependencies.agentProvider();
 
-    if (record) {
-      await this.requireMatchingWorkflow(record, normalized, metadataHash, canonicalMetadata);
-      await this.verifyStoredCredential(agent, record);
-    } else {
-      const existingBatch = await this.safeGateway(() =>
-        this.dependencies.gateway.getBatch(batchId),
-      );
-      if (existingBatch) {
+    if (!credential) {
+      if (batch)
         throw new IngredientBatchApiError(
-          'DUPLICATE_BATCH',
-          'This ingredient batch ID is already registered.',
+          'CREDENTIAL_RECORD_MISMATCH',
+          'The credential for this registered batch could not be found. Contact your administrator.',
           409,
         );
-      }
-      record = await this.createWorkflow(
+      const draft = await this.createWorkflow(
         agent,
         normalized,
         batchId,
         metadataHash,
         canonicalMetadata,
       );
+      return this.workflowResponse(draft, null, null);
     }
 
-    return this.workflowResponse(record);
+    if (
+      getAddress(credential.issuer) !== supplierWallet ||
+      getAddress(credential.subject) !== supplierWallet
+    )
+      throw heldByAnotherCompany();
+    if (
+      !batch &&
+      (credential.status !== CredentialStatusCode.ACTIVE ||
+        credential.expiresAt <= Math.floor(this.clock().getTime() / 1_000))
+    )
+      throw new IngredientBatchApiError(
+        'CREDENTIAL_RECORD_MISMATCH',
+        'The blockchain credential for this batch reference is no longer active. Use a different batch reference.',
+        409,
+      );
+
+    const record =
+      local && getAddress(local.supplierWallet) === supplierWallet && isAnchored(local, credential)
+        ? local
+        : await this.recordFromChain(agent, normalized, batchId, credentialId, credential);
+    await this.requireMatchingWorkflow(
+      record,
+      canonicalMetadata,
+      metadataHash,
+      batch
+        ? 'This batch is already registered with different details. Find it in My ingredients, or use a different batch reference.'
+        : 'This batch reference is already held on the blockchain. Enter the original details to resume, or use a different batch reference.',
+    );
+    await this.verifyStoredCredential(agent, record);
+    const response = this.workflowResponse(record, batch, credential);
+    if (record !== local) await this.dependencies.repository.save(record, local?.credentialId);
+    return response;
+  }
+
+  /** Rebuilds the record from the envelope the confirmed credential points to. */
+  private async recordFromChain(
+    agent: TraceChainAgent,
+    input: ReturnType<IngredientBatchService['issueInput']>,
+    batchId: string,
+    credentialId: string,
+    credential: ChainCredential,
+  ): Promise<IngredientBatchWorkflowRecord> {
+    let encryptedPayload;
+    let envelope: { metadata?: Record<string, unknown>; sdJwt?: string };
+    try {
+      const store = this.dependencies.contentStore;
+      encryptedPayload = await store.retrieveEnvelope!(credential.encryptedCid);
+      envelope = JSON.parse(await store.decrypt(encryptedPayload));
+    } catch {
+      await this.dependencies.contentStore.invalidateEnvelope?.(credential.encryptedCid);
+      throw new IngredientBatchApiError(
+        'ENCRYPTED_STORAGE_UNAVAILABLE',
+        'Your confirmed credential could not be downloaded yet. Wait a moment, then retry with the same details.',
+        503,
+      );
+    }
+    const issuer = await findSupplierIssuerDid(agent, input.supplierWallet);
+    const claims =
+      envelope.sdJwt && envelope.metadata
+        ? ((await readIngredientSdJwtClaims(envelope.sdJwt)) as Record<string, unknown>)
+        : undefined;
+    const holder = (claims?.cnf as { wallet?: string } | undefined)?.wallet;
+    if (
+      !issuer ||
+      !claims ||
+      claims.batchId !== batchId ||
+      !holder ||
+      getAddress(holder) !== input.supplierWallet
+    )
+      throw new IngredientBatchApiError(
+        'PERSISTED_CREDENTIAL_INVALID',
+        'The confirmed credential for this batch reference cannot be verified here. Contact your administrator or use a different batch reference.',
+        409,
+      );
+    return {
+      batchId,
+      operationId: input.operationId,
+      certificationDocumentIds: certificationDocuments(envelope.metadata!).map((file) => file.id),
+      ...(input.price !== undefined
+        ? { price: input.price, currency: input.currency, priceBasis: input.priceBasis }
+        : {}),
+      credentialFormat: 'SD_JWT_VC',
+      credentialHash: credential.credentialHash,
+      credentialId,
+      encryptedCid: credential.encryptedCid,
+      encryptedPayload,
+      expiresAt: credential.expiresAt,
+      holderDid: walletAddressToDid(input.supplierWallet),
+      issuerDid: issuer,
+      metadataHash: `0x${createHash('sha256').update(JSON.stringify(envelope.metadata)).digest('hex')}`,
+      producedAt: Math.floor(input.productionDate.getTime() / 1_000),
+      quantity: input.quantity,
+      supplierWallet: input.supplierWallet,
+      unit: input.unit,
+    };
   }
 
   async uploadCertificationDocument(
@@ -271,7 +375,8 @@ export class IngredientBatchService {
     const localAuthorized =
       batch?.supplierWallet === supplierWallet &&
       batch.certificationDocumentIds?.includes(documentId) &&
-      localFile?.supplierWallet === supplierWallet;
+      localFile?.supplierWallet === supplierWallet &&
+      (await this.isConfirmed(batch));
     if ((!chainBatch || getAddress(chainBatch.supplier) !== supplierWallet) && !localAuthorized)
       throw new IngredientBatchApiError(
         'DOCUMENT_ACCESS_DENIED',
@@ -367,6 +472,7 @@ export class IngredientBatchService {
     for (const record of records) {
       if (
         record.supplierWallet.toLowerCase() !== supplierWallet.toLowerCase() ||
+        !(await this.isConfirmed(record)) ||
         (await this.safeGateway(() => this.dependencies.gateway.getBatch(record.batchId)))
       )
         continue;
@@ -489,27 +595,32 @@ export class IngredientBatchService {
     return { batches: batches.filter((batch) => batch !== null) };
   }
 
-  private async workflowResponse(record: IngredientBatchWorkflowRecord) {
-    const batch = await this.safeGateway(() => this.dependencies.gateway.getBatch(record.batchId));
-    if (batch) {
-      this.verifyBatchRecord(batch, record);
-      return {
-        batchId: record.batchId,
-        credentialId: record.credentialId,
-        state: 'COMPLETE',
-        supplierWallet: record.supplierWallet,
-      };
-    }
-
+  /** Records written before confirmation (older versions) are never anchored, so reads skip them. */
+  private async isConfirmed(record: IngredientBatchWorkflowRecord) {
     const credential = await this.safeGateway(() =>
       this.dependencies.gateway.getCredential(record.credentialId),
     );
+    return !!credential && isAnchored(record, credential);
+  }
+
+  private workflowResponse(
+    record: IngredientBatchWorkflowRecord,
+    batch: Awaited<ReturnType<IngredientBatchGateway['getBatch']>>,
+    credential: ChainCredential | null,
+  ) {
+    const base = {
+      batchId: record.batchId,
+      credentialId: record.credentialId,
+      supplierWallet: record.supplierWallet,
+    };
+    if (batch) {
+      this.verifyBatchRecord(batch, record);
+      return { ...base, state: 'COMPLETE' as const };
+    }
     if (!credential) {
       return {
-        batchId: record.batchId,
-        credentialId: record.credentialId,
-        state: 'CREDENTIAL_REGISTRATION_REQUIRED',
-        supplierWallet: record.supplierWallet,
+        ...base,
+        state: 'CREDENTIAL_REGISTRATION_REQUIRED' as const,
         transaction: this.dependencies.gateway.prepareIngredientCredentialRegistration({
           credentialHash: record.credentialHash,
           credentialId: record.credentialId,
@@ -521,10 +632,8 @@ export class IngredientBatchService {
     }
     this.verifyCredentialRecord(credential, record);
     return {
-      batchId: record.batchId,
-      credentialId: record.credentialId,
-      state: 'BATCH_REGISTRATION_REQUIRED',
-      supplierWallet: record.supplierWallet,
+      ...base,
+      state: 'BATCH_REGISTRATION_REQUIRED' as const,
       transaction: this.dependencies.gateway.prepareBatchRegistration({
         batchId: record.batchId,
         credentialId: record.credentialId,
@@ -627,7 +736,6 @@ export class IngredientBatchService {
         supplierWallet: input.supplierWallet,
         unit: input.unit,
       };
-      await this.dependencies.repository.save(record);
       return record;
     }
   }
@@ -750,35 +858,31 @@ export class IngredientBatchService {
 
   private async requireMatchingWorkflow(
     record: IngredientBatchWorkflowRecord,
-    input: ReturnType<IngredientBatchService['issueInput']>,
-    metadataHash: string,
     canonicalMetadata: string,
+    metadataHash: string,
+    conflictMessage: string,
   ) {
-    const sameSupplier = getAddress(record.supplierWallet) === getAddress(input.supplierWallet);
-    if (sameSupplier && record.metadataHash.toLowerCase() === metadataHash.toLowerCase()) return;
-    if (sameSupplier) {
-      try {
-        const envelope = JSON.parse(
-          await this.dependencies.contentStore.decrypt(record.encryptedPayload),
-        ) as { metadata?: Record<string, unknown> };
-        const stored = envelope.metadata;
-        if (
-          stored &&
-          `0x${createHash('sha256').update(JSON.stringify(stored)).digest('hex')}`.toLowerCase() ===
-            record.metadataHash.toLowerCase() &&
-          stableJson(visibleIngredientClaims(stored)) ===
-            stableJson(visibleIngredientClaims(JSON.parse(canonicalMetadata)))
-        )
-          return;
-      } catch {
-        // Fail closed below. Legacy retry compatibility never bypasses integrity checks.
-      }
+    if (record.metadataHash.toLowerCase() === metadataHash.toLowerCase()) return;
+    try {
+      const envelope = JSON.parse(
+        await this.dependencies.contentStore.decrypt(record.encryptedPayload),
+      ) as { metadata?: Record<string, unknown> };
+      const stored = envelope.metadata;
+      const requested = visibleIngredientClaims(JSON.parse(canonicalMetadata));
+      // Quality is no longer entered; a draft anchored with it resumes with its stored metadata.
+      const kept: Record<string, unknown> = stored ? { ...visibleIngredientClaims(stored) } : {};
+      if (!('quality' in requested)) delete kept.quality;
+      if (
+        stored &&
+        `0x${createHash('sha256').update(JSON.stringify(stored)).digest('hex')}`.toLowerCase() ===
+          record.metadataHash.toLowerCase() &&
+        stableJson(kept) === stableJson(requested)
+      )
+        return;
+    } catch {
+      // Fail closed below. Legacy retry compatibility never bypasses integrity checks.
     }
-    throw new IngredientBatchApiError(
-      'WORKFLOW_CONFLICT',
-      'This batch ID already has a different registration workflow.',
-      409,
-    );
+    throw new IngredientBatchApiError('WORKFLOW_CONFLICT', conflictMessage, 409);
   }
 
   private verifyCredentialRecord(
@@ -837,6 +941,23 @@ export class IngredientBatchService {
       );
     }
   }
+}
+
+type ChainCredential = NonNullable<Awaited<ReturnType<IngredientBatchGateway['getCredential']>>>;
+
+function isAnchored(record: IngredientBatchWorkflowRecord, credential: ChainCredential) {
+  return (
+    credential.credentialHash.toLowerCase() === record.credentialHash.toLowerCase() &&
+    credential.encryptedCid === record.encryptedCid
+  );
+}
+
+function heldByAnotherCompany() {
+  return new IngredientBatchApiError(
+    'DUPLICATE_BATCH',
+    'This batch reference belongs to another company. Use a different batch reference.',
+    409,
+  );
 }
 
 function certificationDocuments(metadata: Record<string, unknown>) {

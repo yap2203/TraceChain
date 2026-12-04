@@ -155,7 +155,7 @@ New authenticated routes (existing session cookies and role checks apply):
 
 | Method | Route                                                                     | Purpose                                       |
 | ------ | ------------------------------------------------------------------------- | --------------------------------------------- |
-| GET    | `/api/ingredient-batches/workflows`                                       | Owner's unfinished registrations              |
+| GET    | `/api/ingredient-batches/workflows`                                       | Owner's confirmed-credential, unfinished ones |
 | POST   | `/api/ingredient-batches/attachments`                                     | Validate/encrypt/store one certification file |
 | GET    | `/api/ingredient-batches/:batchId/documents/:documentId`                  | Owner's signed attachment                     |
 | GET    | `/api/production-flow/evidence-requests/:requestId/documents/:documentId` | Authorized disclosed attachment               |
@@ -167,22 +167,42 @@ use `Cache-Control: no-store`. No new environment variables or packages are need
 ## Submission and recovery
 
 File UUIDs and operation IDs survive retries in the current form. The API serializes
-same-process retries and reuses persisted attachments and ingredient workflows.
-Registration shows credential preparation, awaiting wallet, submitted and confirmed
-stages using the existing credential-registration and batch-registration transactions.
-Inputs are frozen once registration starts to prevent signing different data under
-the same workflow. Wallet rejection retains the form and retries the saved workflow.
+same-process retries. Registration shows credential preparation, awaiting wallet,
+submitted and confirmed stages using the existing credential-registration and
+batch-registration transactions.
+
+No batch record is saved until a transaction for it is confirmed on chain. Each
+prepare call reads the chain first:
+
+- **Nothing on chain:** a new credential is issued, encrypted and uploaded, and the
+  first transaction is returned. Nothing is saved, so a cancelled transaction leaves
+  the reference free and the details editable. Older unconfirmed records are ignored.
+- **Credential confirmed:** the API downloads the envelope the credential points to,
+  checks hash, issuer, holder and that the details match, saves the record and returns
+  the batch transaction. Different details are rejected: the reference stays held
+  until the original details are resent.
+- **Batch confirmed:** the record is verified (and saved if missing) and the result is
+  complete. Another company's reference is always rejected.
+
+Certification files are currently still stored encrypted when attached, before
+any transaction.
 
 After confirmation, read back the batch and credential before reporting completion.
 Confirmed stages are not resent when readback fails. Optional listing-image failure
-is reported separately and does not invite duplicate batch creation. From the
-entry chooser, **Resume a registration** reloads owner-only persisted unfinished
-workflows and stored attachment bytes, including after an API/browser restart.
+is reported separately and does not invite duplicate batch creation.
+`GET /workflows` returns only registrations whose credential is confirmed and whose
+batch is not.
 
 Limitations:
 
-- A draft not yet prepared by the API is memory-only; leaving/reloading loses it.
-  An unuploaded optional image cannot be recovered and can be added later.
+- A draft is memory-only until its credential transaction is confirmed; leaving or
+  reloading before that loses it. It is also not listed if the browser closes between
+  that confirmation and the next prepare call: re-enter the same details to resume.
+  Attached certification files get new references after a reload, so such a
+  registration with certifications cannot be resumed that way.
+- A draft anchored with `quality` resumes without it; its stored metadata, quality
+  included, is what gets registered.
+- Each unconfirmed retry uploads another encrypted envelope that is never used.
 - Files removed before submission or uploads whose responses were lost can leave
   encrypted orphan pins. Automatic unpinning/garbage collection is not implemented.
 - Multi-process/distributed issuance locks are outside the existing file-backed

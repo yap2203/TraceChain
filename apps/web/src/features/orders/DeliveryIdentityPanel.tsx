@@ -166,6 +166,21 @@ export function DeliveryIdentityPanel({
     : undefined;
   const expired = rawStatus === 'EXPIRED' || (expiresAt > 0 && expiresAt <= Date.now() / 1000);
   const expiryBadge = rawStatus === 'EXPIRED' ? undefined : expiryStatus(expiresAt, expired);
+  // The request was sent but its delivery step was not, so pickup is not yet gated on it.
+  const finishRequest = status?.unfinished && !expired && (
+    <Btn
+      loading={action === 'finish'}
+      disabled={busy}
+      onClick={() =>
+        void run(
+          async () => submit(await deliveryIdentity(order.orderId, { action: 'finish' })),
+          'finish',
+        )
+      }
+    >
+      Finish request
+    </Btn>
+  );
   const declineRequest = () =>
     run(async () => {
       await submit(await deliveryIdentity(order.orderId, { action: 'decline' }));
@@ -274,10 +289,12 @@ export function DeliveryIdentityPanel({
           <div className="grid gap-[14px]">
             <Badge label={proofStatusLabel(rawStatus)} variant={proofStatusVariant(rawStatus)} />
             <p>{proofStatusExplanation(rawStatus)}</p>
+            {error && <Alert type="error" message={error} />}
             <div className="action-row justify-end">
               <Btn variant="outline" onClick={closeRequest}>
                 Close
               </Btn>
+              {finishRequest}
             </div>
           </div>
         </Modal>
@@ -311,35 +328,36 @@ export function DeliveryIdentityPanel({
     verifiedAt: status?.verifiedAt,
     expired,
   });
-  const nextAction =
-    // An expired, unverified request can be replaced by a new one.
-    !supplier && (rawStatus === 'NOT_REQUESTED' || (expired && rawStatus !== 'VERIFIED')) ? (
+  const nextAction = finishRequest ? (
+    finishRequest
+  ) : // An expired, unverified request can be replaced by a new one.
+  !supplier && (rawStatus === 'NOT_REQUESTED' || (expired && rawStatus !== 'VERIFIED')) ? (
+    <Btn
+      loading={action === 'request'}
+      disabled={busy || !purpose.trim()}
+      onClick={() => setRequestOpen(true)}
+    >
+      {rawStatus === 'NOT_REQUESTED' ? 'Create evidence request' : 'Request again'}
+    </Btn>
+  ) : supplier && rawStatus === 'REQUESTED' && !material ? (
+    <>
       <Btn
-        loading={action === 'request'}
-        disabled={busy || !purpose.trim()}
-        onClick={() => setRequestOpen(true)}
+        variant="outline"
+        loading={action === 'decline'}
+        disabled={busy}
+        onClick={() => void declineRequest()}
       >
-        {rawStatus === 'NOT_REQUESTED' ? 'Create evidence request' : 'Request again'}
+        {action === 'decline' ? 'Declining…' : 'Decline'}
       </Btn>
-    ) : supplier && rawStatus === 'REQUESTED' && !material ? (
-      <>
-        <Btn
-          variant="outline"
-          loading={action === 'decline'}
-          disabled={busy}
-          onClick={() => void declineRequest()}
-        >
-          {action === 'decline' ? 'Declining…' : 'Decline'}
-        </Btn>
-        <Btn
-          loading={action === 'review'}
-          disabled={busy || expired}
-          onClick={() => void loadMaterial()}
-        >
-          {action === 'review' ? 'Loading…' : 'Review request'}
-        </Btn>
-      </>
-    ) : undefined;
+      <Btn
+        loading={action === 'review'}
+        disabled={busy || expired}
+        onClick={() => void loadMaterial()}
+      >
+        {action === 'review' ? 'Loading…' : 'Review request'}
+      </Btn>
+    </>
+  ) : undefined;
   // Until the real status arrives, the default 'not requested' would show a wrong next step.
   if (!status && !error) return <LoadingIndicator page layout="detail" label="Loading request…" />;
   if (!status)
@@ -410,22 +428,29 @@ export function DeliveryIdentityPanel({
       )}
       {!material && (
         <EvidenceNextStep
-          title={next.title}
-          message={next.message}
-          tone={next.tone}
+          title={finishRequest ? undefined : next.title}
+          message={
+            finishRequest
+              ? 'Finish the request in MetaMask so it applies to this delivery.'
+              : next.message
+          }
+          tone={finishRequest ? 'default' : next.tone}
           action={nextAction}
         >
           {/* Technical verification and the business decision remain separate. */}
-          {!supplier && ['PRESENTED', 'SHARED'].includes(rawStatus) && !expired && (
-            <EvidenceDecision
-              verification={status?.verification}
-              onVerify={() => void run(async () => {}, 'verify')}
-              busy={busy ? action || 'busy' : ''}
-              recipient={evidenceHolder}
-              onAccept={() => void verify()}
-              onReject={(reason) => void reject(reason)}
-            />
-          )}
+          {!supplier &&
+            !finishRequest &&
+            ['PRESENTED', 'SHARED'].includes(rawStatus) &&
+            !expired && (
+              <EvidenceDecision
+                verification={status?.verification}
+                onVerify={() => void run(async () => {}, 'verify')}
+                busy={busy ? action || 'busy' : ''}
+                recipient={evidenceHolder}
+                onAccept={() => void verify()}
+                onReject={(reason) => void reject(reason)}
+              />
+            )}
         </EvidenceNextStep>
       )}
       {requestDialog}

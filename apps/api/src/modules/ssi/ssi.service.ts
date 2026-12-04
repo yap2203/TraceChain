@@ -510,49 +510,50 @@ export class CompanyRoleSsiService {
     const registrationCountry = signedProfile?.registrationCountry ?? input.registrationCountry;
     const agent = await this.dependencies.agentProvider();
     const authorityDid = await this.authorityDid(agent);
-    const existing = await repository.find(input.applicationId);
-    if (existing) {
-      if (
-        getAddress(existing.applicantWallet) !== getAddress(application.applicant) ||
-        existing.role !== role ||
-        existing.companyName !== companyName ||
-        existing.companyRegistrationNumber !== companyRegistrationNumber ||
-        existing.expiresAt !== Math.floor(input.expirationDate.getTime() / 1_000)
-      ) {
-        throw new SsiApiError(
-          'ISSUANCE_CONFLICT',
-          'This application already has a different persisted issuance workflow.',
-          409,
+    // Read first so an unreadable journal fails closed before anything is uploaded.
+    await repository.find(input.applicationId);
+    if (application.status === 3) {
+      // Approval is on chain, so only the anchored credential can be resumed.
+      const load = async () =>
+        this.anchoredIssuance(
+          input.applicationId,
+          application,
+          await gateway.getStakeholder!(application.applicant),
         );
-      }
+      const record = await load().catch((error: unknown) => {
+        if (error instanceof SsiApiError) throw error;
+        throw new SsiApiError(
+          'ISSUANCE_STATUS_UNAVAILABLE',
+          'The approved credential could not be loaded. Nothing was changed. Retry shortly.',
+          503,
+        );
+      });
       const credential = companyRoleCredentialSchema.parse(
-        JSON.parse(await contentStore.decrypt(existing.encryptedPayload)),
+        JSON.parse(await contentStore.decrypt(record.encryptedPayload)),
       );
-      if (credential.credentialSubject.registrationCountry !== registrationCountry)
-        throw new SsiApiError(
-          'ISSUANCE_CONFLICT',
-          'Registration country differs from the persisted credential.',
-          409,
-        );
-      // Only version 3 signs these; an older pending issuance keeps its original version.
-      const signed = credential.credentialSubject;
-      if (
-        (signed.businessAddress && signed.businessAddress !== signedProfile?.businessAddress) ||
-        (signed.ecosystemId && signed.ecosystemId !== this.ecosystemId())
-      )
-        throw new SsiApiError(
-          'ISSUANCE_CONFLICT',
-          'Business address or ecosystem differs from the persisted credential.',
-          409,
-        );
       await this.verifyIssuedCredential(
         agent,
         credential,
         application.applicant,
         authorityDid,
-        existing.credentialHash,
+        record.credentialHash,
       );
-      return this.issuanceResponse(existing, credential, application.status, gateway);
+      const signed = credential.credentialSubject;
+      if (
+        record.companyName !== companyName ||
+        record.companyRegistrationNumber !== companyRegistrationNumber ||
+        record.expiresAt !== Math.floor(input.expirationDate.getTime() / 1_000) ||
+        signed.registrationCountry !== registrationCountry ||
+        // Only version 3 signs these.
+        (signed.businessAddress && signed.businessAddress !== signedProfile?.businessAddress) ||
+        (signed.ecosystemId && signed.ecosystemId !== this.ecosystemId())
+      )
+        throw new SsiApiError(
+          'ISSUANCE_CONFLICT',
+          'These details differ from the approved credential. Refresh the application and use the recorded values.',
+          409,
+        );
+      return this.issuanceResponse(record, credential, application.status, gateway);
     }
     if (application.status !== 1) {
       throw new SsiApiError(
@@ -625,7 +626,7 @@ export class CompanyRoleSsiService {
       issuedAt: issued.credential.issuanceDate,
       role,
     };
-    await repository.save(record);
+    // Not journalled: the approval may be cancelled. anchoredIssuance() saves it once on chain.
     return this.issuanceResponse(record, issued.credential, application.status, gateway);
   }
 
@@ -656,76 +657,34 @@ export class CompanyRoleSsiService {
           403,
         );
       const application = await gateway.getApplicationForIssuance(applicationId);
-      const record = await repository.find(applicationId);
-      if (
-        record &&
-        (getAddress(record.applicantWallet) !== getAddress(application.applicant) ||
-          record.role !== roleFromContract(application.requestedRole))
-      )
-        throw new Error('Issuance binding mismatch');
-      if (application.status !== 3)
-        return {
-          state: 'NOT_APPROVED' as const,
-          ...(record ? { expirationDate: new Date(record.expiresAt * 1000).toISOString() } : {}),
-        };
+      // Anything journalled before approval was never anchored, so it fixes no values.
+      if (application.status !== 3) return { state: 'NOT_APPROVED' as const };
       const stakeholder = await gateway.getStakeholder(application.applicant);
-      const hash = record?.credentialHash ?? stakeholder.credentialHash;
+      const hash = stakeholder.credentialHash;
       if (/^0x0{64}$/i.test(hash)) throw new Error('Original credential reference unavailable');
       const state = await gateway.getCredentialState(hash);
-      const expirationDate = new Date(
-        (record?.expiresAt ?? stakeholder.credentialExpiresAt) * 1000,
-      ).toISOString();
+      const expirationDate = new Date(stakeholder.credentialExpiresAt * 1000).toISOString();
       if (stakeholder.status !== 1 || stakeholder.role !== application.requestedRole)
         return { state: 'INACTIVE' as const, expirationDate };
       if (state.status === CredentialStatusCode.NONE && /^0x0{64}$/i.test(state.credentialId)) {
-        // Registration can only resume the original saved issuance, never mint a replacement.
-        if (
-          !record ||
-          stakeholder.credentialHash.toLowerCase() !== hash.toLowerCase() ||
-          stakeholder.credentialCid !== record.encryptedCredentialCid ||
-          stakeholder.credentialExpiresAt !== record.expiresAt
-        )
-          throw new Error('Original issuance unavailable or inconsistent');
-        if (record.expiresAt * 1000 <= this.clock().getTime())
+        // Registration can only resume the approved credential, never mint a replacement.
+        if (stakeholder.credentialExpiresAt * 1000 <= this.clock().getTime())
           return { state: 'INACTIVE' as const, expirationDate };
+        await this.anchoredIssuance(applicationId, application, stakeholder);
         return { state: 'REGISTRATION_PENDING' as const, expirationDate };
       }
       const credential = await gateway.getCredential(state.credentialId);
       if (
-        (record && record.credentialId.toLowerCase() !== state.credentialId.toLowerCase()) ||
         credential.credentialType !== CredentialTypeCode.COMPANY_ROLE ||
         getAddress(credential.subject) !== getAddress(application.applicant) ||
         credential.credentialHash.toLowerCase() !== hash.toLowerCase() ||
-        stakeholder.credentialHash.toLowerCase() !== hash.toLowerCase() ||
         credential.encryptedCid !== stakeholder.credentialCid ||
-        credential.expiresAt !== stakeholder.credentialExpiresAt ||
-        (record &&
-          (credential.encryptedCid !== record.encryptedCredentialCid ||
-            credential.expiresAt !== record.expiresAt))
+        credential.expiresAt !== stakeholder.credentialExpiresAt
       )
         throw new Error('Credential registration binding mismatch');
-      if (!record) {
-        // Another API may have completed issuance. Recover the application binding from its
-        // verified encrypted credential rather than depending on a copied local journal.
-        const store = this.dependencies.credentialContentStore;
-        if (!store?.retrieveAndDecrypt) throw new Error('Credential content unavailable');
-        const recovered = companyRoleCredentialSchema.parse(
-          JSON.parse(await store.retrieveAndDecrypt(credential.encryptedCid)),
-        );
-        if (
-          recovered.credentialSubject.applicationReference.toLowerCase() !==
-          applicationId.toLowerCase()
-        )
-          throw new Error('Application binding mismatch');
-        const agent = await this.dependencies.agentProvider();
-        await this.verifyIssuedCredential(
-          agent,
-          recovered,
-          application.applicant,
-          await this.authorityDid(agent),
-          hash,
-        );
-      }
+      const record = await this.anchoredIssuance(applicationId, application, stakeholder);
+      if (record.credentialId.toLowerCase() !== state.credentialId.toLowerCase())
+        throw new Error('Credential registration binding mismatch');
       return {
         state:
           state.status === CredentialStatusCode.ACTIVE &&
@@ -744,6 +703,63 @@ export class CompanyRoleSsiService {
         503,
       );
     }
+  }
+
+  /**
+   * The journal entry for the credential the chain approved, rebuilt from its CID and hash when
+   * this API has none. This is the only place issuance is journalled.
+   */
+  private async anchoredIssuance(
+    applicationId: string,
+    application: { applicant: string; requestedRole: number },
+    stakeholder: { credentialHash: string; credentialCid: string; credentialExpiresAt: number },
+  ) {
+    const repository = this.dependencies.issuanceRepository!;
+    const store = this.dependencies.credentialContentStore!;
+    const role = roleFromContract(application.requestedRole);
+    const hash = stakeholder.credentialHash;
+    const saved = await repository.find(applicationId);
+    const current =
+      saved &&
+      getAddress(saved.applicantWallet) === getAddress(application.applicant) &&
+      saved.role === role &&
+      saved.credentialHash.toLowerCase() === hash.toLowerCase() &&
+      saved.encryptedCredentialCid === stakeholder.credentialCid &&
+      saved.expiresAt === stakeholder.credentialExpiresAt
+        ? saved
+        : undefined;
+    if (current) return current;
+    if (!store.retrieveEnvelope) throw new Error('Credential content unavailable');
+    const payload = await store.retrieveEnvelope(stakeholder.credentialCid);
+    const credential = companyRoleCredentialSchema.parse(JSON.parse(await store.decrypt(payload)));
+    const subject = credential.credentialSubject;
+    if (subject.applicationReference.toLowerCase() !== applicationId.toLowerCase())
+      throw new Error('Application binding mismatch');
+    const agent = await this.dependencies.agentProvider();
+    await this.verifyIssuedCredential(
+      agent,
+      credential,
+      application.applicant,
+      await this.authorityDid(agent),
+      hash,
+    );
+    const record: CompanyRoleIssuanceRecord = {
+      applicantWallet: application.applicant,
+      applicationId,
+      companyName: subject.companyName,
+      companyRegistrationNumber: subject.companyRegistrationNumber,
+      registrationCountry: subject.registrationCountry,
+      ecosystemId: subject.ecosystemId,
+      credentialHash: `0x${hash.replace(/^0x/, '')}`,
+      credentialId: id(credential.id),
+      encryptedCredentialCid: stakeholder.credentialCid,
+      encryptedPayload: payload,
+      expiresAt: stakeholder.credentialExpiresAt,
+      issuedAt: credential.issuanceDate,
+      role,
+    };
+    await repository.save(record);
+    return record;
   }
 
   private ecosystemId() {
@@ -772,7 +788,7 @@ export class CompanyRoleSsiService {
     } catch {
       throw new SsiApiError(
         'ISSUANCE_REGISTRY_UNAVAILABLE',
-        'The credential is saved. Check the Credential Registry address and RPC, then retry with the same expiry date. Restart the API if its configuration changed.',
+        'The Credential Registry could not be read, so no transaction was prepared. Check the Credential Registry address and RPC, restart the API if its configuration changed, then retry.',
         503,
       );
     }

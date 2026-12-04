@@ -11,7 +11,6 @@ import {
   findSupplierIssuerDid,
   verifyIssuedIngredientSdJwt,
   createOrGetManufacturerIssuerDid,
-  findManufacturerIssuerDid,
   type BatchCredentialClaims,
 } from '@tracechain/ssi';
 import { assertAuthorizationAvailable, type AuthService } from '../auth/auth.service.js';
@@ -182,7 +181,6 @@ export class BatchRuntime {
       producedAt: number;
       expiresAt: number;
       ingredientLinks: Array<{ batchId: string; quantity: string }>;
-      operationHash: string;
       presentation?: Pick<
         BatchCredentialClaims,
         'category' | 'quality' | 'certifications' | 'productionLocationName'
@@ -203,79 +201,40 @@ export class BatchRuntime {
     const draftId = id(
       `batch-v1:${context.ecosystemId}:${context.chainId}:${context.batchRegistry}:${input.batchId}`,
     );
-    return this.serial(draftId, async () => {
-      const claims: BatchCredentialClaims = {
-        ...input.presentation,
-        ...context,
-        credentialModel: 'batch-v1',
-        credentialId: draftId,
-        batchKind: 'product',
-        batchId: input.batchId,
-        issuerWallet: getAddress(owner),
-        batchReference: input.batchReference,
-        name: input.productName,
-        totalRegisteredQuantity: input.quantity,
-        unit: input.unit,
-        producedAt: input.producedAt,
-        expiresAt: input.expiresAt,
-        ingredientLinks: input.ingredientLinks,
-      };
-
-      const existing = await this.d.repository.findPrivate('products', draftId);
-      if (existing) {
-        if (!same(existing.owner, owner) || existing.operationHash !== input.operationHash)
-          return fail(
-            'BATCH_DRAFT_CONFLICT',
-            'This batch reference already has a different prepared credential.',
-          );
-        const value = JSON.parse(await this.d.contentStore.decrypt(existing.payload));
-        if (!same(hash(value.sdJwt), existing.contentHash))
-          return fail('BATCH_DRAFT_INVALID', 'Prepared credential integrity failed.');
-        const agent = await this.d.agentProvider(),
-          issuerDid = await findManufacturerIssuerDid(agent, owner);
-        if (!issuerDid)
-          return fail(
-            'ISSUER_RECOVERY_REQUIRED',
-            'The existing batch issuer is unavailable. Restore its original issuer material; do not create another identity.',
-            503,
-          );
-        await verifyBatchSdJwt(agent, value.sdJwt, { claims, issuerDid, now: this.now() });
-        return {
-          model: 'batch-v1',
-          credentialId: draftId,
-          credentialHash: existing.contentHash,
-          encryptedCredentialCid: existing.cid,
-          credentialRegistry: context.credentialRegistry,
-        } as BatchReference;
-      }
-      const agent = await this.d.agentProvider();
-      const issuerDid = await this.serial(`issuer:${owner}`, () =>
-        createOrGetManufacturerIssuerDid(agent, owner),
-      );
-      const sdJwt = await issueBatchSdJwt(agent, { claims, issuerDid, issuedAt: this.now() });
-      await verifyBatchSdJwt(agent, sdJwt, { claims, issuerDid, now: this.now() });
-      const stored = await this.d.contentStore.encryptAndStore(
-        JSON.stringify({ version: 1, model: 'batch-v1', sdJwt }),
-        draftId,
-      );
-      const credentialHash = hash(sdJwt);
-      await this.d.repository.savePrivate('products', {
-        recordType: 'batch-credential-draft',
-        id: draftId,
-        owner,
-        operationHash: input.operationHash,
-        cid: stored.cid,
-        payload: stored.payload,
-        contentHash: credentialHash,
-      });
-      return {
-        model: 'batch-v1',
-        credentialId: draftId,
-        credentialHash,
-        encryptedCredentialCid: stored.cid,
-        credentialRegistry: context.credentialRegistry,
-      } as BatchReference;
-    });
+    const claims: BatchCredentialClaims = {
+      ...input.presentation,
+      ...context,
+      credentialModel: 'batch-v1',
+      credentialId: draftId,
+      batchKind: 'product',
+      batchId: input.batchId,
+      issuerWallet: getAddress(owner),
+      batchReference: input.batchReference,
+      name: input.productName,
+      totalRegisteredQuantity: input.quantity,
+      unit: input.unit,
+      producedAt: input.producedAt,
+      expiresAt: input.expiresAt,
+      ingredientLinks: input.ingredientLinks,
+    };
+    const agent = await this.d.agentProvider();
+    const issuerDid = await this.serial(`issuer:${owner}`, () =>
+      createOrGetManufacturerIssuerDid(agent, owner),
+    );
+    const sdJwt = await issueBatchSdJwt(agent, { claims, issuerDid, issuedAt: this.now() });
+    await verifyBatchSdJwt(agent, sdJwt, { claims, issuerDid, now: this.now() });
+    const stored = await this.d.contentStore.encryptAndStore(
+      JSON.stringify({ version: 1, model: 'batch-v1', sdJwt }),
+      draftId,
+    );
+    // Not saved locally: after confirmation the product metadata on chain names this reference.
+    return {
+      model: 'batch-v1',
+      credentialId: draftId,
+      credentialHash: hash(sdJwt),
+      encryptedCredentialCid: stored.cid,
+      credentialRegistry: context.credentialRegistry,
+    } as BatchReference;
   }
   /** Internal live resolver; callers must authorize the order/company before exposing its result. */
   async resolve(kind: Kind, batchId: string, owner: string) {

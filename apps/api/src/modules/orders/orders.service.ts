@@ -115,37 +115,7 @@ export class OrdersService {
           offers: () => this.offers().list(sessionId),
           company: () =>
             this.flow
-              ? this.flow.companyActionReferences(sessionId, async (workflow) => {
-                  if (workflow.deliveryOrderId) {
-                    const offer = await this.offers().lookup(
-                      workflow.deliveryOrderId,
-                      session.address,
-                    );
-                    return (
-                      !!offer &&
-                      [workflow.requester, workflow.supplier].every((wallet) =>
-                        [offer.sender, offer.distributor].some((participant) =>
-                          same(participant, wallet),
-                        ),
-                      )
-                    );
-                  }
-                  const context = await this.gateway.read(
-                    workflow.orderContext ? 'orders' : 'evidence',
-                    workflow.orderContext ? 'getOrder' : 'getRequest',
-                    [workflow.requestId],
-                  );
-                  return (
-                    same(
-                      workflow.requester,
-                      workflow.orderContext ? context.buyer : context.requester,
-                    ) &&
-                    same(
-                      workflow.supplier,
-                      workflow.orderContext ? context.seller : context.supplier,
-                    )
-                  );
-                })
+              ? this.flow.companyActionReferences(sessionId)
               : Promise.reject(new Error('Company counts unavailable')),
         }),
       refresh,
@@ -256,21 +226,29 @@ export class OrdersService {
         const requestId = id(
           `ingredient-delivery-identity:${offer.offerId.toLowerCase()}:${offer.distributor.toLowerCase()}`,
         );
-        const workflow = await this.repository.findEvidence(requestId);
-        if (!workflow?.identityProof) return;
         if (!this.flow)
           throw new OrdersError(
             'IDENTITY_UNAVAILABLE',
-            'Company proof verification is unavailable.',
+            'Company proof checks are unavailable. Retry shortly.',
             503,
           );
         // The 5-minute presentation is verified cryptographically once; later custody steps use
         // the recorded outcome. Callers already require live on-chain authorization of both parties.
-        const proof = await this.flow.companyIdentityProofOutcome(requestId, offer.distributor);
+        let proof;
+        try {
+          proof = await this.flow.companyIdentityProofOutcome(requestId, offer.distributor);
+        } catch (error) {
+          if ((error as { code?: string }).code === 'REQUEST_NOT_FOUND') return;
+          throw new OrdersError(
+            'IDENTITY_UNAVAILABLE',
+            'The company proof could not be checked. Nothing was changed. Retry shortly.',
+            503,
+          );
+        }
+        if (!proof.status) return;
         // Business rule: an expired, unverified request no longer gates the offer; the
         // Distributor may request again or decide without it.
-        if (proof.status !== 'VERIFIED' && workflow.identityProof.expiresAt <= Date.now() / 1000)
-          return;
+        if (proof.status !== 'VERIFIED' && Number(proof.expiresAt) <= Date.now() / 1000) return;
         if (proof.status !== 'VERIFIED' || !same(proof.presenterWallet ?? '', offer.sender))
           throw new OrdersError(
             'COMPANY_PROOF_REQUIRED',
@@ -439,6 +417,8 @@ export class OrdersService {
               ? 'EXPIRED'
               : (current.status ?? 'REQUESTED');
         } catch (cause) {
+          // A local row the chain never recorded is not a request.
+          if ((cause as { code?: string }).code === 'REQUEST_NOT_FOUND') return undefined;
           if (
             !(cause instanceof Error) ||
             !('status' in cause) ||
@@ -923,15 +903,14 @@ export class OrdersService {
     },
   ) {
     const batchId = await this.gateway.read('orders', 'requestedBatch', [input.orderId]);
-    const requestRecord = await this.repository.findPrivate('products', input.orderId);
-    if (
-      requestRecord &&
-      same(requestRecord.owner, order.buyer) &&
-      same(requestRecord.contentHash, order.detailsHash) &&
-      requestRecord.cid === order.detailsCid
-    ) {
-      const details = JSON.parse(await this.store.decrypt(requestRecord.payload));
-      const source = details.custodySource;
+    const details = await this.readOptionalPrivateRecord({
+      cid: order.detailsCid,
+      contentHash: order.detailsHash,
+      id: input.orderId,
+      owner: order.buyer,
+    });
+    if (details) {
+      const source = details.custodySource as { distributor: string; location: string } | undefined;
       if (
         source &&
         (input.mode !== 2 ||
@@ -2053,7 +2032,8 @@ export class OrdersService {
     sessionId: string | undefined,
     orderId: string,
     input: {
-      action: 'request' | 'material' | 'present' | 'verify' | 'decline' | 'status' | 'reject';
+      action:
+        'request' | 'finish' | 'material' | 'present' | 'verify' | 'decline' | 'status' | 'reject';
       purpose?: string;
       expiresAt?: number;
       required?: boolean;
@@ -2111,19 +2091,6 @@ export class OrdersService {
           'Only the seller may request buyer identity.',
           403,
         );
-      if (deliveryIdentity) {
-        const previous = await this.repository.findEvidence(orderId);
-        const proof = previous?.identityProof;
-        if (proof?.status === 'REQUESTED' && proof.expiresAt > Date.now() / 1000) {
-          input = {
-            ...input,
-            purpose: proof.purpose,
-            expiresAt: proof.expiresAt,
-            requiredClaims: proof.requiredClaims,
-            optionalClaims: proof.optionalClaims,
-          };
-        }
-      }
       if (
         !input.purpose ||
         !input.expiresAt ||
@@ -2148,8 +2115,9 @@ export class OrdersService {
         selectiveDisclosure: true,
       });
       if (
-        same(order.identityChallenge, id(proof.challenge)) &&
-        (!deliveryIdentity || Number(order.identityValidUntil) >= proof.expiresAt)
+        (identityContract === 'custody-offer' && !proof.referenceTransaction) ||
+        (same(order.identityChallenge, id(proof.challenge)) &&
+          (!deliveryIdentity || Number(order.identityValidUntil) >= proof.expiresAt))
       )
         return proof.referenceTransaction
           ? { transaction: proof.referenceTransaction }
@@ -2180,6 +2148,12 @@ export class OrdersService {
                     !!input.required,
                   ],
             );
+      // The delivery contract refuses a second challenge until the deadline, so the registry
+      // request goes first: cancelling either step then never blocks the same request.
+      if (deliveryIdentity && transaction && proof.referenceTransaction)
+        return {
+          transaction: { ...proof.referenceTransaction, nextTransactions: [transaction] },
+        };
       return {
         transaction: transaction
           ? {
@@ -2195,9 +2169,34 @@ export class OrdersService {
       return this.flow.getCompanyIdentityProofMaterial(sessionId, orderId);
     if (input.action === 'reject')
       return this.flow.rejectCompanyIdentityProof(sessionId, orderId, input.reason ?? '');
+    // The company request can confirm while the delivery contract step is cancelled. Pickup is
+    // only gated once the delivery contract holds the challenge, so the seller must finish it.
+    const unfinished = (proof: { status?: string; challengeHash?: string }) =>
+      deliveryIdentity &&
+      identityContract !== 'custody-offer' &&
+      same(order.seller, session.address) &&
+      ['REQUESTED', 'PRESENTED'].includes(proof.status ?? '') &&
+      !!proof.challengeHash &&
+      !same(order.identityChallenge, proof.challengeHash);
+    if (input.action === 'finish') {
+      const proof = await this.flow.getCompanyIdentityProofStatus(sessionId, orderId);
+      if (!unfinished(proof)) return { state: 'COMPLETE' };
+      return {
+        transaction: await this.gateway.prepare(
+          session.address,
+          identityContract,
+          'act',
+          deliveryArgs(session.address, 4, actualOrderId, {
+            challenge: proof.challengeHash,
+            validUntil: proof.expiresAt,
+          }),
+        ),
+      };
+    }
     if (input.action === 'status') {
       try {
-        return await this.flow.getCompanyIdentityProofStatus(sessionId, orderId);
+        const proof = await this.flow.getCompanyIdentityProofStatus(sessionId, orderId);
+        return unfinished(proof) ? { ...proof, unfinished: true } : proof;
       } catch (error) {
         if ((error as { code?: string }).code === 'REQUEST_NOT_FOUND')
           return { status: 'NOT_REQUESTED' };
@@ -2273,28 +2272,15 @@ export class OrdersService {
       );
     return session;
   }
+  /**
+   * Encrypted upload for a transaction that is not confirmed yet, so nothing is saved here: a
+   * cancelled attempt leaves no trace, and readers rebuild from the anchored CID and hash.
+   */
   private async privateRecord(key: string, actor: string, value: unknown) {
     const serialized = JSON.stringify(this.bindPrivateValue(key, actor, value));
     const contentHash = `0x${createHash('sha256').update(serialized).digest('hex')}`;
-    const existing = await this.repository.findPrivate('products', key);
-    if (existing) {
-      if (existing.contentHash !== contentHash || !same(existing.owner, actor))
-        throw new OrdersError(
-          'OPERATION_CONFLICT',
-          'This operation ID was already used for different values.',
-        );
-      return existing;
-    }
-    const encrypted = await this.store.encryptAndStore(serialized, key);
-    const record = {
-      id: key,
-      owner: actor,
-      contentHash,
-      cid: encrypted.cid,
-      payload: encrypted.payload,
-    };
-    await this.repository.savePrivate('products', record);
-    return record;
+    const { cid } = await this.store.encryptAndStore(serialized, key);
+    return { contentHash, cid };
   }
   private async replacePresentationRecord(key: string, actor: string, value: unknown) {
     const existing = await this.repository.findPrivate('products', key);
@@ -2441,7 +2427,7 @@ export class OrdersService {
         403,
       );
     const image = validateImage(input);
-    const record = await this.replacePresentationRecord(
+    const record = await this.privateRecord(
       mediaKey('ingredient', batchId),
       session.address,
       image,
@@ -2456,18 +2442,16 @@ export class OrdersService {
         supplierProvided: true,
         width: image.width,
       },
-      state:
-        same(current.contentHash, record.contentHash) && current.encryptedCid === record.cid
-          ? ('COMPLETE' as const)
-          : ('TRANSACTION_REQUIRED' as const),
-      transaction:
-        same(current.contentHash, record.contentHash) && current.encryptedCid === record.cid
-          ? undefined
-          : await this.gateway.prepare(session.address, 'ingredients', 'updateMedia', [
-              batchId,
-              record.contentHash,
-              record.cid,
-            ]),
+      state: same(current.contentHash, record.contentHash)
+        ? ('COMPLETE' as const)
+        : ('TRANSACTION_REQUIRED' as const),
+      transaction: same(current.contentHash, record.contentHash)
+        ? undefined
+        : await this.gateway.prepare(session.address, 'ingredients', 'updateMedia', [
+            batchId,
+            record.contentHash,
+            record.cid,
+          ]),
     };
   }
 
@@ -2498,11 +2482,10 @@ export class OrdersService {
       id: mediaKey('product', batchId),
       owner: session.address,
     });
-    const record = await this.replacePresentationRecord(
-      mediaKey('product', batchId),
-      session.address,
-      { ...image, ...(content?.presentation ? { presentation: content.presentation } : {}) },
-    );
+    const record = await this.privateRecord(mediaKey('product', batchId), session.address, {
+      ...image,
+      ...(content?.presentation ? { presentation: content.presentation } : {}),
+    });
     const current = previous;
     return {
       actorWallet: session.address,
@@ -2513,18 +2496,16 @@ export class OrdersService {
         path: `/catalogue/products/${batchId}/image`,
         width: image.width,
       },
-      state:
-        same(current.contentHash, record.contentHash) && current.encryptedCid === record.cid
-          ? ('COMPLETE' as const)
-          : ('TRANSACTION_REQUIRED' as const),
-      transaction:
-        same(current.contentHash, record.contentHash) && current.encryptedCid === record.cid
-          ? undefined
-          : await this.gateway.prepare(session.address, 'products', 'updateMedia', [
-              batchId,
-              record.contentHash,
-              record.cid,
-            ]),
+      state: same(current.contentHash, record.contentHash)
+        ? ('COMPLETE' as const)
+        : ('TRANSACTION_REQUIRED' as const),
+      transaction: same(current.contentHash, record.contentHash)
+        ? undefined
+        : await this.gateway.prepare(session.address, 'products', 'updateMedia', [
+            batchId,
+            record.contentHash,
+            record.cid,
+          ]),
     };
   }
 
@@ -2563,11 +2544,10 @@ export class OrdersService {
         'The presentation changed. Refresh before editing again.',
       );
     const { tracechainBinding: _binding, ...existing } = content ?? {};
-    const record = await this.replacePresentationRecord(
-      mediaKey('product', batchId),
-      session.address,
-      { ...existing, presentation },
-    );
+    const record = await this.privateRecord(mediaKey('product', batchId), session.address, {
+      ...existing,
+      presentation,
+    });
     return {
       state: 'TRANSACTION_REQUIRED' as const,
       actorWallet: session.address,
@@ -2599,7 +2579,7 @@ export class OrdersService {
         403,
       );
     const image = validateImage(input);
-    const record = await this.replacePresentationRecord(
+    const record = await this.privateRecord(
       mediaKey('company', session.address),
       session.address,
       image,
@@ -2615,17 +2595,16 @@ export class OrdersService {
         role: identity.role,
         companyProvided: true,
       },
-      state:
-        same(current.contentHash, record.contentHash) && current.encryptedCid === record.cid
-          ? ('COMPLETE' as const)
-          : ('TRANSACTION_REQUIRED' as const),
-      transaction:
-        same(current.contentHash, record.contentHash) && current.encryptedCid === record.cid
-          ? undefined
-          : await this.gateway.prepare(session.address, 'stakeholders', 'updateCompanyBranding', [
-              record.contentHash,
-              record.cid,
-            ]),
+      // The hash covers the image itself; the CID differs on every upload.
+      state: same(current.contentHash, record.contentHash)
+        ? ('COMPLETE' as const)
+        : ('TRANSACTION_REQUIRED' as const),
+      transaction: same(current.contentHash, record.contentHash)
+        ? undefined
+        : await this.gateway.prepare(session.address, 'stakeholders', 'updateCompanyBranding', [
+            record.contentHash,
+            record.cid,
+          ]),
     };
   }
 
@@ -2865,12 +2844,6 @@ export class OrdersService {
     return record && same(record.owner, applicantWallet) ? record : undefined;
   }
 
-  private async companyLogoRecord(wallet: string, applicationId?: string) {
-    const active = await this.repository.findPrivate('products', mediaKey('company', wallet));
-    if (active && same(active.owner, wallet)) return active;
-    return applicationId ? this.pendingCompanyLogoRecord(applicationId, wallet) : undefined;
-  }
-
   private async readCompanyLogo(wallet: string, applicationId?: string) {
     const branding = await this.optionalRead('stakeholders', 'getCompanyBranding', [wallet]);
     if (branding && !same(branding.contentHash, ZeroHash)) {
@@ -2889,20 +2862,19 @@ export class OrdersService {
         mimeType: stored.mimeType,
       };
     }
-    const record = await this.companyLogoRecord(wallet, applicationId);
-    if (record) {
-      const stored = await this.decodeCompanyLogo(
-        record,
-        record.id !== mediaKey('company', wallet),
-      );
-      return {
-        bytes: stored.bytes,
-        contentHash: record.contentHash,
-        fileName: `company-${createHash('sha256').update(wallet.toLowerCase()).digest('hex').slice(0, 16)}.${extensionFor(stored.mimeType)}`,
-        mimeType: stored.mimeType,
-      };
-    }
-    return applicationId ? this.applicationLogos?.read(applicationId, wallet) : undefined;
+    if (!applicationId) return undefined;
+    // Only the approved application's logo remains; an unanchored upload is never shown.
+    const approved = await this.applicationLogos?.read(applicationId, wallet);
+    if (approved) return approved;
+    const record = await this.pendingCompanyLogoRecord(applicationId, wallet);
+    if (!record) return undefined;
+    const stored = await this.decodeCompanyLogo(record, true);
+    return {
+      bytes: stored.bytes,
+      contentHash: record.contentHash,
+      fileName: `company-${createHash('sha256').update(wallet.toLowerCase()).digest('hex').slice(0, 16)}.${extensionFor(stored.mimeType)}`,
+      mimeType: stored.mimeType,
+    };
   }
 
   private async hasCompanyLogo(wallet: string, applicationId?: string) {

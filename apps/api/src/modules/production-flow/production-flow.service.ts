@@ -65,6 +65,7 @@ import type { CompanyRoleIssuanceRepository } from '../ssi/issuance.repository.j
 import type { TraceChainAgentProvider } from '../ssi/ssi.service.js';
 import type { StakeholderDirectory } from '../stakeholder-directory/stakeholder-directory.service.js';
 import type { ProductionFlowGateway } from './production-flow.gateway.js';
+import type { ChainIngredientBatch } from './production-flow.types.js';
 import type {
   EvidenceWorkflowRecord,
   ProductionFlowRepository,
@@ -250,10 +251,13 @@ export class ProductionFlowService {
       : (await this.dependencies.gateway.isRoleAuthorized(context.buyer, 3))
         ? CompanyRole.MANUFACTURER
         : CompanyRole.RETAILER;
-    const shared = await this.sharedCompanyReferences()?.get(context.orderId);
-    const previous = shared
-      ? await this.requireWorkflow(context.orderId, session.address)
-      : await this.dependencies.repository.findEvidence(context.orderId);
+    const registry = this.sharedCompanyReferences();
+    // With a registry only an anchored request exists; any other local copy is stale.
+    const previous = !registry
+      ? await this.dependencies.repository.findEvidence(context.orderId)
+      : (await registry.get(context.orderId))
+        ? await this.requireWorkflow(context.orderId, session.address)
+        : undefined;
     if (
       context.deliveryOrderId &&
       currentRole === CompanyRole.MANUFACTURER &&
@@ -295,7 +299,7 @@ export class ProductionFlowService {
     }
     const proof = {
       audience: context.seller.toLowerCase(),
-      challenge: randomBytes(32).toString('base64url'),
+      challenge: this.orderChallenge(context),
       expiresAt: context.expiresAt,
       presenterRole: currentRole,
       presenterWallet: context.buyer,
@@ -310,7 +314,7 @@ export class ProductionFlowService {
       canonical({ purpose: context.purpose, requiredClaims: context.requiredClaims }),
       `${context.orderId}-identity-context`,
     );
-    await this.dependencies.repository.saveEvidence({
+    const record: EvidenceWorkflowRecord = {
       orderContext: true,
       deliveryOrderId: context.deliveryOrderId,
       batchId: context.batchId,
@@ -324,16 +328,34 @@ export class ProductionFlowService {
       requestCid: stored.cid,
       requestPayload: stored.payload,
       identityProof: proof,
-    });
-    const saved = (await this.dependencies.repository.findEvidence(context.orderId))!;
+    };
+    // Without a registry there is no chain copy to rebuild from, so this is the only record.
+    if (!registry) await this.dependencies.repository.saveEvidence(record);
     return {
       challenge: proof.challenge,
       expiresAt: proof.expiresAt,
       requestCid: stored.cid,
       referenceTransaction: this.dependencies.companyReferences
-        ? await this.companyReferenceTransaction(saved)
+        ? await this.companyReferenceTransaction(record)
         : undefined,
     };
+  }
+
+  /**
+   * A retry before the registry request confirms keeps its challenge. Kept in memory only, never
+   * persisted.
+   */
+  private readonly pendingChallenges = new Map<string, { value: string; expiresAt: number }>();
+  private orderChallenge(context: { expiresAt: number }) {
+    for (const [key, entry] of this.pendingChallenges)
+      if (entry.expiresAt <= this.nowSeconds()) this.pendingChallenges.delete(key);
+    const key = canonical(context);
+    const entry = this.pendingChallenges.get(key) ?? {
+      value: randomBytes(32).toString('base64url'),
+      expiresAt: context.expiresAt,
+    };
+    this.pendingChallenges.set(key, entry);
+    return entry.value;
   }
 
   async orderIdentityAttestation(sessionId: string | undefined, orderId: string) {
@@ -441,7 +463,10 @@ export class ProductionFlowService {
         sameAddress(r.applicantWallet, wallet) &&
         normalizeHash(r.credentialHash) === normalizeHash(expectedHash),
     );
-    if (!record) throw this.recordMismatch('The original Company Role Credential is unavailable.');
+    if (!record)
+      throw this.recordMismatch(
+        'The original Company Role Credential is not loaded yet. Ask your administrator to open your company application, then retry.',
+      );
     return companyRoleCredentialSchema.parse(
       JSON.parse(
         await this.dependencies.contentStore.decrypt(record.encryptedPayload).catch(() => {
@@ -984,7 +1009,10 @@ export class ProductionFlowService {
             const ingredient = await this.safeGateway(() =>
               this.dependencies.gateway.getIngredient(link.batchId),
             );
-            const ingredientPresentation = await this.ingredientPresentation(link.batchId);
+            const ingredientPresentation = await this.ingredientPresentation(
+              link.batchId,
+              ingredient,
+            );
             return ingredient
               ? {
                   ingredientBatchId: link.batchId,
@@ -1414,7 +1442,7 @@ export class ProductionFlowService {
         `Confirm requester company identity before ingredient evidence disclosure for ${requestId}`,
       status: 'REQUESTED',
     };
-    await this.dependencies.repository.saveEvidence(workflow);
+    if (!this.sharedCompanyReferences()) await this.dependencies.repository.saveEvidence(workflow);
     return {
       ...this.identityProofSummary(workflow),
       actorWallet: session.address,
@@ -1473,7 +1501,7 @@ export class ProductionFlowService {
     if (!issuance)
       throw new ProductionFlowApiError(
         'COMPANY_CREDENTIAL_UNAVAILABLE',
-        'The current encrypted Company Role Credential is unavailable.',
+        'Your Company Role Credential is not loaded yet. Ask your administrator to open your company application, then retry.',
         404,
       );
     const credential = companyRoleCredentialSchema.parse(
@@ -1618,6 +1646,7 @@ export class ProductionFlowService {
         ]),
       };
     }
+    this.requirePublished(workflow);
     if (workflow.identityProof?.status !== 'REQUESTED')
       throw new ProductionFlowApiError(
         'IDENTITY_PROOF_REPLAY',
@@ -1639,6 +1668,7 @@ export class ProductionFlowService {
   async verifyCompanyIdentityProof(sessionId: string | undefined, requestId: string) {
     const session = await this.requireIdentitySession(sessionId, requestId, false);
     const workflow = await this.requireWorkflow(requestId, session.address);
+    this.requirePublished(workflow);
     if (
       !sameAddress(session.address, workflow.supplier) ||
       (!workflow.identityProof?.presentationPayload && !workflow.identityProof?.presentationCid)
@@ -1661,7 +1691,8 @@ export class ProductionFlowService {
     if (verifiedAt === undefined) {
       workflow.identityProof.status = 'VERIFIED';
       workflow.identityProof.verifiedAt = this.clock().toISOString();
-      await this.dependencies.repository.saveEvidence(workflow);
+      // A shared proof is only VERIFIED once its review transaction is on chain.
+      if (!workflow.sharedIdentity) await this.dependencies.repository.saveEvidence(workflow);
     }
     return {
       ...this.identityProofSummary(workflow),
@@ -1686,10 +1717,31 @@ export class ProductionFlowService {
    * from the hash-checked registry reference, so the on-chain review must be confirmed.
    */
   async companyIdentityProofOutcome(requestId: string, participant: string) {
+    const registry = this.sharedCompanyReferences();
+    // With a registry, a request it does not hold was never made.
+    const reference = await registry?.get(requestId);
+    if (registry && !reference)
+      throw new ProductionFlowApiError(
+        'REQUEST_NOT_FOUND',
+        'The company proof request was not found.',
+        404,
+      );
+    // Another company registering this ID must not read as "never requested" to the custody gate.
+    if (
+      reference &&
+      !sameAddress(participant, reference.presenter) &&
+      !sameAddress(participant, reference.verifier)
+    )
+      throw new ProductionFlowApiError(
+        'IDENTITY_PROOF_ACCESS_DENIED',
+        'This company request belongs to other participants.',
+        403,
+      );
     const workflow = await this.requireWorkflow(requestId, participant);
     return {
       status: workflow.identityProof?.status,
       presenterWallet: workflow.identityProof?.presenterWallet,
+      expiresAt: workflow.identityProof?.expiresAt,
     };
   }
 
@@ -1704,6 +1756,7 @@ export class ProductionFlowService {
         actorWallet: session.address,
         transaction: this.sharedCompanyReferences()!.prepare('review', [requestId, true]),
       };
+    this.requirePublished(workflow);
     if (workflow.identityProof?.status !== 'REQUESTED')
       throw new ProductionFlowApiError(
         'IDENTITY_PROOF_REPLAY',
@@ -1747,6 +1800,7 @@ export class ProductionFlowService {
         transaction: this.sharedCompanyReferences()!.prepare('reject', [requestId, id(reason)]),
       };
     }
+    this.requirePublished(workflow);
     if (workflow.identityProof?.status !== 'PRESENTED')
       throw new ProductionFlowApiError(
         'IDENTITY_PROOF_REPLAY',
@@ -1933,101 +1987,98 @@ export class ProductionFlowService {
       );
     }
 
-    let response = workflow.response;
-    if (!response) {
-      const ingredient = await this.ingredientRecord(workflow.batchId);
-      if (
-        ingredient?.credentialFormat === 'JWT_VC' &&
-        !holderResponse &&
-        this.dependencies.gateway.presentationDomain
-      ) {
-        const request = JSON.parse(await this.requestContent(workflow));
-        const envelope = JSON.parse(
-          await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload),
-        );
-        return {
-          actorWallet: session.address,
-          requestId,
-          state: 'HOLDER_SIGNATURE_REQUIRED' as const,
-          holderSigning: {
-            credential: canonical(envelope.credential),
-            holderDid: '',
-            claims: request.claims ?? [],
-            requiredClaims: request.requiredClaims ?? [],
-            audience: workflow.requester,
-            nonce: request.challenge,
+    // Nothing is anchored yet, so each call builds the response afresh and saves nothing.
+    const ingredient = await this.ingredientRecord(workflow.batchId);
+    if (
+      ingredient?.credentialFormat === 'JWT_VC' &&
+      !holderResponse &&
+      this.dependencies.gateway.presentationDomain
+    ) {
+      const request = JSON.parse(await this.requestContent(workflow));
+      const envelope = JSON.parse(
+        await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload),
+      );
+      return {
+        actorWallet: session.address,
+        requestId,
+        state: 'HOLDER_SIGNATURE_REQUIRED' as const,
+        holderSigning: {
+          credential: canonical(envelope.credential),
+          holderDid: '',
+          claims: request.claims ?? [],
+          requiredClaims: request.requiredClaims ?? [],
+          audience: workflow.requester,
+          nonce: request.challenge,
+          purpose: request.reason,
+          walletContext: {
+            ...this.dependencies.gateway.presentationDomain(),
+            holder: session.address,
+            verifier: workflow.requester,
+            requestId,
             purpose: request.reason,
-            walletContext: {
-              ...this.dependencies.gateway.presentationDomain(),
-              holder: session.address,
-              verifier: workflow.requester,
-              requestId,
-              purpose: request.reason,
-              challenge: request.challenge,
-              batchId: workflow.batchId,
-              issuedAt: this.nowSeconds(),
-              expiresAt: Math.min(workflow.dueAt, ingredient.expiresAt),
-            },
+            challenge: request.challenge,
+            batchId: workflow.batchId,
+            issuedAt: this.nowSeconds(),
+            expiresAt: Math.min(workflow.dueAt, ingredient.expiresAt),
           },
-        };
-      }
-      if (ingredient?.credentialFormat === 'SD_JWT_VC' && !holderResponse) {
-        const request = JSON.parse(await this.requestContent(workflow)) as {
-          challenge?: string;
-          claims?: string[];
-          requiredClaims?: string[];
-          reason?: string;
-        };
-        const envelope = JSON.parse(
-          await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload),
-        ) as { sdJwt?: string };
-        if (!request.challenge || !envelope.sdJwt || !ingredient.holderDid)
-          throw this.recordMismatch('Selective presentation material is incomplete.');
-        return {
-          actorWallet: session.address,
-          holderSigning: {
-            walletContext: this.dependencies.gateway.presentationDomain
-              ? {
-                  ...this.dependencies.gateway.presentationDomain(),
-                  holder: session.address,
-                  verifier: workflow.requester,
+        },
+      };
+    }
+    if (ingredient?.credentialFormat === 'SD_JWT_VC' && !holderResponse) {
+      const request = JSON.parse(await this.requestContent(workflow)) as {
+        challenge?: string;
+        claims?: string[];
+        requiredClaims?: string[];
+        reason?: string;
+      };
+      const envelope = JSON.parse(
+        await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload),
+      ) as { sdJwt?: string };
+      if (!request.challenge || !envelope.sdJwt || !ingredient.holderDid)
+        throw this.recordMismatch('Selective presentation material is incomplete.');
+      return {
+        actorWallet: session.address,
+        holderSigning: {
+          walletContext: this.dependencies.gateway.presentationDomain
+            ? {
+                ...this.dependencies.gateway.presentationDomain(),
+                holder: session.address,
+                verifier: workflow.requester,
+                requestId,
+                purpose: request.reason ?? 'Ingredient evidence verification',
+                challenge: request.challenge,
+                batchId: workflow.batchId,
+                issuedAt: this.nowSeconds(),
+                expiresAt: Math.min(workflow.dueAt, ingredient.expiresAt),
+              }
+            : undefined,
+          audience: workflow.requester.toLowerCase(),
+          claims: request.claims ?? [],
+          requiredClaims: request.requiredClaims ?? request.claims ?? [],
+          credential: envelope.sdJwt,
+          holderDid: ingredient.holderDid,
+          nonce: request.challenge,
+          purpose: request.reason ?? 'Ingredient evidence verification',
+          ...((request as EvidenceRequestPrivatePayload).policy
+            ? {
+                context: {
                   requestId,
                   purpose: request.reason ?? 'Ingredient evidence verification',
-                  challenge: request.challenge,
                   batchId: workflow.batchId,
-                  issuedAt: this.nowSeconds(),
                   expiresAt: Math.min(workflow.dueAt, ingredient.expiresAt),
-                }
-              : undefined,
-            audience: workflow.requester.toLowerCase(),
-            claims: request.claims ?? [],
-            requiredClaims: request.requiredClaims ?? request.claims ?? [],
-            credential: envelope.sdJwt,
-            holderDid: ingredient.holderDid,
-            nonce: request.challenge,
-            purpose: request.reason ?? 'Ingredient evidence verification',
-            ...((request as EvidenceRequestPrivatePayload).policy
-              ? {
-                  context: {
-                    requestId,
-                    purpose: request.reason ?? 'Ingredient evidence verification',
-                    batchId: workflow.batchId,
-                    expiresAt: Math.min(workflow.dueAt, ingredient.expiresAt),
-                  },
-                }
-              : {}),
-          },
-          requestId,
-          state: 'HOLDER_SIGNATURE_REQUIRED' as const,
-        };
-      }
-      response = await this.createEvidenceResponse(
-        workflow,
-        session.address,
-        holderResponse?.presentation,
-      );
-      await this.dependencies.repository.saveEvidence({ ...workflow, response });
+                },
+              }
+            : {}),
+        },
+        requestId,
+        state: 'HOLDER_SIGNATURE_REQUIRED' as const,
+      };
     }
+    const response = await this.createEvidenceResponse(
+      workflow,
+      session.address,
+      holderResponse?.presentation,
+    );
     return {
       actorWallet: session.address,
       requestId,
@@ -2188,8 +2239,13 @@ export class ProductionFlowService {
       );
     const credentialId = await this.verifyPersistedPresentation(workflow, chain);
     const verifiedAt = this.clock().toISOString();
+    // Start from the stored copy so fields that reads ignore are not deleted.
+    const stored = await this.dependencies.repository.findEvidence(requestId).catch((error) => {
+      if (!this.dependencies.contentStore.retrieveAndDecrypt) throw error;
+      return undefined;
+    });
     await this.dependencies.repository.saveEvidence({
-      ...workflow,
+      ...(stored ?? workflow),
       response: {
         ...workflow.response!,
         verification: { state: 'PASSED', verifiedAt },
@@ -2286,8 +2342,9 @@ export class ProductionFlowService {
         producedAt,
       }),
     );
-    let workflow = await this.dependencies.repository.findPrivate('products', batchId);
     const existing = await this.safeGateway(() => this.dependencies.gateway.getProduct(batchId));
+    const taken =
+      'This batch reference already has a different confirmed product. Choose a new batch reference.';
     if (existing) {
       if (this.batchRuntime) {
         const saved = await this.batchRuntime.productMetadata(batchId, existing);
@@ -2304,7 +2361,7 @@ export class ProductionFlowService {
           (input.productionLocation &&
             production?.location?.toLowerCase() !== input.productionLocation.toLowerCase())
         )
-          throw this.recordMismatch('The confirmed product does not match this creation request.');
+          throw this.recordMismatch(taken);
         return {
           actorWallet: session.address,
           batchId,
@@ -2314,29 +2371,27 @@ export class ProductionFlowService {
           status: existing.status,
         };
       }
-      if (
-        !workflow ||
-        workflow.operationHash !== operationHash ||
-        !sameAddress(existing.manufacturer, session.address) ||
-        existing.metadataHash.toLowerCase() !== metadataHash.toLowerCase() ||
-        existing.publicCid !== workflow.cid ||
-        existing.totalQuantity !== input.quantity ||
-        existing.producedAt !== producedAt ||
-        existing.expiresAt !== expiresAt
-      ) {
-        throw this.recordMismatch('Product record mismatch.');
-      }
       const links = await this.safeGateway(() =>
         this.dependencies.gateway.getProductLinks(batchId),
       );
-      if (canonical(links) !== canonical(input.ingredientLinks)) {
-        throw this.recordMismatch('Product ingredient links do not match the prepared workflow.');
-      }
+      const production = await this.dependencies.gateway.getProductionRecord?.(batchId);
+      if (
+        !sameAddress(existing.manufacturer, session.address) ||
+        existing.metadataHash.toLowerCase() !== metadataHash.toLowerCase() ||
+        existing.totalQuantity !== input.quantity ||
+        existing.producedAt !== producedAt ||
+        existing.expiresAt !== expiresAt ||
+        canonical(links) !== canonical(input.ingredientLinks) ||
+        (input.productionLocation &&
+          production?.location &&
+          production.location.toLowerCase() !== input.productionLocation.toLowerCase())
+      )
+        throw this.recordMismatch(taken);
       return {
         actorWallet: session.address,
         batchId,
         links,
-        production: await this.dependencies.gateway.getProductionRecord?.(batchId),
+        production,
         state: 'COMPLETE' as const,
         status: existing.status,
       };
@@ -2401,7 +2456,6 @@ export class ProductionFlowService {
         producedAt,
         expiresAt,
         ingredientLinks: input.ingredientLinks,
-        operationHash,
         presentation: {
           ...(input.category ? { category: input.category } : {}),
           ...(input.productionLocationName
@@ -2417,28 +2471,8 @@ export class ProductionFlowService {
       });
       metadataHash = sha256(metadata);
     }
-    if (!workflow) {
-      const stored = await this.store(metadata, batchId);
-      workflow = {
-        cid: stored.cid,
-        contentHash: metadataHash,
-        id: batchId,
-        operationHash,
-        owner: session.address,
-        payload: stored.payload,
-      };
-      await this.dependencies.repository.savePrivate('products', workflow);
-    } else if (
-      workflow.contentHash !== metadataHash ||
-      workflow.operationHash !== operationHash ||
-      !sameAddress(workflow.owner, session.address)
-    ) {
-      throw new ProductionFlowApiError(
-        'PRODUCT_WORKFLOW_CONFLICT',
-        'This product batch reference is already in use.',
-        409,
-      );
-    }
+    // Nothing is saved locally: once confirmed, the product is rebuilt from its chain CID.
+    const stored = await this.store(metadata, batchId);
     return {
       actorWallet: session.address,
       batchId,
@@ -2450,7 +2484,7 @@ export class ProductionFlowService {
         ingredients: input.ingredientLinks,
         metadataHash,
         producedAt,
-        publicCid: workflow.cid,
+        publicCid: stored.cid,
         quantity: input.quantity,
         unit: input.unit,
       }),
@@ -2793,18 +2827,24 @@ export class ProductionFlowService {
   }
 
   private async productPresentation(productBatchId: string) {
-    const workflow = await this.dependencies.repository.findPrivate('products', productBatchId);
-    try {
-      const chain = !workflow
-        ? await this.safeGateway(() => this.dependencies.gateway.getProduct(productBatchId))
+    const chain = await this.safeGateway(() =>
+      this.dependencies.gateway.getProduct(productBatchId),
+    );
+    if (!chain) return undefined;
+    const local = await this.dependencies.repository.findPrivate('products', productBatchId);
+    // A local record the chain does not confirm is stale and never read.
+    const workflow =
+      local &&
+      local.contentHash.toLowerCase() === chain.metadataHash.toLowerCase() &&
+      local.cid === chain.publicCid
+        ? local
         : undefined;
-      if (!workflow && !chain) return undefined;
+    try {
       if (!workflow && !this.dependencies.contentStore.retrieveAndDecrypt) return undefined;
       const serialized = workflow
         ? await this.dependencies.contentStore.decrypt(workflow.payload)
-        : await this.retrieveEncrypted(chain!.publicCid, 'PRODUCT_METADATA');
-      const contentHash = workflow?.contentHash ?? chain!.metadataHash;
-      if (sha256(serialized).toLowerCase() !== contentHash.toLowerCase())
+        : await this.retrieveEncrypted(chain.publicCid, 'PRODUCT_METADATA');
+      if (sha256(serialized).toLowerCase() !== chain.metadataHash.toLowerCase())
         throw this.recordMismatch(
           'The encrypted product metadata does not match the blockchain hash.',
         );
@@ -2829,20 +2869,27 @@ export class ProductionFlowService {
     }
   }
 
-  private async ingredientPresentation(batchId: string) {
-    const workflow = await this.dependencies.ingredientRepository.find(batchId);
+  /** A local record the chain does not confirm is stale and never read. */
+  private async confirmedLocalIngredient(batchId: string, chain: ChainIngredientBatch) {
+    const local = await this.dependencies.ingredientRepository.find(batchId);
+    return local &&
+      local.metadataHash.toLowerCase() === chain.metadataHash.toLowerCase() &&
+      local.encryptedCid === chain.encryptedCid
+      ? local
+      : undefined;
+  }
+
+  private async ingredientPresentation(batchId: string, chain: ChainIngredientBatch | null) {
+    if (!chain) return undefined;
+    const workflow = await this.confirmedLocalIngredient(batchId, chain);
     try {
-      const chain = !workflow
-        ? await this.safeGateway(() => this.dependencies.gateway.getIngredient(batchId))
-        : undefined;
-      if (!workflow && !chain) return undefined;
       if (!workflow && !this.dependencies.contentStore.retrieveAndDecrypt) return undefined;
       const serialized = workflow
         ? await this.dependencies.contentStore.decrypt(workflow.encryptedPayload)
-        : await this.retrieveEncrypted(chain!.encryptedCid, 'INGREDIENT_METADATA');
+        : await this.retrieveEncrypted(chain.encryptedCid, 'INGREDIENT_METADATA');
       const parsed = JSON.parse(serialized) as { metadata?: Record<string, unknown> };
       const metadata = parsed.metadata ?? {};
-      const contentHash = workflow?.metadataHash ?? chain!.metadataHash;
+      const contentHash = chain.metadataHash;
       if (sha256(JSON.stringify(metadata)).toLowerCase() !== contentHash.toLowerCase())
         throw this.recordMismatch(
           'The encrypted ingredient metadata does not match the blockchain hash.',
@@ -3418,7 +3465,7 @@ export class ProductionFlowService {
       const evidence = !value.orderContext
         ? await this.safeGateway(() => this.dependencies.gateway.getEvidenceRequest(requestId))
         : undefined;
-      return {
+      const confirmed = {
         ...value,
         ...(evidence?.presentationCid
           ? {
@@ -3447,6 +3494,7 @@ export class ProductionFlowService {
                     : ('REQUESTED' as const),
         },
       } as EvidenceWorkflowRecord;
+      return confirmed;
     }
     let record = await this.dependencies.repository.findEvidence(requestId).catch((error) => {
       if (!this.dependencies.contentStore.retrieveAndDecrypt) throw error;
@@ -3531,30 +3579,31 @@ export class ProductionFlowService {
       if (!this.dependencies.walletCompanyExchange)
         await this.dependencies.repository.saveEvidence(record);
     }
+    // With a registry, a proof it does not hold was never anchored; ignore the local copy.
+    if (this.sharedCompanyReferences()) record = { ...record, identityProof: undefined };
     if (!record.orderContext) {
       const chain = await this.dependencies.gateway.getEvidenceRequest(requestId);
-      if (chain) {
-        this.assertRequestMatches(chain, record);
-        if (chain.presentationCid && chain.status >= 2)
-          record = {
-            ...record,
-            response: {
-              ...(record.response?.presentationHash === chain.presentationHash
-                ? record.response
-                : {}),
-              credentialId:
-                record.response?.credentialId ??
-                (await this.dependencies.gateway.getIngredient(record.batchId))?.credentialId ??
-                ZeroHash,
-              presentationCid: chain.presentationCid,
-              presentationHash: chain.presentationHash,
-              presentationExpiresAt: chain.presentationExpiresAt,
-              ...(record.response?.presentationHash === chain.presentationHash
-                ? { verification: record.response.verification }
-                : {}),
-            },
-          };
-      }
+      if (chain) this.assertRequestMatches(chain, record);
+      // Only an anchored response exists; a locally prepared one is ignored.
+      if (chain?.presentationCid && chain.status >= 2) {
+        const saved =
+          record.response?.presentationHash === chain.presentationHash
+            ? record.response
+            : undefined;
+        record = {
+          ...record,
+          response: {
+            ...saved,
+            credentialId:
+              saved?.credentialId ??
+              (await this.dependencies.gateway.getIngredient(record.batchId))?.credentialId ??
+              ZeroHash,
+            presentationCid: chain.presentationCid,
+            presentationHash: chain.presentationHash,
+            presentationExpiresAt: chain.presentationExpiresAt,
+          },
+        };
+      } else record = { ...record, response: undefined };
     }
     if (record.deliveryOrderId && !(await this.dependencies.validateDeliveryIdentity?.(record)))
       throw new ProductionFlowApiError(
@@ -3619,6 +3668,14 @@ export class ProductionFlowService {
     if (sha256(serialized).toLowerCase() !== workflow.response.presentationHash.toLowerCase())
       throw this.recordMismatch('Presentation integrity hash mismatch.');
     return serialized;
+  }
+  private requirePublished(workflow: EvidenceWorkflowRecord) {
+    if (this.sharedCompanyReferences() && !workflow.sharedIdentity)
+      throw new ProductionFlowApiError(
+        'SHARED_REQUEST_PUBLICATION_REQUIRED',
+        'This request was never confirmed on chain. The requesting company must send it again and confirm it in MetaMask.',
+        409,
+      );
   }
   private async requireChainRequest(requestId: string) {
     const chain = await this.safeGateway(() =>
@@ -3714,10 +3771,7 @@ export class ProductionFlowService {
     };
   }
   /** Public status/binding only; no IPFS documents or disclosures are retrieved for badges. */
-  async companyActionReferences(
-    sessionId?: string,
-    legacyContext?: (workflow: EvidenceWorkflowRecord) => Promise<boolean>,
-  ) {
+  async companyActionReferences(sessionId?: string) {
     const session = await this.dependencies.authService.getSession(sessionId, {
       includeCompanyIdentity: false,
     });
@@ -3741,51 +3795,6 @@ export class ProductionFlowService {
         reference: await references.get(requestId),
       })),
     );
-    // Legacy challenges are local workflow metadata. Do not fetch their proofs/documents for a badge.
-    const local = (await this.dependencies.repository.listEvidence?.()) ?? [];
-    for (const workflow of local) {
-      const proof = workflow.identityProof;
-      if (
-        !proof ||
-        workflow.sharedIdentity ||
-        rows.some((row) => row.requestId === workflow.requestId) ||
-        ![workflow.requester, workflow.supplier].some(
-          (wallet) => wallet.toLowerCase() === session.address!.toLowerCase(),
-        )
-      )
-        continue;
-      if (!legacyContext || !(await legacyContext(workflow)))
-        throw new ProductionFlowApiError(
-          'LEGACY_ACTIONS_UNAVAILABLE',
-          'Legacy company request counts are unavailable.',
-          503,
-        );
-      rows.push({
-        requestId: workflow.requestId,
-        reference: {
-          presenter: proof.presenterWallet ?? workflow.requester,
-          verifier: workflow.supplier,
-          expiresAt: proof.expiresAt,
-          status:
-            (
-              {
-                REQUESTED: 1,
-                PENDING: 1,
-                PRESENTED: 2,
-                SHARED: 2,
-                VERIFIED: 3,
-                DECLINED: 4,
-                REJECTED: 5,
-              } as Record<string, number>
-            )[proof.status] ?? 0,
-          challengeHash: '',
-          requestHash: '',
-          requestCid: '',
-          responseHash: '',
-          responseCid: '',
-        },
-      });
-    }
     return rows.filter(
       (row) =>
         row.reference &&
@@ -3973,6 +3982,7 @@ export class ProductionFlowService {
       requiredClaims: proof?.requiredClaims,
       optionalClaims: proof?.optionalClaims,
       requestId: workflow.requestId,
+      challengeHash: proof ? id(proof.challenge) : undefined,
       status:
         proof &&
         proof.status !== 'DECLINED' &&

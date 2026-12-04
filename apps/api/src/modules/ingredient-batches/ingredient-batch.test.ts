@@ -103,6 +103,34 @@ describe('Supplier ingredient-batch API', () => {
   let service: IngredientBatchService;
   let dependencies: ConstructorParameters<typeof IngredientBatchService>[0];
 
+  function parsedBody() {
+    return ingredientBatchRequestSchema.parse(BODY);
+  }
+
+  /** Mines the credential registration transaction the API prepared. */
+  function anchor(workflow: { transaction?: { data: string } }) {
+    const call = new Interface([
+      'function registerCredential(bytes32,bytes32,string,address,uint8,uint64)',
+    ]).decodeFunctionData('registerCredential', workflow.transaction!.data);
+    credential = {
+      credentialHash: call[1],
+      credentialType: 2,
+      encryptedCid: call[2],
+      expiresAt: Number(call[5]),
+      issuer: SUPPLIER,
+      status: 1,
+      subject: SUPPLIER,
+    };
+  }
+
+  async function prepareAndAnchor(
+    issuer: IngredientBatchService,
+    input: Parameters<IngredientBatchService['prepare']>[1],
+  ) {
+    anchor(await issuer.prepare('session', input));
+    return issuer.prepare('session', input);
+  }
+
   it('reports an unavailable authorization read as 503 before accessing batches', async () => {
     vi.spyOn(dependencies.authService, 'requireSession').mockResolvedValueOnce({
       address: getAddress(SUPPLIER),
@@ -181,16 +209,20 @@ describe('Supplier ingredient-batch API', () => {
       iv: 'test-iv',
       version: 1,
     };
+    const contents = new Map<string, string>();
     dependencies = {
       agentProvider: async () => agent,
       authService: authorizedAuthService(),
       clock: () => NOW,
       contentStore: {
-        decrypt: async () => serialized,
-        encryptAndStore: async (value) => {
+        decrypt: async (stored) => contents.get(stored.ciphertext) ?? serialized,
+        retrieveEnvelope: async (cid) => ({ ...payload, ciphertext: cid }),
+        encryptAndStore: vi.fn(async (value: string) => {
           serialized = value;
-          return { cid: 'bafy-encrypted-ingredient-test', payload };
-        },
+          const cid = 'bafy-encrypted-ingredient-test' + (contents.size || '');
+          contents.set(cid, value);
+          return { cid, payload: { ...payload, ciphertext: cid } };
+        }),
       },
       gateway,
       repository,
@@ -331,7 +363,7 @@ describe('Supplier ingredient-batch API', () => {
     }));
     const store = vi.spyOn(dependencies.contentStore, 'encryptAndStore');
     const input = ingredientBatchRequestSchema.parse(BODY);
-    const prepared = await service.prepare('session', input),
+    const prepared = await prepareAndAnchor(service, input),
       record = [...records.values()][0];
     await service.prepare('session', input);
     expect(store).toHaveBeenCalledTimes(1);
@@ -459,6 +491,13 @@ describe('Supplier ingredient-batch API', () => {
           };
         },
         decrypt: async (payload) => content.get(payload.ciphertext)!,
+        retrieveEnvelope: async (cid) => ({
+          algorithm: 'aes-256-gcm',
+          version: 1,
+          ciphertext: cid.slice('bafy-'.length),
+          iv: 'test',
+          authTag: 'test',
+        }),
       };
       const issuer = new IngredientBatchService(dependencies);
       const operationId = randomUUID();
@@ -494,7 +533,7 @@ describe('Supplier ingredient-batch API', () => {
         certificationEntries: entries,
         description: 'Optional supplier listing description.',
       });
-      const prepared = await issuer.prepare('session', input);
+      const prepared = await prepareAndAnchor(issuer, input);
       const record = await repository.find(prepared.batchId);
       const envelope = JSON.parse(
         await dependencies.contentStore.decrypt(record!.encryptedPayload),
@@ -745,6 +784,13 @@ describe('Supplier ingredient-batch API', () => {
         };
       }),
       decrypt: async (payload: any) => contents.get(payload.ciphertext)!,
+      retrieveEnvelope: async (cid: string) => ({
+        algorithm: 'aes-256-gcm' as const,
+        version: 1 as const,
+        iv: 'test',
+        authTag: 'test',
+        ciphertext: cid.slice('bafy-'.length),
+      }),
     };
     const issuing = new IngredientBatchService({
       ...dependencies,
@@ -804,7 +850,7 @@ describe('Supplier ingredient-batch API', () => {
         certificationEntries: [{ ...certification, scopeReference: 'WRONG-BATCH' }],
       }).success,
     ).toBe(false);
-    const result = await issuing.prepare('session', input);
+    const result = await prepareAndAnchor(issuing, input);
     const record = [...records.values()][0]!;
     const envelope = JSON.parse(await store.decrypt(record.encryptedPayload));
     expect(record.certificationDocumentIds).toEqual([first.id, second.id, otherDocument.id]);
@@ -1054,12 +1100,7 @@ describe('Supplier ingredient-batch API', () => {
 
   it('stores quality in the hashed metadata and keeps it out of the batch credential', async () => {
     const quality = { status: 'Released', tests: [] };
-    await service.prepare('session', {
-      ...BODY,
-      quality,
-      productionDate: new Date(BODY.productionDate),
-      expiryDate: new Date(BODY.expiryDate),
-    });
+    await prepareAndAnchor(service, { ...parsedBody(), quality });
     const envelope = JSON.parse(serialized);
     expect(envelope.metadata.quality).toEqual(quality);
     const record = await dependencies.repository.find(id(BODY.batchReference));
@@ -1070,11 +1111,7 @@ describe('Supplier ingredient-batch API', () => {
   });
 
   it('does not decrypt another Supplier stored metadata when a batch ID is reused on chain', async () => {
-    await service.prepare('session', {
-      ...BODY,
-      productionDate: new Date(BODY.productionDate),
-      expiryDate: new Date(BODY.expiryDate),
-    });
+    await prepareAndAnchor(service, parsedBody());
     const record = [...records.values()][0]!;
     record.supplierWallet = '0x5000000000000000000000000000000000000005';
     batch = {
@@ -1171,7 +1208,7 @@ describe('Supplier ingredient-batch API', () => {
     expect(credentialCall[2]).toBe('bafy-encrypted-ingredient-test');
     expect(getAddress(credentialCall[3])).toBe(getAddress(SUPPLIER));
     expect(Number(credentialCall[4])).toBe(2);
-    const record = [...records.values()][0]!;
+    expect(records.size).toBe(0);
     credential = {
       credentialHash: credentialCall[1],
       credentialType: 2,
@@ -1188,6 +1225,7 @@ describe('Supplier ingredient-batch API', () => {
       .send(BODY)
       .expect(200);
     expect(second.body.state).toBe('BATCH_REGISTRATION_REQUIRED');
+    const record = [...records.values()][0]!;
     expect(second.body.transaction.to).toBe(INGREDIENT_ADDRESS);
     const batchCall = new Interface([
       'function registerBatch(bytes32,bytes32,string,bytes32,uint256,bytes32,uint64,uint64)',
@@ -1245,7 +1283,7 @@ describe('Supplier ingredient-batch API', () => {
       expiryDate: new Date(BODY.expiryDate),
       productionDate: new Date(BODY.productionDate),
     };
-    await service.prepare('test-session', input);
+    await prepareAndAnchor(service, input);
     const record = [...records.values()][0]!;
     records.set(record.batchId, { ...record, issuerDid: 'did:example:other' });
     await expect(service.prepare('test-session', input)).rejects.toMatchObject({
@@ -1253,21 +1291,126 @@ describe('Supplier ingredient-batch API', () => {
     });
   });
 
-  it('rejects conflicting duplicate batch input without issuing another credential', async () => {
-    await service.prepare('test-session', {
-      ...BODY,
-      expiryDate: new Date(BODY.expiryDate),
-      productionDate: new Date(BODY.productionDate),
+  it('starts a fresh registration after a cancelled and edited first transaction', async () => {
+    const first = await service.prepare('session', parsedBody());
+    const edited = await service.prepare('session', { ...parsedBody(), ingredientName: 'Edited' });
+    expect(edited.state).toBe('CREDENTIAL_REGISTRATION_REQUIRED');
+    expect(edited.transaction!.data).not.toBe(first.transaction!.data);
+    expect(records.size).toBe(0);
+    expect((await service.drafts('session')).workflows).toEqual([]);
+  });
+
+  it('resumes from the confirmed credential even when an earlier pending attempt mines', async () => {
+    const pending = await service.prepare('session', parsedBody());
+    await service.prepare('session', parsedBody()); // retry while the first is still pending
+    anchor(pending);
+    const resumed = await service.prepare('session', parsedBody());
+    expect(resumed.state).toBe('BATCH_REGISTRATION_REQUIRED');
+    expect([...records.values()][0]).toMatchObject({
+      credentialHash: credential!.credentialHash,
+      encryptedCid: credential!.encryptedCid,
     });
+    expect((await service.drafts('session')).workflows).toHaveLength(1);
+  });
+
+  it('holds the reference when details differ from the confirmed credential', async () => {
+    anchor(await service.prepare('session', parsedBody()));
     await expect(
-      service.prepare('test-session', {
-        ...BODY,
-        expiryDate: new Date(BODY.expiryDate),
-        ingredientName: 'Different ingredient',
-        productionDate: new Date(BODY.productionDate),
-      }),
-    ).rejects.toMatchObject({ code: 'WORKFLOW_CONFLICT', status: 409 });
+      service.prepare('session', { ...parsedBody(), ingredientName: 'Different' }),
+    ).rejects.toMatchObject({
+      code: 'WORKFLOW_CONFLICT',
+      status: 409,
+      message: expect.stringContaining('Enter the original details to resume'),
+    });
+    expect(records.size).toBe(0);
+  });
+
+  it('resumes a draft made with quality when quality is no longer sent', async () => {
+    const first = await service.prepare('session', {
+      ...parsedBody(),
+      quality: { status: 'Released', tests: [] },
+    });
+    anchor(first);
+    const resumed = await service.prepare('session', parsedBody());
+    expect(resumed.metadataHash).toBe(first.metadataHash);
+  });
+
+  it('refuses another Supplier reference without reading its content', async () => {
+    anchor(await service.prepare('session', parsedBody()));
+    const other = '0x5000000000000000000000000000000000000005';
+    credential = { ...credential!, issuer: other, subject: other };
+    const retrieve = vi.spyOn(dependencies.contentStore, 'retrieveEnvelope');
+    await expect(service.prepare('session', parsedBody())).rejects.toMatchObject({
+      code: 'DUPLICATE_BATCH',
+    });
+    expect(retrieve).not.toHaveBeenCalled();
+    expect(records.size).toBe(0);
+  });
+
+  it('ignores a stale unconfirmed record in prepare and drafts', async () => {
+    anchor(await service.prepare('session', parsedBody()));
+    await service.prepare('session', parsedBody());
+    credential = null; // the saved record is now one the chain does not confirm
+    expect((await service.drafts('session')).workflows).toEqual([]);
+    const fresh = await service.prepare('session', { ...parsedBody(), ingredientName: 'New' });
+    expect(fresh.state).toBe('CREDENTIAL_REGISTRATION_REQUIRED');
+  });
+
+  it('rebuilds a registered batch with no local record and rejects another owner', async () => {
+    anchor(await service.prepare('session', parsedBody()));
+    await service.prepare('session', parsedBody());
+    const record = [...records.values()][0]!;
+    records.clear();
+    batch = {
+      availableQuantity: record.quantity,
+      credentialId: record.credentialId,
+      encryptedCid: record.encryptedCid,
+      expiresAt: record.expiresAt,
+      metadataHash: record.metadataHash,
+      producedAt: record.producedAt,
+      status: 1,
+      supplier: SUPPLIER,
+      totalQuantity: record.quantity,
+      unit: encodeBytes32String(record.unit),
+    };
+    expect((await service.prepare('session', parsedBody())).state).toBe('COMPLETE');
     expect(records.size).toBe(1);
+
+    records.clear();
+    batch = { ...batch, supplier: '0x5000000000000000000000000000000000000005' };
+    const retrieve = vi.spyOn(dependencies.contentStore, 'retrieveEnvelope');
+    await expect(service.prepare('session', parsedBody())).rejects.toMatchObject({
+      code: 'DUPLICATE_BATCH',
+    });
+    expect(retrieve).not.toHaveBeenCalled();
+    expect(records.size).toBe(0);
+  });
+
+  it('replaces an older unconfirmed record that used a different credential ID', async () => {
+    const repository = new JsonIngredientBatchWorkflowRepository(
+      join(directory, 'stale', 'ingredient-batches.json'),
+    );
+    const issuer = new IngredientBatchService({ ...dependencies, repository });
+    const first = await issuer.prepare('session', parsedBody());
+    anchor(first);
+    await repository.save({
+      ...({} as IngredientBatchWorkflowRecord),
+      batchId: first.batchId,
+      credentialId: id('urn:uuid:old'),
+      credentialHash: id('old'),
+      encryptedCid: 'bafy-old',
+      supplierWallet: getAddress(SUPPLIER),
+    });
+    expect((await issuer.prepare('session', parsedBody())).state).toBe(
+      'BATCH_REGISTRATION_REQUIRED',
+    );
+    expect((await repository.find(first.batchId))?.credentialId).toBe(first.credentialId);
+  });
+
+  it('never treats an unreadable chain as an empty one', async () => {
+    vi.mocked(gateway.getCredential).mockRejectedValue(new Error('rpc down'));
+    await expect(service.prepare('session', parsedBody())).rejects.toMatchObject({ status: 503 });
+    expect(dependencies.contentStore.encryptAndStore).not.toHaveBeenCalled();
   });
 
   it('does not prepare a transaction when encrypted IPFS storage fails', async () => {
