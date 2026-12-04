@@ -356,6 +356,8 @@ export function InformationRequestsWorkspace({
             actor={data.actor}
             companies={data.companies}
             onChanged={load}
+            onRefresh={load}
+            refreshing={loading}
           />
         )}
       </div>
@@ -1412,12 +1414,16 @@ function CustodyVpDetailCard({
   actor,
   companies,
   onChanged,
+  onRefresh,
+  refreshing = false,
 }: {
   req: CustodyVpRequest;
   role: WorkspaceRole;
   actor: string;
   companies?: OrdersState['companies'];
   onChanged: () => Promise<unknown> | void;
+  onRefresh?: () => Promise<unknown> | void;
+  refreshing?: boolean;
 }) {
   const isHolder = same(req.holderWallet, actor);
   const isRequester = same(req.requester, actor);
@@ -1579,7 +1585,26 @@ function CustodyVpDetailCard({
     req.issuer ??
     (issuerDid ? { did: issuerDid, name: issuerName } : undefined);
   const disclosedEntries = Object.entries(req.disclosedClaims ?? {}).filter(
-    ([key]) => key !== 'issuerDid' && key !== 'issuerName',
+    ([key]) =>
+      ![
+        'issuerDid',
+        'issuerName',
+        'credentialModel',
+        'chainId',
+        'batchRegistry',
+        'credentialRegistry',
+        'ecosystemId',
+        'policyVersion',
+        'credentialId',
+        'credentialType',
+        'vcVersion',
+        'iss',
+        'sub',
+        'iat',
+        'exp',
+        'nbf',
+        'jti',
+      ].includes(key),
   );
   const readableDisclosed = disclosedEntries
     .filter(([key]) => !technicalClaim(key))
@@ -1661,6 +1686,18 @@ function CustodyVpDetailCard({
               <Badge variant="pending" label="Incomplete share" />
             )}
             <Badge variant={vpStatusVariant(req.status)} label={vpStatusLabel(req.status)} />
+            {onRefresh && (
+              <button
+                type="button"
+                className="information-request-refresh"
+                aria-label="Refresh evidence request status"
+                title="Refresh"
+                disabled={refreshing}
+                onClick={() => void onRefresh()}
+              >
+                <RefreshCw size={16} aria-hidden="true" />
+              </button>
+            )}
           </>
         }
       >

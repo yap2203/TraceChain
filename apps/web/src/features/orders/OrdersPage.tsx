@@ -1069,9 +1069,17 @@ export function OrdersPage({
                 </OrderDetailRegion>
                 {order.custodyOrder && !manufacturerIngredientDetail && (
                   <OrderDetailRegion area="action">
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-1">
                       <Btn
-                        variant="outline"
+                        variant={
+                          !evidenceOnly &&
+                          seller &&
+                          Number(order.decision?.status) === 1 &&
+                          !order.custodyOrder.arranged &&
+                          activeOrder
+                            ? 'outline'
+                            : 'primary'
+                        }
                         onClick={() =>
                           navigate(
                             workspacePath(role, 'shipments') +
@@ -1275,7 +1283,10 @@ export function OrdersPage({
                     )
                     .map((stock) => <SupplierStockSummary key={stock.batchId} stock={stock} />)}
 
-                {seller && (role === 'supplier' || mode === 'manage') && !evidenceOnly && (
+                {!order.credentialPanel &&
+                  seller &&
+                  (role === 'supplier' || mode === 'manage') &&
+                  !evidenceOnly && (
                   <details>
                     <summary>Company evidence</summary>{' '}
                     <Btn

@@ -787,7 +787,7 @@ export class CustodyCredentialVpService
           let status = mapRegistryStatus(reference, now);
           let disclosedClaims: Record<string, unknown> | undefined;
 
-          if (status === 'VERIFIED' && reference.responseCid) {
+          if ((status === 'VERIFIED' || status === 'SUBMITTED') && reference.responseCid) {
             try {
               const presentation = await this.retrieve(
                 reference.responseCid,
@@ -835,7 +835,9 @@ export class CustodyCredentialVpService
             expiresAt: request.expiresAt,
             ...(request.createdAt ? { createdAt: request.createdAt } : {}),
             ...(issuer ? { issuer } : {}),
-            ...(status === 'VERIFIED' && disclosedClaims ? { disclosedClaims } : {}),
+            ...((status === 'VERIFIED' || status === 'SUBMITTED') && disclosedClaims
+              ? { disclosedClaims }
+              : {}),
           };
         } catch {
           return undefined;

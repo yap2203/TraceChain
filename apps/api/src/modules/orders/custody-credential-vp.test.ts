@@ -782,11 +782,12 @@ describe('CustodyCredentialVpService', () => {
     const responded = await f.service.respond('supplier', created.requestId, vp);
     f.applyTx(supplierWallet.address, responded.transaction);
 
-    // While SUBMITTED (not yet verified), listRequests must NOT expose disclosedClaims
+    // While SUBMITTED (awaiting requester Verify VP), listRequests exposes only selectively disclosed claims for review
     const listedSubmitted = await f.service.listRequests('distributor');
     expect(listedSubmitted.requests).toHaveLength(1);
     expect(listedSubmitted.requests[0]!.status).toBe('SUBMITTED');
-    expect(listedSubmitted.requests[0]!.disclosedClaims).toBeUndefined();
+    expect(listedSubmitted.requests[0]!.disclosedClaims?.countryOfOrigin).toBe('Finland');
+    expect(listedSubmitted.requests[0]!.disclosedClaims?.internalQualityRemarks).toBeUndefined();
 
     // Holder cannot call verify (requester-only)
     await expect(f.service.verify('supplier', created.requestId)).rejects.toMatchObject({

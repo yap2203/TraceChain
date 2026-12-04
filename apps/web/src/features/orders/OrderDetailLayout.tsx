@@ -184,38 +184,50 @@ export function OrderDetailLayout({
           </div>
         </section>
         <OrderLifecycle order={order} item={item} actor={data.actor} role={role} embedded />
-        <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:items-start">
-          <div className="grid min-w-0 gap-4">
-            <section
-              key="next-action"
-              aria-label="Next action"
-              className="grid min-w-0 gap-3 rounded-xl border border-[var(--c-border)] p-4"
-            >
-              <h3 className="m-0 text-[length:var(--text-section,16px)] font-bold text-ws-navy">
-                Next action
-              </h3>
-              {(prerequisite || (next !== 'Review request' ? next : '')) && (
-                <p role="status" className="m-0 text-[length:var(--text-body,14px)] text-ws-text2">
-                  {prerequisite || next}
-                </p>
-              )}
-              <div ref={setTarget} className="grid min-w-0 gap-3" />
-              {sections.action}
-              {onOpenShipment && (
-                <div className="flex flex-wrap gap-2">
-                  <Btn variant="outline" onClick={onOpenShipment}>
-                    View shipment &amp; receipt
-                  </Btn>
-                </div>
-              )}
-            </section>
-          </div>
+        <div
+          className={`grid min-w-0 gap-4 lg:items-stretch ${
+            sections.credential.length > 0
+              ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]'
+              : ''
+          }`}
+        >
+          <section
+            key="next-action"
+            aria-label="Next action"
+            className="flex h-full min-w-0 flex-col gap-3 rounded-xl border border-[var(--c-border)] bg-ws-surface p-4"
+          >
+            <h3 className="m-0 text-[length:var(--text-section,16px)] font-bold text-ws-text">
+              Next action
+            </h3>
+            {(prerequisite || (next !== 'Review request' ? next : '')) && (
+              <p
+                role="status"
+                className="m-0 rounded-lg border border-[var(--c-border)] bg-ws-surface2 px-3.5 py-2.5 text-[length:var(--text-body,14px)] font-medium text-ws-text"
+              >
+                {prerequisite || next}
+              </p>
+            )}
+            <div ref={setTarget} className="grid min-w-0 gap-3" />
+            {sections.action}
+            {onOpenShipment && (
+              <div className="mt-auto flex flex-wrap justify-end gap-2 pt-1">
+                <Btn variant="primary" onClick={onOpenShipment}>
+                  View shipment &amp; receipt
+                </Btn>
+              </div>
+            )}
+          </section>
           {sections.credential.length > 0 && (
-            <div className="grid min-w-0 gap-4" key="credentials">
-              {sections.credential}
+            <div className="grid h-full min-w-0 gap-4 [&>*]:h-full" key="primary-credential">
+              {sections.credential[0]}
             </div>
           )}
         </div>
+        {sections.credential.length > 1 && (
+          <div className="grid min-w-0 gap-4" key="extra-credentials">
+            {sections.credential.slice(1)}
+          </div>
+        )}
         {sections.secondary.length > 0 && (
           <details className="min-w-0 rounded-xl border border-[var(--c-border)] p-4">
             <summary className="cursor-pointer font-semibold">More order information</summary>
