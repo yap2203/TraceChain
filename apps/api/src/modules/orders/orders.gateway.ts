@@ -229,8 +229,16 @@ export class EthersOrdersGateway implements OrdersGateway {
     if (Number(BigInt(await this.provider.send('eth_chainId', []))) !== this.chainId)
       throw new Error('The configured RPC chain does not match CHAIN_ID.');
     const contract = await this.contract(name);
-    const roadHandoff = name === 'custody' && method === 'createRoadTransfer';
-    const occurredAt = roadHandoff ? Number(args[9]) : undefined;
+    const roadHandoff =
+      (name === 'custody' && method === 'createRoadTransfer') ||
+      (name === 'delivery' &&
+        (method === 'dispatchToWarehouse' || method === 'dispatchCustodyOrder'));
+    const occurredAt =
+      name === 'custody' && method === 'createRoadTransfer'
+        ? Number(args[9])
+        : roadHandoff
+          ? Number((args[0] as { occurredAt?: number })?.occurredAt)
+          : undefined;
     const block = roadHandoff
       ? await waitForMinedBlockTime(
           async () => {

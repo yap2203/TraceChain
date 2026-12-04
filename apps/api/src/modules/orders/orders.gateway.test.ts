@@ -85,6 +85,51 @@ it('does not hide a different contract validation failure once mined time is eli
   expect(f.simulate).toHaveBeenCalledTimes(1);
 });
 
+it('waits for mined block time before simulating IngredientDelivery.dispatchToWarehouse', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const iface = new Interface([
+    'function dispatchToWarehouse((bytes32 shipmentId,bytes32 referenceId,uint256 quantity,bytes32 fromLocation,bytes32 toLocation,string vehicle,uint64 occurredAt,uint64 expectedAt) input)',
+  ]);
+  const simulate = vi.fn(async () => undefined);
+  (f.gateway as any).contracts.set('delivery', {
+    target: addresses.custody,
+    interface: iface,
+    getFunction: () => ({ staticCall: simulate }),
+  });
+  const occurredAt = 1795860419;
+  const started = Date.now();
+  f.provider.send.mockImplementation(async (method: string) =>
+    method === 'eth_chainId'
+      ? '0xaa36a7'
+      : ({
+          number: '0x65',
+          timestamp:
+            '0x' + (occurredAt - 5 + Math.floor((Date.now() - started) / 1000)).toString(16),
+        } as any),
+  );
+  const input = {
+    shipmentId: '0x' + '11'.repeat(32),
+    referenceId: '0x' + '22'.repeat(32),
+    quantity: '10',
+    fromLocation: '0x' + '33'.repeat(32),
+    toLocation: '0x' + '44'.repeat(32),
+    vehicle: 'VAB 1234',
+    occurredAt,
+    expectedAt: occurredAt + 3600,
+  };
+  const pending = f.gateway.prepare(addresses.products, 'delivery', 'dispatchToWarehouse', [input]);
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(simulate).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3_000);
+  const prepared = await pending;
+  expect(simulate).toHaveBeenCalledExactlyOnceWith(input, {
+    from: addresses.products,
+    blockTag: 101,
+  });
+  expect(prepared.notBeforeTimestamp).toBe(occurredAt);
+});
+
 function fixture() {
   const gateway = new EthersOrdersGateway(11155111, orders, 'http://127.0.0.1:1', addresses);
   const provider = {
