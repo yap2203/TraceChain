@@ -6134,6 +6134,10 @@
 .ingredient-card.is-clickable:hover {
   border-color: var(--c-teal);
 }
+.supplier-requests-list > .workspace-card:hover,
+.requests-mobile > .workspace-card:hover {
+  border-color: var(--c-teal);
+}
 /* A lone action (e.g. "View details") fills its column instead of half of it. */
 .ingredient-card__primary-actions:has(> :only-child) {
   grid-template-columns: minmax(0, 1fr);
