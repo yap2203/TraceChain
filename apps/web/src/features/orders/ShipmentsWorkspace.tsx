@@ -29,7 +29,7 @@ import {
   WorkflowRefreshPendingError,
 } from '../production-flow/production-flow.transaction';
 import { reconcileRecord } from '../blockchain/reconcile-record';
-import { shortTxHash, transactionExplorerUrl } from '../blockchain/tx-explorer';
+import { TransactionSyncBanner } from './TransactionSyncBanner';
 import { authRequestScope } from '../auth/auth-request-scope';
 import { ProductQrDisplay } from '../product-traceability/ProductQrDisplay';
 import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
@@ -1184,45 +1184,20 @@ export function ShipmentsWorkspace({
       {error && <Alert type="error" announce={false} message={error} />}{' '}
       {notice && <Alert type="success" message={notice} />}
       {syncing && (
-        <div role="status" className="grid gap-2">
-          <Alert
-            type={syncing.status === 'timeout' ? 'warning' : 'info'}
-            message={
-              syncing.status === 'timeout'
-                ? 'Confirmed, but records are still updating. Retry loading; do not submit again.'
-                : 'Transaction confirmed — updating records'
-            }
-          />
-          {(() => {
-            const url = transactionExplorerUrl(syncing.txHash);
-            const label = shortTxHash(syncing.txHash);
-            return url ? (
-              <a href={url} target="_blank" rel="noopener noreferrer">
-                View transaction ({label})
-              </a>
-            ) : label ? (
-              <small>Transaction: {label}</small>
-            ) : null;
-          })()}
-          {syncing.status === 'timeout' && (
-            <div>
-              <Btn
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void load(true)
-                    .then(() => {
-                      setSyncing(undefined);
-                      setError('');
-                    })
-                    .catch(() => undefined)
-                }
-              >
-                Retry loading
-              </Btn>
-            </div>
-          )}
-        </div>
+        <TransactionSyncBanner
+          status={syncing.status}
+          syncingMessage="Confirmed. Updating your shipment…"
+          txHash={syncing.txHash}
+          busy={busy}
+          onRetry={() =>
+            void load(true)
+              .then(() => {
+                setSyncing(undefined);
+                setError('');
+              })
+              .catch(() => undefined)
+          }
+        />
       )}
       {!data.shipmentReviewSupported && (
         <Alert

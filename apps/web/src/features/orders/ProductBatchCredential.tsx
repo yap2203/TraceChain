@@ -1,12 +1,12 @@
 import { BrowserProvider } from 'ethers';
 import { getConnectedWalletProvider } from '../auth/metamask-connection';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, Btn, TechnicalDetails } from '../workspaces/shared/ui';
+import { Alert, Badge, Btn, Card, TechnicalDetails } from '../workspaces/shared/ui';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { authRequestScope, subscribeAuthRequestScope } from '../auth/auth-request-scope';
 import { reconcileRecord } from '../blockchain/reconcile-record';
-import { shortTxHash, transactionExplorerUrl } from '../blockchain/tx-explorer';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
+import { TransactionSyncBanner } from './TransactionSyncBanner';
 import { apiBase, failRequest } from './order-credential.api';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 
@@ -107,7 +107,7 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
       controller.current!.signal,
       {
         pendingCode: 'BATCH_INDEX_PENDING',
-        message: 'Confirmed, but records are still updating. Retry loading; do not register again.',
+        message: 'Your transaction is confirmed. The latest details are taking longer to appear.',
       },
     );
     if (generation === active.current) {
@@ -125,7 +125,7 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
     setError('');
     try {
       if (marker(d)) {
-        setPhase('Transaction confirmed — updating records');
+        setPhase('Confirmed. Updating product credential…');
         let tracked: { hash?: string } | undefined;
         try {
           tracked = JSON.parse(sessionStorage.getItem(key(d)) ?? 'null');
@@ -184,7 +184,7 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
       if (generation !== active.current) return;
       if (confirmedHash) setTxHash(confirmedHash);
       setPending(true);
-      setPhase('Transaction confirmed — updating records');
+      setPhase('Confirmed. Updating product credential…');
       await reconcile(d, generation);
     } catch (e) {
       if (generation === active.current) {
@@ -200,78 +200,89 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
     }
   };
   return (
-    <section
-      aria-label="Product batch credential"
-      className="grid gap-3 rounded-xl border border-[var(--c-border)] p-4"
-    >
-      <h3>Product Batch VC</h3>
-      <ol className="grid gap-1">
-        <li>1. Product creation — {detail ? 'Complete' : 'Checking'}</li>
-        <li>2. Register Batch VC — {detail?.status === 'REGISTERED' ? 'Complete' : 'Pending'}</li>
+    <Card aria-label="Product credential" className="grid gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="m-0">Product credential</h3>
+        {detail && (
+          <Badge
+            label={
+              detail.expired
+                ? 'Expired'
+                : detail.status === 'REGISTERED'
+                  ? detail.valid
+                    ? 'Verified'
+                    : 'Verification failed'
+                  : detail.status === 'PENDING'
+                    ? 'Pending'
+                    : detail.status === 'REVOKED'
+                      ? 'Revoked'
+                      : 'Unavailable'
+            }
+            variant={
+              detail.status === 'REGISTERED' && detail.valid && !detail.expired
+                ? 'verified'
+                : 'pending'
+            }
+          />
+        )}
+      </div>
+      <ol className="m-0 grid gap-1 pl-4 text-sm text-[var(--c-text2)]">
+        <li>Product creation — {detail ? 'Complete' : 'Checking'}</li>
+        <li>Product credential — {detail?.status === 'REGISTERED' ? 'Complete' : 'Pending'}</li>
       </ol>
-      <p>
-        Batch evidence is registered once and reused by orders. This separate transaction does not
-        dispatch stock.
+      <p className="m-0 text-sm text-[var(--c-text2)]">
+        Registered once for this batch and reused across orders without dispatching stock.
       </p>
       {!detail && !error && (
-        <LoadingIndicator embedded layout="detail" label="Loading batch credential" />
+        <LoadingIndicator embedded layout="detail" label="Loading product credential" />
       )}
       {error && <Alert type="warning" message={error} />}
-      {phase && <p role="status">{phase}</p>}
-      {txHash &&
-        (pending || phase) &&
-        (() => {
-          const url = transactionExplorerUrl(txHash);
-          const label = shortTxHash(txHash);
-          return url ? (
-            <p>
-              <a href={url} target="_blank" rel="noopener noreferrer">
-                View transaction ({label})
-              </a>
-            </p>
-          ) : label ? (
-            <p>Transaction: {label}</p>
-          ) : null;
-        })()}
-      {pending && !phase && (
-        <p role="status">
-          Confirmed, but records are still updating. Retry loading; do not register again.
-        </p>
+      {(phase || pending) && (
+        <TransactionSyncBanner
+          status={phase ? 'syncing' : 'timeout'}
+          syncingMessage={phase || 'Confirmed. Updating product credential…'}
+          timeoutMessage="Your transaction is confirmed. The latest details are taking longer to appear."
+          txHash={txHash}
+          busy={!!phase}
+          onRetry={pending && !phase ? () => void run() : undefined}
+        />
       )}
       {detail?.expired && (
         <Alert
           type="warning"
-          message="Batch evidence has expired. It cannot authorize new dispatch."
+          message="This product credential has expired and cannot authorize new dispatch."
         />
       )}
       {detail && detail.status === 'REGISTERED' && (
-        <p role="status">
-          Batch VC registered.{' '}
-          {detail.valid
-            ? 'Current verification passed.'
-            : 'Current batch or credential checks did not pass.'}
-        </p>
+        <Alert
+          type={detail.valid ? 'success' : 'warning'}
+          message={
+            detail.valid
+              ? 'Product credential registered and verified.'
+              : 'Product credential registered, but verification checks did not pass.'
+          }
+        />
       )}
       {detail && detail.status !== 'REGISTERED' && detail.status !== 'PENDING' && (
-        <p role="status">Credential {detail.status.toLowerCase()}.</p>
+        <p role="status" className="m-0 text-sm">
+          Credential {detail.status.toLowerCase()}.
+        </p>
       )}
-      {detail?.registrationAvailable && !pending && (
-        <Btn disabled={!!phase} onClick={() => void run()}>
-          Continue to register Batch VC
-        </Btn>
-      )}
-      {(pending || error) && (
-        <Btn
-          variant="outline"
-          disabled={!!phase}
-          onClick={() => (pending ? void run() : setReload((v) => v + 1))}
-        >
-          Retry loading
-        </Btn>
-      )}
+      <div className="flex flex-wrap items-center gap-3">
+        {detail?.registrationAvailable && !pending && (
+          <Btn disabled={!!phase} onClick={() => void run()}>
+            Register product credential
+          </Btn>
+        )}
+        {error && !pending && (
+          <Btn variant="outline" disabled={!!phase} onClick={() => setReload((v) => v + 1)}>
+            Check for updates
+          </Btn>
+        )}
+      </div>
       {detail && (
         <TechnicalDetails fields={[{ label: 'Credential ID', value: detail.credentialId }]} />
       )}
-    </section>
+    </Card>
   );
 }

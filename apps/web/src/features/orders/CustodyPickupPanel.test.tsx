@@ -64,7 +64,7 @@ it('keeps a confirmed handoff locked when refreshing its shipment fails', async 
   });
   expect(
     screen.getByText(
-      /Confirmed, but records are still updating\. Retry loading; do not submit the handoff again\./,
+      'Your transaction is confirmed. The latest details are taking longer to appear.',
     ),
   ).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Confirm handoff with MetaMask' })).toBeNull();
@@ -161,7 +161,7 @@ it('blocks a second handoff while the submitted one awaits chain confirmation', 
       onChanged={vi.fn()}
     />,
   );
-  expect(screen.getByText(/Do not submit the handoff again/)).toBeTruthy();
+  expect(screen.getByText(/Confirmed\. Updating your shipment/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Confirm handoff with MetaMask' })).toBeNull();
 });
 
@@ -223,13 +223,13 @@ it('shows read-only Retry loading on refresh timeout after confirmed handoff wit
 
   expect(
     screen.getByText(
-      /Confirmed, but records are still updating\. Retry loading; do not submit the handoff again\./,
+      'Your transaction is confirmed. The latest details are taking longer to appear.',
     ),
   ).toBeTruthy();
   expect(submitProductionTransaction).toHaveBeenCalledTimes(1);
 
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
   });
   expect(onChanged).toHaveBeenCalledTimes(2);
   expect(submitProductionTransaction).toHaveBeenCalledTimes(1);

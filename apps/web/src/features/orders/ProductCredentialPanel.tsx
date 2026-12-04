@@ -26,7 +26,9 @@ import type { ReactNode } from 'react';
 function CredentialDetails({ compact, children }: { compact: boolean; children: ReactNode }) {
   return compact ? (
     <details>
-      <summary className="cursor-pointer font-semibold">View credential details</summary>
+      <summary className="cursor-pointer font-semibold text-[13px] text-[var(--c-accent)]">
+        View credential
+      </summary>
       <div className="mt-3 grid gap-3">{children}</div>
     </details>
   ) : (
@@ -220,7 +222,7 @@ function OrderCredentialPanel({
               {
                 pendingCode: 'BATCH_ATTACHMENT_PENDING',
                 message:
-                  'Confirmed, but records are still updating. Retry loading; do not approve again.',
+                  'Your transaction is confirmed. The latest details are taking longer to appear.',
               },
             );
             if (active && ownerScope === authRequestScope()) {
@@ -231,7 +233,7 @@ function OrderCredentialPanel({
           } catch {
             if (active && ownerScope === authRequestScope())
               setError(
-                'Confirmed, but records are still updating. Retry loading; do not approve again.',
+                'Your transaction is confirmed. The latest details are taking longer to appear.',
               );
           }
           return;
@@ -667,32 +669,33 @@ function BatchEvidenceCard({
   const c = detail.credential?.claims;
   const valid = !!detail.verification?.verified && !detail.expired && !failure;
   const prerequisite = failure
-    ? 'Batch evidence verification is unavailable. Retry loading before proceeding.'
+    ? 'Credential verification is unavailable. Check for updates before proceeding.'
     : detail.attachmentPending
-      ? 'Approval confirmed. Updating the Batch VC attachment; do not approve again.'
+      ? 'Confirmed. Updating your order…'
       : !valid
-        ? 'Complete valid batch credential registration before arranging delivery.'
+        ? 'Register a valid credential before arranging delivery.'
         : '';
+  const heading = kind === 'product' ? 'Product credential' : 'Ingredient credential';
   return (
     <section
-      aria-label="Batch credential"
-      className="grid min-w-0 gap-3 rounded-xl border border-[var(--c-border)] p-4"
+      aria-label={heading}
+      className="grid min-w-0 gap-3 rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)] p-4"
     >
       <OrderCredentialPrerequisite message={prerequisite} />
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="m-0">Batch credential</h3>
+        <h3 className="m-0">{heading}</h3>
         <Badge
           label={
             failure
-              ? 'Verification unavailable'
+              ? 'Unavailable'
               : detail.expired
                 ? 'Expired'
                 : detail.status === 'REGISTERED'
                   ? valid
-                    ? 'Verification passed'
+                    ? 'Verified'
                     : 'Verification failed'
                   : detail.status === 'PENDING'
-                    ? 'Registration pending'
+                    ? 'Pending'
                     : detail.status === 'REVOKED'
                       ? 'Revoked'
                       : 'Suspended'
@@ -701,20 +704,8 @@ function BatchEvidenceCard({
         />
       </div>
       {failure && <LoadFailed message={failure} onRetry={onRetry} />}
-      <p>
-        {issuerName ?? (kind === 'product' ? 'Manufacturer' : 'Supplier')}-issued batch evidence. It
-        does not transfer stock or confirm delivery.
-      </p>
       {c && (
         <dl className="request-detail-facts">
-          <div>
-            <dt>{kind === 'product' ? 'Product' : 'Ingredient'}</dt>
-            <dd>{String(c.name ?? c.ingredientName ?? '')}</dd>
-          </div>
-          <div>
-            <dt>Batch reference</dt>
-            <dd>{String(c.batchReference ?? '')}</dd>
-          </div>
           <div>
             <dt>Total batch quantity</dt>
             <dd>
@@ -736,15 +727,12 @@ function BatchEvidenceCard({
         </dl>
       )}
       {detail.attachmentPending ? (
-        <Alert
-          type="info"
-          message="Approval confirmed. Updating the batch credential attachment; do not approve again."
-        />
+        <Alert type="info" message="Confirmed. Updating your order…" />
       ) : (
-        <p role="status">
+        <p role="status" className="m-0 text-sm text-[var(--c-text2)]">
           {detail.attached
-            ? 'Existing Batch VC attached to this order.'
-            : 'Approval will attach this existing Batch VC. No new credential transaction is required.'}
+            ? 'Attached to this order.'
+            : 'Attached automatically when you approve this order.'}
         </p>
       )}
       {!valid && !failure && (
@@ -752,40 +740,54 @@ function BatchEvidenceCard({
           type="warning"
           message={
             detail.status === 'PENDING'
-              ? 'Complete batch credential registration from the batch details before approving this request.'
+              ? 'Register the credential from batch details before approving this request.'
               : detail.expired
-                ? 'Batch evidence has expired. Delivery cannot be dispatched using it.'
-                : 'Batch evidence is not currently valid. Refresh its status before proceeding.'
+                ? 'This credential has expired and cannot be used for dispatch.'
+                : 'Credential verification failed. Refresh its status before proceeding.'
           }
         />
       )}
       <details>
-        <summary className="cursor-pointer font-semibold">View credential details</summary>
-        {kind === 'product' && (c?.quality !== undefined || c?.certifications !== undefined) && (
-          <p>Quality information is Manufacturer-provided, not independent certification.</p>
-        )}
-        <TechnicalDetails
-          fields={[
-            { label: 'Credential ID', value: detail.credentialId ?? '' },
-            { label: 'Issuer wallet (custodian)', value: detail.issuerWallet ?? '' },
-            ...Object.entries(detail.verification?.checks ?? {}).map(([label, value]) => ({
-              label,
-              value: value ? 'Passed' : 'Failed',
-            })),
-          ]}
-        />
-        {c && (
-          <dl className="request-detail-facts">
-            {Object.entries(c)
-              .filter(([key]) => !['cnf', 'credentialId', 'iss', 'vct'].includes(key))
-              .map(([key, value]) => (
-                <div key={key}>
-                  <dt>{readable(key)}</dt>
-                  <dd className="break-words">{readable(value)}</dd>
-                </div>
-              ))}
-          </dl>
-        )}
+        <summary className="cursor-pointer font-semibold text-[13px] text-[var(--c-accent)]">
+          View credential
+        </summary>
+        <div className="mt-3 grid gap-3">
+          {issuerName && (
+            <p className="m-0 text-xs text-[var(--c-text2)]">Issued by {issuerName}</p>
+          )}
+          {kind === 'product' && (c?.quality !== undefined || c?.certifications !== undefined) && (
+            <p className="m-0 text-xs text-[var(--c-text2)]">
+              Quality information is Manufacturer-provided, not independent certification.
+            </p>
+          )}
+          {c && (
+            <>
+              <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-[var(--c-text2)]">
+                Batch details
+              </h4>
+              <dl className="request-detail-facts">
+                {Object.entries(c)
+                  .filter(([key]) => !['cnf', 'credentialId', 'iss', 'vct'].includes(key))
+                  .map(([key, value]) => (
+                    <div key={key}>
+                      <dt>{readable(key)}</dt>
+                      <dd className="break-words">{readable(value)}</dd>
+                    </div>
+                  ))}
+              </dl>
+            </>
+          )}
+          <TechnicalDetails
+            fields={[
+              { label: 'Credential ID', value: detail.credentialId ?? '' },
+              { label: 'Issuer wallet', value: detail.issuerWallet ?? '' },
+              ...Object.entries(detail.verification?.checks ?? {}).map(([label, value]) => ({
+                label,
+                value: value ? 'Passed' : 'Failed',
+              })),
+            ]}
+          />
+        </div>
       </details>
       {kind === 'product' && seller && detail.attached && !failure && (
         <ProductAccessGrant compact orderId={detail.orderId} revision={revision} />

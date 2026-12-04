@@ -22,7 +22,7 @@ import { authRequestScope, subscribeAuthRequestScope } from '../auth/auth-reques
 import { invalidateOperationalData } from '../blockchain/useOperationalData';
 import { invalidateNavigationActions } from '../workspaces/action-counts';
 import { reconcileRecord } from '../blockchain/reconcile-record';
-import { shortTxHash, transactionExplorerUrl } from '../blockchain/tx-explorer';
+import { TransactionSyncBanner } from './TransactionSyncBanner';
 import {
   trackRequest,
   forgetRequest,
@@ -684,8 +684,8 @@ export function OrdersPage({
       {tab === 'orders' && reconciliation.pending && (
         <div role="status" className="space-y-2">
           {!reconciliation.error && reconciliation.pending.stage === 'confirmed' && (
-            <p className="m-0 text-xs font-medium text-[var(--c-text-muted)]">
-              Transaction confirmed — updating records
+            <p className="m-0 text-xs font-medium text-[var(--c-text2)]">
+              Confirmed. Updating your order…
             </p>
           )}
           <Alert
@@ -697,21 +697,24 @@ export function OrdersPage({
                 : 'Checking your submitted request…')
             }
           />
-          {reconciliation.error && (
-            <Btn variant="outline" onClick={reconciliation.retry}>
-              Retry loading
-            </Btn>
-          )}
-          {reconciliation.pending.transactionHash &&
-            reconciliation.pending.chainId === 11155111 && (
-              <a
-                href={`https://sepolia.etherscan.io/tx/${reconciliation.pending.transactionHash}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                View transaction
-              </a>
+          <div className="flex flex-wrap items-center gap-3">
+            {reconciliation.error && (
+              <Btn variant="outline" onClick={reconciliation.retry}>
+                Check for updates
+              </Btn>
             )}
+            {reconciliation.pending.transactionHash &&
+              reconciliation.pending.chainId === 11155111 && (
+                <a
+                  href={`https://sepolia.etherscan.io/tx/${reconciliation.pending.transactionHash}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--c-accent)] hover:underline"
+                >
+                  View transaction
+                </a>
+              )}
+          </div>
           <TechnicalDetails
             fields={[
               { label: 'Request ID', value: reconciliation.pending.requestId },
@@ -1252,34 +1255,13 @@ export function OrdersPage({
                     {confirmedDecision &&
                       confirmedDecision.orderId === order.orderId &&
                       Number(order.decision?.status) === 0 && (
-                        <div role="status" className="grid gap-2">
-                          <Alert
-                            type={confirmedDecision.timedOut ? 'warning' : 'info'}
-                            message={
-                              confirmedDecision.timedOut
-                                ? 'Confirmed, but records are still updating. Retry loading; do not repeat approval.'
-                                : 'Transaction confirmed — updating records'
-                            }
-                          />
-                          {(() => {
-                            const url = transactionExplorerUrl(confirmedDecision.txHash);
-                            const label = shortTxHash(confirmedDecision.txHash);
-                            return url ? (
-                              <a href={url} target="_blank" rel="noopener noreferrer">
-                                View transaction ({label})
-                              </a>
-                            ) : label ? (
-                              <small>Transaction: {label}</small>
-                            ) : null;
-                          })()}
-                          {confirmedDecision.timedOut && (
-                            <div>
-                              <Btn variant="outline" disabled={busy} onClick={() => void load()}>
-                                Retry loading
-                              </Btn>
-                            </div>
-                          )}
-                        </div>
+                        <TransactionSyncBanner
+                          status={confirmedDecision.timedOut ? 'timeout' : 'syncing'}
+                          syncingMessage="Confirmed. Updating your order…"
+                          txHash={confirmedDecision.txHash}
+                          busy={busy}
+                          onRetry={() => void load()}
+                        />
                       )}
                     <div className="action-row">
                       {Number(order.decision?.status) === 0 && (
@@ -1387,9 +1369,7 @@ export function OrdersPage({
                                   txHash: receipt?.hash,
                                 });
                                 setPendingDecision(undefined);
-                                setNotice(
-                                  `Transaction confirmed — updating records${receipt?.blockNumber ? ` (block #${receipt.blockNumber})` : ''}. Do not repeat approval.`,
-                                );
+                                setNotice('Confirmed. Updating your order…');
                                 let refreshed: OrdersState | undefined;
                                 try {
                                   refreshed = await load();

@@ -1358,12 +1358,14 @@ it('shows Transaction confirmed — updating records on receipt refresh failure 
   fireEvent.click(screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }));
 
   expect(
-    await screen.findByText(/Confirmed, but records are still updating\. Retry loading/),
+    await screen.findByText(
+      'Your transaction is confirmed. The latest details are taking longer to appear.',
+    ),
   ).toBeTruthy();
   expect(screen.getByText(/0xeeeeeeee/)).toBeTruthy();
   expect(mocks.sign).toHaveBeenCalledTimes(1);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
   await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(3));
   expect(mocks.sign).toHaveBeenCalledTimes(1);
 });
@@ -1399,7 +1401,5 @@ it('redirects distributor custody intake back to Incoming stock after receipt co
 
   await waitFor(() => expect(mocks.sign).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(screen.getByLabelText('Shipment route').textContent).toBe(''));
-  expect(
-    screen.queryAllByText('Transaction confirmed — updating records').length,
-  ).toBeLessThanOrEqual(1);
+  expect(screen.queryAllByText('Confirmed. Updating your shipment…').length).toBeLessThanOrEqual(1);
 });

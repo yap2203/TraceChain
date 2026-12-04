@@ -12,11 +12,8 @@ import {
 import './transaction-progress.css';
 
 const STAGES = {
-  wallet: ['Confirm in MetaMask', 'Review and approve the transaction in your wallet.'],
-  confirming: [
-    'Waiting for blockchain confirmation',
-    'Your transaction has been submitted and is waiting to be included in a block.',
-  ],
+  wallet: ['Confirm in MetaMask.', 'Review and approve the transaction in your wallet.'],
+  confirming: ['Waiting for confirmation…', 'Your transaction has been submitted.'],
 } as const;
 
 interface Row {
@@ -121,8 +118,7 @@ function progressRows(
       {
         state: 'active',
         title: 'Updating the page',
-        detail:
-          'Transaction confirmed — updating records. New records can take about half a minute to appear.',
+        detail: 'Confirmed. Updating your records…',
       },
     ];
   if (result?.status === 'failed')

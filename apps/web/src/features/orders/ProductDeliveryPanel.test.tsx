@@ -273,7 +273,7 @@ it('shows immediate confirmed-syncing feedback with tx hash, blocks duplicate su
     />,
   );
   fireEvent.click(screen.getByRole('button', { name: 'Accept product delivery' }));
-  expect(await screen.findByText('Transaction confirmed — updating records')).toBeTruthy();
+  expect(await screen.findByText('Confirmed. Updating your order…')).toBeTruthy();
   expect(screen.getByText(/0xcdcdcdcd/)).toBeTruthy();
   expect(
     (screen.getByRole('button', { name: 'Accept product delivery' }) as HTMLButtonElement).disabled,
@@ -282,9 +282,11 @@ it('shows immediate confirmed-syncing feedback with tx hash, blocks duplicate su
 
   rejectReconcile(new Error('timeout'));
   expect(
-    await screen.findByText(/Confirmed, but records are still updating\. Retry loading/),
+    await screen.findByText(
+      'Your transaction is confirmed. The latest details are taking longer to appear.',
+    ),
   ).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   expect(m.sign).toHaveBeenCalledTimes(1);
 });

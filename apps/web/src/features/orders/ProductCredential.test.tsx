@@ -366,8 +366,8 @@ describe('Product Credential on the order detail', () => {
     expect(
       await screen.findByText(verified ? /Verification passed/ : /Credential checks did not pass/),
     ).toBeTruthy();
-    fireEvent.click(screen.getByText('View credential details'));
-    expect(screen.getByText('View credential details').closest('details')?.open).toBe(true);
+    fireEvent.click(screen.getByText('View credential'));
+    expect(screen.getByText('View credential').closest('details')?.open).toBe(true);
     expect(screen.getByText('Dark bar')).toBeTruthy();
     expect(screen.getByText('10 each')).toBeTruthy();
     expect(screen.getByText('The on-chain credential is currently valid')).toBeTruthy();

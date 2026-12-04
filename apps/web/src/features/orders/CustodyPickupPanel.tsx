@@ -5,6 +5,7 @@ import { reportError, notify } from '../../components/ui/feedback';
 import { Alert, Badge, Btn, Card, TechnicalDetails } from '../workspaces/shared/ui';
 import { ProductQrDisplay } from '../product-traceability/ProductQrDisplay';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
+import { TransactionSyncBanner } from './TransactionSyncBanner';
 import { prepareCustodyOffer, type CustodyOffer, type OrdersState } from './orders.api';
 
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -177,25 +178,11 @@ export function CustodyPickupPanel({
         {error && <Alert type="error" message={error} />}
         {offer.shipmentId || receiptConfirmed ? (
           // Prepared and signed; the offer moves to the shipment once the chain confirms it.
-          <div className="grid gap-2">
-            <Alert
-              type={syncTimedOut ? 'warning' : 'info'}
-              message={
-                syncTimedOut
-                  ? 'Confirmed, but records are still updating. Retry loading; do not submit the handoff again.'
-                  : receiptConfirmed
-                    ? 'Handoff confirmed. Updating shipment… Do not submit the handoff again.'
-                    : 'Handoff recorded. Updating shipment… Do not submit the handoff again.'
-              }
-            />
-            {syncTimedOut && (
-              <div>
-                <Btn variant="outline" disabled={busy} onClick={() => void retryLoad()}>
-                  Retry loading
-                </Btn>
-              </div>
-            )}
-          </div>
+          syncTimedOut ? (
+            <TransactionSyncBanner status="timeout" busy={busy} onRetry={() => void retryLoad()} />
+          ) : (
+            <Alert type="info" message="Confirmed. Updating your shipment…" />
+          )
         ) : !sender ? (
           <div className="workspace-custody-detail__next-copy">
             <span aria-hidden="true">

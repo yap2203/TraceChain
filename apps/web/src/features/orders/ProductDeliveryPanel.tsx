@@ -19,7 +19,7 @@ import {
   qrImageErrorMessage,
 } from '../custody-transfers/qr-reader';
 import { prepareLogistics, type OrdersState, type OrderRecord } from './orders.api';
-import { shortTxHash, transactionExplorerUrl } from '../blockchain/tx-explorer';
+import { TransactionSyncBanner } from './TransactionSyncBanner';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { PickupPlanPanel } from './PickupPlanPanel';
@@ -301,51 +301,27 @@ export function ProductDeliveryPanel({
       )}
       {error && <Alert type="error" announce={false} message={error} />}
       {syncing && (
-        <div className="grid gap-2" aria-live="polite">
-          <Alert
-            type={syncing.status === 'timeout' ? 'warning' : 'info'}
-            message={
-              syncing.status === 'timeout'
-                ? 'Confirmed, but records are still updating. Retry loading; do not submit again.'
-                : 'Transaction confirmed — updating records'
-            }
-          />
-          {(() => {
-            const url = transactionExplorerUrl(syncing.txHash);
-            const label = shortTxHash(syncing.txHash);
-            return url ? (
-              <a href={url} target="_blank" rel="noopener noreferrer">
-                View transaction ({label})
-              </a>
-            ) : label ? (
-              <small>Transaction: {label}</small>
-            ) : null;
-          })()}
-          {syncing.status === 'timeout' && (
-            <div>
-              <Btn
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void onChanged()
-                    .then(() => {
-                      setSyncing(undefined);
-                      setRefreshRequired(false);
-                      setError('');
-                    })
-                    .catch(() => undefined)
-                }
-              >
-                Retry loading
-              </Btn>
-            </div>
-          )}
-        </div>
+        <TransactionSyncBanner
+          announce={false}
+          status={syncing.status}
+          syncingMessage="Confirmed. Updating your order…"
+          txHash={syncing.txHash}
+          busy={busy}
+          onRetry={() =>
+            void onChanged()
+              .then(() => {
+                setSyncing(undefined);
+                setRefreshRequired(false);
+                setError('');
+              })
+              .catch(() => undefined)
+          }
+        />
       )}
       {refreshRequired && !syncing && (
         <Alert
           type="info"
-          message="Confirmed, but records are still updating. Use Refresh above to update the delivery."
+          message="Your transaction is confirmed. The latest details are taking longer to appear."
         />
       )}
       {notice && <Alert type="success" message={notice} />}
