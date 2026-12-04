@@ -1,3 +1,4 @@
+import { CredentialTypeCode } from '@tracechain/shared';
 import { id, ZeroAddress, ZeroHash } from 'ethers';
 
 import {
@@ -7,7 +8,7 @@ import {
 } from '../order-credentials/order-credential.gateway.js';
 import type { ChainRecord } from '../orders/orders.gateway.js';
 
-export const PRODUCT_CREDENTIAL_TYPE = 4;
+export const PRODUCT_CREDENTIAL_TYPE = CredentialTypeCode.PRODUCT;
 
 export type ChainProductOrder = ChainOrderItem & {
   /** Assigned carrier of the ProductDelivery record, if any. */

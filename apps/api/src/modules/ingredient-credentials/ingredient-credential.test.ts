@@ -325,10 +325,10 @@ describe('Per-order Ingredient Credential', () => {
     register(prepared.transaction);
     const now = Math.floor(Date.now() / 1000);
     const perOrder = (await detail('manufacturer').expect(200)).body.credential.sdJwt;
-    await expect(
-      verifyIssuedIngredientSdJwt(agent, perOrder, { now, supplierWallet: supplier }),
-    ).rejects.toThrow();
     const issuerDid = (await createOrGetSupplierIssuerDid(agent, supplier)).identifier.did;
+    await expect(
+      verifyIssuedIngredientSdJwt(agent, perOrder, { issuerDid, now, supplierWallet: supplier }),
+    ).rejects.toThrow();
     const batch = await issueIngredientSdJwt(agent, {
       claims: {
         credentialId: 'urn:batch',

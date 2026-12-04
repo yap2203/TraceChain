@@ -7,6 +7,8 @@ import {
   ingredientDetailClaims,
   visibleIngredientClaims,
   type CertificationDocument,
+  CredentialStatusCode,
+  CredentialTypeCode,
 } from '@tracechain/shared';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -567,6 +569,7 @@ export class IngredientBatchService {
         issuedAt: Math.floor(this.clock().getTime() / 1_000),
       });
       await verifyIssuedIngredientSdJwt(agent, sdJwt, {
+        issuerDid: issuer.identifier.did,
         now: Math.floor(this.clock().getTime() / 1_000),
         supplierWallet: input.supplierWallet,
       });
@@ -628,8 +631,17 @@ export class IngredientBatchService {
     if (record.credentialFormat === 'SD_JWT_VC') {
       if (!envelope.sdJwt) throw new Error('The stored SD-JWT credential is missing.');
       await verifyIssuedIngredientSdJwt(agent, envelope.sdJwt, {
+        issuerDid: record.issuerDid,
         now: Math.floor(this.clock().getTime() / 1_000),
         supplierWallet: record.supplierWallet,
+      }).catch((error: unknown) => {
+        if (error instanceof Error && error.message === 'Untrusted ingredient credential issuer.')
+          throw new IngredientBatchApiError(
+            'PERSISTED_CREDENTIAL_INVALID',
+            'The persisted Ingredient Credential is not signed by the recorded issuer.',
+            500,
+          );
+        throw error;
       });
       const hash = `0x${createHash('sha256').update(envelope.sdJwt).digest('hex')}`;
       if (hash.toLowerCase() !== record.credentialHash.toLowerCase())
@@ -763,8 +775,8 @@ export class IngredientBatchService {
     record: IngredientBatchWorkflowRecord,
   ) {
     if (
-      credential.status !== 1 ||
-      credential.credentialType !== 2 ||
+      credential.status !== CredentialStatusCode.ACTIVE ||
+      credential.credentialType !== CredentialTypeCode.INGREDIENT ||
       credential.credentialHash.toLowerCase() !== record.credentialHash.toLowerCase() ||
       credential.encryptedCid !== record.encryptedCid ||
       getAddress(credential.subject) !== getAddress(record.supplierWallet) ||

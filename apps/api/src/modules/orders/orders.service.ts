@@ -16,6 +16,7 @@ import {
   decodeIngredientDeliveryQr,
   decodeShipmentQr,
   encodeShipmentQr,
+  CredentialStatusCode,
 } from '@tracechain/shared';
 import { assertAuthorizationAvailable, type AuthService } from '../auth/auth.service.js';
 import {
@@ -1878,7 +1879,7 @@ export class OrdersService {
         summary.credentialStatus = Number(credential.status);
         summary.credentialExpiresAt = credential.expiresAt;
         summary.evidenceAvailability =
-          Number(credential.status) === 1
+          Number(credential.status) === CredentialStatusCode.ACTIVE
             ? 'Credential registered; evidence available by request'
             : 'Credential evidence is not currently active';
       } catch {

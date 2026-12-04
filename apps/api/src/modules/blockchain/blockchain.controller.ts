@@ -5,6 +5,8 @@ import {
   companyApplicationBindingMessage,
   OPERATIONAL_PERMISSIONS,
   permissionCompatible,
+  CredentialStatusCode,
+  CredentialTypeCode,
 } from '@tracechain/shared';
 import type { NextFunction, Request, Response } from 'express';
 import { z, ZodError } from 'zod';
@@ -36,6 +38,12 @@ import {
 } from './blockchain.schema.js';
 
 const PERMISSION_NAMES = OPERATIONAL_PERMISSIONS.map((operation) => operation.name);
+
+const credentialStatusLabels: Partial<Record<number, 'active' | 'suspended' | 'revoked'>> = {
+  [CredentialStatusCode.ACTIVE]: 'active',
+  [CredentialStatusCode.SUSPENDED]: 'suspended',
+  [CredentialStatusCode.REVOKED]: 'revoked',
+};
 
 export class BlockchainController {
   listPersonalPermissions = async (request: Request, response: Response, next: NextFunction) => {
@@ -256,10 +264,9 @@ export class BlockchainController {
           const stakeholder = await this.gateway.getStakeholder(chain.subject);
           const expired = chain.expiresAt * 1_000 <= Date.now();
           const status =
-            expired && chain.status === 1
+            expired && chain.status === CredentialStatusCode.ACTIVE
               ? 'expired'
-              : (({ 1: 'active', 2: 'suspended', 3: 'revoked' } as const)[chain.status] ??
-                'unknown');
+              : (credentialStatusLabels[chain.status] ?? 'unknown');
           return {
             applicationId: issuance.applicationId,
             companyName: issuance.companyName,
@@ -300,7 +307,7 @@ export class BlockchainController {
             continue;
           const chain = await this.gateway.getCredential(state.credentialId);
           if (
-            chain.credentialType !== 1 ||
+            chain.credentialType !== CredentialTypeCode.COMPANY_ROLE ||
             chain.subject.toLowerCase() !== application.applicant.toLowerCase()
           )
             continue;
@@ -335,10 +342,9 @@ export class BlockchainController {
             issuer: chain.issuer,
             role: roleFromApplication(application.requestedRole),
             status:
-              expired && chain.status === 1
+              expired && chain.status === CredentialStatusCode.ACTIVE
                 ? 'expired'
-                : (({ 1: 'active', 2: 'suspended', 3: 'revoked' } as const)[chain.status] ??
-                  'unknown'),
+                : (credentialStatusLabels[chain.status] ?? 'unknown'),
             stakeholderStatus:
               ({ 1: 'active', 2: 'suspended', 3: 'revoked' } as const)[stakeholder.status] ??
               'unknown',
@@ -417,10 +423,9 @@ export class BlockchainController {
           issuer: credential.issuer,
           role: session.role,
           status:
-            expired && credential.status === 1
+            expired && credential.status === CredentialStatusCode.ACTIVE
               ? 'expired'
-              : (({ 1: 'active', 2: 'suspended', 3: 'revoked' } as const)[credential.status] ??
-                'unknown'),
+              : (credentialStatusLabels[credential.status] ?? 'unknown'),
           stakeholderStatus:
             ({ 1: 'active', 2: 'suspended', 3: 'revoked' } as const)[stakeholder.status] ??
             'unknown',
@@ -524,19 +529,22 @@ export class BlockchainController {
       const input = credentialLifecycleTransactionSchema.parse(request.body);
       const record = await this.gateway.getCredential(input.credentialId);
       const expired = record.expiresAt * 1_000 <= Date.now();
-      if (input.action === 'suspend' && (record.status !== 1 || expired))
+      if (input.action === 'suspend' && (record.status !== CredentialStatusCode.ACTIVE || expired))
         throw new BlockchainApiError(
           'INVALID_CREDENTIAL_STATE',
           'Only an active, unexpired credential can be suspended.',
           409,
         );
-      if (input.action === 'reactivate' && (record.status !== 2 || expired))
+      if (
+        input.action === 'reactivate' &&
+        (record.status !== CredentialStatusCode.SUSPENDED || expired)
+      )
         throw new BlockchainApiError(
           'INVALID_CREDENTIAL_STATE',
           'Only a suspended, unexpired credential can be reactivated.',
           409,
         );
-      if (input.action === 'revoke' && record.status === 3)
+      if (input.action === 'revoke' && record.status === CredentialStatusCode.REVOKED)
         throw new BlockchainApiError(
           'INVALID_CREDENTIAL_STATE',
           'The credential is already revoked.',

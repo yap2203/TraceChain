@@ -9,6 +9,7 @@ import { CompanyRole, WALLET_VP_FORMAT, walletProofData } from '@tracechain/shar
 import {
   createTraceChainAgent,
   createOrGetAuthorityDid,
+  createOrGetSupplierIssuerDid,
   issueCompanyRoleCredential,
   issueCompanyIdentitySdJwt,
   issueIngredientSdJwt,
@@ -596,6 +597,37 @@ describe('Wallet exchange across independent API data directories', () => {
       a.prepareEvidenceResponse(f.supplier.address, prepared.requestId, { presentation }),
     ).rejects.toMatchObject({ status: 409 });
   });
+  it('refuses a credential not signed by the Supplier issuer this instance holds', async () => {
+    const f = await setup();
+    const prepared = await f
+      .service('API-A', f.agentA)
+      .prepareEvidenceRequest(f.manufacturer.address, {
+        operationId: crypto.randomUUID(),
+        batchId: f.batchId,
+        dueAt: new Date((f.now + 600) * 1000),
+        claims: ['countryOfOrigin'],
+        requiredClaims: ['countryOfOrigin'],
+        reason: 'Origin check',
+        policy: { policyVersion: 2, template: 'custom', allowUnknownAllergens: false },
+      } as any);
+    f.apply(prepared.transaction);
+    const respond = (body?: { presentation: string }) =>
+      f
+        .service('API-B', f.agentB)
+        .prepareEvidenceResponse(f.supplier.address, prepared.requestId, body);
+    const material: any = await respond();
+    const presentation = await f.sign(material.holderSigning, f.supplier, []);
+    await createOrGetSupplierIssuerDid(f.agentB, f.supplier.address);
+    await expect(respond()).resolves.toBeDefined();
+    await expect(respond({ presentation })).rejects.toMatchObject({
+      status: 409,
+      code: 'PRESENTATION_INVALID',
+      message:
+        'This credential is not signed by the issuer this server holds for the Supplier. Ask the administrator to check the issuer records on this server.',
+    });
+    vi.spyOn(f.agentB, 'didManagerGetByAlias').mockResolvedValue({ did: f.issuerDid } as never);
+    await expect(respond({ presentation })).resolves.toBeDefined();
+  });
   it('opens the request and responds on empty B, then verifies on restarted A without a holder kit', async () => {
     const f = await setup();
     let a: ProductionFlowService | undefined = f.service('API-A', f.agentA);
@@ -967,6 +999,11 @@ describe('Wallet exchange across independent API data directories', () => {
       ),
     ).rejects.toMatchObject({ code: 'IDENTITY_HOLDER_PROOF_INVALID' });
     const presentation = await f.sign(material, presenter, ['companyName', 'role']);
+    await expect(
+      f
+        .service('API-A', f.agentA, 'did:example:other-authority')
+        .presentCompanyIdentityProof(presenter.address, requestId, presentation),
+    ).rejects.toMatchObject({ code: 'COMPANY_CREDENTIAL_INVALID' });
     f.apply(
       (await a.presentCompanyIdentityProof(presenter.address, requestId, presentation)).transaction,
     );

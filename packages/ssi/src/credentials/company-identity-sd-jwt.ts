@@ -12,7 +12,7 @@ import {
   COMPANY_V4_VISIBLE_CLAIMS,
   companyDisclosureGroup,
 } from '@tracechain/shared';
-import { holderPublicJwk, issuerInstance, verifierInstance } from './ingredient-sd-jwt.js';
+import { holderPublicJwk, signSdJwt, verifySdJwt, type SdJwtIssuanceInput } from './sd-jwt-core.js';
 
 export const COMPANY_IDENTITY_SD_VCT_V3 = 'urn:tracechain:company-identity-proof:sd-jwt:v3';
 export const COMPANY_IDENTITY_SD_VCT = 'urn:tracechain:company-identity-proof:sd-jwt:v1';
@@ -24,18 +24,13 @@ export const COMPANY_IDENTITY_BINDING_CLAIMS = ['id', 'walletAddress', 'role'] a
 /** Authority-signed selective attestation derived from a verified existing VC. Not a replacement VC. */
 export async function issueCompanyIdentitySdJwt(
   agent: TraceChainAgent,
-  input: {
-    issuerDid: string;
+  input: SdJwtIssuanceInput<Record<string, unknown>> & {
     holderDid?: string;
-    holderWallet?: string;
     credentialHash: string;
-    claims: Record<string, unknown>;
     requestId: string;
     purpose: string;
     audience: string;
     challenge: string;
-    issuedAt: number;
-    expiresAt: number;
     sourceCredentialId: string;
     sourceCredentialIssuedAt: string;
     sourceCredentialExpiresAt: string;
@@ -46,9 +41,6 @@ export async function issueCompanyIdentitySdJwt(
     getAddress(input.holderWallet) !== getAddress(String(input.claims.walletAddress))
   )
     throw new Error('Issuer holder wallet differs from verified company wallet.');
-  const issuer = await agent.didManagerGet({ did: input.issuerDid });
-  const key = issuer.keys.find((candidate) => candidate.type === 'Secp256k1');
-  if (!key) throw new Error('The original Company Role issuer signing key is unavailable.');
   // A source credential without a signed ecosystem keeps the older format: nothing is invented.
   const version4 = Boolean(input.holderWallet && input.claims.ecosystemId);
   const claims = Object.fromEntries(
@@ -74,7 +66,10 @@ export async function issueCompanyIdentitySdJwt(
   for (const name of COMPANY_ALWAYS_CLAIMS)
     if (!String(claims[name] ?? '').trim())
       throw new Error(`Missing company binding claim: ${name}`);
-  return issuerInstance(agent, key.kid).issue(
+  return signSdJwt(
+    agent,
+    input.issuerDid,
+    'The original Company Role issuer signing key is unavailable.',
     {
       iss: input.issuerDid,
       vct: version4
@@ -103,15 +98,12 @@ export async function issueCompanyIdentitySdJwt(
       challenge: input.challenge,
       ...claims,
     },
-    {
-      _sd: Object.keys(claims).filter(
-        (name) =>
-          !(
-            (version4 ? COMPANY_V4_VISIBLE_CLAIMS : COMPANY_ALWAYS_CLAIMS) as readonly string[]
-          ).includes(name),
-      ),
-    } as never,
-    { header: { kid: key.kid, typ: 'dc+sd-jwt' } },
+    Object.keys(claims).filter(
+      (name) =>
+        !(
+          (version4 ? COMPANY_V4_VISIBLE_CLAIMS : COMPANY_ALWAYS_CLAIMS) as readonly string[]
+        ).includes(name),
+    ),
   );
 }
 
@@ -119,22 +111,30 @@ export async function issueCompanyIdentitySdJwt(
 export async function verifyIssuedCompanyWalletAttestation(
   agent: TraceChainAgent,
   credential: string,
+  /** The configured authority DID, never the one the attestation names. */
+  issuerDid: string,
   now: number,
 ) {
-  return verifierInstance(agent).verify(credential, {
-    allowedIssuerAlgorithms: ['ES256K'],
-    expectedVct: [COMPANY_IDENTITY_SD_VCT_V3, COMPANY_IDENTITY_SD_VCT_V4],
-    currentDate: now,
-    requiredClaimKeys: [
-      'iss',
-      'cnf',
-      'sourceCredentialHash',
-      'sourceCredentialId',
-      'sourceCredentialIssuedAt',
-      'sourceCredentialExpiresAt',
-      ...COMPANY_ALWAYS_CLAIMS,
-    ],
-  });
+  return verifySdJwt(
+    agent,
+    credential,
+    issuerDid,
+    'Untrusted company identity credential issuer.',
+    {
+      allowedIssuerAlgorithms: ['ES256K'],
+      expectedVct: [COMPANY_IDENTITY_SD_VCT_V3, COMPANY_IDENTITY_SD_VCT_V4],
+      currentDate: now,
+      requiredClaimKeys: [
+        'iss',
+        'cnf',
+        'sourceCredentialHash',
+        'sourceCredentialId',
+        'sourceCredentialIssuedAt',
+        'sourceCredentialExpiresAt',
+        ...COMPANY_ALWAYS_CLAIMS,
+      ],
+    },
+  );
 }
 
 export async function verifyCompanyIdentitySdJwt(
@@ -143,6 +143,8 @@ export async function verifyCompanyIdentitySdJwt(
   input: {
     audience: string;
     challenge: string;
+    /** The configured authority DID, never the one the presentation names. */
+    issuerDid: string;
     requestId: string;
     purpose: string;
     now: number;
@@ -156,26 +158,32 @@ export async function verifyCompanyIdentitySdJwt(
   if (input.expiresAt !== undefined && input.now > input.expiresAt)
     throw new Error('The company presentation request has expired.');
   const wallet = parseWalletPresentation(presentation);
-  const result = await verifierInstance(agent).verify(presentationSdJwt(presentation), {
-    allowedIssuerAlgorithms: ['ES256K'],
-    ...(!wallet
-      ? {
-          allowedKeyBindingAlgorithms: ['EdDSA'],
-          expectedKeyBindingAudience: input.audience,
-          keyBindingNonce: input.challenge,
-          // Bound by the request deadline (and its single-use challenge), not a fixed 5 minutes.
-          ...(input.expiresAt === undefined ? { keyBindingMaxAgeSeconds: 300 } : {}),
-        }
-      : {}),
-    expectedVct: [
-      COMPANY_IDENTITY_SD_VCT,
-      COMPANY_IDENTITY_SD_VCT_V2,
-      COMPANY_IDENTITY_SD_VCT_V3,
-      COMPANY_IDENTITY_SD_VCT_V4,
-    ],
-    currentDate: input.now,
-    requiredClaimKeys: ['iss', 'vct', 'cnf', 'sourceCredentialHash', ...input.requiredClaims],
-  });
+  const result = await verifySdJwt(
+    agent,
+    presentationSdJwt(presentation),
+    input.issuerDid,
+    'Untrusted company identity credential issuer.',
+    {
+      allowedIssuerAlgorithms: ['ES256K'],
+      ...(!wallet
+        ? {
+            allowedKeyBindingAlgorithms: ['EdDSA'],
+            expectedKeyBindingAudience: input.audience,
+            keyBindingNonce: input.challenge,
+            // Bound by the request deadline (and its single-use challenge), not a fixed 5 minutes.
+            ...(input.expiresAt === undefined ? { keyBindingMaxAgeSeconds: 300 } : {}),
+          }
+        : {}),
+      expectedVct: [
+        COMPANY_IDENTITY_SD_VCT,
+        COMPANY_IDENTITY_SD_VCT_V2,
+        COMPANY_IDENTITY_SD_VCT_V3,
+        COMPANY_IDENTITY_SD_VCT_V4,
+      ],
+      currentDate: input.now,
+      requiredClaimKeys: ['iss', 'vct', 'cnf', 'sourceCredentialHash', ...input.requiredClaims],
+    },
+  );
   const p = result.payload;
   const version4 = p.vct === COMPANY_IDENTITY_SD_VCT_V4;
   if (!version4)

@@ -1,3 +1,4 @@
+import { CredentialStatusCode } from '@tracechain/shared';
 import { blockchainProvider } from '../blockchain/rpc-provider.js';
 import { queryContractEvents } from '../blockchain/contract-events.js';
 import { Contract, Interface, JsonRpcProvider, encodeBytes32String, getAddress, id } from 'ethers';
@@ -148,8 +149,13 @@ export interface ProductionFlowGateway {
 }
 
 export class EthersProductionFlowGateway implements ProductionFlowGateway {
-  async companyCredential(wallet: string) { const r = await this.stakeholders.getStakeholder(wallet); return { credentialHash: String(r.credentialHash), credentialCid: String(r.credentialCid) }; }
-  presentationDomain() { return { chainId: this.chainId, verifyingContract: this.addresses.evidence }; }
+  async companyCredential(wallet: string) {
+    const r = await this.stakeholders.getStakeholder(wallet);
+    return { credentialHash: String(r.credentialHash), credentialCid: String(r.credentialCid) };
+  }
+  presentationDomain() {
+    return { chainId: this.chainId, verifyingContract: this.addresses.evidence };
+  }
   async supportsOptionalProductionEvidence() {
     try {
       return Number(await this.products.receivedProductionPolicy()) === 1;
@@ -244,13 +250,13 @@ export class EthersProductionFlowGateway implements ProductionFlowGateway {
     const expectedHash = `0x${companyCredentialHash.replace(/^0x/, '')}`;
     const credentialId = await this.credentials.credentialIdByHash(expectedHash);
     const credentialStatus = /^0x0{64}$/i.test(String(credentialId))
-      ? 0
+      ? CredentialStatusCode.NONE
       : Number(await this.credentials.effectiveStatus(credentialId));
     return (
       Number(stakeholder.role) === role &&
       Number(stakeholder.status) === 1 &&
       String(stakeholder.credentialHash).toLowerCase() === expectedHash.toLowerCase() &&
-      credentialStatus === 1 &&
+      credentialStatus === CredentialStatusCode.ACTIVE &&
       Boolean(await this.stakeholders.hasPermission(wallet, id(permission)))
     );
   }

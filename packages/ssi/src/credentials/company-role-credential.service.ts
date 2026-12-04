@@ -18,6 +18,7 @@ import {
   companyRoleCredentialSchema,
   type CompanyRoleCredential,
 } from './company-role-credential.js';
+import { issuerSigningKey } from './sd-jwt-core.js';
 
 export interface IssueCompanyRoleCredentialInput {
   applicationReference: string;
@@ -58,7 +59,13 @@ export async function issueCompanyRoleCredential(
       'Company Role version 3 needs the registration country, business address and ecosystem ID.',
     );
   const credentialId = `urn:uuid:${randomUUID()}`;
+  const key = await issuerSigningKey(
+    agent,
+    input.issuerDid,
+    'The original Company Role issuer signing key is unavailable.',
+  );
   const credential = await agent.createVerifiableCredential({
+    keyRef: key.kid,
     credential: {
       '@context': [COMPANY_ROLE_CREDENTIAL_CONTEXT],
       credentialStatus: {

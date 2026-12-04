@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { CompanyRole } from '@tracechain/shared';
+import type { IKey } from '@veramo/core';
 import type { DIDResolver } from 'did-resolver';
 import { computeAddress, getAddress, isAddress, Wallet } from 'ethers';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   bootstrapSystemAdmin,
@@ -201,6 +202,59 @@ describe('TraceChain SSI foundation', () => {
           walletAddress: ADMIN_WALLET,
         })
       ).credential;
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    const issueWithKeys = async (keys: (secp: IKey, ed25519: IKey) => IKey[]) => {
+      const identifier = await agent.didManagerGet({ did: authorityDid });
+      const secp = identifier.keys.find((key) => key.type === 'Secp256k1')!;
+      const ed25519 = await agent.keyManagerCreate({ kms: 'local', type: 'Ed25519' });
+      const lookup = vi
+        .spyOn(agent, 'didManagerGet')
+        .mockResolvedValue({ ...identifier, keys: keys(secp, ed25519) });
+      const sign = vi.spyOn(agent, 'keyManagerSign');
+      const issued = issueCompanyRoleCredential(agent, {
+        applicationReference: `0x${'1'.repeat(64)}`,
+        companyId: 'COMPANY-001',
+        companyName: 'TraceChain Test Company',
+        companyRegistrationNumber: 'COMPANY-001',
+        expirationDate: new Date(Date.now() + 86_400_000),
+        issuerDid: authorityDid,
+        issuerOperatorChainId: SEPOLIA_CHAIN_ID,
+        issuerOperatorWallet: ADMIN_WALLET,
+        role: CompanyRole.SUPPLIER,
+        subjectDid: walletAddressToDid(ADMIN_WALLET),
+        walletAddress: ADMIN_WALLET,
+      });
+      return { issued, lookup, sign, secp };
+    };
+    const header = (jwt: string) =>
+      JSON.parse(Buffer.from(jwt.split('.')[0]!, 'base64url').toString());
+
+    it('signs with the Secp256k1 key by type and keeps the JWT header unchanged', async () => {
+      const { issued, lookup, sign, secp } = await issueWithKeys((key, other) => [other, key]);
+      const result = (await issued).credential;
+      expect(sign).toHaveBeenCalledWith(expect.objectContaining({ keyRef: secp.kid }));
+      expect(sign).toHaveBeenCalledTimes(1);
+      // Veramo's own lookup must also see the reordered keys, or this proves nothing.
+      expect(lookup.mock.calls.length).toBeGreaterThan(1);
+      // Header captured from the implementation before key selection changed.
+      expect(header(result.proof.jwt)).toEqual({ alg: 'ES256K', typ: 'JWT' });
+      lookup.mockRestore();
+      expect(
+        await verifyCompanyRoleCredential(agent, result, ADMIN_WALLET, authorityDid),
+      ).toMatchObject({ verified: true });
+    });
+
+    it('refuses to issue without a Secp256k1 key and signs nothing', async () => {
+      const { issued, sign } = await issueWithKeys((_key, other) => [other]);
+      await expect(issued).rejects.toThrow(
+        'The original Company Role issuer signing key is unavailable.',
+      );
+      expect(sign).not.toHaveBeenCalled();
     });
 
     it('issues a valid typed JWT Company Role Credential', () => {

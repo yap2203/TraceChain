@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 
-import type { CompanyRole } from '@tracechain/shared';
+import { CredentialStatusCode, type CompanyRole } from '@tracechain/shared';
 import type { TraceChainAgent } from '@tracechain/ssi';
 import { getAddress, hexlify } from 'ethers';
 
@@ -74,9 +74,12 @@ export interface OrderCredentialDraft {
 
 export const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 export const sha256 = (value: string) => `0x${createHash('sha256').update(value).digest('hex')}`;
-/** CredentialRegistry.CredentialStatus: 1 Active, 2 Suspended, 3 Revoked. */
 export const chainStatus = (status: number): OrderCredentialStatus =>
-  status === 3 ? 'REVOKED' : status === 2 ? 'SUSPENDED' : 'REGISTERED';
+  status === CredentialStatusCode.REVOKED
+    ? 'REVOKED'
+    : status === CredentialStatusCode.SUSPENDED
+      ? 'SUSPENDED'
+      : 'REGISTERED';
 const logDegraded = (message: string, error: unknown) =>
   console.warn(message, { name: (error as Error)?.name, code: (error as { code?: string })?.code });
 
@@ -202,7 +205,11 @@ export abstract class OrderCredentialService<
       }
       if (
         record &&
-        (await revokedByAdministrator(gateway, record, ours && registered?.status === 3))
+        (await revokedByAdministrator(
+          gateway,
+          record,
+          ours && registered?.status === CredentialStatusCode.REVOKED,
+        ))
       )
         throw this.error(
           `${p}_REVOKED_BY_ADMINISTRATOR`,

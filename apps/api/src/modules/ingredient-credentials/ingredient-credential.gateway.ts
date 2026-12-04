@@ -1,3 +1,4 @@
+import { CredentialTypeCode } from '@tracechain/shared';
 import { id, ZeroHash } from 'ethers';
 
 import {
@@ -7,7 +8,7 @@ import {
 import type { ChainRecord } from '../orders/orders.gateway.js';
 
 /** CredentialRegistry.CredentialType.Ingredient, shared with the batch credential. */
-export const INGREDIENT_CREDENTIAL_TYPE = 2;
+export const INGREDIENT_CREDENTIAL_TYPE = CredentialTypeCode.INGREDIENT;
 
 export interface ChainIngredientOrder extends ChainOrderItem {
   /** Quantity sent from a Distributor warehouse; order.dispatched does not include it. */

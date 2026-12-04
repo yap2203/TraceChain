@@ -11,7 +11,12 @@ import {
   ingredientCertificationSchema,
   ingredientQualityTestSchema,
 } from './ingredient-details.js';
-import { issuerInstance, verifierInstance } from './ingredient-sd-jwt.js';
+import {
+  signSdJwt,
+  verifierInstance,
+  verifySdJwt,
+  type SdJwtIssuanceInput,
+} from './sd-jwt-core.js';
 
 export const PRODUCT_SD_JWT_VCT = 'urn:tracechain:credential:product:sd-jwt:v1';
 
@@ -84,19 +89,9 @@ export type DisclosedProductClaims = z.infer<typeof disclosedSchema>;
 
 export async function issueProductSdJwt(
   agent: TraceChainAgent,
-  input: {
-    claims: ProductCredentialClaims;
-    holderWallet: string;
-    issuerDid: string;
-    issuedAt: number;
-    expiresAt: number;
-  },
+  input: SdJwtIssuanceInput<ProductCredentialClaims> & { holderWallet: string },
 ) {
   const claims = claimsSchema.parse(input.claims);
-  if (input.expiresAt <= input.issuedAt) throw new Error('Credential expiry must follow issuance.');
-  const issuer = await agent.didManagerGet({ did: input.issuerDid });
-  const key = issuer.keys[0];
-  if (!key) throw new Error('The Manufacturer issuer DID has no managed signing key.');
   const payload: Record<string, unknown> = {
     ...claims,
     iss: input.issuerDid,
@@ -105,10 +100,12 @@ export async function issueProductSdJwt(
     iat: input.issuedAt,
     exp: input.expiresAt,
   };
-  return issuerInstance(agent, key.kid).issue(
+  return signSdJwt(
+    agent,
+    input.issuerDid,
+    'The Manufacturer issuer DID has no managed signing key.',
     payload,
-    { _sd: Object.keys(selective).filter((claim) => claim in claims) } as never,
-    { header: { kid: key.kid, typ: 'dc+sd-jwt' } },
+    Object.keys(selective).filter((claim) => claim in claims),
   );
 }
 
@@ -128,13 +125,18 @@ export async function verifyIssuedProductSdJwt(
   sdJwt: string,
   expected: ExpectedProduct,
 ): Promise<DisclosedProductClaims> {
-  const result = await verifierInstance(agent).verify(sdJwt, {
-    allowedIssuerAlgorithms: ['ES256K'],
-    currentDate: expected.now,
-    expectedVct: [PRODUCT_SD_JWT_VCT],
-  });
+  const result = await verifySdJwt(
+    agent,
+    sdJwt,
+    expected.issuerDid,
+    'Untrusted product credential issuer.',
+    {
+      allowedIssuerAlgorithms: ['ES256K'],
+      currentDate: expected.now,
+      expectedVct: [PRODUCT_SD_JWT_VCT],
+    },
+  );
   const claims = disclosedSchema.parse(result.payload);
-  if (claims.iss !== expected.issuerDid) throw new Error('Untrusted product credential issuer.');
   if (claims.ecosystemId !== expected.ecosystemId) throw new Error('Wrong ecosystem.');
   if (claims.orderId.toLowerCase() !== expected.orderId.toLowerCase())
     throw new Error('The product credential belongs to another order.');

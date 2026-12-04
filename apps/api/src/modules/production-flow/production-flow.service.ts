@@ -9,6 +9,7 @@ import { missingLegacyIngredientClaims } from './legacy-ingredient-claims.js';
 import { createHash, randomBytes } from 'node:crypto';
 
 import {
+  findSupplierIssuerDid,
   companyRoleCredentialSchema,
   ingredientCredentialSchema,
   readIngredientSdJwtClaims,
@@ -30,6 +31,9 @@ import {
   presentationSdJwt,
   verifyWalletPresentation,
   type WalletProofContext,
+  CredentialTypeCode,
+  isActiveCredential,
+  credentialLifecycle,
 } from '@tracechain/shared';
 import { ingredientClaimLabel, ingredientDetailClaims } from '@tracechain/shared';
 import {
@@ -157,6 +161,14 @@ class SharedProductRequest extends ProductionFlowApiError {
     super('REQUEST_NOT_FOUND', 'This is not a company proof request.', 404);
   }
 }
+
+const UNTRUSTED_COMPANY_ISSUER = 'Untrusted company identity credential issuer.';
+const untrustedCompanyProof = () =>
+  new ProductionFlowApiError(
+    'COMPANY_CREDENTIAL_INVALID',
+    'The company proof was not issued by the configured TraceChain authority.',
+    409,
+  );
 
 export class ProductionFlowService {
   async validateOrderIdentityPresentation(
@@ -623,12 +635,18 @@ export class ProductionFlowService {
       await verifyIssuedCompanyWalletAttestation(
         await this.dependencies.agentProvider(),
         sdJwt,
+        issuerDid,
         this.nowSeconds(),
-      )
+      ).catch((error: unknown) => {
+        if (error instanceof Error && error.message === UNTRUSTED_COMPANY_ISSUER)
+          throw this.recordMismatch(
+            'The issuer-authorized wallet attestation differs from the current Company Role Credential.',
+          );
+        throw error;
+      })
     ).payload;
     const cnf = attestation.cnf as { wallet?: string; proof?: string };
     if (
-      attestation.iss !== issuerDid ||
       normalizeHash(String(attestation.sourceCredentialHash)) !== normalizeHash(hash) ||
       attestation.sourceCredentialId !== credential.id ||
       attestation.sourceCredentialIssuedAt !== credential.issuanceDate ||
@@ -774,6 +792,9 @@ export class ProductionFlowService {
     const claims = envelope.sdJwt
       ? await readIngredientSdJwtClaims(envelope.sdJwt)
       : envelope.credential.credentialSubject;
+    const localIssuer = envelope.sdJwt
+      ? await findSupplierIssuerDid(await this.dependencies.agentProvider(), batch.supplier)
+      : undefined;
     const jwk = claims.cnf?.jwk;
     const legacyHolder =
       jwk?.kty === 'OKP' && jwk?.crv === 'Ed25519' && typeof jwk.x === 'string'
@@ -791,7 +812,8 @@ export class ProductionFlowService {
       quantity: batch.totalQuantity,
       supplierWallet: batch.supplier,
       unit: decodeBytes32String(batch.unit),
-      issuerDid: String(claims.iss ?? envelope.credential?.issuer?.id ?? ''),
+      // shortcut: self-declared when this agent holds no Supplier DID; anchor the DID on-chain to close.
+      issuerDid: localIssuer ?? String(claims.iss ?? envelope.credential?.issuer?.id ?? ''),
       holderDid: String(legacyHolder ?? claims.holderDid ?? claims.supplierDid ?? ''),
       credentialFormat: envelope.sdJwt ? ('SD_JWT_VC' as const) : ('JWT_VC' as const),
     };
@@ -813,10 +835,7 @@ export class ProductionFlowService {
         if (
           batch.status !== 1 ||
           batch.expiresAt <= now ||
-          !credential ||
-          credential.status !== 1 ||
-          credential.expiresAt <= now ||
-          credential.credentialType !== 2 ||
+          !isActiveCredential(credential, CredentialTypeCode.INGREDIENT, now) ||
           !sameAddress(credential.subject, batch.supplier) ||
           !sameAddress(credential.issuer, batch.supplier) ||
           !(await this.safeGateway(() =>
@@ -1896,7 +1915,7 @@ export class ProductionFlowService {
     const sourceStatus = await this.safeGateway(() =>
       this.dependencies.gateway.getCredential(batch.credentialId),
     );
-    if (!sourceStatus || sourceStatus.status !== 1 || sourceStatus.expiresAt <= this.nowSeconds())
+    if (credentialLifecycle(sourceStatus, this.nowSeconds()) !== 'ACTIVE')
       throw new ProductionFlowApiError(
         'CREDENTIAL_INACTIVE',
         'This Ingredient Credential is suspended, revoked or expired. It cannot be shared as current evidence.',
@@ -2901,6 +2920,7 @@ export class ProductionFlowService {
       const verified = await this.verifySelectivePresentation(agent, holderPresentation, {
         audience: workflow.requester.toLowerCase(),
         batchId: ingredient.batchId,
+        issuerDid: ingredient.issuerDid,
         nonce: request.challenge,
         requiredClaims: request.requiredClaims ?? request.claims ?? [],
         policy: request.policy,
@@ -3089,6 +3109,7 @@ export class ProductionFlowService {
       const verified = await this.verifySelectivePresentation(agent, serializedPresentation, {
         audience: workflow.requester.toLowerCase(),
         batchId: ingredient.batchId,
+        issuerDid: ingredient.issuerDid,
         nonce: request.challenge,
         requiredClaims: requestDetails.requiredClaims ?? requestDetails.claims ?? [],
         policy: request.policy,
@@ -3116,24 +3137,7 @@ export class ProductionFlowService {
       ) as { sdJwt?: string };
       if (!credentialEnvelope.sdJwt) throw this.recordMismatch('The SD-JWT credential is missing.');
       const credentialHash = `0x${createHash('sha256').update(credentialEnvelope.sdJwt).digest('hex')}`;
-      const onChain = await this.safeGateway(() =>
-        this.dependencies.gateway.getCredential(ingredient.credentialId),
-      );
-      if (
-        !onChain ||
-        onChain.status !== 1 ||
-        onChain.expiresAt <= this.nowSeconds() ||
-        onChain.credentialType !== 2 ||
-        onChain.credentialHash.toLowerCase() !== credentialHash.toLowerCase() ||
-        !sameAddress(onChain.subject, workflow.supplier) ||
-        !sameAddress(onChain.issuer, workflow.supplier)
-      )
-        throw new ProductionFlowApiError(
-          'INGREDIENT_CREDENTIAL_INACTIVE',
-          'The Ingredient Credential is not active on chain.',
-          409,
-        );
-      return ingredient.credentialId;
+      return this.requireActivePresentedCredential(ingredient, workflow.supplier, credentialHash);
     }
     const wallet = parseWalletPresentation(serializedPresentation);
     if (wallet)
@@ -3186,17 +3190,26 @@ export class ProductionFlowService {
       `0x${verified.credentialHash}`.toLowerCase() !== ingredient.credentialHash.toLowerCase()
     )
       throw this.recordMismatch('The credential does not match the requested ingredient batch.');
+    return this.requireActivePresentedCredential(
+      ingredient,
+      workflow.supplier,
+      ingredient.credentialHash,
+    );
+  }
+
+  private async requireActivePresentedCredential(
+    ingredient: { credentialId: string },
+    supplier: string,
+    credentialHash: string,
+  ) {
     const onChain = await this.safeGateway(() =>
       this.dependencies.gateway.getCredential(ingredient.credentialId),
     );
     if (
-      !onChain ||
-      onChain.status !== 1 ||
-      onChain.expiresAt <= this.nowSeconds() ||
-      onChain.credentialType !== 2 ||
-      onChain.credentialHash.toLowerCase() !== ingredient.credentialHash.toLowerCase() ||
-      !sameAddress(onChain.subject, workflow.supplier) ||
-      !sameAddress(onChain.issuer, workflow.supplier)
+      !isActiveCredential(onChain, CredentialTypeCode.INGREDIENT, this.nowSeconds()) ||
+      onChain.credentialHash.toLowerCase() !== credentialHash.toLowerCase() ||
+      !sameAddress(onChain.subject, supplier) ||
+      !sameAddress(onChain.issuer, supplier)
     ) {
       throw new ProductionFlowApiError(
         'INGREDIENT_CREDENTIAL_INACTIVE',
@@ -3662,6 +3675,7 @@ export class ProductionFlowService {
     input: {
       audience: string;
       batchId: string;
+      issuerDid: string;
       nonce: string;
       requiredClaims: string[];
       supplierWallet: string;
@@ -3740,7 +3754,9 @@ export class ProductionFlowService {
             ? 'The presentation does not disclose every claim required by the requesting company.'
             : code === 'PRESENTATION_PROOF_INVALID'
               ? 'The holder signature, request challenge, or intended recipient did not verify.'
-              : 'The selective presentation could not be verified. Restore the key bound to this credential and retry.',
+              : message === 'Untrusted ingredient credential issuer.'
+                ? 'This credential is not signed by the issuer this server holds for the Supplier. Ask the administrator to check the issuer records on this server.'
+                : 'The selective presentation could not be verified. Restore the key bound to this credential and retry.',
         409,
       );
     }
@@ -3897,6 +3913,7 @@ export class ProductionFlowService {
             audience: proof.audience,
             challenge: proof.challenge,
             requestId: workflow.requestId,
+            issuerDid: trustedIssuer,
             purpose: proof.purpose,
             now: now,
             // Only the identity-binding claims are mandatory; other required fields are the holder's choice.
@@ -3916,12 +3933,7 @@ export class ProductionFlowService {
           String(p.sourceCredentialHash),
         );
         const sourceIssuer = typeof source.issuer === 'string' ? source.issuer : source.issuer.id;
-        if (p.iss !== sourceIssuer || sourceIssuer !== trustedIssuer)
-          throw new ProductionFlowApiError(
-            'COMPANY_CREDENTIAL_INVALID',
-            'The company proof was not issued by the configured TraceChain authority.',
-            409,
-          );
+        if (p.iss !== sourceIssuer || sourceIssuer !== trustedIssuer) throw untrustedCompanyProof();
         if (
           Number(p.policyVersion) >= 2 &&
           (p.sourceCredentialId !== source.id ||
@@ -3983,6 +3995,8 @@ export class ProductionFlowService {
           'Blockchain verification is temporarily unavailable.',
           503,
         );
+      if (error instanceof Error && error.message === UNTRUSTED_COMPANY_ISSUER)
+        throw untrustedCompanyProof();
       throw new ProductionFlowApiError(
         /expir|max.?age/i.test(error instanceof Error ? error.message : '')
           ? 'IDENTITY_PROOF_EXPIRED'

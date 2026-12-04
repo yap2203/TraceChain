@@ -8,7 +8,7 @@ import {
   walletAddressToDid,
   type TraceChainAgent,
 } from '@tracechain/ssi';
-import { CompanyRole } from '@tracechain/shared';
+import { CompanyRole, CredentialStatusCode, CredentialTypeCode } from '@tracechain/shared';
 import { id } from 'ethers';
 import { getAddress } from 'ethers';
 
@@ -285,7 +285,7 @@ export class CompanyRoleSsiService {
       identityCheck(
         'Registry subject and issuer binding',
         Boolean(chainCredential) &&
-          chainCredential?.credentialType === 1 &&
+          chainCredential?.credentialType === CredentialTypeCode.COMPANY_ROLE &&
           getAddress(chainCredential.subject) === getAddress(session.address) &&
           getAddress(chainCredential.issuer) === getAddress(administrator) &&
           chainCredential.encryptedCid === stakeholder.credentialCid,
@@ -398,10 +398,10 @@ export class CompanyRoleSsiService {
       gateway.getCredentialState(record.credentialHash),
       gateway.getStakeholder(administrator),
     ]);
-    if (credentialState.status !== 0) {
+    if (credentialState.status !== CredentialStatusCode.NONE) {
       const chainCredential = await gateway.getCredential(credentialState.credentialId);
       if (
-        chainCredential.credentialType !== 1 ||
+        chainCredential.credentialType !== CredentialTypeCode.COMPANY_ROLE ||
         getAddress(chainCredential.issuer) !== administrator ||
         getAddress(chainCredential.subject) !== administrator ||
         chainCredential.credentialHash.toLowerCase() !== record.credentialHash.toLowerCase() ||
@@ -416,7 +416,7 @@ export class CompanyRoleSsiService {
       }
     }
     const registrationTransaction =
-      credentialState.status === 0
+      credentialState.status === CredentialStatusCode.NONE
         ? gateway.prepareCredentialRegistration({
             credentialHash: record.credentialHash,
             credentialId: record.credentialId,
@@ -677,7 +677,7 @@ export class CompanyRoleSsiService {
       ).toISOString();
       if (stakeholder.status !== 1 || stakeholder.role !== application.requestedRole)
         return { state: 'INACTIVE' as const, expirationDate };
-      if (state.status === 0 && /^0x0{64}$/i.test(state.credentialId)) {
+      if (state.status === CredentialStatusCode.NONE && /^0x0{64}$/i.test(state.credentialId)) {
         // Registration can only resume the original saved issuance, never mint a replacement.
         if (
           !record ||
@@ -693,7 +693,7 @@ export class CompanyRoleSsiService {
       const credential = await gateway.getCredential(state.credentialId);
       if (
         (record && record.credentialId.toLowerCase() !== state.credentialId.toLowerCase()) ||
-        credential.credentialType !== 1 ||
+        credential.credentialType !== CredentialTypeCode.COMPANY_ROLE ||
         getAddress(credential.subject) !== getAddress(application.applicant) ||
         credential.credentialHash.toLowerCase() !== hash.toLowerCase() ||
         stakeholder.credentialHash.toLowerCase() !== hash.toLowerCase() ||
@@ -728,7 +728,7 @@ export class CompanyRoleSsiService {
       }
       return {
         state:
-          state.status === 1 &&
+          state.status === CredentialStatusCode.ACTIVE &&
           credential.expiresAt * 1000 > this.clock().getTime() &&
           stakeholder.status === 1 &&
           stakeholder.role === application.requestedRole
@@ -777,7 +777,7 @@ export class CompanyRoleSsiService {
       );
     }
     const approvalPending = applicationStatus === 1;
-    const registrationPending = credentialState.status === 0;
+    const registrationPending = credentialState.status === CredentialStatusCode.NONE;
     return {
       applicationStatus,
       approvalTransaction: approvalPending
@@ -801,7 +801,7 @@ export class CompanyRoleSsiService {
         : undefined,
       encryptedCredentialCid: record.encryptedCredentialCid,
       issuanceState:
-        applicationStatus === 3 && credentialState.status === 1
+        applicationStatus === 3 && credentialState.status === CredentialStatusCode.ACTIVE
           ? 'CREDENTIAL_ACTIVE'
           : applicationStatus === 3
             ? 'CREDENTIAL_REGISTRATION_PENDING'
@@ -978,10 +978,10 @@ export function resolveLifecycleStatus(
   now: Date,
 ): CompanyIdentityResponse['identity']['lifecycleStatus'] {
   if (replaced) return 'REPLACED';
-  if (status === 2) return 'SUSPENDED';
-  if (status === 3) return 'REVOKED';
+  if (status === CredentialStatusCode.SUSPENDED) return 'SUSPENDED';
+  if (status === CredentialStatusCode.REVOKED) return 'REVOKED';
   if (new Date(expirationDate).getTime() <= now.getTime()) return 'EXPIRED';
-  return status === 1 ? 'ACTIVE' : 'UNKNOWN';
+  return status === CredentialStatusCode.ACTIVE ? 'ACTIVE' : 'UNKNOWN';
 }
 
 function expirationStatusFrom(reasons: readonly string[]): CredentialExpirationStatus {

@@ -743,6 +743,7 @@ describe('Supplier ingredient-batch API', () => {
       context,
       requiredClaims: ['countryOfOrigin'],
       supplierWallet: SUPPLIER,
+      issuerDid: record.issuerDid,
       batchId: record.batchId,
     };
     const contextVerified = await verifyIngredientSdJwtPresentation(
@@ -775,6 +776,7 @@ describe('Supplier ingredient-batch API', () => {
       now: Math.floor(Date.now() / 1000),
       requiredClaims: ['certifications'],
       supplierWallet: SUPPLIER,
+      issuerDid: record.issuerDid,
       batchId: record.batchId,
     });
     expect(verified.payload[certificationClaim(entryId)]).toMatchObject({
@@ -801,6 +803,7 @@ describe('Supplier ingredient-batch API', () => {
         now: Math.floor(Date.now() / 1000),
         requiredClaims: [],
         supplierWallet: SUPPLIER,
+        issuerDid: record.issuerDid,
         batchId: record.batchId,
       }),
     ).rejects.toThrow(/complete certification/);
@@ -821,6 +824,7 @@ describe('Supplier ingredient-batch API', () => {
           now: Math.floor(Date.now() / 1000),
           requiredClaims: ['certificationDocuments'],
           supplierWallet: SUPPLIER,
+          issuerDid: record.issuerDid,
           batchId: record.batchId,
         })
       ).payload[certificationDocumentsClaim(first.id)],
@@ -848,6 +852,7 @@ describe('Supplier ingredient-batch API', () => {
         now: Math.floor(Date.now() / 1000),
         requiredClaims: ['certificationDocuments'],
         supplierWallet: SUPPLIER,
+        issuerDid: record.issuerDid,
         batchId: record.batchId,
       }),
     ).rejects.toBeDefined();
@@ -1117,6 +1122,20 @@ describe('Supplier ingredient-batch API', () => {
         quantity: BODY.quantity,
       }),
     ]);
+  });
+
+  it('rejects a stored credential not signed by the recorded issuer', async () => {
+    const input = {
+      ...BODY,
+      expiryDate: new Date(BODY.expiryDate),
+      productionDate: new Date(BODY.productionDate),
+    };
+    await service.prepare('test-session', input);
+    const record = [...records.values()][0]!;
+    records.set(record.batchId, { ...record, issuerDid: 'did:example:other' });
+    await expect(service.prepare('test-session', input)).rejects.toMatchObject({
+      code: 'PERSISTED_CREDENTIAL_INVALID',
+    });
   });
 
   it('rejects conflicting duplicate batch input without issuing another credential', async () => {

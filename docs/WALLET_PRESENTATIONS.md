@@ -105,7 +105,7 @@ Automated negative coverage includes wrong signer/context/domain/recipient, chan
 ## Delivery inventory and executed checks
 
 - Shared proof contract/types: `packages/shared/src/wallet-presentation.ts`, shared exports, `CompanyProofRegistry.sol`, `CompanyProofs.ts`, the full TraceChain module, companion tests and Sepolia configuration script.
-- SSI: ingredient v3 issuance/verification and company wallet attestation issuance/verification in `packages/ssi/src/credentials/ingredient-sd-jwt.ts` and `company-identity-sd-jwt.ts`; SSI exports and cryptographic tests.
+- SSI: ingredient v3 issuance/verification and company wallet attestation issuance/verification in `packages/ssi/src/credentials/ingredient-sd-jwt.ts` and `company-identity-sd-jwt.ts` (shared signing and verification in `sd-jwt-core.ts`); SSI exports and cryptographic tests.
 - API: production-flow service/gateway/repository/controller/router, new company-proof gateway, Orders identity/inbox handling, ingredient issuance, encrypted-content retrieval and app wiring. Removed DIDComm send/relay routes while preserving historical services.
 - Web: new wallet/company signing helpers, cross-device setup panel, company presentation action, Ingredient selective-disclosure screen, Orders/Delivery identity screens, shared Information Requests, credential profile and ingredient creation text. Removed the obsolete evidence-DIDComm transport adapter and unused frontend send/relay methods. Updated affected screen tests and added wallet-signing/approval tests.
 - Configuration/documentation: `.env.example`, README and this guide. The active `.env`, historical state and key files were untouched.

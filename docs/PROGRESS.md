@@ -1,5 +1,24 @@
 # Project Progress
 
+## 2026-12-04 - Shared issuing inputs and credential status
+
+- The four SD-JWT issuers share one input type (`SdJwtIssuanceInput`: issuer, holder, issue and expiry times, claims) and one expiry-after-issuance check. Claims stay per type; Company Role input is unchanged.
+- CredentialRegistry status and type codes and the active/suspended/revoked/expired classification are in `packages/shared/src/credential-lifecycle.ts`. Gateways still read the chain.
+- Known edge: a company credential expiring in the same second as issuing a company attestation now fails at issuance with a generic message.
+- Validation: typecheck passes; SSI 96, shared 125, SSI API 14, ingredient batches 22, ingredient credentials 18, product credentials 80, production flow 31, product traceability 18, blockchain 163, auth 20, orders (278 API, 38 web, 81 contract) pass. No live chain, IPFS or wallet run.
+- No credential format, HTTP API or contract change.
+
+## 2026-12-04 - Shared SD-JWT issuer signing
+
+- SSI enhancement plan, Workstream A: SD-JWT signing and verification moved to `packages/ssi/src/credentials/sd-jwt-core.ts`. All four issuers now select the issuer DID's Secp256k1 key the same way; Supplier and Manufacturer issuer lookups share one helper.
+- Stored Ingredient batch SD-JWTs must now be signed by the issuer DID recorded for the batch (checked at issuance and on later verification of the stored credential).
+- Validation: typecheck passes; SSI 81, SSI API 14, ingredient batches 21, ingredient credentials 18, product credentials 80, production flow 31 and five other SSI-consuming API test files (44) pass. Veramo gotchas script passes. Tests use local stores and mocks; no live Sepolia, IPFS or wallet run.
+- Follow-up: Company Role issuance now signs with the same Secp256k1 key lookup as the SD-JWT issuers. All six SD-JWT verifiers require a trusted issuer DID (`verifySdJwt`). On the default production-flow ingredient path (shared envelope), a response or verification is rejected when the SD-JWT is not signed by the Supplier issuer DID this instance holds; viewing is unaffected. Instances without that DID still read the issuer from the credential itself, so trust there rests on the on-chain hash, subject and issuer wallet. With two instances on separate data directories, each creates a Supplier's DID at that Supplier's first issuance there, so once a Supplier has issued on both, each rejects the other's batches.
+- Follow-up validation: typecheck passes; SSI 92, SSI API 14, ingredient batches 22, ingredient credentials 18, product credentials 80, production flow 31 and the five other API files (45, after the local issuer check) pass.
+- Decided 2026-12-04: Company Role stays a W3C JWT, and no on-chain Supplier issuer DID record is planned. Not centralised: credential status lookups stay in the API.
+- No credential format, claim, DID alias, HTTP API or contract change, so no migration or redeployment.
+- Not included: Workstreams B-D. Product credentials are still issued per order; a batch-level Product credential is a new format and needs a decision.
+
 ## 2026-12-03 - Company operational permission controls
 
 - Kept Manage companies as the primary entry point and renamed the company section Operational permissions. Company controls expose only role-compatible operations using a shared typed policy; authenticated API preparation rejects incompatible company and role-default changes. Advanced settings makes the role-wide scope explicit, and the permission matrix stays read-only.
