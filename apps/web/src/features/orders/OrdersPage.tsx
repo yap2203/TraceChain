@@ -143,6 +143,7 @@ export function OrdersPage({
     }));
   };
   const summaryList = !selected && !evidenceOnly && tab === 'orders' && role !== 'distributor';
+  const browseView = !selected && !evidenceOnly && tab === 'catalogue' && role !== 'distributor';
   const loadGeneration = useRef(0);
   const listLoadStart = useRef<number | undefined>(undefined);
   const [refreshFailed, setRefreshFailed] = useState(false);
@@ -169,7 +170,15 @@ export function OrdersPage({
     setForm((current) => ({ ...current, [field]: value }));
   const dataScope = useRef(scope);
   const appliedView = useRef('');
-  const viewKey = JSON.stringify([summaryList, selected, listOptions, direction, role, mode]);
+  const viewKey = JSON.stringify([
+    summaryList,
+    browseView,
+    selected,
+    listOptions,
+    direction,
+    role,
+    mode,
+  ]);
   const load = useCallback(
     async (refresh = true, verified = false) => {
       const ownerScope = authRequestScope();
@@ -179,16 +188,24 @@ export function OrdersPage({
       setRefreshFailed(false);
       try {
         const result = await getOrders(
-          summaryList ? 'order-list' : selected ? 'order-detail' : undefined,
+          summaryList
+            ? 'order-list'
+            : browseView
+              ? 'browse'
+              : selected
+                ? 'order-detail'
+                : undefined,
           summaryList
             ? {
                 ...listOptions,
                 direction: role === 'supplier' ? 'received' : mode === 'manage' ? direction : 'all',
                 refresh,
               }
-            : selected
-              ? { orderId: selected }
-              : {},
+            : browseView
+              ? { refresh }
+              : selected
+                ? { orderId: selected }
+                : {},
         );
         if (ownerScope !== authRequestScope()) return;
         if (generation === loadGeneration.current) {

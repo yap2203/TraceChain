@@ -68,6 +68,29 @@ it('refreshes confirmed actions without another destination fetch and removes th
   await screen.findByText('0');
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+it('does not trigger forced action-counts refresh on read-only page navigation', async () => {
+  let now = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const fetch = vi.fn(async () => reply([]));
+  vi.stubGlobal('fetch', fetch);
+  const { observeNavigationData } = await import('./action-counts');
+  registerActionCountScope(wallet, 'manufacturer');
+  await refreshWorkspaceActions();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  now += 10_000;
+  observeNavigationData(
+    '?scope=browse',
+    {
+      actor: wallet,
+      chainId: 11155111,
+      ordersAddress: '0x0000000000000000000000000000000000000001',
+      orders: [],
+    } as any,
+    authRequestScope(),
+  );
+  observeNavigationData('/operations', { actorWallet: wallet } as any, authRequestScope());
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
 it('ignores a response started before confirmation and coalesces simultaneous forced refreshes', async () => {
   let finish!: (value: ReturnType<typeof reply>) => void;
   const fetch = vi
@@ -166,4 +189,27 @@ it('bounds focus/visibility refreshes and does not refetch when the component me
   });
   await screen.findByText('0');
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+it('does not trigger forced action-counts refresh on read-only page navigation', async () => {
+  let now = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const fetch = vi.fn(async () => reply([]));
+  vi.stubGlobal('fetch', fetch);
+  const { observeNavigationData } = await import('./action-counts');
+  registerActionCountScope(wallet, 'manufacturer');
+  await refreshWorkspaceActions();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  now += 10_000;
+  observeNavigationData(
+    '?scope=browse',
+    {
+      actor: wallet,
+      chainId: 11155111,
+      ordersAddress: '0x0000000000000000000000000000000000000001',
+      orders: [],
+    } as any,
+    authRequestScope(),
+  );
+  observeNavigationData('/operations', { actorWallet: wallet } as any, authRequestScope());
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

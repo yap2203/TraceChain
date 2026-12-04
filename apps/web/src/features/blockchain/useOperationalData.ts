@@ -86,7 +86,7 @@ export function useOperationalData() {
       entry.loading = true;
       entry.error = '';
       publish(entry);
-      const pending: Promise<OperationalData> = getOperationalData()
+      const pending: Promise<OperationalData> = getOperationalData(force || outdated)
         .then((data) => {
           // The API is authoritative for the actor. Never copy a response into a
           // different wallet/network cache key.

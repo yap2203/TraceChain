@@ -135,7 +135,8 @@ export const getOrders = (
     | 'order-detail'
     | 'shipment-workspace'
     | 'custody-inventory'
-    | 'catalogue',
+    | 'catalogue'
+    | 'browse',
   options: OrderListOptions = {},
 ): Promise<OrdersState> => {
   const query = new URLSearchParams(scope ? { scope } : {});

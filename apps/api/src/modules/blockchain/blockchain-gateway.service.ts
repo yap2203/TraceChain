@@ -97,6 +97,7 @@ export interface BlockchainGateway {
     permission: string;
     setting: number;
   }): PreparedTransaction;
+  readonly chainId?: number;
   getRegistryReferences?(): { credentialRegistry: string; stakeholderRegistry: string };
   listOperationalData?(
     account: string,
@@ -196,7 +197,7 @@ export class BlockchainGatewayService implements BlockchainGateway {
   private readonly evidence: Contract;
 
   constructor(
-    private readonly chainId: number,
+    readonly chainId: number,
     rpcUrl: string,
     private readonly registryAddress: string,
     private readonly credentialRegistryAddress: string,
@@ -302,43 +303,7 @@ export class BlockchainGatewayService implements BlockchainGateway {
       'requestId',
       eventArg,
     );
-    const concurrency = operationalReadConcurrency();
-    const allIngredients = await mapBounded(ingredientIds, concurrency, async (batchId) => {
-      const r = await this.ingredients.getBatch(batchId);
-      return {
-        batchId,
-        supplier: String(r.supplier),
-        metadataHash: String(r.metadataHash),
-        encryptedCid: String(r.encryptedCid),
-        credentialId: String(r.credentialId),
-        totalQuantity: String(r.totalQuantity),
-        availableQuantity: String(r.availableQuantity),
-        unit: String(r.unit),
-        producedAt: Number(r.producedAt),
-        expiresAt: Number(r.expiresAt),
-        status: Number(r.status),
-      };
-    });
-    const allProducts = await mapBounded(productIds, concurrency, async (batchId) => {
-      const [r, links] = await Promise.all([
-        this.products.getProduct(batchId),
-        this.products.getIngredientLinks(batchId),
-      ]);
-      return {
-        batchId,
-        manufacturer: String(r.manufacturer),
-        metadataHash: String(r.metadataHash),
-        publicCid: String(r.publicCid),
-        totalQuantity: String(r.totalQuantity),
-        unit: String(r.unit),
-        producedAt: Number(r.producedAt),
-        expiresAt: Number(r.expiresAt),
-        status: Number(r.status),
-        ingredients: Array.from(links as ArrayLike<{ batchId: string; quantity: bigint }>).map(
-          (link) => ({ batchId: String(link.batchId), quantity: String(link.quantity) }),
-        ),
-      };
-    });
+    const limit = createLimiter(operationalReadConcurrency());
     const inventoryCache = new Map<
       string,
       Promise<{ available: bigint; reserved: bigint; damaged: bigint; rejected: bigint }>
@@ -352,31 +317,103 @@ export class BlockchainGatewayService implements BlockchainGateway {
       }
       return pending;
     };
-    const allTransfers = await mapBounded(transferIds, concurrency, async (transferId) => {
-      const r = await this.custody.getTransfer(transferId);
-      const inventory = await readInventory(String(r.productBatchId));
-      return {
-        transferId,
-        productBatchId: String(r.productBatchId),
-        sender: String(r.sender),
-        recipient: String(r.recipient),
-        quantity: String(r.quantity),
-        shipmentHash: String(r.shipmentHash),
-        shipmentCid: String(r.shipmentCid),
-        dispatchedAt: Number(r.dispatchedAt),
-        expectedAt: Number(r.expectedAt),
-        status: Number(r.status),
-        usable: String(r.usable),
-        damaged: String(r.damaged),
-        rejected: String(r.rejected),
-        inventory: {
-          available: String(inventory.available),
-          reserved: String(inventory.reserved),
-          damaged: String(inventory.damaged),
-          rejected: String(inventory.rejected),
-        },
-      };
-    });
+    const [allIngredients, allProducts, allTransfers, evidenceRequests] = await Promise.all([
+      Promise.all(
+        ingredientIds.map((batchId) =>
+          limit(async () => {
+            const r = await this.ingredients.getBatch(batchId);
+            return {
+              batchId,
+              supplier: String(r.supplier),
+              metadataHash: String(r.metadataHash),
+              encryptedCid: String(r.encryptedCid),
+              credentialId: String(r.credentialId),
+              totalQuantity: String(r.totalQuantity),
+              availableQuantity: String(r.availableQuantity),
+              unit: String(r.unit),
+              producedAt: Number(r.producedAt),
+              expiresAt: Number(r.expiresAt),
+              status: Number(r.status),
+            };
+          }),
+        ),
+      ),
+      Promise.all(
+        productIds.map((batchId) =>
+          limit(async () => {
+            const [r, links] = await Promise.all([
+              this.products.getProduct(batchId),
+              this.products.getIngredientLinks(batchId),
+            ]);
+            return {
+              batchId,
+              manufacturer: String(r.manufacturer),
+              metadataHash: String(r.metadataHash),
+              publicCid: String(r.publicCid),
+              totalQuantity: String(r.totalQuantity),
+              unit: String(r.unit),
+              producedAt: Number(r.producedAt),
+              expiresAt: Number(r.expiresAt),
+              status: Number(r.status),
+              ingredients: Array.from(
+                links as ArrayLike<{ batchId: string; quantity: bigint }>,
+              ).map((link) => ({ batchId: String(link.batchId), quantity: String(link.quantity) })),
+            };
+          }),
+        ),
+      ),
+      Promise.all(
+        transferIds.map((transferId) =>
+          limit(async () => {
+            const r = await this.custody.getTransfer(transferId);
+            const inventory = await readInventory(String(r.productBatchId));
+            return {
+              transferId,
+              productBatchId: String(r.productBatchId),
+              sender: String(r.sender),
+              recipient: String(r.recipient),
+              quantity: String(r.quantity),
+              shipmentHash: String(r.shipmentHash),
+              shipmentCid: String(r.shipmentCid),
+              dispatchedAt: Number(r.dispatchedAt),
+              expectedAt: Number(r.expectedAt),
+              status: Number(r.status),
+              usable: String(r.usable),
+              damaged: String(r.damaged),
+              rejected: String(r.rejected),
+              inventory: {
+                available: String(inventory.available),
+                reserved: String(inventory.reserved),
+                damaged: String(inventory.damaged),
+                rejected: String(inventory.rejected),
+              },
+            };
+          }),
+        ),
+      ),
+      Promise.all(
+        requestIds.map((requestId) =>
+          limit(async () => {
+            const r = await this.evidence.getRequest(requestId);
+            return {
+              requestId,
+              requester: String(r.requester),
+              supplier: String(r.supplier),
+              ingredientBatchId: String(r.ingredientBatchId),
+              claimsHash: String(r.claimsHash),
+              challengeHash: String(r.challengeHash),
+              requestCid: String(r.requestCid),
+              presentationCid: String(r.presentationCid),
+              presentationHash: String(r.presentationHash),
+              status: Number(r.status),
+              dueAt: Number(r.dueAt),
+              presentationExpiresAt: Number(r.presentationExpiresAt),
+              updatedAt: Number(r.updatedAt),
+            };
+          }),
+        ),
+      ),
+    ]);
     const relevantTransfers = allTransfers
       .filter(
         (r) =>
@@ -389,24 +426,6 @@ export class BlockchainGatewayService implements BlockchainGateway {
         direction: r.recipient.toLowerCase() === normalized ? 'incoming' : 'outgoing',
       }));
     const relevantProductIds = new Set(relevantTransfers.map((r) => r.productBatchId));
-    const evidenceRequests = await mapBounded(requestIds, concurrency, async (requestId) => {
-      const r = await this.evidence.getRequest(requestId);
-      return {
-        requestId,
-        requester: String(r.requester),
-        supplier: String(r.supplier),
-        ingredientBatchId: String(r.ingredientBatchId),
-        claimsHash: String(r.claimsHash),
-        challengeHash: String(r.challengeHash),
-        requestCid: String(r.requestCid),
-        presentationCid: String(r.presentationCid),
-        presentationHash: String(r.presentationHash),
-        status: Number(r.status),
-        dueAt: Number(r.dueAt),
-        presentationExpiresAt: Number(r.presentationExpiresAt),
-        updatedAt: Number(r.updatedAt),
-      };
-    });
     return {
       ingredientBatches: allIngredients.filter(
         (r) => administrator || r.supplier.toLowerCase() === normalized,
@@ -705,6 +724,23 @@ function uniqueEventArguments(
   read: (event: unknown, name: string) => string,
 ) {
   return [...new Set(events.map((event) => read(event, name)))].filter(Boolean);
+}
+
+function createLimiter(concurrency: number) {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    if (active >= concurrency) {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    }
+    active++;
+    try {
+      return await work();
+    } finally {
+      active--;
+      waiting.shift()?.();
+    }
+  };
 }
 
 async function mapBounded<T, R>(

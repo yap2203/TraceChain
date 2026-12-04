@@ -114,7 +114,13 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
       return service.state(
         session,
         z
-          .enum(['supplier-inventory', 'shipment-workspace', 'custody-inventory', 'catalogue'])
+          .enum([
+            'supplier-inventory',
+            'shipment-workspace',
+            'custody-inventory',
+            'catalogue',
+            'browse',
+          ])
           .optional()
           .parse(request.query.scope),
         undefined,

@@ -13,7 +13,9 @@ import { z, ZodError } from 'zod';
 import { getAddress, id, verifyMessage } from 'ethers';
 
 import { assertAuthorizationAvailable, AuthError, type AuthService } from '../auth/auth.service.js';
-import type { BlockchainGateway } from './blockchain-gateway.service.js';
+import type { BlockchainGateway, OperationalData } from './blockchain-gateway.service.js';
+import { onEventIndexUpdate } from './contract-events.js';
+import { DisplaySnapshots } from '../orders/display-snapshots.js';
 import {
   ApplicationMetadataConflictError,
   type ApplicationMetadataRepository,
@@ -46,6 +48,12 @@ const credentialStatusLabels: Partial<Record<number, 'active' | 'suspended' | 'r
 };
 
 export class BlockchainController {
+  private readonly operationalSnapshots = new DisplaySnapshots<OperationalData>();
+  private readonly unregisterOperationalEvents = onEventIndexUpdate?.((update) => {
+    if (update.kind === 'reset' || (update.kind === 'scan' && update.logs.length > 0)) {
+      this.operationalSnapshots.invalidate();
+    }
+  });
   listPersonalPermissions = async (request: Request, response: Response, next: NextFunction) => {
     try {
       await this.requireAdministrator(request);
@@ -471,11 +479,18 @@ export class BlockchainController {
             'Operational blockchain reads are unavailable.',
             503,
           );
-        const data = await this.gateway
-          .listOperationalData(session.address, {
-            administrator: session.role === CompanyRole.SYSTEM_ADMIN,
-            role: session.role,
-          })
+        const registryRefs = this.gateway.getRegistryReferences?.();
+        const cacheKey = `${this.gateway.chainId ?? ''}:${registryRefs?.stakeholderRegistry?.toLowerCase() ?? ''}:${registryRefs?.credentialRegistry?.toLowerCase() ?? ''}:${session.address.toLowerCase()}:${session.role === CompanyRole.SYSTEM_ADMIN}:${session.role ?? ''}`;
+        const snapshot = await this.operationalSnapshots
+          .get(
+            cacheKey,
+            () =>
+              this.gateway.listOperationalData!(session.address, {
+                administrator: session.role === CompanyRole.SYSTEM_ADMIN,
+                role: session.role,
+              }),
+            request.query.refresh === '1',
+          )
           .catch((error: unknown) => {
             const rateLimited = isRpcRateLimitError(error);
             throw new BlockchainApiError(
@@ -486,6 +501,7 @@ export class BlockchainController {
               503,
             );
           });
+        const data = snapshot.value;
         const same = (value: unknown) =>
           typeof value === 'string' && value.toLowerCase() === session.address.toLowerCase();
         const transfers = data.transfers.filter(

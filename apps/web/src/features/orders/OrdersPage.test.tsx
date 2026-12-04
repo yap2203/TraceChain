@@ -1332,4 +1332,37 @@ describe('browse and request-only UI', () => {
     expect(api.prepareOrder).toHaveBeenCalledTimes(1);
     expect(api.prepareOrder.mock.calls[0][0].action).toBe('decide-request');
   });
+  it('requests scoped browse mode on browse views instead of unscoped order state', async () => {
+    api.getOrders.mockResolvedValue({
+      ...state,
+      catalogue: [
+        {
+          itemId: 'ingredient',
+          name: 'Browse Ingredient',
+          seller: 'supplier',
+          sellerName: 'Supplier A',
+          kind: 1,
+          unit: 'kg',
+          batches: ['batch'],
+          custodyPositions: [
+            {
+              positionId: 'position',
+              batchId: 'batch',
+              warehouseName: 'Warehouse A',
+              distributorName: 'Distributor A',
+              available: '40',
+              orderable: true,
+            },
+          ],
+        },
+      ],
+    });
+    render(
+      <MemoryRouter>
+        <OrdersPage role="manufacturer" mode="browse" />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('Browse Ingredient')).toBeTruthy();
+    expect(api.getOrders).toHaveBeenCalledWith('browse', { refresh: false });
+  });
 });

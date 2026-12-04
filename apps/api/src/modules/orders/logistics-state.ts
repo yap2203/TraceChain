@@ -17,7 +17,7 @@ export async function readLogistics(
   reviewSupported = false,
   productDeliverySupported = false,
   positionsOnly = false,
-  view: 'workspace' | 'inventory' | 'shipments' = 'workspace',
+  view: 'workspace' | 'inventory' | 'shipments' | 'browse' = 'workspace',
   inventoryKind?: 'ingredient' | 'product',
 ) {
   const [warehouseEvents, positionEvents, shipmentEvents, productEvents, inventoryEvents] =
@@ -26,7 +26,7 @@ export async function readLogistics(
       view === 'inventory' && inventoryKind === 'product'
         ? []
         : gateway.events('delivery', 'CustodyPositionCreated'),
-      positionsOnly || view === 'inventory'
+      positionsOnly || view === 'inventory' || view === 'browse'
         ? []
         : gateway.events('delivery', 'RoadShipmentDispatched'),
       positionsOnly || (view === 'inventory' && inventoryKind === 'ingredient')
@@ -162,8 +162,8 @@ export async function readLogistics(
           });
       }
     }
-    if (view === 'inventory') {
-      if (same(record.recipient, actor) || same(record.sender, actor))
+    if (view === 'inventory' || view === 'browse') {
+      if (view === 'inventory' && (same(record.recipient, actor) || same(record.sender, actor)))
         productBatches.add(record.productBatchId);
       continue;
     }

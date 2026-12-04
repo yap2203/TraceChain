@@ -357,20 +357,6 @@ export function observeNavigationData(
 ) {
   try {
     collectNavigationData(path, data, scope, failed);
-    const entry = entries.get(scope);
-    if (
-      !failed &&
-      scope === authRequestScope() &&
-      entry?.sources.has('workspace') &&
-      !entry.summaryPromise &&
-      Date.now() - (entry.summaryAt ?? 0) > 5000 &&
-      (!path ||
-        path.startsWith('?') ||
-        ['/custody-offers', '/information-requests', '/operations', '/evidence-requests'].includes(
-          path,
-        ))
-    )
-      entry.refresh?.(true);
   } catch {
     invalidateNavigationActions(scope);
   }

@@ -2920,7 +2920,8 @@ export class OrdersService {
   }
   async state(
     sessionId?: string,
-    scope?: 'supplier-inventory' | 'shipment-workspace' | 'custody-inventory' | 'catalogue',
+    scope?:
+      'supplier-inventory' | 'shipment-workspace' | 'custody-inventory' | 'catalogue' | 'browse',
     detailOrderId?: string,
     refresh = false,
   ) {
@@ -2928,7 +2929,12 @@ export class OrdersService {
     // Page display only; actions re-read the live chain outside this wrapper.
     const display = <T>(build: () => Promise<T>) =>
       this.gateway.display ? this.gateway.display(build, refresh) : build();
-    if (scope === 'shipment-workspace' || scope === 'custody-inventory' || scope === 'catalogue') {
+    if (
+      scope === 'shipment-workspace' ||
+      scope === 'custody-inventory' ||
+      scope === 'catalogue' ||
+      scope === 'browse'
+    ) {
       const key = `${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${session.address.toLowerCase()}:${session.role}:${scope}`;
       const snapshot = await this.displaySnapshots.get(
         key,
@@ -3062,13 +3068,15 @@ export class OrdersService {
 
   private async buildState(
     session: Awaited<ReturnType<OrdersService['session']>>,
-    scope?: 'supplier-inventory' | 'shipment-workspace' | 'catalogue',
+    scope?: 'supplier-inventory' | 'shipment-workspace' | 'catalogue' | 'browse',
     detailOrderId?: string,
   ) {
     const shipmentOnly = scope === 'shipment-workspace';
-    // Catalogue display only: skip order, shipment, transfer, logistics and location reads.
-    // Distributor catalogue visibility is derived from those records, so it keeps the full build.
+    // Catalogue/browse display only: skip order, shipment, transfer and unrelated location reads.
+    // Distributor visibility is derived from those records, so it keeps the full build.
     const catalogueOnly = scope === 'catalogue' && session.role !== CompanyRole.DISTRIBUTOR;
+    const browseOnly = scope === 'browse' && session.role !== CompanyRole.DISTRIBUTOR;
+    const skipOrdersAndShipments = catalogueOnly || browseOnly;
     const detailOrder = detailOrderId
       ? await this.gateway.read('orders', 'getOrder', [detailOrderId])
       : undefined;
@@ -3115,16 +3123,26 @@ export class OrdersService {
         .then((events) =>
           detailOrder ? events.filter((e) => same(e.itemId, detailOrder.itemId)) : events,
         ),
-      catalogueOnly
+      skipOrdersAndShipments
         ? []
         : this.gateway
             .events('orders', 'OrderRequested')
             .then((events) =>
               detailOrderId ? events.filter((e) => same(e.orderId, detailOrderId)) : events,
             ),
-      inventoryOnly || catalogueOnly ? [] : this.gateway.events('orders', 'LocationRegistered'),
-      inventoryOnly || catalogueOnly ? [] : this.gateway.events('orders', 'ShipmentDispatched'),
-      inventoryOnly || catalogueOnly ? [] : this.gateway.events('custody', 'OrderTransferLinked'),
+      inventoryOnly || catalogueOnly
+        ? []
+        : this.gateway
+            .events('orders', 'LocationRegistered')
+            .then((events) =>
+              browseOnly ? events.filter((e) => same(e.company, session.address)) : events,
+            ),
+      inventoryOnly || skipOrdersAndShipments
+        ? []
+        : this.gateway.events('orders', 'ShipmentDispatched'),
+      inventoryOnly || skipOrdersAndShipments
+        ? []
+        : this.gateway.events('custody', 'OrderTransferLinked'),
       inventoryOnly || catalogueOnly ? [] : this.gateway.events('custody', 'InventoryInitialized'),
     ]);
     // Deployment policy flags are independent reads; fetch them together.
@@ -3160,7 +3178,7 @@ export class OrdersService {
             shipmentReviewSupported,
             productDeliverySupported,
             inventoryOnly,
-            shipmentOnly ? 'shipments' : 'workspace',
+            browseOnly ? 'browse' : shipmentOnly ? 'shipments' : 'workspace',
           )
         : undefined;
     const focusedOrders = new Map<string, ChainRecord>();
@@ -3276,7 +3294,7 @@ export class OrdersService {
                       batchId,
                     ]),
                     ingredientLinks:
-                      shipmentOnly || catalogueOnly
+                      shipmentOnly || skipOrdersAndShipments
                         ? undefined
                         : await this.gateway.read('products', 'getIngredientLinks', [batchId]),
                   }),
@@ -3340,7 +3358,7 @@ export class OrdersService {
               productReads
                 ? this.gateway.read('products', 'productionLocation', [batchId])
                 : undefined,
-              productReads && !shipmentOnly && !catalogueOnly
+              productReads && !shipmentOnly && !skipOrdersAndShipments
                 ? this.gateway.read('products', 'getIngredientLinks', [batchId])
                 : undefined,
             ]);
@@ -3533,7 +3551,7 @@ export class OrdersService {
     const listingBatches: ChainRecord[] = [];
     const listingKind =
       session.role === CompanyRole.SUPPLIER ? 1 : session.role === CompanyRole.MANUFACTURER ? 2 : 0;
-    if (listingKind && !catalogueOnly) {
+    if (listingKind && !skipOrdersAndShipments) {
       const registered = await this.gateway.events(
         listingKind === 1 ? 'ingredients' : 'products',
         listingKind === 1 ? 'IngredientBatchRegistered' : 'ProductCreated',
@@ -3809,7 +3827,7 @@ export class OrdersService {
       ]),
     ];
     const directoryCompanies =
-      shipmentOnly || catalogueOnly ? [] : ((await this.directory?.list()) ?? []);
+      shipmentOnly || skipOrdersAndShipments ? [] : ((await this.directory?.list()) ?? []);
     const identities =
       (await this.directory?.resolveMany([
         ...new Set([...wallets, ...directoryCompanies.map((company) => company.walletAddress)]),
