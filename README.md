@@ -34,6 +34,13 @@ references for reload recovery, with no private location details or session secr
 
 ## How it works
 
+Sidebar and tab badges represent actions for the signed-in company. Operational workspaces load one
+authenticated action summary after login, including destinations not yet visited. Counts reuse existing
+event indexes and order snapshots; unavailable or updating counts are not shown as confirmed zeroes.
+Returning to the app refreshes an aged summary without continuous polling. After a confirmed transaction,
+bounded read-only reconciliation waits for the existing event-confirmation policy. Refreshing a handoff
+keeps its detail view open; use **View shipment** to follow the resulting shipment.
+
 - **Web app** (`apps/web`): React and Vite. Users sign in with MetaMask (Sign-In with Ethereum).
 - **API** (`apps/api`): Express. It prepares unsigned transactions; MetaMask signs and sends them.
 - **SSI** (`packages/ssi`): Veramo `did:ethr` issuers, JWT company credentials and SD-JWT ingredient
@@ -310,6 +317,11 @@ New Company Role VCs use schema v3 (adds business address and ecosystem ID), so 
 credentials stay verifiable.
 
 ## Per-order Ingredient Credentials
+
+The reusable batch-credential migration is not enabled yet. Its versioned SSI format is implemented,
+but runtime batch creation, attachment and presentation paths still need integration; see the
+[migration checkpoint](docs/BATCH_CREDENTIAL_MIGRATION_PLAN.md). Approval now records only the
+decision: credential registration and delivery release require their own explicit actions.
 
 After approving a Manufacturer's ingredient order, the Supplier registers an Ingredient Credential for
 that order (SD-JWT, bound to the Manufacturer's wallet). On suites with Product Credentials the API
