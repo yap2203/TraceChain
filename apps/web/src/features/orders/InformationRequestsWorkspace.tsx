@@ -26,6 +26,7 @@ import { ListPageHeader, ListToolbar, ListResultCount } from '../workspaces/shar
 import { ClaimRow } from '../workspaces/shared/ui/ClaimRow';
 import { ReadModelStatus } from './ReadModelStatus';
 import { createWalletPresentation } from '../production-flow/wallet-presentation';
+import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import {
   getInformationRequests,
   getOrders,
@@ -1471,6 +1472,15 @@ function CustodyVpDetailCard({
     setBusy('approve');
     setError('');
     setNotice('');
+    const progress = beginWorkflowProgress(
+      [
+        'Sign verifiable presentation',
+        ...(material.bindingTransaction ? ['Confirm wallet binding'] : []),
+        'Publish presentation response',
+      ],
+      0,
+      'Sign the verifiable presentation in MetaMask',
+    );
     try {
       const alwaysSet = new Set(alwaysClaims);
       const finalClaims = Array.from(
@@ -1484,6 +1494,7 @@ function CustodyVpDetailCard({
         finalClaims,
         material.walletContext,
       );
+      progress.advance();
       await respondCustodyCredentialVp(
         req.requestId,
         presentation,
@@ -1496,6 +1507,7 @@ function CustodyVpDetailCard({
     } catch (cause) {
       setError(reportError(cause, 'Could not submit verifiable presentation.'));
     } finally {
+      progress.finish();
       setBusy(null);
     }
   };
@@ -1504,6 +1516,7 @@ function CustodyVpDetailCard({
     setBusy('reject');
     setError('');
     setNotice('');
+    const progress = beginWorkflowProgress([], 0, 'Confirm rejection in MetaMask');
     try {
       await rejectCustodyCredentialVp(req.requestId, actor);
       setMaterial(null);
@@ -1512,6 +1525,7 @@ function CustodyVpDetailCard({
     } catch (cause) {
       setError(reportError(cause, 'Could not reject presentation request.'));
     } finally {
+      progress.finish();
       setBusy(null);
     }
   };
@@ -1560,6 +1574,10 @@ function CustodyVpDetailCard({
     (typeof material?.claims?.issuerName === 'string' && material.claims.issuerName) ||
     (typeof req.disclosedClaims?.issuerName === 'string' && req.disclosedClaims.issuerName) ||
     undefined;
+  const issuer =
+    material?.issuer ??
+    req.issuer ??
+    (issuerDid ? { did: issuerDid, name: issuerName } : undefined);
   const disclosedEntries = Object.entries(req.disclosedClaims ?? {}).filter(
     ([key]) => key !== 'issuerDid' && key !== 'issuerName',
   );
@@ -1575,6 +1593,17 @@ function CustodyVpDetailCard({
       label: vpClaimLabel(req.credentialKind, key),
       value: formatStructuredClaimValue(key, value) ?? '',
     }));
+  const omittedRequestedKeys = material
+    ? selectableKeys.filter((key) => !selectedClaims.includes(key))
+    : [];
+  const disclosedKeySet = new Set(Object.keys(req.disclosedClaims ?? {}));
+  const isClaimDisclosed = (claim: string) =>
+    disclosedKeySet.has(claim) ||
+    (claim === 'certifications' && [...disclosedKeySet].some((k) => k.startsWith('certification_')));
+  const omittedDisclosedClaims =
+    (req.status === 'SUBMITTED' || req.status === 'VERIFIED') && req.disclosedClaims
+      ? req.requestedClaims.filter((c) => !isClaimDisclosed(c))
+      : [];
 
   const requestSummary = (
     <RequestSummary
@@ -1609,7 +1638,9 @@ function CustodyVpDetailCard({
         required: true,
         state:
           req.status === 'VERIFIED' || req.status === 'SUBMITTED'
-            ? ('shared' as const)
+            ? req.disclosedClaims && !isClaimDisclosed(c)
+              ? ('notShared' as const)
+              : ('shared' as const)
             : req.status === 'REJECTED'
               ? ('notShared' as const)
               : ('requested' as const),
@@ -1624,7 +1655,14 @@ function CustodyVpDetailCard({
         title={isHolder ? `Requested by ${counterparty.name}` : `Requested from ${counterparty.name}`}
         subtitle={counterparty.meta}
         context={vpCategoryLabel(req.credentialKind)}
-        badges={<Badge variant={vpStatusVariant(req.status)} label={vpStatusLabel(req.status)} />}
+        badges={
+          <>
+            {omittedDisclosedClaims.length > 0 && (
+              <Badge variant="pending" label="Incomplete share" />
+            )}
+            <Badge variant={vpStatusVariant(req.status)} label={vpStatusLabel(req.status)} />
+          </>
+        }
       >
         <EvidenceOutcome
           tone={
@@ -1650,17 +1688,19 @@ function CustodyVpDetailCard({
                   : vpStatusLabel(req.status)
           }
           message={
-            req.status === 'VERIFIED'
-              ? 'Verification is complete. No further action is required for this request.'
-              : req.status === 'SUBMITTED'
-                ? isRequester
-                  ? 'The holder submitted a verifiable presentation. Verify it to complete this request.'
-                  : 'Waiting for the requester to verify the submitted presentation.'
-                : req.status === 'REQUESTED'
-                  ? isHolder
-                    ? 'Mandatory binding fields stay locked. Toggle the requested fields you choose to share.'
-                    : 'The holder will review your request and respond with a verifiable presentation.'
-                  : 'This request is closed.'
+            omittedDisclosedClaims.length > 0
+              ? `Incomplete credential share — not shared: ${omittedDisclosedClaims.map((c) => vpClaimLabel(req.credentialKind, c)).join(', ')}.`
+              : req.status === 'VERIFIED'
+                ? 'Verification is complete. No further action is required for this request.'
+                : req.status === 'SUBMITTED'
+                  ? isRequester
+                    ? 'The holder submitted a verifiable presentation. Verify it to complete this request.'
+                    : 'Waiting for the requester to verify the submitted presentation.'
+                  : req.status === 'REQUESTED'
+                    ? isHolder
+                      ? 'Mandatory binding fields stay locked. Toggle the requested fields you choose to share.'
+                      : 'The holder will review your request and respond with a verifiable presentation.'
+                    : 'This request is closed.'
           }
         />
       </EvidenceSummaryCard>
@@ -1668,7 +1708,7 @@ function CustodyVpDetailCard({
       {notice && <Alert type="success" message={notice} />}
       {error && <Alert type="error" message={error} />}
 
-      {issuerDid && <IssuerCard issuer={{ did: issuerDid, name: issuerName }} />}
+      {issuer?.did && <IssuerCard issuer={issuer} />}
 
       {disclosedEntries.length > 0 && (
         <EvidenceCard
@@ -1733,6 +1773,12 @@ function CustodyVpDetailCard({
                 )}
               </div>
             )
+          )}
+          {material && omittedRequestedKeys.length > 0 && (
+            <Alert
+              type="warning"
+              message={`Incomplete credential share: ${omittedRequestedKeys.map((k) => vpClaimLabel(req.credentialKind, k)).join(', ')} ${omittedRequestedKeys.length === 1 ? 'is' : 'are'} not selected. You can still continue, and this response will be marked as an incomplete share.`}
+            />
           )}
           <div
             style={{

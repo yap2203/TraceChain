@@ -427,7 +427,7 @@ export function CredentialAttachmentPanel({
                 label={`${attachedCount} attached`}
               />
               <Badge
-                variant={pendingVpCount > 0 ? 'requested' : 'default'}
+                variant={pendingVpCount > 0 ? 'pending' : 'default'}
                 label={`${pendingVpCount} pending VP`}
               />
               <Badge

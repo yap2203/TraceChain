@@ -773,6 +773,7 @@ export class CustodyCredentialVpService
     if (!references) return [];
     const ids = await references.list(actor);
     const now = this.now();
+    const authorityDid = await this.trustedAuthorityDid().catch(() => undefined);
     const summaries = await Promise.all(
       ids.map(async (requestId): Promise<CustodyVpRequestSummary | undefined> => {
         try {
@@ -811,6 +812,13 @@ export class CustodyCredentialVpService
             }
           }
 
+          const issuer =
+            request.credentialKind === 'COMPANY_ROLE' && authorityDid
+              ? { did: authorityDid, name: 'TraceChain Demo Authority' }
+              : typeof disclosedClaims?.iss === 'string'
+                ? { did: disclosedClaims.iss }
+                : undefined;
+
           return {
             requestId: request.requestId,
             status,
@@ -826,6 +834,7 @@ export class CustodyCredentialVpService
             requestedClaims: request.requestedClaims,
             expiresAt: request.expiresAt,
             ...(request.createdAt ? { createdAt: request.createdAt } : {}),
+            ...(issuer ? { issuer } : {}),
             ...(status === 'VERIFIED' && disclosedClaims ? { disclosedClaims } : {}),
           };
         } catch {
@@ -850,12 +859,14 @@ export class CustodyCredentialVpService
         ? await presentIngredientSdJwt(fullSdJwt, expandedClaims)
         : fullSdJwt;
       const disclosed = await readIngredientSdJwtClaims(sdJwt);
+      const issuerDid = typeof claims.iss === 'string' ? claims.iss : '';
       return {
         requestId,
         credentialKind: 'INGREDIENT_BATCH' as const,
         sdJwt,
         requestedClaims: request.requestedClaims,
         claims: extractDisclosedClaims(disclosed, INGREDIENT_METADATA_KEYS),
+        ...(issuerDid ? { issuer: { did: issuerDid } } : {}),
         walletContext: {
           ...domain,
           holder: actor,
@@ -890,12 +901,14 @@ export class CustodyCredentialVpService
       }
       const sdJwt = await presentBatchSdJwt(agent, fullSdJwt, request.requestedClaims);
       const disclosed = await readIngredientSdJwtClaims(sdJwt);
+      const issuerDid = typeof claims.iss === 'string' ? claims.iss : '';
       return {
         requestId,
         credentialKind: 'PRODUCT_BATCH' as const,
         sdJwt,
         requestedClaims: request.requestedClaims,
         claims: extractDisclosedClaims(disclosed, INGREDIENT_METADATA_KEYS),
+        ...(issuerDid ? { issuer: { did: issuerDid } } : {}),
         walletContext: {
           ...domain,
           holder: actor,
@@ -980,6 +993,13 @@ export class CustodyCredentialVpService
       ...(bindingTransaction ? { bindingTransaction } : {}),
       requestedClaims: expandedRequestedClaims,
       claims,
+      issuer: {
+        did: issuerDid,
+        name:
+          typeof (credential.issuer as { name?: unknown } | undefined)?.name === 'string'
+            ? ((credential.issuer as { name: string }).name)
+            : 'TraceChain Demo Authority',
+      },
       walletContext: {
         ...domain,
         holder: actor,

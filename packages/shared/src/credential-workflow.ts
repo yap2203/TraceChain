@@ -80,6 +80,7 @@ export interface CredentialVpRequestView {
   expiresAt: number;
   createdAt?: number;
   disclosedClaims?: Record<string, unknown>;
+  issuer?: { did: string; name?: string };
 }
 
 export interface CredentialPanelProvider<TInput = Record<string, unknown>> {

@@ -18,6 +18,7 @@ import type {
 } from '@tracechain/shared';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
+import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 export type OrderRecord = Record<string, any>;
 export interface SupplierStock {
   batchId: string;
@@ -602,6 +603,7 @@ export interface CustodyVpMaterial {
   bindingTransaction?: PreparedTransaction;
   requestedClaims: string[];
   claims: Record<string, unknown>;
+  issuer?: { did: string; name?: string };
   walletContext: WalletProofContext;
   walletDomain?: unknown;
   rawClaimsCount?: number;
@@ -642,14 +644,19 @@ export async function requestCustodyCredentialVp(
   input: CreateCustodyVpRequestInput,
   actor: string,
 ) {
-  const res = await request<{
-    requestId: string;
-    expiresAt: number;
-    transaction: PreparedTransaction;
-  }>('/credential-vp/request', input);
-  await submitProductionTransaction(res.transaction, actor);
-  invalidateOrderCaches();
-  return { requestId: res.requestId, expiresAt: res.expiresAt };
+  const progress = beginWorkflowProgress([], 0, 'Confirm VP request in MetaMask');
+  try {
+    const res = await request<{
+      requestId: string;
+      expiresAt: number;
+      transaction: PreparedTransaction;
+    }>('/credential-vp/request', input);
+    await submitProductionTransaction(res.transaction, actor);
+    invalidateOrderCaches();
+    return { requestId: res.requestId, expiresAt: res.expiresAt };
+  } finally {
+    progress.finish();
+  }
 }
 
 export const getCustodyCredentialVpMaterial = (requestId: string) =>
