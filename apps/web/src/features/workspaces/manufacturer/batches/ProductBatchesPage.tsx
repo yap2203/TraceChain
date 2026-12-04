@@ -92,12 +92,12 @@ function OwnedProducts({
   const [showArchived, setShowArchived] = useListState('ProductBatchesPage.showArchived', false);
   const [view, setView] = useListState<InventoryView>('ProductBatchesPage.view', readProductView);
 
-  const loadMetadata = useCallback(async () => {
+  const loadMetadata = useCallback(async (refreshMetadata = false) => {
     const generation = ++metadataGeneration.current;
     setMetadataLoading(true);
     setMetadataError('');
     try {
-      const result = await getOrders();
+      const result = await getOrders('browse', { refresh: refreshMetadata });
       if (generation === metadataGeneration.current) setOrders(result);
     } catch {
       if (generation === metadataGeneration.current)
@@ -110,7 +110,7 @@ function OwnedProducts({
   }, []);
 
   useEffect(() => {
-    void loadMetadata();
+    void loadMetadata(false);
     return () => {
       metadataGeneration.current++;
     };
@@ -120,7 +120,7 @@ function OwnedProducts({
     if (refreshing) return;
     setRefreshing(true);
     try {
-      await Promise.allSettled([reload(), loadMetadata()]);
+      await Promise.allSettled([reload(), loadMetadata(true)]);
     } finally {
       setRefreshing(false);
     }

@@ -3238,37 +3238,39 @@ export class OrdersService {
               Number(item.kind) === 1 ? 'getBatch' : 'getProduct',
               [batchId],
             );
-            const inventory =
-              Number(item.kind) === 2 && !shipmentOnly && !catalogueOnly
-                ? await readProductInventorySnapshot(
-                    this.gateway,
-                    batchId,
-                    batch.manufacturer,
-                    batch,
-                    inventoryInitializationEvents,
-                  )
-                : undefined;
+            const isProduct = Number(item.kind) === 2;
+            const [inventory, recordedAt, productionLocation, ingredientLinks] = isProduct
+              ? await Promise.all([
+                  !shipmentOnly && !catalogueOnly
+                    ? readProductInventorySnapshot(
+                        this.gateway,
+                        batchId,
+                        batch.manufacturer,
+                        batch,
+                        inventoryInitializationEvents,
+                      )
+                    : Promise.resolve(undefined),
+                  this.gateway.read('products', 'productionRecordedAt', [batchId]),
+                  this.gateway.read('products', 'productionLocation', [batchId]),
+                  !shipmentOnly && !skipOrdersAndShipments
+                    ? this.gateway.read('products', 'getIngredientLinks', [batchId])
+                    : Promise.resolve(undefined),
+                ])
+              : [undefined, undefined, undefined, undefined];
             return {
               batchId,
               expiresAt: batch.expiresAt,
               producedAt: batch.producedAt,
               status: batch.status,
               totalQuantity: batch.totalQuantity,
-              ...(Number(item.kind) === 1
+              ...(!isProduct
                 ? { supplierAvailable: batch.availableQuantity }
                 : {
                     manufacturerAvailable: inventory?.available,
                     producedAt: batch.producedAt,
-                    recordedAt: await this.gateway.read('products', 'productionRecordedAt', [
-                      batchId,
-                    ]),
-                    productionLocation: await this.gateway.read('products', 'productionLocation', [
-                      batchId,
-                    ]),
-                    ingredientLinks:
-                      shipmentOnly || skipOrdersAndShipments
-                        ? undefined
-                        : await this.gateway.read('products', 'getIngredientLinks', [batchId]),
+                    recordedAt,
+                    productionLocation,
+                    ingredientLinks,
                   }),
             };
           }),

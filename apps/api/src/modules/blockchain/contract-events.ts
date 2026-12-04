@@ -93,48 +93,100 @@ export async function queryContractEvents(
   return matchingEvents(contract, contract.runner!.provider!, index.logs, await topicFilter(event));
 }
 
+/** Read-only readiness summary of the existing event indexes; never starts an RPC call. */
+export function eventIndexReadiness(provider: Provider) {
+  const scanner = scanners.get(provider);
+  const indexes = [...(scanner?.indexes.values() ?? [])];
+  return {
+    ready:
+      indexes.length > 0 &&
+      indexes.every((index) => index.ready && index.verified) &&
+      !scanner?.scan,
+    syncing: Boolean(scanner?.scan) || indexes.some((index) => !index.ready),
+    indexedContracts: indexes.length,
+    confirmedBlock: confirmedEventIndexBlock(provider),
+  };
+}
+
+/**
+ * Registers all configured contracts together and warms their confirmed event indexes
+ * in one coalesced multi-address scan. Concurrent requests join the same scan.
+ */
+export async function warmContractEventIndexes(provider: Provider, addresses: readonly string[]) {
+  const unique = [...new Set(addresses.map((address) => address.trim()).filter(Boolean))];
+  if (!unique.length) return [];
+  let scanner = scanners.get(provider);
+  if (!scanner) scanners.set(provider, (scanner = { indexes: new Map() }));
+  const { confirmedHead, indexes } = await registerIndexes(provider, scanner, unique);
+  while (indexes.some((index) => !current(index, confirmedHead))) {
+    if (!scanner.scan) {
+      const operation: Promise<void> = scanAll(provider, scanner, confirmedHead).finally(() =>
+        clearScan(scanner, operation),
+      );
+      scanner.scan = operation;
+    }
+    await scanner.scan;
+  }
+  return indexes;
+}
+
+async function registerIndexes(
+  provider: Provider,
+  scanner: ProviderScanner,
+  addresses: readonly string[],
+) {
+  const network = await provider.getNetwork();
+  const local = network.chainId === 31_337n;
+  const rawHead = await latestBlockNumber(provider, scanner, local);
+  const confirmations = local ? 0 : integerEnvironment('CHAIN_EVENT_CONFIRMATIONS', 2, 0, 1_000);
+  const confirmedHead = Math.max(0, rawHead - confirmations);
+  const indexes = await Promise.all(
+    addresses.map(async (rawAddress) => {
+      const address = rawAddress.toLowerCase();
+      const fromBlock = await eventStartBlock(provider, address, rawHead, confirmedHead, local);
+      const key = `${network.chainId}-${address}-${fromBlock}`;
+      let index = scanner.indexes.get(key);
+      if (!index) {
+        const created: ContractIndex = {
+          address,
+          key,
+          local,
+          ready: false,
+          verified: true,
+          fromBlock,
+          lastProcessedBlock: fromBlock - 1,
+          logs: [],
+        };
+        created.restored = (
+          !local && storeDirectory ? restoreIndex(created, key, storeDirectory) : Promise.resolve()
+        ).then(() => {
+          created.ready = true;
+        });
+        scanner.indexes.set(key, (index = created));
+      }
+      await index.restored;
+      return index;
+    }),
+  );
+  return { confirmedHead, indexes };
+}
+
 /** Brings a contract's index up to the confirmed head without decoding any events. */
 export async function syncContractEvents(contract: BaseContract) {
   const provider = contract.runner?.provider;
   if (!provider) throw new Error('A blockchain provider is required to read contract events.');
   let scanner = scanners.get(provider);
   if (!scanner) scanners.set(provider, (scanner = { indexes: new Map() }));
-  const [network, address] = await Promise.all([provider.getNetwork(), contract.getAddress()]);
-  const local = network.chainId === 31_337n;
-  const rawHead = await latestBlockNumber(provider, scanner, local);
-  const confirmations = local ? 0 : integerEnvironment('CHAIN_EVENT_CONFIRMATIONS', 2, 0, 1_000);
-  const confirmedHead = Math.max(0, rawHead - confirmations);
-  const fromBlock = await eventStartBlock(provider, address, rawHead, confirmedHead, local);
-  const key = `${network.chainId}-${address.toLowerCase()}-${fromBlock}`;
-  let index = scanner.indexes.get(key);
-  if (!index) {
-    const created: ContractIndex = {
-      address: address.toLowerCase(),
-      key,
-      local,
-      ready: false,
-      verified: true,
-      fromBlock,
-      lastProcessedBlock: fromBlock - 1,
-      logs: [],
-    };
-    created.restored = (
-      !local && storeDirectory ? restoreIndex(created, key, storeDirectory) : Promise.resolve()
-    ).then(() => {
-      created.ready = true;
-    });
-    scanner.indexes.set(key, (index = created));
-  }
-  await index.restored;
+  const address = await contract.getAddress();
+  const { confirmedHead, indexes } = await registerIndexes(provider, scanner, [address]);
+  const index = indexes[0]!;
   // Join a running scan when there is one; otherwise start a scan covering every ready index.
   while (!current(index, confirmedHead)) {
     if (!scanner.scan) {
-      const operation = scanAll(provider, scanner, confirmedHead);
-      scanner.scan = operation;
-      void operation.then(
-        () => clearScan(scanner, operation),
-        () => clearScan(scanner, operation),
+      const operation: Promise<void> = scanAll(provider, scanner, confirmedHead).finally(() =>
+        clearScan(scanner, operation),
       );
+      scanner.scan = operation;
     }
     await scanner.scan;
   }
@@ -208,13 +260,15 @@ async function scanAll(provider: Provider, scanner: ProviderScanner, confirmedHe
   for (const [start, indexes] of groups) {
     for (let from = start; from <= confirmedHead; from += pageSize) {
       const to = Math.min(confirmedHead, from + pageSize - 1);
-      const logs = await readLogRange(
-        provider,
-        indexes.map((index) => index.address),
-        from,
-        to,
-      );
-      const checkpoint = await provider.getBlock(to);
+      const [logs, checkpoint] = await Promise.all([
+        readLogRange(
+          provider,
+          indexes.map((index) => index.address),
+          from,
+          to,
+        ),
+        provider.getBlock(to),
+      ]);
       if (!checkpoint?.hash && !indexes[0]!.local)
         throw new Error('The RPC provider did not return a confirmed block hash.');
       for (const index of indexes) {

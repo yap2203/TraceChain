@@ -210,4 +210,112 @@ describe('on-chain warehouse views', () => {
     );
     expect((await readLogistics(f, manufacturer)).positions[0].orderable).toBe(false);
   });
+
+  it('deduplicates repeated source/distributor checks and disables ordering on invalid traceability source', async () => {
+    const f = gateway();
+    const events = f.events.getMockImplementation()!;
+    const read = f.read.getMockImplementation()!;
+    const pos2 = id('position-2');
+    f.events.mockImplementation(async (contract, event) =>
+      event === 'CustodyPositionCreated'
+        ? [{ positionId }, { positionId: pos2 }]
+        : events(contract, event),
+    );
+    f.read.mockImplementation(async (contract, method, args) => {
+      if (method === 'isValidTraceabilitySource') return false;
+      return read(contract, method, args);
+    });
+    const res = await readLogistics(f, manufacturer, false, false, false, false, 'browse');
+    expect(res.positions).toHaveLength(2);
+    expect(res.positions.every((p) => p.orderable === false)).toBe(true);
+    expect(f.read.mock.calls.filter(([, m]) => m === 'isValidTraceabilitySource')).toHaveLength(1);
+    expect(f.read.mock.calls.filter(([, m]) => m === 'isAuthorized')).toHaveLength(1);
+  });
+
+  it('deduplicates transferIds and locationStock keys across status 1/2/3/4 transfers and pre-filters non-warehouse recipients in browse view', async () => {
+    const f = gateway();
+    const events = f.events.getMockImplementation()!;
+    const read = f.read.getMockImplementation()!;
+    const distB = '0x4000000000000000000000000000000000000004';
+    const nonWarehouse = '0x5000000000000000000000000000000000000005';
+    const locB = id('warehouse-b');
+    const prodA = id('product-a');
+    const prodB = id('product-b');
+    f.events.mockImplementation(async (contract, event) => {
+      if (event === 'WarehouseRegistered') return [{ location }, { location: locB }];
+      if (event === 'TransferCreated')
+        return [
+          { transferId: id('t-pending'), recipient: distributor },
+          { transferId: id('t-recv-1'), recipient: distributor },
+          { transferId: id('t-recv-1'), recipient: distributor }, // duplicate event
+          { transferId: id('t-recv-2'), recipient: distributor }, // same batch+dist+loc
+          { transferId: id('t-rejected'), recipient: distributor },
+          { transferId: id('t-cancelled'), recipient: distributor },
+          { transferId: id('t-other-loc'), recipient: distB },
+          { transferId: id('t-retailer'), recipient: nonWarehouse }, // filtered before getTransfer
+        ];
+      return events(contract, event);
+    });
+    f.read.mockImplementation(async (contract, method, args) => {
+      if (method === 'warehouses') {
+        return args?.[0] === locB
+          ? { distributor: distB, name: 'Warehouse B' }
+          : { distributor, name: 'Warehouse A' };
+      }
+      if (method === 'getTransfer') {
+        const tid = args?.[0];
+        if (tid === id('t-pending'))
+          return { productBatchId: prodA, sender: supplier, recipient: distributor, status: 1 };
+        if (tid === id('t-rejected'))
+          return { productBatchId: prodA, sender: supplier, recipient: distributor, status: 3 };
+        if (tid === id('t-cancelled'))
+          return { productBatchId: prodA, sender: supplier, recipient: distributor, status: 4 };
+        if (tid === id('t-other-loc'))
+          return { productBatchId: prodB, sender: supplier, recipient: distB, status: 2 };
+        return { productBatchId: prodA, sender: supplier, recipient: distributor, status: 2 };
+      }
+      if (method === 'receivingLocation') return args?.[0] === id('t-other-loc') ? locB : location;
+      if (method === 'locationStock') return args?.[0] === prodB ? '15' : '42';
+      return read(contract, method, args);
+    });
+
+    const result = await readLogistics(f, manufacturer, false, false, false, false, 'browse');
+    expect(result.productPositions).toEqual([
+      { batchId: prodA, distributor, location, warehouseName: 'Warehouse A', available: '42' },
+      {
+        batchId: prodB,
+        distributor: distB,
+        location: locB,
+        warehouseName: 'Warehouse B',
+        available: '15',
+      },
+    ]);
+    // t-retailer skipped before getTransfer; duplicate t-recv-1 deduplicated -> 6 getTransfer calls.
+    expect(f.read.mock.calls.filter(([, m]) => m === 'getTransfer')).toHaveLength(6);
+    // Only status===2 transfers (t-recv-1, t-recv-2, t-other-loc) call receivingLocation.
+    expect(f.read.mock.calls.filter(([, m]) => m === 'receivingLocation')).toHaveLength(3);
+    // t-recv-1 and t-recv-2 share (prodA, distributor, location) -> 2 locationStock calls total.
+    expect(f.read.mock.calls.filter(([, m]) => m === 'locationStock')).toHaveLength(2);
+  });
+
+  it('propagates RPC failures instead of turning them into zero stock or missing records', async () => {
+    const f = gateway();
+    const events = f.events.getMockImplementation()!;
+    const read = f.read.getMockImplementation()!;
+    f.events.mockImplementation(async (contract, event) =>
+      event === 'TransferCreated'
+        ? [{ transferId: id('t-fail'), recipient: distributor }]
+        : events(contract, event),
+    );
+    f.read.mockImplementation(async (contract, method, args) => {
+      if (method === 'getTransfer')
+        return { productBatchId: id('p'), sender: supplier, recipient: distributor, status: 2 };
+      if (method === 'receivingLocation') return location;
+      if (method === 'locationStock') throw new Error('RPC timeout');
+      return read(contract, method, args);
+    });
+    await expect(
+      readLogistics(f, manufacturer, false, false, false, false, 'browse'),
+    ).rejects.toThrow('RPC timeout');
+  });
 });

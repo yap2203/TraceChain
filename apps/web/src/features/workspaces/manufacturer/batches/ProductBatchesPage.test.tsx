@@ -363,4 +363,26 @@ describe('Manufacturer Products inventory', () => {
     expect(screen.getByText('Ingredient source manufacturer browse exact-ingredient')).toBeTruthy();
     expect(mocks.getOrders).not.toHaveBeenCalled();
   });
+
+  it('uses scoped browse reads on mount and explicit refresh while preserving custody counts', async () => {
+    mocks.getOrders.mockResolvedValue({
+      catalogue: [
+        {
+          itemId: 'item-a',
+          batches: [PRODUCT_A],
+          batchSummaries: {
+            [PRODUCT_A]: { name: 'Dark Chocolate Bar', batchReference: 'BATCH-A' },
+          },
+          storageLocations: [{ location: 'loc-1', warehouseName: 'Main Hub' }],
+        },
+      ],
+    });
+    mount();
+    expect(await screen.findByText(/Dark Chocolate Bar/)).toBeTruthy();
+    expect(screen.getByText(/1 recorded.*location/)).toBeTruthy();
+    expect(mocks.getOrders).toHaveBeenCalledWith('browse', { refresh: false });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(mocks.getOrders).toHaveBeenCalledWith('browse', { refresh: true }));
+  });
 });
