@@ -144,11 +144,14 @@ export function ProductDeliveryPanel({
         orderId: order.orderId,
         operationId: crypto.randomUUID(),
       });
-      await submitProductionTransaction(p.transaction, data.actor);
+      const receipt = await submitProductionTransaction(p.transaction, data.actor);
       mined = true;
       if (input.action === 'product-order-select') setSelectionConfirmed(true);
-      setNotice('Product delivery action confirmed on-chain.');
+      setNotice(
+        `Product delivery action confirmed${receipt?.blockNumber ? ` in block #${receipt.blockNumber}` : ''} — syncing confirmed records…`,
+      );
       await onChanged();
+      setNotice('Product delivery action confirmed on-chain.');
     } catch (cause) {
       if (mined) setRefreshRequired(true);
       if ((cause as { code?: string }).code === 'PRODUCT_CREDENTIAL_REQUIRED') {

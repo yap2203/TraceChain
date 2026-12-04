@@ -168,4 +168,90 @@ describe('Stakeholder-scoped operational reads', () => {
     expect(mocks.queryContractEvents.mock.calls[0][1].args).toEqual([null, actor]);
     expect(mocks.queryContractEvents.mock.calls[1][1].args).toEqual([null, actor]);
   });
+
+  it('deduplicates custody.getInventory calls across multiple transfers sharing a productBatchId', async () => {
+    const gateway = new BlockchainGatewayService(
+      11_155_111,
+      'http://127.0.0.1:1',
+      address,
+      address,
+      address,
+      address,
+      address,
+      address,
+    );
+    const getInventory = vi.fn(async () => ({
+      available: 5n,
+      reserved: 0n,
+      damaged: 0n,
+      rejected: 0n,
+    }));
+    const custody = {
+      filters: { TransferCreated: (...args: unknown[]) => ({ args, kind: 'transfer' }) },
+      getInventory,
+      getTransfer: vi.fn(async (transferId: string) => ({
+        productBatchId: 'shared-product',
+        sender: actor,
+        recipient: other,
+        quantity: 1n,
+        shipmentHash: 'hash',
+        shipmentCid: 'cid',
+        dispatchedAt: 1,
+        expectedAt: 2,
+        status: 1,
+        usable: 1n,
+        damaged: 0n,
+        rejected: 0n,
+      })),
+    };
+    const products = {
+      filters: { ProductCreated: (...args: unknown[]) => ({ args, kind: 'product' }) },
+      getIngredientLinks: vi.fn(async () => []),
+      getProduct: vi.fn(async () => ({
+        manufacturer: actor,
+        metadataHash: 'hash',
+        publicCid: 'cid',
+        totalQuantity: 5n,
+        unit: 'each',
+        producedAt: 1,
+        expiresAt: 2,
+        status: 1,
+      })),
+    };
+    const empty = {
+      filters: {
+        IngredientBatchRegistered: (...args: unknown[]) => ({ args, kind: 'ingredient' }),
+        EvidenceRequested: (...args: unknown[]) => ({ args, kind: 'evidence' }),
+      },
+    };
+    Object.assign(gateway as unknown as Record<string, unknown>, {
+      custody,
+      evidence: empty,
+      ingredients: empty,
+      products,
+    });
+    mocks.queryContractEvents.mockImplementation(async (contract) =>
+      contract === custody
+        ? [
+            event({
+              productBatchId: 'shared-product',
+              sender: actor,
+              recipient: other,
+              transferId: 't1',
+            }),
+            event({
+              productBatchId: 'shared-product',
+              sender: actor,
+              recipient: other,
+              transferId: 't2',
+            }),
+          ]
+        : [],
+    );
+
+    const result = await gateway.listOperationalData(actor);
+
+    expect(result.transfers).toHaveLength(2);
+    expect(getInventory).toHaveBeenCalledTimes(1);
+  });
 });

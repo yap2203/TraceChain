@@ -203,6 +203,39 @@ function OrderCredentialPanel({
         if (!active || ownerScope !== authRequestScope()) return;
         setLoaded({ orderId, detail });
         resolvedCallback.current?.(detail);
+        if (detail.model === 'batch-v1' && detail.attachmentPending) {
+          try {
+            const updated = await reconcileRecord(
+              `batch-attachment:${kind}:${orderId}`,
+              async () => {
+                const next = await config.get(orderId);
+                if (next.attachmentPending)
+                  throw Object.assign(new Error('Batch attachment syncing'), {
+                    status: 409,
+                    code: 'BATCH_ATTACHMENT_PENDING',
+                  });
+                return next;
+              },
+              controller.signal,
+              {
+                pendingCode: 'BATCH_ATTACHMENT_PENDING',
+                message:
+                  'Approval confirmed. Updating the batch credential attachment; retry loading, do not approve again.',
+              },
+            );
+            if (active && ownerScope === authRequestScope()) {
+              setLoaded({ orderId, detail: updated });
+              resolvedCallback.current?.(updated);
+              setError('');
+            }
+          } catch {
+            if (active && ownerScope === authRequestScope())
+              setError(
+                'Approval confirmed. Updating the batch credential attachment; retry loading, do not approve again.',
+              );
+          }
+          return;
+        }
         if (kind !== 'product' || !detail.supported || !config.awaiting(orderId, detail.status))
           return;
         try {

@@ -1310,12 +1310,18 @@ export function OrdersPage({
                                   decision: pendingDecision,
                                   reason: decisionReason.trim(),
                                 });
-                                await submitProductionTransaction(prepared.transaction, data.actor);
+                                const receipt = await submitProductionTransaction(
+                                  prepared.transaction,
+                                  data.actor,
+                                );
                                 setConfirmedDecision({
                                   orderId: order.orderId,
                                   status: pendingDecision,
                                 });
                                 setPendingDecision(undefined);
+                                setNotice(
+                                  `Decision confirmed${receipt?.blockNumber ? ` in block #${receipt.blockNumber}` : ''} — syncing confirmed records. Do not repeat approval.`,
+                                );
                                 try {
                                   await load();
                                 } catch {
@@ -1323,7 +1329,9 @@ export function OrdersPage({
                                     'Order decision confirmed. Refresh records; do not repeat approval.',
                                   );
                                 }
-                                setNotice('Decision recorded. Dispatch is separate.');
+                                setNotice(
+                                  'Decision recorded — syncing confirmed records if still updating. Dispatch is separate.',
+                                );
                               })
                             }
                           >

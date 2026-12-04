@@ -339,9 +339,22 @@ export class BlockchainGatewayService implements BlockchainGateway {
         ),
       };
     });
+    const inventoryCache = new Map<
+      string,
+      Promise<{ available: bigint; reserved: bigint; damaged: bigint; rejected: bigint }>
+    >();
+    const readInventory = (productBatchId: string) => {
+      const key = productBatchId.toLowerCase();
+      let pending = inventoryCache.get(key);
+      if (!pending) {
+        pending = this.custody.getInventory(productBatchId, account);
+        inventoryCache.set(key, pending);
+      }
+      return pending;
+    };
     const allTransfers = await mapBounded(transferIds, concurrency, async (transferId) => {
       const r = await this.custody.getTransfer(transferId);
-      const inventory = await this.custody.getInventory(String(r.productBatchId), account);
+      const inventory = await readInventory(String(r.productBatchId));
       return {
         transferId,
         productBatchId: String(r.productBatchId),

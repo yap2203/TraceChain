@@ -1551,6 +1551,9 @@ export class OrdersService {
     const events = (await this.gateway.events('orders', 'LocationRegistered')).filter((event) =>
       same(event.company, session.address),
     );
+    const custodyEnabled =
+      session.role === CompanyRole.DISTRIBUTOR &&
+      Number(await this.optionalRead('delivery', 'custodyPolicy')) === 1;
     const locations = await Promise.all(
       events.map(async (event) => {
         this.requireResourceOwner(
@@ -1565,11 +1568,9 @@ export class OrdersService {
         });
         const registeredLabel =
           typeof details?.label === 'string' ? details.label : 'Registered location';
-        const warehouse =
-          session.role === CompanyRole.DISTRIBUTOR &&
-          Number(await this.optionalRead('delivery', 'custodyPolicy')) === 1
-            ? await this.gateway.read('delivery', 'warehouses', [event.location])
-            : undefined;
+        const warehouse = custodyEnabled
+          ? await this.gateway.read('delivery', 'warehouses', [event.location])
+          : undefined;
         return {
           location: event.location,
           registeredLabel,
