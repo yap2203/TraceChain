@@ -96,7 +96,8 @@ describe('Authoritative application credential status', () => {
       requestedRole: 2,
       status: 1,
     });
-    expect(await f.service.applicationCredentialStatus('session', applicationId)).toMatchObject({
+    // An unapproved attempt fixes no expiry date.
+    expect(await f.service.applicationCredentialStatus('session', applicationId)).toEqual({
       state: 'NOT_APPROVED',
     });
     expect(f.gateway.getCredential).not.toHaveBeenCalled();

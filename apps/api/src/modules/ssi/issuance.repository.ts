@@ -56,9 +56,6 @@ export class JsonCompanyRoleIssuanceRepository implements CompanyRoleIssuanceRep
     const write = this.writeQueue.then(async () => {
       const state = await this.read();
       const key = record.applicationId.toLowerCase();
-      if (state[key] && state[key].credentialId !== record.credentialId) {
-        throw new Error('An issuance workflow already exists for this application.');
-      }
       state[key] = record;
       await mkdir(dirname(this.filePath), { recursive: true });
       const temporaryPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;

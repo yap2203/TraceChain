@@ -10,6 +10,7 @@ import { BatchRuntime, BATCH_ORDER_PROOF } from './batch-runtime.js';
 import { JsonProductionFlowRepository } from '../production-flow/production-flow.repository.js';
 import { JsonProductAccessRepository } from '../product-credentials/product-access.repository.js';
 import { ProductionFlowService } from '../production-flow/production-flow.service.js';
+import { RepositoryTraceabilityMetadataReader } from '../product-traceability/product-traceability.metadata.js';
 import type { ProductProofRequest } from '../product-credentials/product-presentation.request.js';
 const webWallet = vi.hoisted(() => ({ provider: undefined as unknown }));
 vi.mock('../../../../web/src/features/auth/metamask-connection.js', () => ({
@@ -317,23 +318,65 @@ it('creates one batch VC, reuses it for two approvals, and cancellation never re
     f.content.encryptAndStore.mock.calls.filter(([body]) => JSON.parse(body).model === 'batch-v1'),
   ).toHaveLength(1);
 });
-it('preserves the prepared credential and original expiry across repeated pre-transaction preparation', async () => {
+it('saves nothing before the product transaction, so a cancelled one retries with new values', async () => {
   const f = fixture();
+  const confirm = f.flowGateway.prepareProduct.getMockImplementation()!;
   f.flowGateway.prepareProduct.mockImplementation(() => ({
     chainId: 11155111,
     to: registry,
     data: '0x02',
     value: '0x0',
   }));
-  const first = await f.flow.prepareProduct('session', f.input);
-  const second = await f.flow.prepareProduct('session', f.input);
-  expect(first.batchId).toBe(second.batchId);
-  expect(
-    f.content.encryptAndStore.mock.calls.filter(([body]) => JSON.parse(body).model === 'batch-v1'),
-  ).toHaveLength(1);
-  expect(
-    f.content.encryptAndStore.mock.calls.filter(([body]) => JSON.parse(body).batchCredential),
-  ).toHaveLength(1);
+  // Journals left by the earlier save-before-transaction behaviour are ignored, not deleted.
+  const context = await f.runtime.context('product');
+  const draftId = id(
+    `batch-v1:${context.ecosystemId}:${context.chainId}:${context.batchRegistry}:${batchId}`,
+  );
+  const stale = {
+    owner: other.address,
+    operationHash: 'stale',
+    cid: 'cid-stale',
+    contentHash: hash('stale'),
+    payload: {
+      algorithm: 'aes-256-gcm' as const,
+      version: 1 as const,
+      iv: 'stale',
+      authTag: 'test',
+      ciphertext: JSON.stringify({ batchReference: 'CHOC-1', productName: 'Stale' }),
+    },
+  };
+  await f.repo.savePrivate('products', { ...stale, id: draftId });
+  await f.repo.savePrivate('products', { ...stale, id: batchId });
+  const before = await f.repo.listPrivate('products');
+  await f.flow.prepareProduct('session', f.input);
+  f.input.productName = 'Dark chocolate';
+  await expect(f.flow.prepareProduct('session', f.input)).resolves.toMatchObject({
+    state: 'TRANSACTION_REQUIRED',
+  });
+  expect(await f.repo.listPrivate('products')).toEqual(before);
+  // Confirmed: the chain wins over both the stale journal and the cancelled values.
+  f.flowGateway.prepareProduct.mockImplementation(confirm);
+  await f.flow.prepareProduct('session', f.input);
+  await expect(f.flow.prepareProduct('session', f.input)).resolves.toMatchObject({
+    state: 'COMPLETE',
+  });
+  await expect(f.runtime.registerProduct('session', batchId)).resolves.toMatchObject({
+    state: 'REGISTRATION_REQUIRED',
+  });
+  await expect((f.flow as any).productPresentation(batchId)).resolves.toMatchObject({
+    productName: 'Dark chocolate',
+  });
+  const chain = await f.flowGateway.getProduct(batchId);
+  const reader = new RepositoryTraceabilityMetadataReader(f.repo, {} as any, f.content, {
+    ingredient: async () => undefined,
+    product: async () => ({ cid: chain.publicCid, contentHash: chain.metadataHash }),
+  });
+  await expect(reader.product(batchId)).resolves.toMatchObject({ name: 'Dark chocolate' });
+  f.input.productName = 'Another';
+  await expect(f.flow.prepareProduct('session', f.input)).rejects.toMatchObject({
+    code: 'ON_CHAIN_RECORD_MISMATCH',
+  });
+  expect(await f.repo.listPrivate('products')).toEqual(before);
 });
 it('waits for the confirmed approval event and never substitutes another issuance', async () => {
   const f = fixture();

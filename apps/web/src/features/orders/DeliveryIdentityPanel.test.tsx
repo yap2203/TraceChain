@@ -401,3 +401,29 @@ it.each(['PASSED', 'FAILED', 'UNAVAILABLE'] as const)(
     expect(mocks.identity.mock.calls.every(([, input]) => input.action === 'status')).toBe(true);
   },
 );
+
+it('lets the Distributor finish a request whose delivery step was cancelled', async () => {
+  mocks.identity.mockResolvedValue({
+    status: 'PRESENTED',
+    unfinished: true,
+    expiresAt: Math.floor(Date.now() / 1000) + 600,
+  });
+  render(
+    <DeliveryIdentityPanel
+      order={{ orderId: 'order', seller: 'supplier', delivery: { distributor: 'carrier' } }}
+      data={{
+        actor: 'carrier',
+        role: 'DISTRIBUTOR',
+        orders: [],
+        catalogue: [],
+        locations: [],
+        shipments: [],
+      }}
+      onChanged={vi.fn().mockResolvedValue(undefined)}
+    />,
+  );
+  const finish = await screen.findByRole('button', { name: 'Finish request' });
+  expect(screen.queryByRole('button', { name: /verify|accept|reject/i })).toBeNull();
+  fireEvent.click(finish);
+  await waitFor(() => expect(mocks.identity).toHaveBeenCalledWith('order', { action: 'finish' }));
+});

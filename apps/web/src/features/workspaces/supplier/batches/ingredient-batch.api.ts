@@ -7,7 +7,6 @@ import type {
 } from '@tracechain/shared';
 import type { PreparedTransaction } from '../../../blockchain/blockchain.api';
 import { authRequestScope } from '../../../auth/auth-request-scope';
-import type { qualityPayload } from '../../manufacturer/batches/ProductQualityFields';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(
   /\/$/,
@@ -16,7 +15,6 @@ const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:300
 
 export interface IngredientBatchInput {
   operationId?: string;
-  quality?: ReturnType<typeof qualityPayload>['quality'];
   originDetails?: Omit<IngredientOrigin, 'processingCountry' | 'processingLocation'>;
   allergen?: IngredientAllergen;
   certificationEntries?: IngredientCertification[];

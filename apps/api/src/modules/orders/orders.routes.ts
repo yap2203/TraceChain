@@ -476,7 +476,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     z
       .object({ action: z.literal('present'), presentation: z.string().min(100).max(300000) })
       .strict(),
-    z.object({ action: z.enum(['material', 'verify', 'decline', 'status']) }).strict(),
+    z.object({ action: z.enum(['finish', 'material', 'verify', 'decline', 'status']) }).strict(),
     z.object({ action: z.literal('reject'), reason: z.string().trim().min(1).max(500) }).strict(),
   ]);
   router.post(

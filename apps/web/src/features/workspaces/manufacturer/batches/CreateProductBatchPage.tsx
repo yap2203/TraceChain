@@ -43,12 +43,6 @@ import {
   referenceError,
   batchDateErrors,
 } from '../../../validation/form-validation';
-import {
-  ProductQualityFields,
-  qualityIssue,
-  qualityPayload,
-  type QualityDraft,
-} from './ProductQualityFields';
 
 type ProductPreparationInput = Parameters<typeof prepareProduct>[0];
 type IngredientBalance = { batchId: string; remaining: string; unit: string };
@@ -124,7 +118,6 @@ export function CreateProductBatch({
   const [imageError, setImageError] = useState('');
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [unit, setUnit] = useState('each');
-  const [quality, setQuality] = useState<QualityDraft>({ status: '', tests: [] });
   const [producedAt, setProducedAt] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
   const [busy, setBusy] = useState(false);
@@ -256,7 +249,6 @@ export function CreateProductBatch({
             ],
             ['Production date', !producedAt ? 'Enter a production date.' : dates.produced],
             ['Expiry date', !expiresAt ? 'Enter an expiry date.' : dates.expiry],
-            qualityIssue(quality),
           ]
         : page === 1
           ? [
@@ -411,7 +403,6 @@ export function CreateProductBatch({
       privateMetadata: { productName: submittedProductName, category },
       producedAt: new Date(`${producedAt}T00:00:00`).toISOString(),
       productName: submittedProductName,
-      ...qualityPayload(quality),
       quantity,
       unit,
     };
@@ -628,7 +619,6 @@ export function CreateProductBatch({
               setBatchReference('');
               setQuantity('');
               setImageFile(undefined);
-              setQuality({ status: '', tests: [] });
               setSelected({});
               setAmounts({});
             }}
@@ -773,7 +763,6 @@ export function CreateProductBatch({
               required
             />
           </div>
-          <ProductQualityFields value={quality} onChange={setQuality} disabled={busy} />
         </Card>
       </div>
       <div hidden={step !== 1} data-product-step="1">
@@ -1105,14 +1094,6 @@ export function CreateProductBatch({
             <div>
               <dt>Expiry</dt>
               <dd>{expiresAt || 'Not entered'}</dd>
-            </div>
-            <div>
-              <dt>Quality (cannot be added later)</dt>
-              <dd>
-                {qualityPayload(quality).quality
-                  ? `${quality.status.trim()} · ${quality.tests.length} test(s)`
-                  : 'Not provided'}
-              </dd>
             </div>
           </dl>
           <div className="action-row">

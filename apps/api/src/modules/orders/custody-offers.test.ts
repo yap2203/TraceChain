@@ -52,6 +52,9 @@ it('shares registration history only within a custody list, never across action/
   await expect(f.offers.list('s')).rejects.toThrow('RPC unavailable');
 });
 
+const shipmentIdOf = (operationId: string) =>
+  id(`logistics:31337:${source}:${source.toLowerCase()}:${operationId}`);
+
 function fixture(
   options: {
     inventoryAvailable?: string;
@@ -89,8 +92,7 @@ function fixture(
         ? Number(shipment.status) > 0
           ? [...records.values()]
               .map((r) => JSON.parse(r.payload.ciphertext))
-              .filter((o) => o.shipmentId)
-              .map((o) => ({ transferId: o.shipmentId }))
+              .map((o) => ({ transferId: shipmentIdOf(o.operationId) }))
           : []
         : event === 'InventoryInitialized'
           ? options.inventoryInitialized
@@ -152,7 +154,17 @@ function fixture(
       role,
     })),
   };
-  const service = new OrdersService(auth as any, gateway, store as any, repo as any);
+  const service = new OrdersService(
+    auth as any,
+    gateway,
+    store as any,
+    repo as any,
+    {
+      companyIdentityProofOutcome: async () => {
+        throw Object.assign(new Error('none'), { code: 'REQUEST_NOT_FOUND' });
+      },
+    } as any,
+  );
   const app = express();
   app.use(express.json());
   app.use(
@@ -205,7 +217,7 @@ describe('custody offer, acceptance, pickup and handoff', () => {
     });
     expect(senderApi.records.has(offer.offerId)).toBe(true);
   });
-  it('preserves the captured handoff time and operation across timeout and retry', async () => {
+  it('saves nothing before handoff confirms, then reports the confirmed attempt time', async () => {
     const f = fixture();
     f.actor(source, CompanyRole.MANUFACTURER);
     const { offer } = await f.offers.create('s', { ...input, kind: 2 });
@@ -218,23 +230,41 @@ describe('custody offer, acceptance, pickup and handoff', () => {
       expectedAt: now + 3600,
     });
     f.actor(source, CompanyRole.MANUFACTURER);
+    const arranged = structuredClone(f.records.get(offer.offerId));
     f.prepare.mockRejectedValueOnce(new BlockchainTimeWaitError('BLOCKCHAIN_TIME_TIMEOUT'));
     await expect(f.offers.prepare('s', offer.offerId)).rejects.toMatchObject({
       code: 'BLOCKCHAIN_TIME_TIMEOUT',
     });
-    const captured = f.prepare.mock.calls[0][1];
-    expect(JSON.parse(f.records.get(offer.offerId).payload.ciphertext).dispatchOccurredAt).toBe(
-      captured.occurredAt,
-    );
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(Date.now() + 20_000);
       await f.offers.prepare('s', offer.offerId);
-      expect(f.prepare.mock.calls[1][1]).toEqual(captured);
-      expect(f.proofCheck.mock.calls.length).toBeGreaterThanOrEqual(3);
     } finally {
       vi.useRealTimers();
     }
+    const [first, second] = f.prepare.mock.calls.map((call) => call[1]);
+    expect(second.occurredAt).toBeGreaterThanOrEqual(first.occurredAt + 20);
+    expect(second.operationId).toBe(first.operationId);
+    expect(f.records.get(offer.offerId)).toEqual(arranged);
+    expect(f.proofCheck.mock.calls.length).toBeGreaterThanOrEqual(3);
+    f.shipment({
+      sender: source,
+      recipient: carrier,
+      productBatchId: batchId,
+      quantity: '10',
+      fromLocation: from,
+      toLocation: to,
+      status: 1,
+      dispatchedAt: String(second.occurredAt + 99), // mined time, not the handoff
+    });
+    const read = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (contract, method, args) =>
+      method === 'reportedDispatchAt' ? String(second.occurredAt) : read(contract, method, args),
+    );
+    const confirmed = await f.offers.get('s', offer.offerId);
+    expect(confirmed.status).toBe('DISPATCHED');
+    expect(confirmed.shipmentId).toBe(shipmentIdOf(input.operationId));
+    expect(confirmed.dispatchOccurredAt).toBe(second.occurredAt);
   });
   it('rechecks proof validity after waiting and does not return a transaction if the proof expired', async () => {
     const f = fixture();
@@ -257,7 +287,7 @@ describe('custody offer, acceptance, pickup and handoff', () => {
     );
     expect(JSON.parse(f.records.get(offer.offerId).payload.ciphertext).shipmentId).toBeUndefined();
   });
-  it('does not replace an old prepared handoff timestamp that was never persisted with a new now', async () => {
+  it('ignores an unconfirmed handoff time and shipment saved by an older version', async () => {
     const f = fixture();
     f.actor(source, CompanyRole.MANUFACTURER);
     const { offer } = await f.offers.create('s', { ...input, kind: 2 });
@@ -270,19 +300,22 @@ describe('custody offer, acceptance, pickup and handoff', () => {
       expectedAt: now + 3600,
     });
     f.actor(source, CompanyRole.MANUFACTURER);
-    await f.offers.prepare('s', offer.offerId);
-    const record = f.records.get(offer.offerId),
-      legacy = JSON.parse(record.payload.ciphertext);
-    delete legacy.dispatchOccurredAt;
-    const serialized = JSON.stringify(legacy);
+    const record = f.records.get(offer.offerId);
+    const serialized = JSON.stringify({
+      ...JSON.parse(record.payload.ciphertext),
+      dispatchOperationId: input.operationId,
+      dispatchOccurredAt: 1,
+      shipmentId: shipmentIdOf(input.operationId),
+    });
     record.payload.ciphertext = serialized;
     record.contentHash = '0x' + createHash('sha256').update(serialized).digest('hex');
-    await expect(f.offers.prepare('s', offer.offerId)).rejects.toMatchObject({
-      code: 'HANDOFF_TIME_RECOVERY_REQUIRED',
-    });
-    expect(f.prepare).toHaveBeenCalledTimes(1);
+    const listed = await f.offers.get('s', offer.offerId);
+    expect(listed.shipmentId).toBeUndefined();
+    expect(listed.dispatchOccurredAt).toBeUndefined();
+    await f.offers.prepare('s', offer.offerId);
+    expect(f.prepare.mock.calls[0]![1].occurredAt).toBeGreaterThanOrEqual(now);
   });
-  it('returns a controlled timeout and reuses the same encrypted shipment record on retry', async () => {
+  it('returns a controlled timeout and keeps the same shipment on retry', async () => {
     const f = fixture();
     f.actor(source, CompanyRole.MANUFACTURER);
     const { offer } = await f.offers.create('s', { ...input, kind: 2 });
@@ -305,7 +338,6 @@ describe('custody offer, acceptance, pickup and handoff', () => {
       .send({})
       .expect(409);
     const firstArgs = structuredClone(f.gateway.prepare.mock.calls[0][3]);
-    const shipmentRecord = structuredClone(f.records.get(firstArgs[0]));
     f.gateway.prepare.mockResolvedValueOnce({
       chainId: 31337,
       to: source,
@@ -316,8 +348,8 @@ describe('custody offer, acceptance, pickup and handoff', () => {
       .post(`/api/orders/custody-offers/${offer.offerId}/prepare`)
       .send({})
       .expect(200);
-    expect(f.gateway.prepare.mock.calls[1][3]).toEqual(firstArgs);
-    expect(f.records.get(firstArgs[0])).toEqual(shipmentRecord);
+    expect((f.gateway.prepare.mock.calls[1][3] as unknown[])[0]).toBe(firstArgs[0]);
+    expect(f.records.has(firstArgs[0])).toBe(false);
   });
   it('cancels backend preparation when the HTTP client disconnects', async () => {
     const f = fixture();
@@ -382,9 +414,7 @@ describe('custody offer, acceptance, pickup and handoff', () => {
     expect(response.body.offers).toHaveLength(1);
     expect(response.body.offers[0].status).toBe('SCHEDULED');
     expect(response.body.offers[0].shipmentId).toBeUndefined();
-    expect(response.body.offers[0].plannedShipmentId).toBe(
-      JSON.parse(savedRecord.payload.ciphertext).shipmentId,
-    );
+    expect(response.body.offers[0].plannedShipmentId).toBe(shipmentIdOf(input.operationId));
     expect(f.records.get(offer.offerId)).toEqual(savedRecord);
     expect(f.gateway.read.mock.calls.some(([, method]) => method === 'getTransfer')).toBe(false);
     expect(f.repo.savePrivate).toHaveBeenCalled();
@@ -803,7 +833,8 @@ describe('custody offer, acceptance, pickup and handoff', () => {
       f.auth as any,
       f.gateway,
       f.store as any,
-      { ...f.repo, findEvidence: async () => ({ identityProof: {} }) } as any,
+      // This API never read the confirmed request: no local copy exists.
+      f.repo as any,
       flow as any,
     );
     const accept = () =>
@@ -817,6 +848,11 @@ describe('custody offer, acceptance, pickup and handoff', () => {
     Object.assign(outcome, { status: 'VERIFIED', presenterWallet: foreign });
     await expect(accept()).rejects.toMatchObject({ code: 'COMPANY_PROOF_REQUIRED' });
     outcome.presenterWallet = source;
+    // A request registered between other companies is not the same as no request.
+    flow.companyIdentityProofOutcome.mockRejectedValueOnce(
+      Object.assign(new Error('other participants'), { code: 'IDENTITY_PROOF_ACCESS_DENIED' }),
+    );
+    await expect(accept()).rejects.toMatchObject({ code: 'IDENTITY_UNAVAILABLE' });
     expect((await accept()).offer.status).toBe('SCHEDULED');
     // The outcome is read for the offer's verifier; the short-lived presentation is never re-verified.
     expect(flow.companyIdentityProofOutcome).toHaveBeenCalledWith(expect.any(String), carrier);
@@ -830,6 +866,7 @@ describe('custody offer, acceptance, pickup and handoff', () => {
       companyIdentityProofOutcome: vi.fn(async () => ({
         status: 'REQUESTED',
         presenterWallet: source,
+        expiresAt: proof.expiresAt,
       })),
       getCompanyIdentityProofStatus: vi.fn(),
     };
@@ -838,7 +875,7 @@ describe('custody offer, acceptance, pickup and handoff', () => {
       f.auth as any,
       f.gateway,
       f.store as any,
-      { ...f.repo, findEvidence: async () => ({ identityProof: proof }) } as any,
+      f.repo as any,
       flow as any,
     );
     const accept = () =>
@@ -994,5 +1031,68 @@ describe('custody offer, acceptance, pickup and handoff', () => {
     await expect(f.offers.get('s', offer.offerId)).rejects.toMatchObject({
       code: 'OFFER_UNAVAILABLE',
     });
+  });
+});
+
+describe('company proof gate on an API that never read the request', () => {
+  it.each([
+    ['confirmed and unanswered', undefined, 'COMPANY_PROOF_REQUIRED'],
+    ['unreadable', 'BLOCKCHAIN_UNAVAILABLE', 'IDENTITY_UNAVAILABLE'],
+  ])('blocks acceptance when the request is %s', async (_name, failure, code) => {
+    const f = fixture();
+    const { offer } = await f.offers.create('s', input);
+    f.actor(carrier, CompanyRole.DISTRIBUTOR);
+    const service = new OrdersService(
+      f.auth as any,
+      f.gateway,
+      f.store as any,
+      f.repo as any,
+      {
+        companyIdentityProofOutcome: async () => {
+          if (failure) throw Object.assign(new Error('RPC'), { code: failure });
+          return { status: 'REQUESTED', expiresAt: Math.floor(Date.now() / 1000) + 300 };
+        },
+      } as any,
+    );
+    await expect(
+      service.actCustodyOffer('s', offer.offerId, {
+        action: 'accept',
+        pickupAt: Math.floor(Date.now() / 1000) + 600,
+        vehicle: 'VAB 1234',
+        expectedAt: Math.floor(Date.now() / 1000) + 7200,
+      }),
+    ).rejects.toMatchObject({ code });
+    expect(f.repo.findEvidence).not.toHaveBeenCalled();
+  });
+});
+
+it('sends changed delivery proof values even when an older unconfirmed copy is stored', async () => {
+  const f = fixture();
+  const { offer } = await f.offers.create('s', input);
+  f.actor(carrier, CompanyRole.DISTRIBUTOR);
+  const startOrderIdentity = vi.fn(async (_session: unknown, context: { expiresAt: number }) => ({
+    challenge: 'new',
+    expiresAt: context.expiresAt,
+    referenceTransaction: { data: '0x' },
+  }));
+  const stale = {
+    identityProof: { status: 'REQUESTED', purpose: 'Cancelled', expiresAt: offer.expiresAt },
+  };
+  const service = new OrdersService(
+    f.auth as any,
+    f.gateway,
+    f.store as any,
+    { ...f.repo, findEvidence: async () => stale } as any,
+    { startOrderIdentity } as any,
+  );
+  await service.identity(
+    's',
+    offer.offerId,
+    { action: 'request', purpose: 'Changed', expiresAt: offer.expiresAt - 60 },
+    true,
+  );
+  expect(startOrderIdentity.mock.calls[0]![1]).toMatchObject({
+    purpose: 'Changed',
+    expiresAt: offer.expiresAt - 60,
   });
 });

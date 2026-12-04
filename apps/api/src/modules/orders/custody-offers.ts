@@ -40,7 +40,7 @@ export interface CustodyOffer {
   /** Expected warehouse arrival, arranged by the Distributor with the pickup time. */
   expectedAt?: number;
   dispatchOperationId?: string;
-  /** Captured once for the physical handoff attempt; never advanced on retry. */
+  /** Read back from the chain; a prepared handoff time is never saved. */
   dispatchOccurredAt?: number;
   shipmentId?: string;
   /** Shipment ID the handoff will record, known once pickup is arranged, so the label can be
@@ -154,21 +154,29 @@ export class CustodyOffers {
     )
       return undefined;
     if (!same(fromOwner, offer.sender) || !same(toOwner, offer.distributor)) return undefined;
-    // Preparation reserves an ID locally, not stock on-chain. getTransfer reverts for unknown IDs.
-    // Only a confirmed creation event makes a product transfer readable; log failures still fail.
-    const productShipmentRecorded =
-      offer.kind !== 2 ||
-      !offer.shipmentId ||
-      (await gateway.events('custody', 'TransferCreated')).some((event) =>
-        same(event.transferId, offer.shipmentId),
-      );
-    // Keep the saved attempt intact, but do not present its prepared ID as a recorded shipment.
-    if (!productShipmentRecorded) delete offer.shipmentId;
-    if (offer.shipmentId && productShipmentRecorded) {
+    // Nothing is saved before the handoff is on chain, so only the chain says whether it happened.
+    // Older records may hold a prepared ID and time that were never confirmed.
+    const candidate =
+      offer.status === 'REJECTED'
+        ? undefined
+        : (offer.shipmentId ??
+          (offer.status === 'SCHEDULED'
+            ? this.shipmentIdFor(offer.sender, offer.dispatchOperationId ?? offer.operationId)
+            : undefined));
+    delete offer.shipmentId;
+    delete offer.dispatchOccurredAt;
+    // getTransfer reverts for unknown IDs; only a creation event makes it readable.
+    const recorded =
+      candidate &&
+      (offer.kind !== 2 ||
+        (await gateway.events('custody', 'TransferCreated')).some((event) =>
+          same(event.transferId, candidate),
+        ));
+    if (candidate && recorded) {
       const shipment = await gateway.read(
         offer.kind === 1 ? 'delivery' : 'custody',
         offer.kind === 1 ? 'getRoadShipment' : 'getTransfer',
-        [offer.shipmentId],
+        [candidate],
       );
       if (
         same(shipment.sender, offer.sender) &&
@@ -179,12 +187,19 @@ export class CustodyOffers {
         const from =
           offer.kind === 1
             ? shipment.fromLocation
-            : await gateway.read('custody', 'dispatchLocation', [offer.shipmentId]);
+            : await gateway.read('custody', 'dispatchLocation', [candidate]);
         const to =
           offer.kind === 1
             ? shipment.toLocation
-            : await gateway.read('custody', 'receivingLocation', [offer.shipmentId]);
+            : await gateway.read('custody', 'receivingLocation', [candidate]);
         if (!same(from, offer.fromLocation) || !same(to, offer.toLocation)) return undefined;
+        offer.shipmentId = candidate;
+        // A product transfer's dispatchedAt is the mined time; the reported handoff is separate.
+        offer.dispatchOccurredAt = Number(
+          offer.kind === 1
+            ? shipment.dispatchedAt
+            : await gateway.read('custody', 'reportedDispatchAt', [candidate]),
+        );
         offer.status =
           Number(shipment.status) === (offer.kind === 1 ? 3 : 2) ? 'RECEIVED' : 'DISPATCHED';
       } else if (Number(shipment.status) > 0)
@@ -193,7 +208,6 @@ export class CustodyOffers {
           'The recorded shipment does not match this custody request.',
           503,
         );
-      else delete offer.shipmentId;
     }
     if (
       !['DISPATCHED', 'RECEIVED', 'REJECTED'].includes(offer.status) &&
@@ -495,14 +509,8 @@ export class CustodyOffers {
           'The Distributor must arrange the pickup vehicle and expected warehouse arrival first.',
           409,
         );
-      // The handoff is recorded when the sender confirms it.
-      if (offer.dispatchOperationId && offer.dispatchOccurredAt === undefined)
-        throw new CustodyOfferError(
-          'HANDOFF_TIME_RECOVERY_REQUIRED',
-          'This earlier prepared handoff has no saved physical timestamp. Ask the API operator to recover the time from its original calldata before retrying; do not replace it with the current time.',
-          409,
-        );
-      const occurredAt = offer.dispatchOccurredAt ?? Math.floor(Date.now() / 1000);
+      // The handoff is recorded when the sender confirms it; only the chain keeps that time.
+      const occurredAt = Math.floor(Date.now() / 1000);
       if (expectedAt <= occurredAt || expectedAt <= Date.now() / 1000)
         throw new CustodyOfferError(
           'ARRIVAL_TIME_PASSED',
@@ -510,12 +518,6 @@ export class CustodyOffers {
           409,
         );
       const operationId = offer.dispatchOperationId ?? offer.operationId;
-      const shipmentId = this.shipmentIdFor(session.address, operationId);
-      if (offer.dispatchOccurredAt === undefined) {
-        offer.dispatchOccurredAt = occurredAt;
-        offer.dispatchOperationId = operationId;
-        await this.save(offer);
-      }
       const input = {
         vehicle,
         occurredAt,
@@ -549,9 +551,6 @@ export class CustodyOffers {
         );
       await this.dependencies.proofCheck(sessionId, current);
       signal?.throwIfAborted();
-      offer.dispatchOperationId = operationId;
-      offer.shipmentId = shipmentId;
-      await this.save(offer);
       return { ...prepared, offerId };
     });
   }

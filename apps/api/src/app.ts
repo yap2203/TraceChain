@@ -1164,7 +1164,7 @@ function createDefaultIngredientBatchService(
     saveAttachment: (record) => resolveRepository().saveAttachment!(record),
     find: (batchId) => resolveRepository().find(batchId),
     listForSupplier: (wallet) => resolveRepository().listForSupplier(wallet),
-    save: (record) => resolveRepository().save(record),
+    save: (record, replaces) => resolveRepository().save(record, replaces),
   };
   return new IngredientBatchService({
     agentProvider,
@@ -1257,7 +1257,7 @@ function createDefaultProductionFlowService(
     saveAttachment: (record) => resolveIngredientRepository().saveAttachment!(record),
     find: (input) => resolveIngredientRepository().find(input),
     listForSupplier: (input) => resolveIngredientRepository().listForSupplier(input),
-    save: (input) => resolveIngredientRepository().save(input),
+    save: (input, replaces) => resolveIngredientRepository().save(input, replaces),
   };
   return new ProductionFlowService({
     walletCompanyExchange: true,

@@ -55,6 +55,7 @@ it('persists owner-only product presentation separately and preserves it across 
   const png =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   const f = fixture(seller, true, CompanyRole.MANUFACTURER);
+  remoteUploads(f);
   const previousRead = f.gateway.read.getMockImplementation()!;
   let media = { contentHash: ZeroHash, encryptedCid: '', updatedAt: '0' };
   f.gateway.read.mockImplementation(async (contract, method, args) =>
@@ -86,8 +87,10 @@ it('persists owner-only product presentation separately and preserves it across 
     .expect(200);
   publish();
   const key = id(`catalogue-media:product:${batchId.toLowerCase()}`);
-  const record = await f.repository.findPrivate('products', key);
-  const content = JSON.parse(await f.store.decrypt(record!.payload));
+  const uploaded = () => JSON.parse(f.store.encryptAndStore.mock.calls.at(-1)![0] as string);
+  // Nothing is stored locally: a cancelled transaction leaves the confirmed copy untouched.
+  expect(await f.repository.findPrivate('products', key)).toBeUndefined();
+  const content = uploaded();
   expect(content.presentation).toEqual({
     description: input.description,
     category: input.category,
@@ -108,10 +111,7 @@ it('persists owner-only product presentation separately and preserves it across 
     .post(`/api/orders/catalogue/products/${batchId}/image`)
     .send({ data: png, fileName: 'replacement.png', mimeType: 'image/png' })
     .expect(200);
-  const replaced = await f.repository.findPrivate('products', key);
-  expect(JSON.parse(await f.store.decrypt(replaced!.payload)).presentation).toEqual(
-    content.presentation,
-  );
+  expect(uploaded().presentation).toEqual(content.presentation);
   await request(f.app).get(`/api/orders/catalogue/products/${batchId}/image`).expect(200);
   f.auth.getSession.mockResolvedValue({
     authenticated: true,
@@ -937,6 +937,35 @@ describe('warehouse-first transport preparation', () => {
       false,
     );
   });
+  it('finishes a proof request whose delivery contract step was cancelled', async () => {
+    const f = fixture(outsider, true, CompanyRole.DISTRIBUTOR),
+      previous = f.gateway.read.getMockImplementation()!;
+    let anchored = id('none');
+    f.gateway.read.mockImplementation(async (contract, method) =>
+      method === 'reviewPolicy'
+        ? 1
+        : method === 'getRoadShipment'
+          ? { leg: 1, sender: seller, recipient: outsider, batchId }
+          : method === 'get'
+            ? { stage: 2, distributor: outsider, identityChallenge: anchored }
+            : previous(contract, method),
+    );
+    const challengeHash = id('challenge');
+    const status = vi.fn().mockResolvedValue({
+      status: 'REQUESTED',
+      challengeHash,
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+    });
+    Object.assign(f.service, { flow: { getCompanyIdentityProofStatus: status } });
+    const act = (action: 'status' | 'finish') =>
+      f.service.identity('session', id('custody-offer'), { action }, true);
+    await expect(act('status')).resolves.toMatchObject({ unfinished: true });
+    await expect(act('finish')).resolves.toHaveProperty('transaction');
+    expect(f.gateway.prepare).toHaveBeenCalledTimes(1);
+    anchored = challengeHash;
+    await expect(act('status')).resolves.not.toHaveProperty('unfinished');
+    await expect(act('finish')).resolves.toEqual({ state: 'COMPLETE' });
+  });
   it('prepares custody decisions and Supplier arrangement only through the updated child contract', async () => {
     const f = fixture(seller, true, CompanyRole.SUPPLIER),
       previous = f.gateway.read.getMockImplementation()!;
@@ -1351,6 +1380,18 @@ function fixture(
     createOrdersRouter(() => service, 'session'),
   );
   return { app, gateway, service, store, repository, auth };
+}
+/** Serves each upload back by its CID, as IPFS does. */
+function remoteUploads(f: ReturnType<typeof fixture>) {
+  const uploads = new Map<string, string>();
+  f.store.encryptAndStore.mockImplementation(async (text) => {
+    const cid = uploads.size ? `encrypted-cid-${uploads.size}` : 'encrypted-cid';
+    uploads.set(cid, text);
+    return { cid, payload: { ciphertext: text } };
+  });
+  Object.assign(f.store, {
+    retrieveAndDecrypt: vi.fn(async (cid: string) => uploads.get(cid)),
+  });
 }
 describe('Supplier inventory read scope', () => {
   it('serves an approved company logo from the encrypted application source without a local media record', async () => {
@@ -1943,6 +1984,7 @@ describe('order API and private metadata', () => {
 
   it('stores and serves an authorized Supplier image without exposing storage references', async () => {
     const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    remoteUploads(f);
     const uploaded = await request(f.app)
       .post(`/api/orders/catalogue/ingredients/${batchId}/image`)
       .send({ data: png, fileName: 'cocoa.png', mimeType: 'image/png' })
@@ -2039,6 +2081,7 @@ describe('order API and private metadata', () => {
 
   it('stores and serves an authorized Manufacturer product image without exposing storage references', async () => {
     const f = fixture(buyer, true, CompanyRole.MANUFACTURER);
+    remoteUploads(f);
     const read = f.gateway.read.getMockImplementation()!;
     const events = f.gateway.events.getMockImplementation()!;
     const productBatchId = id('PRODUCT-001');
@@ -2241,6 +2284,7 @@ describe('order API and private metadata', () => {
 
   it('returns only whitelisted catalogue media and verified company presentation fields', async () => {
     const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    remoteUploads(f);
     await request(f.app)
       .post(`/api/orders/catalogue/ingredients/${batchId}/image`)
       .send({ data: png, fileName: 'ingredient.png', mimeType: 'image/png' })
@@ -2288,6 +2332,7 @@ describe('order API and private metadata', () => {
   });
   it('prepares a version-checked listing edit and reads only the hash-matched public fields', async () => {
     const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    remoteUploads(f);
     await request(f.app)
       .post('/api/orders/prepare')
       .send({
@@ -2372,6 +2417,7 @@ describe('order API and private metadata', () => {
   });
   it('records decisions only for an open seller-owned request and prevents repeated decisions', async () => {
     const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    remoteUploads(f);
     const response = await request(f.app)
       .post('/api/orders/prepare')
       .send({
@@ -2994,7 +3040,7 @@ describe('order API and private metadata', () => {
     expect(args[3][2]).toBe('200000');
     expect(args[3][3]).toBe(encodeBytes32String('litre'));
   });
-  it('rejects replaying an operation ID with a different encrypted request', async () => {
+  it('lets a cancelled request be retried with changed values', async () => {
     const { service } = fixture();
     const body = {
       action: 'request' as const,
@@ -3008,9 +3054,9 @@ describe('order API and private metadata', () => {
       note: 'Original',
     };
     await service.prepare('session', body);
-    await expect(service.prepare('session', { ...body, note: 'Changed' })).rejects.toMatchObject({
-      code: 'OPERATION_CONFLICT',
-    });
+    await expect(service.prepare('session', { ...body, note: 'Changed' })).resolves.toHaveProperty(
+      'transaction',
+    );
   });
   it('rejects wrong-batch order evidence and cross-company identity requests', async () => {
     const { service } = fixture();
@@ -3474,4 +3520,115 @@ it('does not advertise complete counts before the confirmed event watermark reac
     (await request(f.app).get('/api/orders/action-counts?minimumBlock=11').expect(200)).body
       .updating,
   ).toBe(false);
+});
+
+describe('nothing private is saved before chain confirmation', () => {
+  it('accepts a second confirmed listing edit', async () => {
+    const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    const read = f.gateway.read.getMockImplementation()!;
+    let metadataHash = ZeroHash;
+    f.gateway.read.mockImplementation(async (c, m, args?: unknown[]) =>
+      m === 'getListing'
+        ? { metadataHash, encryptedCid: '', archived: false }
+        : (read as (...input: unknown[]) => Promise<unknown>)(c, m, args),
+    );
+    const edit = (name: string) =>
+      f.service.prepare('session', {
+        action: 'ingredient-update',
+        operationId,
+        batchId,
+        expectedHash: metadataHash,
+        name,
+        category: 'Cocoa',
+        description: '',
+        price: '1.00',
+        currency: 'MYR',
+      } as never);
+    await edit('First');
+    metadataHash = (f.gateway.prepare.mock.calls.at(-1)![3] as string[])[2]!;
+    await expect(edit('Second')).resolves.toHaveProperty('transaction');
+    expect(f.repository.savePrivate).not.toHaveBeenCalled();
+  });
+  it('lets a cancelled decision be changed', async () => {
+    const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    const decide = (decision: 1 | 2, reason: string) =>
+      f.service.prepare('session', {
+        action: 'decide-request',
+        operationId,
+        orderId,
+        decision,
+        reason,
+      } as never);
+    await decide(2, 'Out of stock');
+    await expect(decide(1, 'Restocked')).resolves.toHaveProperty('transaction');
+    expect(f.repository.savePrivate).not.toHaveBeenCalled();
+  });
+});
+
+describe('only chain-anchored data is shown', () => {
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  it('hides a cancelled company logo upload', async () => {
+    const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    await request(f.app)
+      .post(`/api/orders/branding/${seller}/logo`)
+      .send({ data: png, fileName: 'logo.png', mimeType: 'image/png' })
+      .expect(200);
+    await request(f.app).get(`/api/orders/branding/${seller}/logo`).expect(404);
+    expect(f.repository.savePrivate).not.toHaveBeenCalled();
+  });
+  it('does not list a local proof request the chain never recorded', async () => {
+    const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    Object.assign(f.repository, {
+      listEvidence: vi.fn().mockResolvedValue([
+        {
+          requestId: id('cancelled'),
+          requester: buyer,
+          supplier: seller,
+          orderContext: true,
+          identityProof: { purpose: 'Cancelled', expiresAt: 2000000000, status: 'REQUESTED' },
+        },
+      ]),
+    });
+    Object.assign(f.service, {
+      flow: {
+        companyIdentityProofOutcome: vi
+          .fn()
+          .mockRejectedValue(
+            Object.assign(new Error(), { code: 'REQUEST_NOT_FOUND', status: 404 }),
+          ),
+      },
+    });
+    f.gateway.read.mockResolvedValue({ buyer, seller });
+    expect((await f.service.informationRequests('session')).requests).toEqual([]);
+  });
+});
+
+it('sends the registry proof request before the one-time delivery challenge', async () => {
+  const f = fixture(seller, true, CompanyRole.SUPPLIER);
+  const expiresAt = Math.floor(Date.now() / 1000) + 600;
+  const reference = { chainId: 31337, to: buyer, data: '0xregistry', value: '0x0' };
+  Object.assign(f.service, {
+    deliveryReference: async () => ({
+      contract: 'delivery',
+      order: { seller: outsider, buyer, proposedBatch: batchId, expiresAt: expiresAt + 600 },
+      delivery: { stage: 2, distributor: seller },
+    }),
+    flow: {
+      startOrderIdentity: async () => ({
+        challenge: 'c',
+        expiresAt,
+        referenceTransaction: reference,
+      }),
+    },
+  });
+  const result = await f.service.identity(
+    'session',
+    orderId,
+    { action: 'request', purpose: 'Check', expiresAt },
+    true,
+  );
+  expect(result).toMatchObject({
+    transaction: { data: '0xregistry', nextTransactions: [{ data: '0x1234' }] },
+  });
 });
