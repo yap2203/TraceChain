@@ -532,7 +532,7 @@ export function ShipmentsWorkspace({
       Number(entry.delivery.stage) >= 2 &&
       Number(entry.delivery.stage) <= 5,
   );
-  const order = ready.find((entry) => entry.orderId === orderId);
+  const order = ready.find((entry) => same(entry.orderId, orderId));
   const trackedOrder = data?.orders.find(
     (entry) => same(entry.orderId, initialOrderId) && entry.custodyOrder,
   );
@@ -683,15 +683,21 @@ export function ShipmentsWorkspace({
         occurredAt: at,
         expectedAt: expected,
       });
+      const refreshed = await load(true).catch(() => undefined);
       setView('shipments');
-      navigateShipment(result.resultId);
+      if (refreshed?.logistics?.shipments?.some((entry) => same(entry.shipmentId, result.resultId))) {
+        navigateShipment(result.resultId);
+      } else {
+        navigateShipment('');
+        setNotice('Dispatch confirmed on-chain.');
+      }
     });
-  const compose = (type: 'ingredient' | 'product') => {
+  const compose = (type: 'ingredient' | 'product', nextOrderId = '') => {
     setKind(type);
     setView('transfer');
     navigateShipment('');
     setBatchId('');
-    setOrderId('');
+    setOrderId(nextOrderId);
     setFrom('');
     setDistributor('');
     setRecipient('');
@@ -1527,11 +1533,7 @@ export function ShipmentsWorkspace({
             }
             onBack={() => setReviewDeliveryOrderId('')}
             onRefresh={() => void run(load)}
-            onRecordDispatch={() => {
-              setReviewDeliveryOrderId('');
-              compose('ingredient');
-              setOrderId(reviewDeliveryOrder.orderId);
-            }}
+            onRecordDispatch={() => compose('ingredient', reviewDeliveryOrder.orderId)}
           />
         )}
       {view === 'shipments' &&
@@ -1586,10 +1588,7 @@ export function ShipmentsWorkspace({
                 locationName={label}
                 locationDisplayName={cardLocationName}
                 onReviewOrder={setReviewDeliveryOrderId}
-                onRecordOrder={(deliveryOrderId) => {
-                  compose('ingredient');
-                  setOrderId(deliveryOrderId);
-                }}
+                onRecordOrder={(deliveryOrderId) => compose('ingredient', deliveryOrderId)}
                 onReviewShipment={(shipmentId) => {
                   navigateShipment(shipmentId);
                   setView('shipments');
@@ -1618,12 +1617,7 @@ export function ShipmentsWorkspace({
                             {BigInt(entry.requested) - BigInt(entry.custodyOrder.dispatched)}{' '}
                             {entry.custodyOrder.unit}
                           </span>
-                          <Btn
-                            onClick={() => {
-                              compose('ingredient');
-                              setOrderId(entry.orderId);
-                            }}
-                          >
+                          <Btn onClick={() => compose('ingredient', entry.orderId)}>
                             Record physical dispatch
                           </Btn>
                         </div>
