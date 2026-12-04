@@ -28,6 +28,10 @@ export default defineConfig({
             version: '0.8.34',
             settings: { optimizer: { enabled: true, runs: 1 }, viaIR: true },
           },
+          'contracts/traceability/IngredientDelivery.sol': {
+            version: '0.8.34',
+            settings: { optimizer: { enabled: true, runs: 1 }, viaIR: true },
+          },
         },
       },
       production: {
@@ -37,6 +41,10 @@ export default defineConfig({
         ],
         overrides: {
           'contracts/traceability/SupplyChainOrders.sol': {
+            version: '0.8.34',
+            settings: { optimizer: { enabled: true, runs: 1 }, viaIR: true },
+          },
+          'contracts/traceability/IngredientDelivery.sol': {
             version: '0.8.34',
             settings: { optimizer: { enabled: true, runs: 1 }, viaIR: true },
           },

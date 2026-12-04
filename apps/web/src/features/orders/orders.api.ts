@@ -512,3 +512,63 @@ export async function imageFilePayload(file: File): Promise<CatalogueImageUpload
 }
 export const prepareLogistics = (input: Record<string, unknown>) =>
   request<{ resultId: string; transaction: PreparedTransaction }>('/logistics/prepare', input);
+
+export interface AttachedCompanyCredentialView {
+  wallet: string;
+  roleLabel: string;
+  credentialId: string | null;
+  attached: boolean;
+  status: 'ACTIVE' | 'SUSPENDED' | 'REVOKED' | 'EXPIRED' | 'UNAVAILABLE' | null;
+  companyName?: string;
+  registrationNumber?: string;
+  companyRole?: string;
+  issuer?: string;
+  issuedAt?: string;
+  expiresAt?: string;
+  did?: string;
+}
+
+export async function attachCompanyCredential(input: {
+  target: 0 | 1 | 2;
+  resourceId: string;
+  credentialId: string;
+  actor: string;
+}) {
+  const prepared = await request<{ resultId: string; transaction: PreparedTransaction }>(
+    '/prepare',
+    {
+      action: 'attach-company-credential',
+      operationId: crypto.randomUUID(),
+      target: input.target,
+      resourceId: input.resourceId,
+      credentialId: input.credentialId,
+    },
+  );
+  await submitProductionTransaction(prepared.transaction, input.actor);
+  invalidateOrderCaches();
+  return prepared;
+}
+
+export async function attachTransferCompanyCredential(input: {
+  transferId: string;
+  credentialId: string;
+  actor: string;
+}) {
+  const response = await fetch(`${base}/api/custody-transfers/transactions/attach-credential`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      transferId: input.transferId,
+      credentialId: input.credentialId,
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(apiErrorMessage(payload, 'Could not prepare credential attachment.'));
+  }
+  await submitProductionTransaction(payload.transaction as PreparedTransaction, input.actor);
+  invalidateOrderCaches();
+  return payload;
+}

@@ -188,6 +188,9 @@ contract IngredientDelivery {
         emit RoadShipmentDispatched(input.shipmentId, input.referenceId, 2);
     }
     function getRoadShipment(bytes32 shipmentId) external view returns (RoadShipment memory) { return roadShipments[shipmentId]; }
+    function parties(uint8 t, bytes32 k) external view returns (address, address) {
+        return t == 1 ? (roadShipments[k].sender, roadShipments[k].recipient) : (positions[k].supplier, positions[k].distributor);
+    }
     function receiveRoadShipment(bytes32 receiptId, bytes32 shipmentId, uint256 quantity, uint64 occurredAt) external {
         receiveRoadShipmentWithVehicle(receiptId, shipmentId, quantity, occurredAt, "");
     }
@@ -245,6 +248,7 @@ contract IngredientDelivery {
         if (shipment.leg == 1) return Context(shipment.sender, shipment.recipient, shipment.batchId, shipment.quantity, ingredients.getBatch(shipment.batchId).expiresAt, shipment.status >= 3 ? 3 : 1);
         (c.seller,c.buyer,c.batchId,c.quantity,c.expiresAt,c.status) = orders.deliveryOrderContext(orderId);
     }
+    function _clearId(Record storage r) private { delete r.identityChallenge; delete r.identityCredentialHash; delete r.identityValidUntil; }
     function get(bytes32 orderId) public view returns (Record memory result) {
         result = records[orderId]; Context memory c = context(orderId);
         if ((result.stage == 1 && block.timestamp >= result.assignmentDeadline) ||
@@ -281,13 +285,13 @@ contract IngredientDelivery {
             if (actor != c.seller || !stakeholders.isAuthorized(actor, 2) || !stakeholders.hasPermission(actor, keccak256('REGISTER_INGREDIENT')) || !stakeholders.isAuthorized(distributor, 4) || !stakeholders.isAuthorized(c.buyer, 3)) revert Unauthorized();
             if (stage != 1) revert InvalidState();
             r.distributor = distributor; r.stage = 2;
-            delete r.identityChallenge; delete r.identityCredentialHash; delete r.identityValidUntil;
+            _clearId(r);
         } else {
             if (actor != r.distributor || !stakeholders.isAuthorized(actor, 4) || !stakeholders.hasPermission(actor, keccak256('RECEIVE_TRANSFER'))) revert Unauthorized();
             if (action == 2 || action == 3) {
                 if (stage != 2 && !(action == 3 && stage == 3)) revert InvalidState();
                 r.stage = action == 2 ? 3 : 1; r.acceptedAt = action == 2 ? uint64(block.timestamp) : 0;
-                if (action == 3) { r.distributor = address(0); delete r.identityChallenge; delete r.identityCredentialHash; delete r.identityValidUntil; }
+                if (action == 3) { r.distributor = address(0); _clearId(r); }
             } else if (action == 4) {
                 if ((stage != 2 && stage != 3) || challenge == bytes32(0) || validUntil <= block.timestamp || validUntil > c.expiresAt || r.identityValidUntil > block.timestamp) revert InvalidState();
                 r.identityChallenge = challenge; r.identityCredentialHash = bytes32(0); r.identityValidUntil = validUntil;

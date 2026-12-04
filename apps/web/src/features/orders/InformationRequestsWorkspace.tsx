@@ -222,6 +222,7 @@ export function InformationRequestsWorkspace({
     direction,
     'company-evidence-pagination',
   );
+
   const actionCount = directionRows.filter(
     (row) => requestGroup(row, direction) === 'action',
   ).length;

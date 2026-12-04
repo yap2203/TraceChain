@@ -68,6 +68,8 @@ import { EvidenceRequestModal } from './EvidenceRequestModal';
 import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
 import { IngredientCredentialPanel, ProductCredentialPanel } from './ProductCredentialPanel';
+import { OptionalCompanyVcSection } from './OptionalCompanyVcSection';
+import { attachCompanyCredential } from './orders.api';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { ManufacturerIngredientOrderDetail } from './ManufacturerIngredientOrderDetail';
 import {
@@ -349,7 +351,11 @@ export function OrdersPage({
     });
     await submitProductionTransaction(prepared.transaction, data!.actor);
   };
-  const submit = (action: string, values: Record<string, unknown>) =>
+  const submit = (
+    action: string,
+    values: Record<string, unknown>,
+    attachCredentialId?: string | null,
+  ) =>
     run(async () => {
       const ownerScope = authRequestScope();
       if (action === 'request' && binding && pendingRequestFor(binding)) {
@@ -386,6 +392,16 @@ export function OrdersPage({
             transactionHash: receipt?.hash ?? pending.transactionHash,
           };
           trackRequest(pending);
+          if (attachCredentialId && receipt?.status === 1) {
+            if (ownerScope === authRequestScope())
+              setRequestPhase('Confirm Company Role VC attachment in MetaMask…');
+            await attachCompanyCredential({
+              target: 0,
+              resourceId: prepared.resultId,
+              credentialId: attachCredentialId,
+              actor: binding.wallet,
+            });
+          }
         } catch (cause) {
           const failure = cause as { code?: string; phase?: string };
           if (
@@ -447,18 +463,20 @@ export function OrdersPage({
     [0, 1].includes(Number(order.decision?.status)) &&
     (seller || buyer) &&
     !evidenceOnly && (
-      <IngredientCredentialPanel
-        onResolved={resolveBatchPreview}
-        compact
-        issuerName={order.sellerName}
-        holderName={order.buyerName}
-        key={order.orderId}
-        orderId={order.orderId}
-        actor={data.actor}
-        seller={seller}
-        revision={data}
-        busy={busy}
-      />
+      <>
+        <IngredientCredentialPanel
+          onResolved={resolveBatchPreview}
+          compact
+          issuerName={order.sellerName}
+          holderName={order.buyerName}
+          key={order.orderId}
+          orderId={order.orderId}
+          actor={data.actor}
+          seller={seller}
+          revision={data}
+          busy={busy}
+        />
+      </>
     );
   // The contracts need a second seller transaction before the Distributor can dispatch.
   const productRoute = {
@@ -752,20 +770,24 @@ export function OrdersPage({
               : undefined
           }
           onQuantityRequest={(selectedItem, input) =>
-            submit('request', {
-              itemId: selectedItem.itemId,
-              batchId: input.batchId ?? selectedItem.batches[0],
-              kind: Number(selectedItem.kind),
-              requestOnly: true,
-              quantity: input.quantity,
-              unit: selectedItem.unit,
-              expiresAt: Math.floor(Date.parse(input.deadline) / 1000),
-              evidenceRequired: false,
-              note: input.note,
-              ...(input.location ? { location: input.location } : {}),
-              ...(input.positionId ? { positionId: input.positionId } : {}),
-              ...(input.custodySource ? { custodySource: input.custodySource } : {}),
-            })
+            submit(
+              'request',
+              {
+                itemId: selectedItem.itemId,
+                batchId: input.batchId ?? selectedItem.batches[0],
+                kind: Number(selectedItem.kind),
+                requestOnly: true,
+                quantity: input.quantity,
+                unit: selectedItem.unit,
+                expiresAt: Math.floor(Date.parse(input.deadline) / 1000),
+                evidenceRequired: false,
+                note: input.note,
+                ...(input.location ? { location: input.location } : {}),
+                ...(input.positionId ? { positionId: input.positionId } : {}),
+                ...(input.custodySource ? { custodySource: input.custodySource } : {}),
+              },
+              input.companyCredentialId,
+            )
           }
           onEvidenceRequest={(selectedItem, input) =>
             run(async () => {
@@ -997,6 +1019,19 @@ export function OrdersPage({
                     />
                   </OrderDetailRegion>
                 )}
+                <OrderDetailRegion area="credential">
+                  <OptionalCompanyVcSection
+                    key={`attach-order-${order.orderId}`}
+                    resourceType="ORDER"
+                    resourceId={order.orderId}
+                    actor={data.actor}
+                    credentials={order.companyCredentials}
+                    onAttached={async () => {
+                      await load();
+                    }}
+                    onRequestVp={() => setCompanyRequestOpen(true)}
+                  />
+                </OrderDetailRegion>
                 {order.custodyOrder && !manufacturerIngredientDetail && (
                   <OrderDetailRegion area="action">
                     <section className="grid gap-[12px] rounded-lg border border-[var(--c-border)] p-[16px]">

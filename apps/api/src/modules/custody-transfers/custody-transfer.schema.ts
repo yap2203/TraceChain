@@ -49,6 +49,13 @@ export const resolveDiscrepancyRequestSchema = z
   })
   .strict();
 
+export const attachTransferCredentialRequestSchema = z
+  .object({
+    credentialId: z.string().regex(/^0x[0-9a-fA-F]{64}$/, 'A bytes32 credential ID is required.'),
+    transferId: transferIdParameterSchema.shape.transferId,
+  })
+  .strict();
+
 function quantity() {
   return z
     .string()

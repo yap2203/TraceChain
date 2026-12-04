@@ -7,4 +7,5 @@ interface ICredentialRegistry {
   function credentialIssuer(bytes32 credentialId) external view returns (address);
   function credentialTypeOf(bytes32 credentialId) external view returns (uint8);
   function isCredentialValid(bytes32 credentialId) external view returns (bool);
+  function isValidCompanyRoleCredential(bytes32 credentialId, address subject) external view returns (bool);
 }

@@ -49,6 +49,12 @@ export class CustodyTransferController {
     );
   };
 
+  prepareAttachCredential = async (request: Request, response: Response, next: NextFunction) => {
+    await this.respond(request, response, next, () =>
+      this.service.prepareAttachCredential(this.session(request), request.body),
+    );
+  };
+
   getPrivateEvidence = async (request: Request, response: Response, next: NextFunction) => {
     await this.respond(request, response, next, () =>
       this.service.getPrivateEvidence(this.session(request), request.params),

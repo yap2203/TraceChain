@@ -15,6 +15,7 @@ export interface ResolvedCustodyTransfer {
   status: 1 | 2 | 3 | 4 | 5;
   transferId: string;
   usable: string;
+  companyCredentials?: import('../orders/orders.api').AttachedCompanyCredentialView[];
 }
 
 export interface PreparedReceiptConfirmation {

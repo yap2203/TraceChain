@@ -11,6 +11,7 @@ import { reportError } from '../../components/ui/feedback';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { getOrders, type OrderRecord, type OrdersState } from './orders.api';
 import { ReadModelStatus } from './ReadModelStatus';
+import { OptionalCompanyVcSection } from './OptionalCompanyVcSection';
 import { formatOperationalQuantity } from '../workspaces/shared/operational-format';
 import {
   Alert,
@@ -600,6 +601,15 @@ function CustodyInventoryDetail({
           <p>No related shipments are available.</p>
         )}
       </section>
+      {entry.positionId && (
+        <OptionalCompanyVcSection
+          key={`attach-custody-${entry.positionId}`}
+          resourceType="CUSTODY_POSITION"
+          resourceId={entry.positionId}
+          actor={data.actor}
+          credentials={entry.companyCredentials}
+        />
+      )}
       <TechnicalDetails
         fields={[
           { label: 'Original batch ID', value: entry.batchId },

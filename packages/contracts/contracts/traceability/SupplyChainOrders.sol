@@ -28,21 +28,24 @@ contract SupplyChainOrders {
         Order storage order = orders[orderId];
         return (order.seller, order.buyer, requestedBatch[orderId], order.requested, order.expiresAt, order.status);
     }
+    function _onlyDelivery() private view { if (msg.sender != address(ingredientDelivery)) revert Unauthorized(); }
     function reserveDeliveryStock(bytes32 orderId, uint256 quantity) external {
-        if (msg.sender != address(ingredientDelivery)) revert Unauthorized();
+        _onlyDelivery();
         ingredients.reserveSupply(requestedBatch[orderId], quantity, false);
     }
     function finalizeExpiredDelivery(bytes32 orderId) external {
-        if (msg.sender != address(ingredientDelivery)) revert Unauthorized();
+        _onlyDelivery();
         orders[orderId].status = 3; emit OrderChanged(orderId, 3);
     }
     mapping(bytes32 => bytes32) public requestedBatch;
     mapping(bytes32 => uint256) public approvedReceivedQuantity;
     mapping(bytes32 => bool) public approvedReceiptUsed;
     event ApprovedIngredientReceived(bytes32 indexed receiptId, bytes32 indexed orderId, bytes32 indexed batchId, address manufacturer, bytes32 location, uint256 quantity, uint64 occurredAt, uint64 recordedAt);
+    function _auth(address a, uint8 r) private view { if (!stakeholders.isAuthorized(a, r)) revert Unauthorized(); }
     function confirmApprovedIngredientReceipt(bytes32 receiptId, bytes32 orderId, uint256 quantity, bytes32 location, uint64 occurredAt) external {
         Order storage order = orders[orderId];
-        if (order.buyer != msg.sender || !stakeholders.isAuthorized(msg.sender, 3)) revert Unauthorized();
+        if (order.buyer != msg.sender) revert Unauthorized();
+        _auth(msg.sender, 3);
         bytes32 batchId = requestedBatch[orderId];
         uint8 deliveryStage = ingredientDelivery.stageOf(orderId);
         if (!requestOnly[orderId] || requestDecision[orderId].status != 1 || order.status != 1 || (ingredientDeliveryRequired[orderId] && deliveryStage != 4) || (deliveryStage == 0 ? order.expiresAt <= block.timestamp : deliveryStage != 4) || items[order.itemId].kind != 1 || batchId == bytes32(0)) revert InvalidState();
@@ -75,6 +78,7 @@ contract SupplyChainOrders {
         bool evidenceRequired; bool identityRequired; bytes32 identityChallenge;
         bytes32 identityCredentialHash; uint64 identityValidUntil; bytes32 detailsHash; string detailsCid;
     }
+    mapping(bytes32 => mapping(address => bytes32)) public attachedCredentials;
     struct Shipment {
         bytes32 orderId; bytes32 batchId; address sender; address recipient;
         uint256 quantity; bytes32 fromLocation; bytes32 toLocation;
@@ -117,6 +121,7 @@ contract SupplyChainOrders {
     event IdentityRequested(bytes32 indexed orderId, bytes32 challenge, bytes32 purposeHash, bytes32 claimsHash, uint64 expiresAt, bool required);
     event IdentityAttested(bytes32 indexed orderId, bytes32 presentationHash, bytes32 credentialHash, uint64 validUntil, string presentationCid);
     event EvidenceLinked(bytes32 indexed orderId, bytes32 indexed evidenceId);
+    event OrderCredentialAttached(bytes32 indexed orderId, address indexed company, bytes32 indexed credentialId);
     event CorrectionAppended(bytes32 indexed correctionId, bytes32 indexed originalId, address indexed actor, bytes32 reasonHash, bytes32 valuesHash, string valuesCid, uint64 occurredAt, uint64 recordedAt, bool reconciliationRequired);
 
     constructor(address stakeholder, address ingredient, address product, address evidenceRegistry, address custodyRegistry) {
@@ -134,7 +139,8 @@ contract SupplyChainOrders {
     function listItem(bytes32 itemId, string calldata name, uint8 kind, bytes32 batchId, bytes32 metadataHash) external {
         if (itemId == bytes32(0) || bytes(name).length == 0 || bytes(name).length > 160 || metadataHash == bytes32(0)) revert InvalidInput();
         (address seller, bytes32 unit,) = ingredientDelivery.source(kind, batchId);
-        if (seller != msg.sender || !stakeholders.isAuthorized(msg.sender, kind == 1 ? 2 : 3)) revert Unauthorized();
+        if (seller != msg.sender) revert Unauthorized();
+        _auth(msg.sender, kind == 1 ? 2 : 3);
         Item storage item = items[itemId];
         if (item.seller != address(0) && (item.seller != msg.sender || item.kind != kind || item.unit != unit)) revert InvalidInput();
         if (batchItem[batchId] != bytes32(0) && batchItem[batchId] != itemId) revert InvalidState();
@@ -171,7 +177,7 @@ contract SupplyChainOrders {
         if (items[itemId].kind != kind) revert InvalidInput();
     }
     function settleCustodyStock(bytes32 orderId, bytes32 batchId, address recipient, bytes32 location, uint256 quantity) external {
-        if (msg.sender != address(ingredientDelivery)) revert Unauthorized();
+        _onlyDelivery();
         if (recipient == address(0)) ingredients.reserveSupply(batchId, quantity, false);
         else if (recipient == ingredients.getBatch(batchId).supplier) ingredients.reserveSupply(batchId, quantity, true);
         else {
@@ -190,7 +196,7 @@ contract SupplyChainOrders {
         address buyer = msg.sender == address(ingredientDelivery) ? ingredientDelivery.pendingBuyer() : msg.sender;
         Item storage item = items[itemId];
         uint8 buyerRole = item.kind == 1 ? 3 : 5;
-        if (!stakeholders.isAuthorized(buyer, buyerRole) || !stakeholders.isAuthorized(item.seller, item.kind == 1 ? 2 : 3)) revert Unauthorized();
+        _auth(buyer, buyerRole); _auth(item.seller, item.kind == 1 ? 2 : 3);
         if (!item.active || orders[orderId].buyer != address(0) || orderId == bytes32(0) || quantity == 0 ||
             item.unit != unit || expiresAt <= block.timestamp || detailsHash == bytes32(0) || bytes(detailsCid).length == 0) revert InvalidInput();
         Order storage order = orders[orderId];
@@ -264,7 +270,7 @@ contract SupplyChainOrders {
         Order storage order = _seller(orderId); Item storage item = items[order.itemId];
         if (quantity == 0 || quantity > order.allocated - order.dispatched || shipments[shipmentId].status != 0 || shipmentId == bytes32(0) ||
             occurredAt > block.timestamp || occurredAt == 0 || shipmentHash == bytes32(0) || bytes(encryptedCid).length == 0) revert InvalidInput();
-        if (!stakeholders.isAuthorized(order.buyer, item.kind == 1 ? 3 : 5)) revert Unauthorized();
+        _auth(order.buyer, item.kind == 1 ? 3 : 5);
         if (order.identityRequired && (order.identityValidUntil <= block.timestamp || order.identityCredentialHash != stakeholders.credentialHashOf(order.buyer))) revert InvalidState();
         if (order.evidenceRequired && orderEvidence[orderId].length == 0) revert InvalidState();
         for (uint256 i; i < orderEvidence[orderId].length; ++i) _checkEvidence(order, orderEvidence[orderId][i]);
@@ -273,7 +279,8 @@ contract SupplyChainOrders {
             if (!ingredients.isValidTraceabilitySource(order.proposedBatch)) revert InvalidState();
         } else {
             // Preserve manufacturer -> distributor -> retailer. No direct route is added.
-            if (!stakeholders.isAuthorized(distributor, 4) || locationOwner[transitLocation] != distributor) revert Unauthorized();
+            _auth(distributor, 4);
+            if (locationOwner[transitLocation] != distributor) revert Unauthorized();
             recipient = distributor; destination = transitLocation;
             custody.dispatchOrder(orderId, shipmentId, order.proposedBatch, order.seller, distributor, quantity, expectedAt, shipmentHash, encryptedCid);
             custody.recordOrderLocations(shipmentId, order.dispatchLocation, transitLocation, occurredAt);
@@ -287,7 +294,8 @@ contract SupplyChainOrders {
     function receiveIngredient(bytes32 shipmentId, uint256 accepted, uint256 damaged, uint256 rejected, uint256 missing, uint64 occurredAt) external {
         Shipment storage shipment = shipments[shipmentId];
         Order storage order = orders[shipment.orderId];
-        if (msg.sender != shipment.recipient || !stakeholders.isAuthorized(msg.sender, 3) || items[order.itemId].kind != 1) revert Unauthorized();
+        if (msg.sender != shipment.recipient || items[order.itemId].kind != 1) revert Unauthorized();
+        _auth(msg.sender, 3);
         if (shipment.status != 1 || accepted + damaged + rejected + missing != shipment.quantity || occurredAt < shipment.occurredAt || occurredAt > block.timestamp) revert InvalidState();
         shipment.status = 2; shipment.accepted = accepted; shipment.damaged = damaged; shipment.rejected = rejected; shipment.missing = missing;
         shipment.receivedAt = occurredAt; shipment.receiptRecordedAt = uint64(block.timestamp);
@@ -297,7 +305,8 @@ contract SupplyChainOrders {
     function appendCorrection(bytes32 correctionId, bytes32 shipmentId, bytes32 reasonHash, bytes32 valuesHash, string calldata valuesCid, uint64 occurredAt,
         bool reduceStock, uint256 correctedUsable) external {
         Shipment memory shipment = shipments[shipmentId];
-        if (shipment.status == 0 || !stakeholders.isAuthorized(msg.sender, 1)) revert Unauthorized();
+        if (shipment.status == 0) revert Unauthorized();
+        _auth(msg.sender, 1);
         if (correctionId == bytes32(0) || correctionUsed[correctionId] || reasonHash == bytes32(0) || valuesHash == bytes32(0) || bytes(valuesCid).length == 0 || occurredAt == 0 || occurredAt > block.timestamp) revert InvalidInput();
         correctionUsed[correctionId] = true;
         bool reconcile = true;
@@ -310,6 +319,19 @@ contract SupplyChainOrders {
         emit CorrectionAppended(correctionId, shipmentId, msg.sender, reasonHash, valuesHash, valuesCid, occurredAt, uint64(block.timestamp), reconcile);
     }
     function getItem(bytes32 itemId) external view returns (Item memory) { return items[itemId]; }
+    function attachCompanyCredential(uint8 target, bytes32 resourceId, bytes32 credentialId) external {
+        address a; address b;
+        if (target == 0) {
+            Order storage o = orders[resourceId];
+            a = o.buyer; b = o.seller;
+        } else {
+            (a, b) = ingredientDelivery.parties(target, resourceId);
+        }
+        if (a == address(0) || (msg.sender != a && msg.sender != b)) revert Unauthorized();
+        if (credentialId == bytes32(0) || !stakeholders.credentialRegistry().isValidCompanyRoleCredential(credentialId, msg.sender)) revert InvalidState();
+        attachedCredentials[resourceId][msg.sender] = credentialId;
+        emit OrderCredentialAttached(resourceId, msg.sender, credentialId);
+    }
     function getOrder(bytes32 orderId) external view returns (Order memory) { return orders[orderId]; }
     function getShipment(bytes32 shipmentId) external view returns (Shipment memory) { return shipments[shipmentId]; }
     function getOrderShipments(bytes32 orderId) external view returns (bytes32[] memory) { return orderShipments[orderId]; }

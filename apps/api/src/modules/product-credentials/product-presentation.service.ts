@@ -72,7 +72,8 @@ const invalid = () =>
   );
 
 export interface CreateProductRequest {
-  retailerWallet: string;
+  retailerWallet?: string;
+  presenterWallet?: string;
   productBatchId: string;
   purpose?: string;
   requiredClaims: string[];
@@ -102,12 +103,39 @@ export class ProductPresentationService {
         'PRODUCT_CREDENTIAL_UPGRADE_REQUIRED',
         'Deploy the updated contract suite to request Product Credentials.',
       );
-    const presenter = getAddress(input.retailerWallet.toLowerCase());
-    if (same(presenter, actor) || !(await gateway.isActiveRetailer(presenter)))
+    const rawPresenter = input.presenterWallet ?? input.retailerWallet;
+    if (!rawPresenter)
+      throw new ProductCredentialError('PRESENTER_REQUIRED', 'Provide presenterWallet.', 400);
+    const presenter = getAddress(rawPresenter.toLowerCase());
+    if (same(presenter, actor))
+      throw new ProductCredentialError(
+        'PRESENTER_NOT_ELIGIBLE',
+        'Choose another participating company to present product evidence.',
+      );
+    const [retailerOk, manufacturerOk, productInfo] = await Promise.all([
+      gateway.isActiveRetailer(presenter),
+      gateway.isActiveManufacturer?.(presenter) ?? Promise.resolve(false),
+      gateway.product(input.productBatchId).catch(() => undefined),
+    ]);
+    const isBatchManufacturer =
+      manufacturerOk &&
+      Boolean(productInfo?.product?.manufacturer) &&
+      same(String(productInfo!.product.manufacturer), presenter);
+    if (!retailerOk && !isBatchManufacturer)
       throw new ProductCredentialError(
         'PRESENTER_NOT_RETAILER',
-        'Choose another company that is an active Retailer.',
+        'Choose the product Manufacturer or an active Retailer.',
       );
+    if (
+      gateway.isBatchParticipant &&
+      !(await gateway.isBatchParticipant(actor, input.productBatchId))
+    ) {
+      throw new ProductCredentialError(
+        'REQUESTER_NOT_PARTICIPANT',
+        'Only participating organisations in this product batch or delivery can request evidence.',
+        403,
+      );
+    }
     const now = this.now();
     const expiresAt = input.expiresAt ?? now + DAY;
     if (expiresAt <= now || expiresAt > now + 7 * DAY)
@@ -156,10 +184,11 @@ export class ProductPresentationService {
     return this.summary(request, reference);
   }
 
-  /** The Retailer's current credentials for the requested batch, with what to sign. */
+  /** The holder's current credentials for the requested batch, with only the requested disclosures. */
   async material(sessionId: string | undefined, requestId: string) {
     const { request, reference, actor } = await this.load(sessionId, requestId, 'presenter');
     this.requireOpen(reference);
+    const requestedClaims = [...new Set([...request.requiredClaims, ...request.optionalClaims])];
     const gateway = this.dependencies.gateway();
     const records = await this.dependencies.repository.list();
     const now = this.now();
@@ -212,11 +241,8 @@ export class ProductPresentationService {
                 record.issuerDid
             )
               throw invalid();
-            // The holder's signing UI receives only fields requested here, not unrelated disclosures.
-            const sdJwt = await presentProductSdJwt(agent, full, [
-              ...request.requiredClaims,
-              ...request.optionalClaims,
-            ]);
+            // Only fields requested (required or optional) are disclosed to the holder.
+            const sdJwt = await presentProductSdJwt(agent, full, requestedClaims);
             return {
               orderId,
               credentialId: record.credentialId,

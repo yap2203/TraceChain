@@ -15,7 +15,17 @@ Implemented 2026-11-23. This replaces DIDComm for new Ingredient Evidence and Co
 
 The API checks the authenticated wallet against chain participants **before** decrypting request/response contents. Attachment access additionally requires a current, cryptographically verified presentation containing that exact file descriptor. Missing local attachment indexes are recovered from its signed CID; unselected files are denied. Response bytes and source credentials are checked against registered hashes. Company snapshots bind chain, registry, request ID, participants, challenge and expiry.
 
-This remains server-managed encryption: the authorized API can decrypt. Pinata stores AES-256-GCM envelopes. Public chain metadata (participants, request IDs, CIDs, hashes, timing/status) remains visible. Never send decryption keys in URLs or to Pinata. No SQL/NoSQL database was introduced.
+This remains **server-managed encryption** (AES-256-GCM), not a holder-only vault: the authorized backend API can decrypt stored credentials, attachments, requests, and presentations. Pinata stores AES-256-GCM envelopes. Public chain metadata (participants, request IDs, CIDs, hashes, timing/status) remains visible. Never send decryption keys in URLs or to Pinata. No SQL/NoSQL database was introduced.
+
+## Credential attachments and shared VP requests
+
+`SharedVpRequestService` (`/api/vp-requests`) and `CredentialAttachmentService` (`/api/credential-attachments`) extend `CompanyProofRegistry` (`attachCredential`, `removeAttachment`, `getAttachment`) and encrypted IPFS storage so participants can attach active Company Role VCs or Batch VCs to `ORDER`, `SHIPMENT`, `CUSTODY_TRANSFER`, `INGREDIENT_BATCH`, and `PRODUCT_BATCH` resources, reuse one credential across multiple resources, and exchange selective-disclosure `TRACECHAIN_EIP712_VP_V1` presentations:
+
+- **Attachment & reuse:** Attachments anchor an encrypted IPFS record on `CompanyProofRegistry`; removing an attachment marks it removed on-chain (`removedBy`/`removedAt` audit metadata) without revoking the underlying VC. Verification fails closed if the on-chain attachment ID mismatches the decrypted record, if the VC is revoked/expired, or if the deployed `CompanyProofRegistry` lacks attachment functions (`503`).
+- **Selective disclosure & holder proof:** Requests bind resource, credential, requester, holder, challenge, and deadline. Holders preview and select claims in `CredentialAttachmentsPanel` or `InformationRequestsWorkspace` and sign with MetaMask (`TRACECHAIN_EIP712_VP_V1`), backed by real SD-JWT selective disclosure (`presentBatchSdJwt`/`verifyBatchDisclosure` or Company wallet attestation SD-JWTs). Withheld required claims are reported as unmet; locked identity/binding claims, signatures, challenges, and lifecycle checks still reject. A successful VP changes no order, custody, or delivery state.
+- **Why there are no `DELIVERY` or `COMPANY` resource types:** `productDelivery` is keyed by `orderId` and therefore uses `ORDER`, while standalone company identity proofs already exist in `production-flow`.
+- **Known limitation:** `apps/api/src/modules/order-credentials/batch-runtime.ts` hard-codes `replacementAvailable: false`; there is currently no batch credential replacement path.
+- **Redeployment required:** Existing deployments must redeploy `CompanyProofRegistry.sol` to use credential attachments and shared VP requests.
 
 ## Holder proof
 

@@ -12,8 +12,45 @@ const abi = [
   'function reject(bytes32,bytes32)',
   'function bindings(address) view returns(bytes32 sourceHash,bytes32 contentHash,string cid)',
   'function registerBinding(bytes32,bytes32,string)',
+  'function getAttachment(bytes32) view returns(tuple(address attachedBy,bytes32 resourceKey,bytes32 credentialHash,bytes32 contentHash,string cid,uint64 attachedAt,uint8 status))',
+  'function attachCredential(bytes32,bytes32,bytes32,bytes32,string)',
+  'function removeAttachment(bytes32)',
   'event Requested(bytes32 indexed requestId,address indexed verifier,address indexed presenter)',
+  'event CredentialAttached(bytes32 indexed attachmentId,bytes32 indexed resourceKey,address indexed attachedBy,bytes32 contentHash,string cid)',
+  'event CredentialAttachmentRemoved(bytes32 indexed attachmentId,address indexed removedBy)',
 ];
+
+export class CompanyProofUpgradeRequiredError extends Error {
+  readonly code = 'ATTACHMENT_REGISTRY_UPGRADE_REQUIRED';
+  readonly status = 503;
+
+  constructor(
+    message = 'The deployed CompanyProofRegistry contract does not support credential attachments. Redeploy CompanyProofRegistry to use this feature.',
+  ) {
+    super(message);
+    this.name = 'CompanyProofUpgradeRequiredError';
+  }
+}
+
+function isMissingContractFunctionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as {
+    code?: unknown;
+    reason?: unknown;
+    revert?: unknown;
+    data?: unknown;
+  };
+  if (err.code === 'BAD_DATA') return true;
+  if (err.code === 'CALL_EXCEPTION') {
+    const hasReason = typeof err.reason === 'string' && err.reason.length > 0;
+    const hasRevert = Boolean(err.revert);
+    const data = typeof err.data === 'string' ? err.data : undefined;
+    if (!hasReason && !hasRevert && (!data || data === '0x')) {
+      return true;
+    }
+  }
+  return false;
+}
 export interface CompanyProofReference {
   verifier: string;
   presenter: string;
@@ -25,13 +62,36 @@ export interface CompanyProofReference {
   responseCid: string;
   status: number;
 }
+export interface CredentialAttachmentReference {
+  attachedBy: string;
+  resourceKey: string;
+  credentialHash: string;
+  contentHash: string;
+  cid: string;
+  attachedAt: number;
+  status: number;
+}
+export interface CredentialAttachmentRemoval {
+  removedBy: string;
+  removedAt: number;
+}
 export interface CompanyProofReferences {
   domain: { chainId: number; verifyingContract: string };
   get(id: string): Promise<CompanyProofReference | undefined>;
   list(wallet: string): Promise<string[]>;
   binding(wallet: string): Promise<{ sourceHash: string; contentHash: string; cid: string }>;
+  getAttachment?(attachmentId: string): Promise<CredentialAttachmentReference | undefined>;
+  listAttachments?(resourceKey: string): Promise<string[]>;
+  getAttachmentRemoval?(attachmentId: string): Promise<CredentialAttachmentRemoval | undefined>;
   prepare(
-    method: 'request' | 'respond' | 'review' | 'reject' | 'registerBinding',
+    method:
+      | 'request'
+      | 'respond'
+      | 'review'
+      | 'reject'
+      | 'registerBinding'
+      | 'attachCredential'
+      | 'removeAttachment',
     args: unknown[],
   ): PreparedTransaction;
 }
@@ -87,7 +147,7 @@ export class EthersCompanyProofReferences implements CompanyProofReferences {
     };
   }
   prepare(
-    method: 'request' | 'respond' | 'review' | 'registerBinding',
+    method: 'request' | 'respond' | 'review' | 'reject' | 'registerBinding',
     args: unknown[],
   ): PreparedTransaction {
     return {

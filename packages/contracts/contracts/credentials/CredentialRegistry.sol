@@ -175,6 +175,13 @@ contract CredentialRegistry is ICredentialRegistry {
             stakeholderRegistry.isActive(record.issuer) &&
             stakeholderRegistry.isAuthorized(record.issuer, issuerRole);
     }
+    function isValidCompanyRoleCredential(bytes32 credentialId, address subject) external view override returns (bool) {
+        CredentialRecord storage record = credentials[credentialId];
+        return
+            record.credentialType == CredentialType.CompanyRole &&
+            record.subject == subject &&
+            isCredentialValid(credentialId);
+    }
     function effectiveStatus(bytes32 credentialId) external view returns (CredentialStatus) {
         CredentialRecord storage record = credentials[credentialId];
         return

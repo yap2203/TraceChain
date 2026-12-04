@@ -1,13 +1,11 @@
 import { z } from 'zod';
 import { getAddress } from 'ethers';
-import { WALLET_HOLDER_BINDING } from '@tracechain/shared';
+import { BATCH_DISPLAY_FIELDS, WALLET_HOLDER_BINDING } from '@tracechain/shared';
 import type { TraceChainAgent } from '../agent/tracechain-agent.js';
 import { productQualitySchema, certificationWithoutDocuments } from './product-sd-jwt.js';
-import {
-  issuerInstance,
-  verifierInstance,
-  selectivePresentationFrame,
-} from './ingredient-sd-jwt.js';
+import { selectivePresentationFrame, signSdJwt, verifierInstance } from './sd-jwt-core.js';
+
+export { BATCH_DISPLAY_FIELDS };
 
 export const BATCH_VCT = {
   ingredient: 'urn:tracechain:credential:ingredient-batch:sd-jwt:v1',
@@ -70,19 +68,6 @@ export const batchCredentialClaimsSchema = z
       ctx.addIssue({ code: 'custom', message: 'Duplicate ingredient links.' });
   });
 export type BatchCredentialClaims = z.infer<typeof batchCredentialClaimsSchema>;
-export const BATCH_DISPLAY_FIELDS = [
-  'category',
-  'productionLocationName',
-  'quality',
-  'certifications',
-  'batchReference',
-  'name',
-  'totalRegisteredQuantity',
-  'unit',
-  'producedAt',
-  'expiresAt',
-  'ingredientLinks',
-] as const;
 
 /** Issuer-custodied evidence. A buyer never becomes this credential's cnf holder. */
 export async function issueBatchSdJwt(
@@ -101,9 +86,10 @@ export async function issueBatchSdJwt(
     claims.producedAt > input.issuedAt
   )
     throw new Error('Batch credential issuance and production dates are invalid.');
-  const issuer = await agent.didManagerGet({ did: input.issuerDid });
-  if (!issuer.keys[0]) throw new Error('Issuer signing key unavailable.');
-  return issuerInstance(agent, issuer.keys[0].kid).issue(
+  return signSdJwt(
+    agent,
+    input.issuerDid,
+    'The batch issuer DID has no managed signing key.',
     {
       ...claims,
       iss: input.issuerDid,
@@ -112,8 +98,7 @@ export async function issueBatchSdJwt(
       iat: input.issuedAt,
       exp: claims.expiresAt,
     },
-    { _sd: [...BATCH_DISPLAY_FIELDS].filter((key) => key in claims) } as never,
-    { header: { kid: issuer.keys[0].kid, typ: 'dc+sd-jwt' } },
+    [...BATCH_DISPLAY_FIELDS].filter((key) => key in claims),
   );
 }
 

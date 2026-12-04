@@ -179,6 +179,15 @@ export const orderActionSchema = z.discriminatedUnion('action', [
       correctedUsable: count,
     })
     .strict(),
+  z
+    .object({
+      ...base,
+      action: z.literal('attach-company-credential'),
+      target: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+      resourceId: hash,
+      credentialId: hash,
+    })
+    .strict(),
 ]);
 export type OrderAction = z.infer<typeof orderActionSchema>;
 

@@ -484,3 +484,78 @@ export function ingredientDisclosureErrors(
   }
   return errors;
 }
+
+export const BATCH_DISPLAY_FIELDS = [
+  'category',
+  'productionLocationName',
+  'quality',
+  'certifications',
+  'batchReference',
+  'name',
+  'totalRegisteredQuantity',
+  'unit',
+  'producedAt',
+  'expiresAt',
+  'ingredientLinks',
+] as const;
+
+export const BATCH_EVIDENCE_CLAIMS: readonly EvidenceClaimDefinition[] = [
+  { id: 'name', label: 'Product name', group: 'Batch identity', credentialPath: 'name' },
+  {
+    id: 'batchReference',
+    label: 'Batch reference',
+    group: 'Batch identity',
+    credentialPath: 'batchReference',
+  },
+  { id: 'category', label: 'Category', group: 'Batch identity', credentialPath: 'category' },
+  {
+    id: 'productionLocationName',
+    label: 'Production location',
+    group: 'Origin',
+    credentialPath: 'productionLocationName',
+  },
+  {
+    id: 'totalRegisteredQuantity',
+    label: 'Registered quantity',
+    group: 'Dates and quantity',
+    credentialPath: 'totalRegisteredQuantity',
+  },
+  { id: 'unit', label: 'Unit', group: 'Dates and quantity', credentialPath: 'unit' },
+  {
+    id: 'producedAt',
+    label: 'Produced at',
+    group: 'Dates and quantity',
+    credentialPath: 'producedAt',
+  },
+  {
+    id: 'expiresAt',
+    label: 'Expires at',
+    group: 'Dates and quantity',
+    credentialPath: 'expiresAt',
+  },
+  {
+    id: 'quality',
+    label: 'Quality details',
+    group: 'Safety and evidence',
+    credentialPath: 'quality',
+  },
+  {
+    id: 'certifications',
+    label: 'Certifications',
+    group: 'Safety and evidence',
+    credentialPath: 'certifications',
+  },
+  {
+    id: 'ingredientLinks',
+    label: 'Ingredient links',
+    group: 'Traceability',
+    credentialPath: 'ingredientLinks',
+  },
+] as const;
+
+export const INGREDIENT_BATCH_CLAIM_IDS = [
+  ...INGREDIENT_EVIDENCE_CLAIMS.map((c) => c.id),
+  'originCountryCode',
+  'certificationDetails',
+  'supplierDid',
+] as const;

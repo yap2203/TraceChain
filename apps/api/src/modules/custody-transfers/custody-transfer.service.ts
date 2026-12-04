@@ -1,8 +1,9 @@
 import { CompanyRole, TransferQrError, decodeTransferQrPayload } from '@tracechain/shared';
 import { randomUUID } from 'node:crypto';
-import { getAddress, id, sha256, toUtf8Bytes } from 'ethers';
+import { getAddress, id, sha256, toUtf8Bytes, ZeroHash } from 'ethers';
 
 import type { AuthService } from '../auth/auth.service.js';
+import type { AttachedCompanyCredentialView } from '../orders/company-credential-attachment.js';
 import type { TraceabilityMetadataReader } from '../product-traceability/product-traceability.types.js';
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
 import type { StakeholderDirectory } from '../stakeholder-directory/stakeholder-directory.service.js';
@@ -13,6 +14,7 @@ import type {
   ReceiptWorkflowRepository,
 } from './custody-transfer.repository.js';
 import {
+  attachTransferCredentialRequestSchema,
   prepareReceiptConfirmationRequestSchema,
   rejectTransferRequestSchema,
   resolveDiscrepancyRequestSchema,
@@ -50,6 +52,12 @@ interface CustodyTransferServiceDependencies {
   productMetadata?: Pick<TraceabilityMetadataReader, 'product'>;
   receiptRepository?: ReceiptWorkflowRepository;
   stakeholderDirectory?: StakeholderDirectory;
+  resolveCompanyCredential?: (
+    wallet: string,
+    roleLabel: string,
+    credentialId: string | undefined | null,
+  ) => Promise<AttachedCompanyCredentialView>;
+  isValidCompanyRoleCredential?: (credentialId: string, subject: string) => Promise<boolean>;
 }
 
 export class CustodyTransferService {
@@ -217,6 +225,52 @@ export class CustodyTransferService {
         reasonHash: record.contentHash,
         rejectionCid: record.cid,
         transferId: input.transferId,
+      }),
+    };
+  }
+
+  async prepareAttachCredential(sessionId: string | undefined, body: unknown) {
+    const session = await this.dependencies.authService.requireSession(sessionId);
+    const parsed = attachTransferCredentialRequestSchema.safeParse(body);
+    if (!parsed.success)
+      throw new CustodyTransferApiError('INVALID_REQUEST', 'The credential attachment request is invalid.', 400);
+    const { transferId, credentialId } = parsed.data;
+    if (credentialId.toLowerCase() === ZeroHash.toLowerCase())
+      throw new CustodyTransferApiError(
+        'CREDENTIAL_ID_REQUIRED',
+        'Select a Company Role credential to attach.',
+        400,
+      );
+    const transfer = await this.lookupTransfer(transferId);
+    if (!sameAddress(session.address, transfer.sender) && !sameAddress(session.address, transfer.recipient))
+      throw new CustodyTransferApiError(
+        'TRANSFER_PARTICIPANT_REQUIRED',
+        'Only participating companies on this transfer can attach their Company Role VC.',
+        403,
+      );
+    if (this.dependencies.isValidCompanyRoleCredential) {
+      const valid = await this.dependencies.isValidCompanyRoleCredential(credentialId, session.address);
+      if (!valid)
+        throw new CustodyTransferApiError(
+          'INVALID_COMPANY_CREDENTIAL',
+          'Only a valid Company Role credential issued to your wallet can be attached.',
+          400,
+        );
+    }
+    if (!this.dependencies.gateway.prepareAttachCredential)
+      throw new CustodyTransferApiError(
+        'CUSTODY_TRANSFER_UPGRADE_REQUIRED',
+        'The custody transfer gateway does not support attaching credentials.',
+        503,
+      );
+    const configuration = this.dependencies.configuration();
+    return {
+      action: 'ATTACH_COMPANY_CREDENTIAL' as const,
+      transaction: this.dependencies.gateway.prepareAttachCredential({
+        chainId: configuration.chainId,
+        contractAddress: configuration.contractAddress,
+        credentialId,
+        transferId,
       }),
     };
   }
@@ -597,6 +651,13 @@ export class CustodyTransferService {
     const names = new Map(
       identities.map((identity) => [identity.walletAddress.toLowerCase(), identity.companyName]),
     );
+    const resolveCredential = this.dependencies.resolveCompanyCredential;
+    const companyCredentials = resolveCredential
+      ? await Promise.all([
+          resolveCredential(transfer.sender, 'Sender', transfer.senderCredentialId),
+          resolveCredential(transfer.recipient, 'Recipient', transfer.recipientCredentialId),
+        ])
+      : undefined;
     return {
       damaged: transfer.damaged.toString(),
       dispatchedAt: safeTimestamp(transfer.dispatchedAt),
@@ -613,6 +674,7 @@ export class CustodyTransferService {
       status: transfer.status,
       transferId,
       usable: transfer.usable.toString(),
+      ...(companyCredentials ? { companyCredentials } : {}),
     };
   }
 }

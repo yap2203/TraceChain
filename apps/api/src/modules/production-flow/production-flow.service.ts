@@ -19,7 +19,6 @@ import {
   verifyCompanyRoleCredential,
   issueCompanyIdentitySdJwt,
   verifyCompanyIdentitySdJwt,
-  verifyIssuedCompanyWalletAttestation,
   COMPANY_IDENTITY_SD_VCT_V4,
   type IngredientCredential,
   type TraceChainAgent,
@@ -52,6 +51,7 @@ import { verifyJWT } from 'did-jwt';
 import { ZeroHash, decodeBytes32String, encodeBase58, getAddress, id } from 'ethers';
 import { getResolver } from 'key-did-resolver';
 import type { CompanyProofReference, CompanyProofReferences } from './company-proof.gateway.js';
+import { ensureCompanyWalletAttestation } from './company-wallet-attestation.js';
 
 import type { AuthService } from '../auth/auth.service.js';
 import type { SessionRecord } from '../auth/auth.types.js';
@@ -624,73 +624,19 @@ export class ProductionFlowService {
     if (!verified.verified || normalizeHash(verified.credentialHash!) !== normalizeHash(hash))
       throw this.recordMismatch('The current Company Role Credential could not be verified.');
     this.requireOwnEcosystem(credential);
-    const binding = await refs.binding(session.address);
-    let sdJwt: string;
-    let bindingTransaction;
-    if (binding.cid && normalizeHash(binding.sourceHash) === normalizeHash(hash)) {
-      sdJwt = await this.retrieveEncrypted(binding.cid, 'COMPANY_WALLET_ATTESTATION');
-      if (sha256(sdJwt).toLowerCase() !== binding.contentHash.toLowerCase())
-        throw this.recordMismatch('Company wallet attestation hash mismatch.');
-    } else {
-      sdJwt = await issueCompanyIdentitySdJwt(await this.dependencies.agentProvider(), {
-        issuerDid,
-        holderWallet: session.address,
-        credentialHash: hash,
-        claims: credential.credentialSubject,
-        sourceCredentialId: credential.id,
-        sourceCredentialIssuedAt: credential.issuanceDate,
-        sourceCredentialExpiresAt: credential.expirationDate,
-        requestId: ZeroHash,
-        purpose: 'Company wallet holder binding',
-        audience: session.address.toLowerCase(),
-        challenge: 'wallet-binding:v1',
-        issuedAt: this.nowSeconds(),
-        expiresAt: Math.floor(Date.parse(credential.expirationDate) / 1000),
-      }).catch(() => {
-        throw new ProductionFlowApiError(
-          'COMPANY_WALLET_BINDING_REQUIRED',
-          'The original issuer must authorize and publish a wallet attestation once before this credential can be shared from an API without issuer keys.',
-          409,
-        );
-      });
-      const stored = await this.store(sdJwt, `${credential.id}-wallet-attestation`);
-      bindingTransaction = refs.prepare('registerBinding', [
-        `0x${normalizeHash(hash)}`,
-        sha256(sdJwt),
-        stored.cid,
-      ]);
-    }
-    const attestation = (
-      await verifyIssuedCompanyWalletAttestation(
-        await this.dependencies.agentProvider(),
-        sdJwt,
-        issuerDid,
-        this.nowSeconds(),
-      ).catch((error: unknown) => {
-        if (error instanceof Error && error.message === UNTRUSTED_COMPANY_ISSUER)
-          throw this.recordMismatch(
-            'The issuer-authorized wallet attestation differs from the current Company Role Credential.',
-          );
-        throw error;
-      })
-    ).payload;
-    const cnf = attestation.cnf as { wallet?: string; proof?: string };
-    if (
-      normalizeHash(String(attestation.sourceCredentialHash)) !== normalizeHash(hash) ||
-      attestation.sourceCredentialId !== credential.id ||
-      attestation.sourceCredentialIssuedAt !== credential.issuanceDate ||
-      attestation.sourceCredentialExpiresAt !== credential.expirationDate ||
-      !sameAddress(cnf.wallet ?? '', session.address) ||
-      (attestation.vct === COMPANY_IDENTITY_SD_VCT_V4 &&
-        attestation.ecosystemId !== credential.credentialSubject.ecosystemId) ||
-      cnf.proof !== 'tracechain:eip712:holder:v1' ||
-      Object.entries(credential.credentialSubject).some(
-        ([key, value]) => key in attestation && canonical(value) !== canonical(attestation[key]),
-      )
-    )
-      throw this.recordMismatch(
-        'The issuer-authorized wallet attestation differs from the current Company Role Credential.',
-      );
+    const agent = await this.dependencies.agentProvider();
+    const { sdJwt, attestation, bindingTransaction } = await ensureCompanyWalletAttestation({
+      agent,
+      refs,
+      retrieveEncrypted: (cid, label) => this.retrieveEncrypted(cid, label),
+      store: (content, key) => this.store(content, key),
+      wallet: session.address,
+      credentialHash: hash,
+      credential,
+      issuerDid,
+      now: this.nowSeconds(),
+      createError: (code, message, status) => new ProductionFlowApiError(code, message, status),
+    });
     const version4 = attestation.vct === COMPANY_IDENTITY_SD_VCT_V4;
     const lockedClaims = [...(version4 ? COMPANY_REQUIRED_CLAIMS : COMPANY_ALWAYS_CLAIMS)];
     return {
@@ -3832,11 +3778,10 @@ export class ProductionFlowService {
     },
   ) {
     try {
-      // The holder decides what to disclose: only binding and structure are enforced here.
-      // Required fields left out make the response incomplete (reported), not invalid.
       const result = await verifyIngredientSdJwtPresentation(agent, presentation, {
         walletDomain: this.dependencies.gateway.presentationDomain?.(),
         ...input,
+        // Withheld required claims make a response incomplete (reported as unmet), not invalid.
         requiredClaims: [],
         now: this.nowSeconds(),
       });

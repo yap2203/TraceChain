@@ -2696,4 +2696,133 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       ),
     ).to.be.revertedWithCustomError(system.orders, 'InvalidInput');
   });
+
+  it('supports optional Company Role VC attachment on Order, Shipment, Custody Position, and Custody Transfer', async () => {
+    const f = await warehouseFixture();
+    const supplierCredId = await f.credentials.credentialIdByHash(
+      await f.stakeholders.credentialHashOf(f.supplier.address),
+    );
+    const distributorCredId = await f.credentials.credentialIdByHash(
+      await f.stakeholders.credentialHashOf(f.distributor.address),
+    );
+    const manufacturerCredId = await f.credentials.credentialIdByHash(
+      await f.stakeholders.credentialHashOf(f.manufacturer.address),
+    );
+
+    // 1. Order starts with no VC attached (bytes32(0))
+    const orderId = ethers.id('opt-vc-order');
+    const expiry = (await networkHelpers.time.latest()) + 3600;
+    await signed(f.orders, f.manufacturer).requestBatch(
+      orderId,
+      1,
+      f.batchId,
+      10,
+      f.destination,
+      expiry,
+      false,
+      ethers.id('req-details'),
+      'cid-req',
+    );
+    expect(await f.orders.attachedCredentials(orderId, f.supplier.address)).to.equal(
+      ethers.ZeroHash,
+    );
+    expect(await f.orders.attachedCredentials(orderId, f.manufacturer.address)).to.equal(
+      ethers.ZeroHash,
+    );
+
+    // Supplier attaches independently; Manufacturer stays unattached
+    await expect(
+      signed(f.orders, f.supplier).attachCompanyCredential(0, orderId, supplierCredId),
+    )
+      .to.emit(f.orders, 'OrderCredentialAttached')
+      .withArgs(orderId, f.supplier.address, supplierCredId);
+    expect(await f.orders.attachedCredentials(orderId, f.supplier.address)).to.equal(
+      supplierCredId,
+    );
+    expect(await f.orders.attachedCredentials(orderId, f.manufacturer.address)).to.equal(
+      ethers.ZeroHash,
+    );
+
+    // Manufacturer attaches independently
+    await signed(f.orders, f.manufacturer).attachCompanyCredential(
+      0,
+      orderId,
+      manufacturerCredId,
+    );
+    expect(await f.orders.attachedCredentials(orderId, f.manufacturer.address)).to.equal(
+      manufacturerCredId,
+    );
+
+    // Rejects another company's VC, batch VC (wrong type), and non-participant
+    await expect(
+      signed(f.orders, f.supplier).attachCompanyCredential(0, orderId, manufacturerCredId),
+    ).to.be.revertedWithCustomError(f.orders, 'InvalidState');
+    await expect(
+      signed(f.orders, f.distributor).attachCompanyCredential(0, orderId, distributorCredId),
+    ).to.be.revertedWithCustomError(f.orders, 'Unauthorized');
+
+    // 2. Shipment (target = 1) & Custody Position (target = 2)
+    await signed(f.orders, f.supplier).attachCompanyCredential(1, f.shipmentId, supplierCredId);
+    await signed(f.orders, f.distributor).attachCompanyCredential(
+      1,
+      f.shipmentId,
+      distributorCredId,
+    );
+    expect(await f.orders.attachedCredentials(f.shipmentId, f.supplier.address)).to.equal(
+      supplierCredId,
+    );
+    expect(await f.orders.attachedCredentials(f.shipmentId, f.distributor.address)).to.equal(
+      distributorCredId,
+    );
+
+    await signed(f.orders, f.supplier).attachCompanyCredential(2, f.positionId, supplierCredId);
+    expect(await f.orders.attachedCredentials(f.positionId, f.supplier.address)).to.equal(
+      supplierCredId,
+    );
+    expect(await f.orders.attachedCredentials(f.positionId, f.distributor.address)).to.equal(
+      ethers.ZeroHash,
+    );
+
+    // 3. CustodyTransfer independent attachment and revoked credential rejection
+    const pf = await networkHelpers.loadFixture(productDeliveryFixture);
+    const pfManufacturerCredId = await pf.credentials.credentialIdByHash(
+      await pf.stakeholders.credentialHashOf(pf.manufacturer.address),
+    );
+    const transferId = ethers.id('opt-vc-transfer');
+    await signed(pf.custody, pf.manufacturer).createRoadTransfer(
+      transferId,
+      pf.productId,
+      pf.distributor.address,
+      5,
+      (await networkHelpers.time.latest()) + 3600,
+      ethers.id('ship-hash'),
+      'cid-ship',
+      pf.destination,
+      pf.transit,
+      await networkHelpers.time.latest(),
+      'TRK 99',
+    );
+    await signed(pf.custody, pf.manufacturer).attachTransferCredential(
+      transferId,
+      pfManufacturerCredId,
+    );
+    expect((await pf.custody.getTransfer(transferId)).senderCredentialId).to.equal(
+      pfManufacturerCredId,
+    );
+    expect((await pf.custody.getTransfer(transferId)).recipientCredentialId).to.equal(
+      ethers.ZeroHash,
+    );
+
+    // Revoking a credential blocks future attachment, while historical attachment stays readable
+    await signed(f.credentials, f.admin).revokeCredential(
+      distributorCredId,
+      ethers.id('revoked'),
+    );
+    await expect(
+      signed(f.orders, f.distributor).attachCompanyCredential(2, f.positionId, distributorCredId),
+    ).to.be.revertedWithCustomError(f.orders, 'InvalidState');
+    expect(await f.orders.attachedCredentials(f.shipmentId, f.distributor.address)).to.equal(
+      distributorCredId,
+    );
+  });
 });

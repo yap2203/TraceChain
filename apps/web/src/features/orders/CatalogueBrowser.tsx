@@ -3,6 +3,7 @@ import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable
 import { ListToolbar } from '../workspaces/shared/ui/ListPage';
 import { InventorySkeleton } from '../workspaces/shared/ui/InventoryControls';
 import { CustodyIngredientList } from './CustodyIngredientList';
+import { OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
 import {
   CURRENT_INGREDIENT_REQUEST_CLAIMS as INGREDIENT_REQUEST_CLAIMS,
   type IngredientRequestPolicy,
@@ -38,6 +39,7 @@ export interface QuantityRequestInput {
   location?: string;
   batchId?: string;
   custodySource?: { distributor: string; location: string };
+  companyCredentialId?: string | null;
 }
 
 export interface EvidenceRequestInput {
@@ -527,6 +529,8 @@ function CatalogueDetail({
     expiryDate: 'required',
   });
   const [receiving, setReceiving] = useState('');
+  const [attachCompanyVc, setAttachCompanyVc] = useState(false);
+  const [companyCredentialId, setCompanyCredentialId] = useState<string | null>(null);
   const custodyOnly = presentation?.custodyOnly && Number(item.kind) === 1;
   // Requests always draw on Distributor warehouse stock, never on the seller's own stock.
   const sources: OrderRecord[] = (
@@ -640,6 +644,9 @@ function CatalogueDetail({
                             },
                           }
                       : {}),
+                    ...(attachCompanyVc && companyCredentialId
+                      ? { companyCredentialId }
+                      : {}),
                   });
               }}
             >
@@ -698,6 +705,13 @@ function CatalogueDetail({
                 required
               />
               <Input label="Private note" value={note} onChange={setNote} maxLength={500} />
+              <OptionalCompanyVcSelector
+                attach={attachCompanyVc}
+                onChange={(nextAttach, nextId) => {
+                  setAttachCompanyVc(nextAttach);
+                  setCompanyCredentialId(nextId);
+                }}
+              />
               <div className="catalogue-detail__actions action-row">
                 <Btn
                   type="button"

@@ -1,4 +1,8 @@
 import { readActionSummary } from './action-summary.js';
+import {
+  createCompanyCredentialResolver,
+  type AttachedCompanyCredentialView,
+} from './company-credential-attachment.js';
 import { createHash } from 'node:crypto';
 import { productRequestStatus } from '../product-credentials/product-presentation.request.js';
 import {
@@ -164,7 +168,7 @@ export class OrdersService {
         batchId,
         await this.catalogueBatch(kind, batchId),
       );
-      return {
+    return {
         ...(summary.name && !summary.name.endsWith('name unavailable')
           ? { name: summary.name }
           : {}),
@@ -219,7 +223,7 @@ export class OrdersService {
         ) ?? Promise.resolve(),
       session: async (sessionId) => {
         const session = await this.session(sessionId);
-        return { address: session.address, role: session.role };
+    return { address: session.address, role: session.role };
       },
       prepare: (sessionId, input, signal) => this.prepareLogistics(sessionId, input, signal),
       proofCheck: async (_sessionId, offer) => {
@@ -433,7 +437,7 @@ export class OrdersService {
             ? this.offers().lookup(record.deliveryOrderId, session.address)
             : undefined,
         ]);
-        return {
+    return {
           sharedReference: record.sharedIdentity === true,
           requestId: record.requestId,
           referenceId: record.deliveryOrderId ?? record.requestId,
@@ -487,7 +491,7 @@ export class OrdersService {
         const retry = 'retry' in entry;
         const required = request?.requiredClaims ?? [];
         const optional = request?.optionalClaims ?? [];
-        return {
+    return {
           sharedReference: true,
           requestId,
           referenceId: requestId,
@@ -1212,7 +1216,7 @@ export class OrdersService {
           'PARTICIPANT_UNAUTHORIZED',
           'The sender and Distributor must both remain authorized.',
         );
-      return {
+    return {
         order: {
           seller: offer.sender,
           buyer: offer.distributor,
@@ -1240,7 +1244,7 @@ export class OrdersService {
     if (Number(await this.optionalRead('custody', 'productDeliveryPolicy')) === 1) {
       const delivery = await this.gateway.read('productDelivery', 'get', [referenceId]);
       if (Number(delivery.mode) > 0)
-        return {
+    return {
           order: { ...order, proposedBatch: delivery.batchId },
           delivery,
           contract: 'productDelivery',
@@ -1550,7 +1554,7 @@ export class OrdersService {
         const warehouse = custodyEnabled
           ? await this.gateway.read('delivery', 'warehouses', [event.location])
           : undefined;
-        return {
+    return {
           location: event.location,
           registeredLabel,
           address: await this.locationAddress(event.location, session.address, event.detailsHash),
@@ -2151,10 +2155,10 @@ export class OrdersService {
       // The delivery contract refuses a second challenge until the deadline, so the registry
       // request goes first: cancelling either step then never blocks the same request.
       if (deliveryIdentity && transaction && proof.referenceTransaction)
-        return {
+    return {
           transaction: { ...proof.referenceTransaction, nextTransactions: [transaction] },
         };
-      return {
+    return {
         transaction: transaction
           ? {
               ...transaction,
@@ -2181,7 +2185,7 @@ export class OrdersService {
     if (input.action === 'finish') {
       const proof = await this.flow.getCompanyIdentityProofStatus(sessionId, orderId);
       if (!unfinished(proof)) return { state: 'COMPLETE' };
-      return {
+    return {
         transaction: await this.gateway.prepare(
           session.address,
           identityContract,
@@ -2199,21 +2203,21 @@ export class OrdersService {
         return unfinished(proof) ? { ...proof, unfinished: true } : proof;
       } catch (error) {
         if ((error as { code?: string }).code === 'REQUEST_NOT_FOUND')
-          return { status: 'NOT_REQUESTED' };
+    return { status: 'NOT_REQUESTED' };
         throw error;
       }
     }
     if (input.action === 'verify') {
       const proof = await this.flow.orderIdentityAttestation(sessionId, orderId);
       if (identityContract === 'custody-offer')
-        return { state: 'COMPLETE', checks: proof.checks, transaction: proof.referenceTransaction };
+    return { state: 'COMPLETE', checks: proof.checks, transaction: proof.referenceTransaction };
       if (
         same(order.identityCredentialHash, proof.credentialHash) &&
         same(order.identityChallenge, proof.challengeHash) &&
         Number(order.identityValidUntil) >= proof.expiresAt
       )
-        return { state: 'COMPLETE', checks: proof.checks, transaction: proof.referenceTransaction };
-      return {
+    return { state: 'COMPLETE', checks: proof.checks, transaction: proof.referenceTransaction };
+    return {
         checks: proof.checks,
         transaction: {
           ...(await this.gateway.prepare(
@@ -2537,7 +2541,7 @@ export class OrdersService {
     });
     const { expectedHash, ...presentation } = input;
     if (JSON.stringify(content?.presentation) === JSON.stringify(presentation))
-      return { state: 'COMPLETE' as const, actorWallet: session.address };
+    return { state: 'COMPLETE' as const, actorWallet: session.address };
     if (!same(current?.contentHash ?? ZeroHash, expectedHash))
       throw new OrdersError(
         'PRODUCT_PRESENTATION_CHANGED',
@@ -2669,7 +2673,7 @@ export class OrdersService {
     const key = this.organisationKey(owner);
     const record = await this.repository.findPrivate('products', key);
     if (!record)
-      return {
+    return {
         displayName: 'TraceChain Authority',
         logo: undefined as StoredCatalogueImage | undefined,
       };
@@ -2787,7 +2791,7 @@ export class OrdersService {
       const logo = await this.readCompanyLogo(owner, identity.applicationId);
       if (!logo) throw new OrdersError('MEDIA_NOT_FOUND', 'Catalogue media was not found.', 404);
       try {
-        return {
+    return {
           bytes: logo.bytes,
           contentHash: logo.contentHash,
           fileName: logo.fileName,
@@ -2820,7 +2824,7 @@ export class OrdersService {
           owner,
         }),
       );
-      return {
+    return {
         bytes: stored.bytes,
         contentHash: media.contentHash,
         fileName: `${kind}-${createHash('sha256').update(reference.toLowerCase()).digest('hex').slice(0, 16)}.${extensionFor(stored.mimeType)}`,
@@ -2855,7 +2859,7 @@ export class OrdersService {
           owner: wallet,
         }),
       );
-      return {
+    return {
         bytes: stored.bytes,
         contentHash: branding.contentHash,
         fileName: `company-${createHash('sha256').update(wallet.toLowerCase()).digest('hex').slice(0, 16)}.${extensionFor(stored.mimeType)}`,
@@ -3014,7 +3018,6 @@ export class OrdersService {
     const name = (wallet: string) =>
       identities.find((i) => same(i.walletAddress, wallet))?.companyName;
     return {
-      actor,
       role: session.role,
       chainId: this.gateway.chainId,
       ordersAddress: this.gateway.address,
@@ -3188,7 +3191,7 @@ export class OrdersService {
           const requested = approvedReceiptsSupported
             ? await this.optionalRead('orders', 'requestedBatch', [event.orderId])
             : undefined;
-          return { orderId: event.orderId as string, order, requested };
+    return { orderId: event.orderId as string, order, requested };
         }),
       );
       for (const entry of focused) {
@@ -3257,7 +3260,7 @@ export class OrdersService {
                     : Promise.resolve(undefined),
                 ])
               : [undefined, undefined, undefined, undefined];
-            return {
+    return {
               batchId,
               expiresAt: batch.expiresAt,
               producedAt: batch.producedAt,
@@ -3275,7 +3278,7 @@ export class OrdersService {
             };
           }),
         );
-        return { ...item, itemId, unit: decodeBytes32String(item.unit), batches, batchDetails };
+    return { ...item, itemId, unit: decodeBytes32String(item.unit), batches, batchDetails };
       }),
     );
     const catalogue = listedCatalogue.filter((item) => item !== null);
@@ -3336,7 +3339,7 @@ export class OrdersService {
                 ? this.gateway.read('products', 'getIngredientLinks', [batchId])
                 : undefined,
             ]);
-          return {
+    return {
             event,
             batchId,
             batch,
@@ -3443,7 +3446,7 @@ export class OrdersService {
                 ? this.gateway.read('delivery', 'get', [event.orderId])
                 : undefined,
             ]);
-            return {
+    return {
               ...order,
               orderId: event.orderId,
               isRequestOnly,
@@ -3470,7 +3473,7 @@ export class OrdersService {
         ])) ?? [];
       const companyName = (wallet: string) =>
         identities.find((identity) => same(identity.walletAddress, wallet))?.companyName;
-      return {
+    return {
         actor,
         role: session.role,
         chainId: this.gateway.chainId,
@@ -3511,7 +3514,7 @@ export class OrdersService {
         orderable,
         warehouseName,
       } = position;
-      return {
+    return {
         positionId,
         batchId,
         distributor,
@@ -3582,7 +3585,7 @@ export class OrdersService {
               'receivingLocation',
             ].map((method) => this.gateway.read('custody', method, [event.transferId])),
           );
-        return {
+    return {
           ...transfer,
           shipmentId: event.transferId,
           orderId: event.orderId,
@@ -3681,7 +3684,7 @@ export class OrdersService {
           same(actor, delivery?.distributor) ||
           same(actor, custodyPosition?.distributor) ||
           same(actor, productDelivery?.distributor);
-        return {
+    return {
           custodyOrder: custodyPosition
             ? {
                 ...custody,
@@ -3730,7 +3733,7 @@ export class OrdersService {
             this.gateway.read('custody', 'getTransfer', [event.shipmentId]),
             this.gateway.read('custody', 'missingQuantity', [event.shipmentId]),
           ]);
-          return {
+    return {
             ...shipment,
             ...transfer,
             ...ownTransfers.get(event.shipmentId),
@@ -3744,7 +3747,7 @@ export class OrdersService {
           shipment.recipient,
           shipment.toLocation,
         ]);
-        return { ...shipment, shipmentId: event.shipmentId, product: false, stock };
+    return { ...shipment, shipmentId: event.shipmentId, product: false, stock };
       }),
     );
     for (const record of shipmentRecords) if (record) shipments.push(record);
@@ -3764,7 +3767,7 @@ export class OrdersService {
           ) &&
           !shipments.some((s) => [s.fromLocation, s.toLocation].includes(location.location))
         )
-          return { location: location.location, company: location.company };
+    return { location: location.location, company: location.company };
         const locationDetails = await this.readOptionalPrivateRecord({
           cid: location.detailsCid,
           contentHash: location.detailsHash,
@@ -3772,7 +3775,7 @@ export class OrdersService {
           owner: location.company,
         });
         const label = locationDetails?.label ?? 'Location label unavailable';
-        return {
+    return {
           location: location.location,
           company: location.company,
           address: await this.locationAddress(
@@ -3817,6 +3820,7 @@ export class OrdersService {
         if (logo) logoWallets.add(identity.walletAddress.toLowerCase());
       }),
     );
+    const companyCredentialResolver = createCompanyCredentialResolver(this.gateway, this.store);
     return {
       actor,
       listingBatches,
@@ -3855,30 +3859,50 @@ export class OrdersService {
                   )?.unit ?? 'Unavailable',
                 distributorName: name(position.distributor),
               })),
-            positions: logistics.positions.filter(ownsInventory).map((position) => ({
-              ...position,
-              distributorName: name(position.distributor),
-              supplierName: name(position.supplier),
-            })),
-            shipments: logistics.shipments.map((shipment) => ({
-              ...shipment,
-              senderName: name(shipment.sender),
-              senderLogoPath: logoWallets.has(shipment.sender.toLowerCase())
-                ? `/branding/${getAddress(shipment.sender)}/logo`
-                : undefined,
-              recipientName: name(shipment.recipient),
-              recipientLogoPath: logoWallets.has(shipment.recipient.toLowerCase())
-                ? `/branding/${getAddress(shipment.recipient)}/logo`
-                : undefined,
-              itemName: catalogue.find((item) =>
-                item.batches.some((batch: string) => same(batch, shipment.batchId)),
-              )?.name,
-              unit:
-                shipment.unit ??
-                catalogue.find((item) =>
+            positions: await Promise.all(
+              logistics.positions.filter(ownsInventory).map(async (position) => ({
+                ...position,
+                distributorName: name(position.distributor),
+                supplierName: name(position.supplier),
+                companyCredentials: await this.attachedCompanyCredentials(
+                  position.positionId,
+                  [
+                    { wallet: position.supplier, roleLabel: 'Supplier' },
+                    { wallet: position.distributor, roleLabel: 'Distributor' },
+                  ],
+                  companyCredentialResolver,
+                ),
+              })),
+            ),
+            shipments: await Promise.all(
+              logistics.shipments.map(async (shipment) => ({
+                ...shipment,
+                senderName: name(shipment.sender),
+                senderLogoPath: logoWallets.has(shipment.sender.toLowerCase())
+                  ? `/branding/${getAddress(shipment.sender)}/logo`
+                  : undefined,
+                recipientName: name(shipment.recipient),
+                recipientLogoPath: logoWallets.has(shipment.recipient.toLowerCase())
+                  ? `/branding/${getAddress(shipment.recipient)}/logo`
+                  : undefined,
+                itemName: catalogue.find((item) =>
                   item.batches.some((batch: string) => same(batch, shipment.batchId)),
-                )?.unit,
-            })),
+                )?.name,
+                unit:
+                  shipment.unit ??
+                  catalogue.find((item) =>
+                    item.batches.some((batch: string) => same(batch, shipment.batchId)),
+                  )?.unit,
+                companyCredentials: await this.attachedCompanyCredentials(
+                  shipment.shipmentId,
+                  [
+                    { wallet: shipment.sender, roleLabel: 'Sender' },
+                    { wallet: shipment.recipient, roleLabel: 'Recipient' },
+                  ],
+                  companyCredentialResolver,
+                ),
+              })),
+            ),
           }
         : undefined,
       companies: warehouseSupported
@@ -3962,40 +3986,87 @@ export class OrdersService {
             ? `/branding/${getAddress(item.seller)}/logo`
             : undefined,
         })),
-      orders: orders.map((order) => ({
-        ...order,
-        buyerName: name(order.buyer),
-        buyerLogoPath: logoWallets.has(order.buyer.toLowerCase())
-          ? `/branding/${getAddress(order.buyer)}/logo`
-          : undefined,
-        sellerName: name(order.seller),
-        sellerLogoPath: logoWallets.has(order.seller.toLowerCase())
-          ? `/branding/${getAddress(order.seller)}/logo`
-          : undefined,
-        delivery: order.delivery
-          ? {
-              ...order.delivery,
-              distributorName: name(order.delivery.distributor),
-              distributorLogoPath: logoWallets.has(order.delivery.distributor.toLowerCase())
-                ? `/branding/${getAddress(order.delivery.distributor)}/logo`
-                : undefined,
-            }
-          : undefined,
-        deliveryQr: order.delivery ? this.deliveryQr(order.orderId) : undefined,
-      })),
-      shipments: shipments.map((shipment): ChainRecord => ({
-        ...shipment,
-        senderName: name(shipment.sender),
-        senderLogoPath: logoWallets.has(shipment.sender.toLowerCase())
-          ? `/branding/${getAddress(shipment.sender)}/logo`
-          : undefined,
-        recipientName: name(shipment.recipient),
-        recipientLogoPath: logoWallets.has(shipment.recipient.toLowerCase())
-          ? `/branding/${getAddress(shipment.recipient)}/logo`
-          : undefined,
-      })),
+      orders: await Promise.all(
+        orders.map(async (order) => ({
+          ...order,
+          buyerName: name(order.buyer),
+          buyerLogoPath: logoWallets.has(order.buyer.toLowerCase())
+            ? `/branding/${getAddress(order.buyer)}/logo`
+            : undefined,
+          sellerName: name(order.seller),
+          sellerLogoPath: logoWallets.has(order.seller.toLowerCase())
+            ? `/branding/${getAddress(order.seller)}/logo`
+            : undefined,
+          delivery: order.delivery
+            ? {
+                ...order.delivery,
+                distributorName: name(order.delivery.distributor),
+                distributorLogoPath: logoWallets.has(order.delivery.distributor.toLowerCase())
+                  ? `/branding/${getAddress(order.delivery.distributor)}/logo`
+                  : undefined,
+              }
+            : undefined,
+          deliveryQr: order.delivery ? this.deliveryQr(order.orderId) : undefined,
+          companyCredentials: await this.attachedCompanyCredentials(
+            order.orderId,
+            [
+              { wallet: order.seller, roleLabel: Number(order.item?.kind) === 2 ? 'Manufacturer' : 'Supplier' },
+              { wallet: order.buyer, roleLabel: Number(order.item?.kind) === 2 ? 'Retailer' : 'Manufacturer' },
+            ],
+            companyCredentialResolver,
+          ),
+        })),
+      ),
+      shipments: await Promise.all(
+        shipments.map(async (shipment): Promise<ChainRecord> => ({
+          ...shipment,
+          senderName: name(shipment.sender),
+          senderLogoPath: logoWallets.has(shipment.sender.toLowerCase())
+            ? `/branding/${getAddress(shipment.sender)}/logo`
+            : undefined,
+          recipientName: name(shipment.recipient),
+          recipientLogoPath: logoWallets.has(shipment.recipient.toLowerCase())
+            ? `/branding/${getAddress(shipment.recipient)}/logo`
+            : undefined,
+          companyCredentials: await this.attachedCompanyCredentials(
+            shipment.shipmentId,
+            [
+              { wallet: shipment.sender, roleLabel: 'Sender' },
+              { wallet: shipment.recipient, roleLabel: 'Recipient' },
+            ],
+            companyCredentialResolver,
+          ),
+        })),
+      ),
       locations: safeLocations,
     };
+  }
+  private async attachedCompanyCredentials(
+    resourceId: string,
+    participants: Array<{ wallet: string; roleLabel: string }>,
+    resolver: ReturnType<typeof createCompanyCredentialResolver>,
+  ): Promise<AttachedCompanyCredentialView[]> {
+    return Promise.all(
+      participants.map(async ({ wallet, roleLabel }) => {
+        if (!wallet || same(wallet, ZeroAddress)) {
+          return resolver(wallet || ZeroAddress, roleLabel, ZeroHash);
+        }
+        let credentialId: unknown;
+        try {
+          credentialId = await this.optionalRead('orders', 'attachedCredentials', [
+            resourceId,
+            wallet,
+          ]);
+        } catch {
+          credentialId = undefined;
+        }
+        return resolver(
+          wallet,
+          roleLabel,
+          typeof credentialId === 'string' ? credentialId : ZeroHash,
+        );
+      }),
+    );
   }
   async prepare(sessionId: string | undefined, input: OrderAction) {
     const session = await this.session(sessionId);
@@ -4083,7 +4154,7 @@ export class OrdersService {
         requestOnly: true,
         receivingLocation: input.location,
       });
-      return {
+    return {
         resultId: operationKey,
         transaction: await this.prepareWarehouseTransaction(
           session.address,
@@ -4911,6 +4982,26 @@ export class OrdersService {
       contract = 'ingredients';
       method = 'setStatus';
       args = [input.batchId, 3, stored.contentHash, stored.cid];
+    } else if (input.action === 'attach-company-credential') {
+      if (same(input.credentialId, ZeroHash))
+        throw new OrdersError(
+          'CREDENTIAL_ID_REQUIRED',
+          'Select a Company Role credential to attach.',
+          400,
+        );
+      const valid = await this.optionalRead('credentials', 'isValidCompanyRoleCredential', [
+        input.credentialId,
+        session.address,
+      ]);
+      if (valid === false)
+        throw new OrdersError(
+          'INVALID_COMPANY_CREDENTIAL',
+          'Only a valid Company Role credential issued to your wallet can be attached.',
+          400,
+        );
+      resultId = input.resourceId;
+      method = 'attachCompanyCredential';
+      args = [input.target, input.resourceId, input.credentialId];
     } else {
       if (session.role !== CompanyRole.SYSTEM_ADMIN)
         throw new OrdersError('ADMIN_REQUIRED', 'Only Admin can append corrections.', 403);
@@ -4928,7 +5019,7 @@ export class OrdersService {
       ];
     }
     try {
-      return {
+    return {
         resultId,
         transaction: await this.gateway.prepare(session.address, contract, method, args),
         ...(releaseTransaction ? { releaseTransaction } : {}),
@@ -5002,7 +5093,7 @@ export class OrdersService {
             id: correction.correctionId,
             owner: correction.actor,
           });
-          return {
+    return {
             ...correction,
             reason: values?.reason,
             correctedValues: values?.correctedValues,

@@ -205,9 +205,26 @@ function fakeChain() {
     chainId: 31337,
     address: seller,
     read,
-    events: async () => {
+    events: async (_contract: string, event: string, indexed: unknown[] = []) => {
       if (state.events === 'down') throw new Error('logs');
-      return state.events;
+      const same = (a: unknown, b: unknown) =>
+        typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+      return state.events.filter((entry) => {
+        if (event === 'OrderRequested') {
+          return (
+            (!indexed[0] || same(entry.orderId, indexed[0])) &&
+            (!indexed[1] || same(entry.buyer, indexed[1])) &&
+            (!indexed[2] || same(entry.seller, indexed[2]))
+          );
+        }
+        if (event === 'ProductDeliveryChanged') {
+          return (
+            (!indexed[0] || same(entry.orderId, indexed[0])) &&
+            (!indexed[1] || same(entry.distributor, indexed[1]))
+          );
+        }
+        return true;
+      });
     },
     credentialRegistryLinked: async () => state.linked,
     prepare: async (_actor: string, _contract: string, method: string, args: unknown[]) => ({
@@ -785,7 +802,7 @@ describe('Product Credential presentation', () => {
   }
   async function requested(extra: object = {}) {
     const created = (
-      await call('outsider', '', {
+      await call('seller', '', {
         retailerWallet: buyer,
         productBatchId: batchId,
         requiredClaims: ['productName'],
@@ -793,12 +810,22 @@ describe('Product Credential presentation', () => {
         ...extra,
       }).expect(200)
     ).body;
-    shared.apply(created.transaction, outsider);
+    shared.apply(created.transaction, seller);
     return created.requestId as string;
   }
   async function candidate(key: string) {
     return (await read('buyer', `/${key}/material`).expect(200)).body.credentials[0];
   }
+  it('rejects product evidence requests from an unrelated organisation', async () => {
+    await registered();
+    const res = await call('outsider', '', {
+      retailerWallet: buyer,
+      productBatchId: batchId,
+      requiredClaims: ['productName'],
+      optionalClaims: [],
+    }).expect(403);
+    expect(res.body.error.code).toBe('REQUESTER_NOT_PARTICIPANT');
+  });
   it('sends only requested signing disclosures to the holder and no full credential in display responses', async () => {
     await registered();
     const key = await requested({ optionalClaims: [] });
@@ -841,7 +868,7 @@ describe('Product Credential presentation', () => {
   it('presents selected fields once, verifies them and accepts separately', async () => {
     await registered();
     const key = await requested();
-    await read('seller', `/${key}`).expect(404);
+    await read('outsider', `/${key}`).expect(404);
     await read('outsider', `/${key}/material`).expect(404);
     const presentation = await sign(await candidate(key), ['productName']);
     const sent = (await present(key, presentation).expect(200)).body;
@@ -851,7 +878,7 @@ describe('Product Credential presentation', () => {
       'PRESENTATION_REQUEST_ANSWERED',
     );
     await call('buyer', `/${key}/verify`).expect(404);
-    const checked = (await call('outsider', `/${key}/verify`).expect(200)).body;
+    const checked = (await call('seller', `/${key}/verify`).expect(200)).body;
     expect(checked).toMatchObject({
       status: 'PRESENTED',
       verified: true,
@@ -859,7 +886,7 @@ describe('Product Credential presentation', () => {
       claims: { productName: 'Chocolate bar' },
     });
     expect(checked.claims).not.toHaveProperty('quantity');
-    shared.apply(checked.transaction, outsider);
+    shared.apply(checked.transaction, seller);
     expect((await read('buyer', `/${key}`).expect(200)).body.status).toBe('VERIFIED');
   });
 
@@ -885,6 +912,7 @@ describe('Product Credential presentation', () => {
     await registered();
     const key = await requested({ optionalClaims: ['quantity', 'unit', 'category'] });
     const held = await candidate(key);
+    expect(held.claims).toHaveProperty('quantity', '20');
     // The selection ProductPresentation makes: every required field, then the ticked optional ones.
     const selected = [
       'productName',
@@ -934,7 +962,7 @@ describe('Product Credential presentation', () => {
     }
 
     shared.apply((await present(key, signed).expect(200)).body.transaction, buyer);
-    const checked = (await call('outsider', `/${key}/verify`).expect(200)).body;
+    const checked = (await call('seller', `/${key}/verify`).expect(200)).body;
     expect(checked.verified).toBe(true);
     expect(PRODUCT_SELECTIVE_CLAIMS.filter((claim) => claim in checked.claims).sort()).toEqual([
       'productName',
@@ -964,9 +992,9 @@ describe('Product Credential presentation', () => {
     const key = await requested();
     const old = await sign(await candidate(key), ['productName']);
     shared.apply((await present(key, old).expect(200)).body.transaction, buyer);
-    shared.apply((await call('outsider', `/${key}/verify`).expect(200)).body.transaction, outsider);
+    shared.apply((await call('seller', `/${key}/verify`).expect(200)).body.transaction, seller);
     chain.state.credentials.get(first)!.status = 3;
-    const after = (await call('outsider', `/${key}/verify`).expect(200)).body;
+    const after = (await call('seller', `/${key}/verify`).expect(200)).body;
     expect(after).toMatchObject({
       status: 'VERIFIED',
       verified: false,
@@ -1011,7 +1039,7 @@ describe('Product Credential presentation', () => {
       responseHash: sha256(withheld),
       status: 2,
     });
-    const checked = (await call('outsider', `/${key}/verify`).expect(200)).body;
+    const checked = (await call('seller', `/${key}/verify`).expect(200)).body;
     expect(checked).toMatchObject({
       verified: false,
       checks: { disclosureMatchesRequest: false },
@@ -1084,7 +1112,7 @@ describe('Product Credential presentation', () => {
         responseHash: sha256(value),
         status: 2,
       });
-      expect((await call('outsider', `/${key}/verify`).expect(409)).body.error.code).toBe(
+      expect((await call('seller', `/${key}/verify`).expect(409)).body.error.code).toBe(
         'PRODUCT_PRESENTATION_INVALID',
       );
       shared.references.get(key)!.status = 1;
@@ -1103,7 +1131,7 @@ describe('Product Credential presentation', () => {
     const presentation = await sign(await candidate(key), ['productName']);
     shared.apply((await present(key, presentation).expect(200)).body.transaction, buyer);
     shared.references.get(key)!.status = 5;
-    const checked = (await call('outsider', `/${key}/verify`).expect(200)).body;
+    const checked = (await call('seller', `/${key}/verify`).expect(200)).body;
     expect(checked.status).toBe('REJECTED');
     expect(checked).not.toHaveProperty('claims');
   });
@@ -1114,13 +1142,13 @@ describe('Product Credential presentation', () => {
     const key = await requested({ expiresAt });
     const presentation = await sign(await candidate(key), ['productName']);
     shared.apply((await present(key, presentation).expect(200)).body.transaction, buyer);
-    const open = (await call('outsider', `/${key}/verify`).expect(200)).body;
+    const open = (await call('seller', `/${key}/verify`).expect(200)).body;
     expect(open.claims).toBeDefined();
-    shared.apply(open.transaction, outsider);
+    shared.apply(open.transaction, seller);
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime((expiresAt + 1) * 1000);
     try {
-      const closed = (await call('outsider', `/${key}/verify`).expect(200)).body;
+      const closed = (await call('seller', `/${key}/verify`).expect(200)).body;
       expect(closed).toMatchObject({ status: 'VERIFIED', verified: true, expiresAt });
       expect(closed).toHaveProperty('checks');
       expect(closed).not.toHaveProperty('claims');
@@ -1193,20 +1221,20 @@ describe('Product Credential presentation', () => {
     await registered();
     const key = await requested();
     shared.apply((await call('buyer', `/${key}/decline`).expect(200)).body.transaction, buyer);
-    expect((await read('outsider', `/${key}`).expect(200)).body.status).toBe('DECLINED');
+    expect((await read('seller', `/${key}`).expect(200)).body.status).toBe('DECLINED');
     const second = await requested();
     const presentation = await sign(await candidate(second), ['productName']);
     shared.apply((await present(second, presentation).expect(200)).body.transaction, buyer);
-    const rejected = await call('outsider', `/${second}/reject`, { reason: 'Wrong lot' });
-    shared.apply(rejected.body.transaction, outsider);
+    const rejected = await call('seller', `/${second}/reject`, { reason: 'Wrong lot' });
+    shared.apply(rejected.body.transaction, seller);
     expect((await read('buyer', `/${second}`).expect(200)).body.status).toBe('REJECTED');
     const input = { retailerWallet: buyer, productBatchId: batchId, requiredClaims: ['quantity'] };
     const late = Math.floor(Date.now() / 1000) + 8 * 86_400;
-    expect((await call('outsider', '', { ...input, expiresAt: late })).body.error.code).toBe(
+    expect((await call('seller', '', { ...input, expiresAt: late })).body.error.code).toBe(
       'PRESENTATION_DEADLINE_INVALID',
     );
     chain.state.policy = 'absent';
-    expect((await call('outsider', '', input).expect(409)).body.error.code).toBe(
+    expect((await call('seller', '', input).expect(409)).body.error.code).toBe(
       'PRODUCT_CREDENTIAL_UPGRADE_REQUIRED',
     );
   });
@@ -1260,7 +1288,7 @@ describe('Product Credential presentation', () => {
     const key = await requested();
     const shown = await sign(await candidate(key), ['productName']);
     shared.apply((await present(key, shown).expect(200)).body.transaction, buyer);
-    expect((await call('outsider', `/${key}/verify`)).body.claims).not.toHaveProperty('quality');
+    expect((await call('seller', `/${key}/verify`)).body.claims).not.toHaveProperty('quality');
   });
 
   it('raises the body limit on the present route only', async () => {
@@ -1542,5 +1570,154 @@ describe('Distributor access grant', () => {
     chain.register((await prepare().expect(200)).body.transaction);
     await refused();
     expect((await get('seller', grantPath).expect(200)).body.grant.active).toBe(false);
+  });
+});
+
+describe('Product Credential batch participant check', () => {
+  const base = '/api/product-credentials/presentation-requests';
+  const createAs = (who: string, presenterWallet = buyer) =>
+    request(app)
+      .post(base)
+      .set('Cookie', `session=${who}`)
+      .send({
+        presenterWallet,
+        productBatchId: batchId,
+        requiredClaims: ['productName'],
+        optionalClaims: [],
+      });
+
+  function withUnrelatedOrders(extra: Array<Record<string, unknown>> = []) {
+    const unrelated = Array.from({ length: 20 }, (_, i) => ({
+      orderId: id(`unrelated-${i}`),
+      buyer: Wallet.createRandom().address,
+      seller: Wallet.createRandom().address,
+    }));
+    chain.state.events = [...unrelated, ...extra];
+  }
+
+  function spyParticipantReads(manufacturer = seller) {
+    const read = vi.fn(chain.gateway.read);
+    const events = vi.fn(chain.gateway.events);
+    const underlyingRead = chain.gateway.read;
+    const underlyingEvents = chain.gateway.events;
+    read.mockImplementation(async (contract, method, args) => {
+      if (method === 'getProduct') {
+        const product = await underlyingRead(contract, method, args);
+        return { ...product, manufacturer };
+      }
+      return underlyingRead(contract, method, args);
+    });
+    const gateway = new ProductCredentialGateway({
+      ...chain.gateway,
+      read,
+      events,
+    });
+    return { gateway, read, events, restore: () => ({ underlyingRead, underlyingEvents }) };
+  }
+
+  it('accepts the manufacturer with 1 read and 0 event queries', async () => {
+    withUnrelatedOrders();
+    const { gateway, read, events } = spyParticipantReads(seller);
+    expect(await gateway.isBatchParticipant(seller, batchId)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(events).toHaveBeenCalledTimes(0);
+
+    await createAs('seller', buyer).expect(200);
+  });
+
+  it('accepts the buyer using indexed OrderRequested without reading unrelated orders', async () => {
+    const otherManufacturer = Wallet.createRandom().address;
+    withUnrelatedOrders([{ orderId, buyer, seller: otherManufacturer }]);
+    const { gateway, read, events } = spyParticipantReads(otherManufacturer);
+
+    expect(await gateway.isBatchParticipant(buyer, batchId)).toBe(true);
+    expect(events).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenCalledTimes(2); // getProduct + requestedBatch(orderId)
+
+    await createAs('buyer', seller).expect(200);
+  });
+
+  it('accepts the seller using indexed OrderRequested without reading unrelated orders', async () => {
+    const otherManufacturer = Wallet.createRandom().address;
+    const otherBuyer = Wallet.createRandom().address;
+    withUnrelatedOrders([{ orderId, buyer: otherBuyer, seller }]);
+    const { gateway, read, events } = spyParticipantReads(otherManufacturer);
+
+    expect(await gateway.isBatchParticipant(seller, batchId)).toBe(true);
+    expect(events).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenCalledTimes(2); // getProduct + requestedBatch(orderId)
+
+    await createAs('seller', buyer).expect(200);
+  });
+
+  it('accepts the assigned delivery distributor and rejects a replaced distributor', async () => {
+    const otherManufacturer = Wallet.createRandom().address;
+    const otherBuyer = Wallet.createRandom().address;
+    withUnrelatedOrders([{ orderId, distributor: carrier, mode: 1, stage: 2 }]);
+    const { gateway, read, events } = spyParticipantReads(otherManufacturer);
+
+    expect(await gateway.isBatchParticipant(carrier, batchId)).toBe(true);
+    expect(events).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenCalledTimes(3); // getProduct + requestedBatch(orderId) + productDelivery.get
+
+    await createAs('carrier', buyer).expect(200);
+
+    chain.state.distributor = otherCarrier;
+    expect(await gateway.isBatchParticipant(carrier, batchId)).toBe(false);
+    const rejected = await createAs('carrier', buyer).expect(403);
+    expect(rejected.body.error.code).toBe('REQUESTER_NOT_PARTICIPANT');
+    void otherBuyer;
+  });
+
+  it('rejects an outsider with 403 and 0 order reads', async () => {
+    withUnrelatedOrders([
+      { orderId, buyer, seller },
+      { orderId, distributor: carrier, mode: 1, stage: 2 },
+    ]);
+    const { gateway, read, events } = spyParticipantReads(seller);
+
+    expect(await gateway.isBatchParticipant(outsider, batchId)).toBe(false);
+    expect(events).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenCalledTimes(1); // getProduct only
+
+    const res = await createAs('outsider', buyer).expect(403);
+    expect(res.body.error.code).toBe('REQUESTER_NOT_PARTICIPANT');
+  });
+
+  it('surfaces RPC failures as 503 instead of returning not-a-participant', async () => {
+    chain.state.events = 'down';
+    const eventsDown = await createAs('buyer', seller).expect(503);
+    expect(eventsDown.body.error.code).toBe('PRODUCT_CREDENTIAL_UNAVAILABLE');
+
+    chain.state.events = [{ orderId, buyer, seller }];
+    const baseRead = chain.gateway.read;
+    const failOn = (targetMethod: string) => {
+      vi.spyOn(chain.gateway, 'read').mockImplementation(async (contract, method, args) => {
+        if (method === targetMethod) {
+          throw Object.assign(new Error('rpc down'), { code: 'NETWORK_ERROR' });
+        }
+        return baseRead(contract, method, args);
+      });
+    };
+
+    try {
+      failOn('getProduct');
+      expect((await createAs('buyer', seller).expect(503)).body.error.code).toBe(
+        'PRODUCT_CREDENTIAL_UNAVAILABLE',
+      );
+
+      failOn('requestedBatch');
+      expect((await createAs('buyer', seller).expect(503)).body.error.code).toBe(
+        'PRODUCT_CREDENTIAL_UNAVAILABLE',
+      );
+
+      chain.state.events = [{ orderId, distributor: carrier, mode: 1, stage: 2 }];
+      failOn('get');
+      expect((await createAs('carrier', buyer).expect(503)).body.error.code).toBe(
+        'PRODUCT_CREDENTIAL_UNAVAILABLE',
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

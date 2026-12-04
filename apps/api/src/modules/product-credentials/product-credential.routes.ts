@@ -21,9 +21,11 @@ const grantRequest = z
       .max(PRODUCT_SELECTIVE_CLAIMS.length),
   })
   .strict();
+const wallet = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const createRequest = z
   .object({
-    retailerWallet: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
+    retailerWallet: wallet.optional(),
+    presenterWallet: wallet.optional(),
     productBatchId: reference,
     purpose: z.string().trim().min(1).max(200).optional(),
     expiresAt: z.number().int().positive().optional(),
@@ -31,6 +33,9 @@ const createRequest = z
     optionalClaims: claims,
   })
   .strict()
+  .refine((v) => Boolean(v.retailerWallet || v.presenterWallet), {
+    message: 'Provide presenterWallet or retailerWallet.',
+  })
   .refine(
     ({ requiredClaims, optionalClaims }) => {
       const all = [...requiredClaims, ...optionalClaims];
@@ -78,6 +83,7 @@ export function createProductCredentialRouter(
           noBody.parse(request.body ?? {});
           return presentations()[operation](session, key(request));
         });
+      router.get(`${base}/:requestId/material`, bodiless('material'));
       router.post(
         base,
         handle((request, session) =>
@@ -85,7 +91,6 @@ export function createProductCredentialRouter(
         ),
       );
       router.get(`${base}/:requestId`, bodiless('status'));
-      router.get(`${base}/:requestId/material`, bodiless('material'));
       router.post(
         `${base}/:requestId/present`,
         handle((request, session) => {

@@ -100,6 +100,8 @@ contract CustodyTransfer {
         uint256 usable;
         uint256 damaged;
         uint256 rejected;
+        bytes32 senderCredentialId;
+        bytes32 recipientCredentialId;
     }
     struct Discrepancy {
         DiscrepancyType kind;
@@ -133,6 +135,7 @@ contract CustodyTransfer {
     event MissingRecorded(bytes32 indexed transferId, uint256 missing);
     event TransferLocationsRecorded(bytes32 indexed transferId, bytes32 fromLocation, bytes32 toLocation, uint64 occurredAt, uint64 recordedAt);
     event ReceiptTimesRecorded(bytes32 indexed transferId, uint64 occurredAt, uint64 recordedAt);
+    event TransferCredentialAttached(bytes32 indexed transferId, address indexed company, bytes32 indexed credentialId);
     function recordOrderLocations(bytes32 transferId, bytes32 fromLocation, bytes32 toLocation, uint64 occurredAt) external {
         if (msg.sender != supplyOrders) revert Unauthorized(msg.sender);
         _recordLocations(transferId, fromLocation, toLocation, occurredAt);
@@ -276,7 +279,9 @@ contract CustodyTransfer {
             Status.AwaitingReceipt,
             0,
             0,
-            0
+            0,
+            bytes32(0),
+            bytes32(0)
         );
         emit TransferCreated(
             transferId,
@@ -438,6 +443,18 @@ contract CustodyTransfer {
             receiptCid
         );
     }
+    function attachTransferCredential(bytes32 transferId, bytes32 credentialId) external {
+        if (stakeholders.roleOf(msg.sender) < 2) revert Unauthorized(msg.sender);
+        Transfer storage transfer = _transfer(transferId);
+        if (msg.sender != transfer.sender && msg.sender != transfer.recipient)
+            revert Unauthorized(msg.sender);
+        if (credentialId == bytes32(0) || !stakeholders.credentialRegistry().isValidCompanyRoleCredential(credentialId, msg.sender))
+            revert InvalidState();
+        if (msg.sender == transfer.sender) transfer.senderCredentialId = credentialId;
+        else transfer.recipientCredentialId = credentialId;
+        emit TransferCredentialAttached(transferId, msg.sender, credentialId);
+    }
+
     function getTransfer(bytes32 id) external view returns (Transfer memory) {
         return _transfer(id);
     }

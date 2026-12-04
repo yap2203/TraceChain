@@ -1,6 +1,7 @@
 import { Clock3, PackageCheck, Route, WalletCards } from 'lucide-react';
 
 import { TechnicalDetails } from '../workspaces/shared/ui';
+import { OptionalCompanyVcSection } from '../orders/OptionalCompanyVcSection';
 import type { ResolvedCustodyTransfer } from './custody-transfer.types';
 import './custody-transfer.css';
 
@@ -75,6 +76,14 @@ export function ResolvedTransferCard({ transfer }: { transfer: ResolvedCustodyTr
           { label: 'Recipient wallet', value: transfer.recipient },
         ]}
       />
+      {transfer.companyCredentials && (
+        <OptionalCompanyVcSection
+          resourceType="CUSTODY_TRANSFER"
+          resourceId={transfer.transferId}
+          actor={transfer.recipient}
+          credentials={transfer.companyCredentials}
+        />
+      )}
       <p className="resolved-transfer-readonly">{statusDescription(transfer.status)}</p>
     </section>
   );

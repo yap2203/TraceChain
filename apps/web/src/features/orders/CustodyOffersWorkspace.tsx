@@ -124,6 +124,7 @@ export function custodyProofGate(status?: string, expiresAt = 0) {
 function CustodyRequestDetail({
   offer,
   role,
+  actor,
   receiver,
   busy,
   pickup,
@@ -134,6 +135,7 @@ function CustodyRequestDetail({
 }: {
   offer: CustodyOffer;
   role: WorkspaceRole;
+  actor: string;
   receiver: boolean;
   busy: string;
   pickup: string;
@@ -773,6 +775,7 @@ export function CustodyOffersWorkspace({
         <CustodyRequestDetail
           offer={selected}
           role={role}
+          actor={data.actor}
           receiver={receiver}
           busy={busy}
           pickup={pickup}

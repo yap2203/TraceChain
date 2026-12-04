@@ -103,6 +103,7 @@ import {
 import { createProductionFlowRouter } from './modules/production-flow/production-flow.routes.js';
 import { ProductionFlowService } from './modules/production-flow/production-flow.service.js';
 import { EthersOrdersGateway } from './modules/orders/orders.gateway.js';
+import { createCompanyCredentialResolver } from './modules/orders/company-credential-attachment.js';
 import { ReadModelGateway } from './modules/orders/read-model.js';
 import { OrdersService } from './modules/orders/orders.service.js';
 import { createOrdersRouter } from './modules/orders/orders.routes.js';
@@ -152,13 +153,14 @@ interface CreateAppOptions {
 }
 
 function companyProofReferences() {
-  if (!process.env.COMPANY_PROOF_REGISTRY_ADDRESS) return undefined;
+  const address = process.env.COMPANY_PROOF_REGISTRY_ADDRESS;
+  if (!address) return undefined;
   return () => {
     const blockchain = loadBlockchainEnvironment();
     return new EthersCompanyProofReferences(
       env.CHAIN_ID,
       blockchain.CHAIN_RPC_URL,
-      process.env.COMPANY_PROOF_REGISTRY_ADDRESS!,
+      address,
       blockchain.STAKEHOLDER_REGISTRY_ADDRESS,
     );
   };
@@ -479,6 +481,7 @@ export function createApp({
         resolvedAuthService,
         stakeholderDirectory,
         lazyCredentialContentStore,
+        () => resolveOrdersGateway(),
       ),
     env.AUTH_COOKIE_NAME,
   );
@@ -837,6 +840,9 @@ export function createApp({
     express.json({ limit: '64kb' }),
     createProductionFlowRouter(productionFlowController),
   );
+  const companyRoleJournal = new JsonCompanyRoleIssuanceRepository(
+    didCommStorage.workflowStorePath,
+  );
   app.use(
     '/api/product-traceability',
     express.json({ limit: '4kb' }),
@@ -968,6 +974,7 @@ function createDefaultCustodyTransferService(
   authService: AuthService,
   stakeholderDirectory: StakeholderDirectory,
   contentStore: CredentialContentStore,
+  resolveOrdersGateway?: () => ReadModelGateway,
 ) {
   let blockchainEnvironment: ReturnType<typeof loadBlockchainEnvironment> | undefined;
   let gateway: CustodyTransferGateway | undefined;
@@ -1064,6 +1071,15 @@ function createDefaultCustodyTransferService(
       );
       return gateway.prepareRejection(input);
     },
+    prepareAttachCredential: (input) => {
+      configuration();
+      gateway ??= new EthersCustodyTransferGateway(
+        env.CHAIN_ID,
+        blockchainEnvironment!.CHAIN_RPC_URL,
+        blockchainEnvironment!.CUSTODY_TRANSFER_ADDRESS,
+      );
+      return gateway.prepareAttachCredential!(input);
+    },
   };
 
   const productMetadata = new RepositoryTraceabilityMetadataReader(
@@ -1118,6 +1134,28 @@ function createDefaultCustodyTransferService(
       dataFile('issuance/custody-receipts.json'),
     ),
     stakeholderDirectory,
+    ...(resolveOrdersGateway
+      ? {
+          resolveCompanyCredential: (wallet, roleLabel, credentialId) =>
+            createCompanyCredentialResolver(resolveOrdersGateway(), contentStore)(
+              wallet,
+              roleLabel,
+              credentialId,
+            ),
+          isValidCompanyRoleCredential: async (credentialId, subject) => {
+            try {
+              return Boolean(
+                await resolveOrdersGateway().read('credentials', 'isValidCompanyRoleCredential', [
+                  credentialId,
+                  subject,
+                ]),
+              );
+            } catch {
+              return true;
+            }
+          },
+        }
+      : {}),
   });
 }
 

@@ -2,6 +2,10 @@ import { CredentialTypeCode } from '@tracechain/shared';
 import { id, ZeroAddress, ZeroHash } from 'ethers';
 
 import {
+  mapBounded,
+  operationalReadConcurrency,
+} from '../blockchain/blockchain-gateway.service.js';
+import {
   OrderCredentialGateway,
   type ChainOrderCredential,
   type ChainOrderItem,
@@ -117,11 +121,64 @@ export class ProductCredentialGateway extends OrderCredentialGateway {
     return { marker: String(latest.transactionHash), distributor: String(latest.distributor) };
   }
 
+  async isActiveManufacturer(wallet: string) {
+    return Boolean(await this.chain.read('stakeholders', 'isAuthorized', [wallet, 3]));
+  }
+
   async isActiveDistributor(wallet: string) {
     return Boolean(await this.chain.read('stakeholders', 'isAuthorized', [wallet, 4]));
   }
 
   async isActiveRetailer(wallet: string) {
     return Boolean(await this.chain.read('stakeholders', 'isAuthorized', [wallet, 5]));
+  }
+
+  async isBatchParticipant(wallet: string, batchId: string) {
+    const target = wallet.toLowerCase();
+    const targetBatch = batchId.toLowerCase();
+    let product: ChainRecord | undefined;
+    try {
+      product = await this.chain.read('products', 'getProduct', [batchId]);
+    } catch (cause) {
+      const failure = cause as { code?: string };
+      if (failure.code !== 'CALL_EXCEPTION') throw cause;
+    }
+    if (product?.manufacturer && String(product.manufacturer).toLowerCase() === target) {
+      return true;
+    }
+    if (!this.chain.events) return false;
+    const [buyerEvents, sellerEvents, deliveryEvents] = await Promise.all([
+      this.chain.events('orders', 'OrderRequested', [null, wallet]),
+      this.chain.events('orders', 'OrderRequested', [null, null, wallet]),
+      this.chain.events('productDelivery', 'ProductDeliveryChanged', [null, wallet]),
+    ]);
+    const orderIds = new Set(
+      [...buyerEvents, ...sellerEvents].map((event) => String(event.orderId ?? '')).filter(Boolean),
+    );
+    const deliveryOrderIds = new Set(
+      deliveryEvents
+        .map((event) => String(event.orderId ?? ''))
+        .filter((orderId) => Boolean(orderId) && !orderIds.has(orderId)),
+    );
+    const concurrency = operationalReadConcurrency();
+    const matchesBatch = async (orderId: string) => {
+      const requested = await this.optional('orders', 'requestedBatch', [orderId]);
+      return Boolean(requested && String(requested).toLowerCase() === targetBatch);
+    };
+    const directMatches = await mapBounded([...orderIds], concurrency, matchesBatch);
+    if (directMatches.some(Boolean)) return true;
+
+    const deliveryMatches = await mapBounded(
+      [...deliveryOrderIds],
+      concurrency,
+      async (orderId) => {
+        if (!(await matchesBatch(orderId))) return false;
+        const delivery = await this.optional('productDelivery', 'get', [orderId]);
+        return Boolean(
+          delivery?.distributor && String(delivery.distributor).toLowerCase() === target,
+        );
+      },
+    );
+    return deliveryMatches.some(Boolean);
   }
 }

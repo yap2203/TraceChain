@@ -743,7 +743,7 @@ function createLimiter(concurrency: number) {
   };
 }
 
-async function mapBounded<T, R>(
+export async function mapBounded<T, R>(
   values: readonly T[],
   concurrency: number,
   mapper: (value: T, index: number) => Promise<R>,
@@ -762,7 +762,7 @@ async function mapBounded<T, R>(
   return results;
 }
 
-function operationalReadConcurrency() {
+export function operationalReadConcurrency() {
   const raw = process.env.OPERATIONAL_READ_CONCURRENCY?.trim();
   if (!raw) return 8;
   const value = Number(raw);

@@ -9,10 +9,12 @@ import {
   createOrGetManufacturerIssuerDid,
   createOrGetSupplierIssuerDid,
   createTraceChainAgent,
+  issueBatchSdJwt,
   issueCompanyIdentitySdJwt,
   issueIngredientOrderSdJwt,
   issueIngredientSdJwt,
   issueProductSdJwt,
+  verifyBatchSdJwt,
   verifyIssuedCompanyWalletAttestation,
   verifyIssuedIngredientOrderSdJwt,
   verifyIssuedIngredientSdJwt,
@@ -28,8 +30,14 @@ const iso = (offset: number) => new Date((now + offset) * 1000).toISOString();
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const decode = (part: string) => JSON.parse(Buffer.from(part, 'base64url').toString());
 
-type Kind = 'product' | 'ingredient order' | 'ingredient batch' | 'company identity';
-const kinds: Kind[] = ['product', 'ingredient order', 'ingredient batch', 'company identity'];
+type Kind = 'product' | 'batch' | 'ingredient order' | 'ingredient batch' | 'company identity';
+const kinds: Kind[] = [
+  'product',
+  'batch',
+  'ingredient order',
+  'ingredient batch',
+  'company identity',
+];
 
 let directory: string, agent: TraceChainAgent, otherDid: string;
 const dids = {} as Record<Kind, string>;
@@ -38,9 +46,29 @@ const credentials = {} as Record<Kind, string>;
 
 const missingKey: Record<Kind, string> = {
   product: 'The Manufacturer issuer DID has no managed signing key.',
+  batch: 'The batch issuer DID has no managed signing key.',
   'ingredient order': 'The Supplier issuer DID has no managed signing key.',
   'ingredient batch': 'The Supplier issuer DID has no managed signing key.',
   'company identity': 'The original Company Role issuer signing key is unavailable.',
+};
+
+const batchClaims = {
+  credentialId: id('batch-vc'),
+  credentialModel: 'batch-v1' as const,
+  ecosystemId: 'acme-food',
+  chainId: 11155111,
+  credentialRegistry: Wallet.createRandom().address,
+  batchRegistry: Wallet.createRandom().address,
+  batchKind: 'product' as const,
+  batchId: id('batch'),
+  issuerWallet: manufacturer,
+  batchReference: 'BAR-1',
+  name: 'Chocolate bar',
+  totalRegisteredQuantity: '20',
+  unit: 'each',
+  producedAt: now - 100,
+  expiresAt: now + 10_000,
+  ingredientLinks: [{ batchId: id('cocoa'), quantity: '4' }],
 };
 
 const issue: Record<Kind, (t?: typeof times) => Promise<string>> = {
@@ -63,6 +91,12 @@ const issue: Record<Kind, (t?: typeof times) => Promise<string>> = {
       holderWallet: supplier,
       issuerDid: dids.product,
       ...t,
+    }),
+  batch: (t = times) =>
+    issueBatchSdJwt(agent, {
+      claims: { ...batchClaims, expiresAt: t.expiresAt },
+      issuerDid: dids.batch,
+      issuedAt: t.issuedAt,
     }),
   'ingredient order': (t = times) =>
     issueIngredientOrderSdJwt(agent, {
@@ -140,6 +174,12 @@ const verify: Record<Kind, (sdJwt: string) => Promise<unknown>> = {
       holderWallet: supplier,
       now: now + 1,
     }),
+  batch: (sdJwt) =>
+    verifyBatchSdJwt(agent, sdJwt, {
+      claims: batchClaims,
+      issuerDid: dids.batch,
+      now: now + 1,
+    }),
   'ingredient order': (sdJwt) => verifyIssuedIngredientOrderSdJwt(agent, sdJwt, expectedOrder()),
   'ingredient batch': (sdJwt) =>
     verifyIssuedIngredientSdJwt(agent, sdJwt, {
@@ -165,6 +205,7 @@ beforeAll(async () => {
     privateKeyStorePath: join(directory, 'keys.json'),
   });
   dids.product = await createOrGetManufacturerIssuerDid(agent, manufacturer);
+  dids.batch = dids.product;
   dids['ingredient order'] = (await createOrGetSupplierIssuerDid(agent, supplier)).identifier.did;
   dids['ingredient batch'] = dids['ingredient order'];
   dids['company identity'] = (await createOrGetAuthorityDid(agent, 'company')).identifier.did;
@@ -242,7 +283,7 @@ describe.each(kinds)('Issuer signing: %s SD-JWT', (kind) => {
     const sign = vi.spyOn(agent, 'keyManagerSign');
     for (const expiresAt of [now, now - 1])
       await expect(issue[kind]({ issuedAt: now, expiresAt })).rejects.toThrow(
-        /Credential expiry must follow issuance/,
+        /Credential expiry must follow issuance|Batch credential issuance and production dates are invalid/,
       );
     expect(sign).not.toHaveBeenCalled();
   });

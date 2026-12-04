@@ -9,6 +9,8 @@ export interface CustodyTransferRecord {
   sender: string;
   status: number;
   usable: bigint;
+  senderCredentialId?: string;
+  recipientCredentialId?: string;
 }
 
 export interface CustodyTransferSummary {
@@ -28,6 +30,7 @@ export interface CustodyTransferSummary {
   status: number;
   transferId: string;
   usable: string;
+  companyCredentials?: import('../orders/company-credential-attachment.js').AttachedCompanyCredentialView[];
 }
 
 export interface CustodyEvidenceReference {

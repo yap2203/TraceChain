@@ -908,15 +908,51 @@ export class BatchRuntime {
     request: ProductProofRequest,
     domain: { chainId: number; verifyingContract: string },
   ) {
+    const g = this.d.gateway();
+    const [isRetailer, isManufacturer] = await Promise.all([
+      g.read('stakeholders', 'isAuthorized', [actor, 5]),
+      g.read('stakeholders', 'isAuthorized', [actor, 3]),
+    ]);
     if (
-      !(await this.d.gateway().read('stakeholders', 'isAuthorized', [actor, 5])) ||
+      (!isRetailer && !isManufacturer) ||
       !same(actor, request.presenter) ||
       request.ecosystemId !== this.d.ecosystemId() ||
       request.expiresAt <= this.now()
     )
       return fail('BATCH_PRESENTATION_UNAVAILABLE', 'The evidence request is not available.', 403);
-    const g = this.d.gateway(),
-      result: ChainRecord[] = [];
+    const fields = [...new Set([...request.requiredClaims, ...request.optionalClaims])];
+    const result: ChainRecord[] = [];
+    if (isManufacturer) {
+      const own = await this.resolve('product', request.productBatchId, actor).catch(
+        () => undefined,
+      );
+      if (own?.valid) {
+        const token = await presentBatchSdJwt(await this.d.agentProvider(), own.token, [
+          ...new Set(fields.map(productField)),
+        ]);
+        const mapped = productClaims(await readIngredientSdJwtClaims(token));
+        result.push({
+          model: 'batch-v1',
+          orderId: request.productBatchId,
+          credentialId: own.reference.credentialId,
+          sdJwt: token,
+          claims: Object.fromEntries(
+            fields.filter((f) => mapped[f] !== undefined).map((f) => [f, mapped[f]]),
+          ),
+          walletContext: {
+            ...domain,
+            requestId: request.requestId,
+            holder: actor,
+            verifier: request.verifier,
+            purpose: request.purpose,
+            challenge: request.challenge + ':' + request.productBatchId.toLowerCase(),
+            batchId: request.productBatchId,
+            issuedAt: this.now(),
+            expiresAt: Math.min(request.expiresAt, Number(own.batch.expiresAt)),
+          },
+        });
+      }
+    }
     const events = await g.events('orders', 'OrderRequested', [null, actor]);
     for (const orderId of new Set(events.map((e) => String(e.orderId)))) {
       const requested = await g.read('orders', 'requestedBatch', [orderId]);
@@ -929,7 +965,6 @@ export class BatchRuntime {
         throw e;
       }
       if (!c.event || c.closed || !c.evidence.valid || !same(c.order.buyer, actor)) continue;
-      const fields = [...request.requiredClaims, ...request.optionalClaims];
       const token = await presentBatchSdJwt(await this.d.agentProvider(), c.evidence.token, [
         ...new Set(fields.map(productField)),
       ]);
@@ -977,30 +1012,66 @@ export class BatchRuntime {
     } catch {
       return fail('BATCH_PRESENTATION_INVALID', 'The order-authorized batch proof is malformed.');
     }
-    const c = await this.orderContext(outer.orderId, request.presenter);
-    if (
-      c.evidence.kind !== 'product' ||
-      !same(c.order.buyer, request.presenter) ||
-      !same(c.evidence.batchId, request.productBatchId) ||
-      request.ecosystemId !== this.d.ecosystemId()
-    )
-      return fail('BATCH_PRESENTATION_INVALID', 'The proof is not authorized by this order.');
-    let claims: ChainRecord | undefined;
     const agent = await this.d.agentProvider();
-    const presenterActive = await this.d
-      .gateway()
-      .read('stakeholders', 'isAuthorized', [request.presenter, 5]);
     const fields = [...request.requiredClaims, ...request.optionalClaims];
+    let evidenceClaims: ChainRecord | undefined;
+    let evidenceToken = '';
+    let evidenceValid = false;
+    let evidenceExpiresAt = 0;
+    let presenterActive = false;
+    let orderActive = false;
+    let batchStatus = 0;
+    let transferable = false;
+
+    if (same(outer.orderId, request.productBatchId)) {
+      presenterActive = Boolean(
+        await this.d.gateway().read('stakeholders', 'isAuthorized', [request.presenter, 3]),
+      );
+      const own = await this.resolve('product', request.productBatchId, request.presenter).catch(
+        () => undefined,
+      );
+      if (own?.valid && own.claims) {
+        evidenceClaims = own.claims;
+        evidenceToken = own.token;
+        evidenceValid = true;
+        evidenceExpiresAt = Number(own.batch.expiresAt);
+        orderActive = Number(own.batch.status) === 1;
+        batchStatus = Number(own.batch.status);
+        transferable = own.transferable;
+      }
+    } else {
+      const c = await this.orderContext(outer.orderId, request.presenter);
+      if (
+        c.evidence.kind !== 'product' ||
+        !same(c.order.buyer, request.presenter) ||
+        !same(c.evidence.batchId, request.productBatchId)
+      )
+        return fail('BATCH_PRESENTATION_INVALID', 'The proof is not authorized by this order.');
+      presenterActive = Boolean(
+        await this.d.gateway().read('stakeholders', 'isAuthorized', [request.presenter, 5]),
+      );
+      evidenceClaims = c.evidence.claims;
+      evidenceToken = c.evidence.token;
+      evidenceValid = Boolean(c.evidence.valid);
+      evidenceExpiresAt = Number(c.evidence.batch.expiresAt);
+      orderActive = Boolean(c.event) && !c.closed;
+      batchStatus = Number(c.evidence.batch.status);
+      transferable = Boolean(c.evidence.transferable);
+    }
+    if (request.ecosystemId !== this.d.ecosystemId())
+      return fail('BATCH_PRESENTATION_INVALID', 'The proof belongs to another ecosystem.');
+
+    let claims: ChainRecord | undefined;
     try {
-      if (!presenterActive || !c.evidence.claims || !c.evidence.valid) throw new Error();
-      const { iss, vct, cnf, iat, exp, ...full } = c.evidence.claims;
+      if (!presenterActive || !evidenceClaims || !evidenceValid) throw new Error();
+      const { iss, vct, cnf, iat, exp, ...full } = evidenceClaims;
       const raw = await verifyBatchDisclosure(agent, proof.presentation, {
         claims: full as BatchCredentialClaims,
         issuerDid: iss,
         now: this.now(),
         fields: fields.map(productField),
       });
-      if (proof.presentation.split('~')[0] !== c.evidence.token.split('~')[0]) throw new Error();
+      if (proof.presentation.split('~')[0] !== evidenceToken.split('~')[0]) throw new Error();
       verifyWalletPresentation(proof, {
         ...domain,
         requestId: request.requestId,
@@ -1010,7 +1081,7 @@ export class BatchRuntime {
         challenge: request.challenge + ':' + outer.orderId.toLowerCase(),
         batchId: request.productBatchId,
         now: signedAt,
-        expiresAt: Math.min(request.expiresAt, Number(c.evidence.batch.expiresAt)),
+        expiresAt: Math.min(request.expiresAt, evidenceExpiresAt),
       });
       const mapped = productClaims(raw);
       claims = Object.fromEntries(
@@ -1029,8 +1100,8 @@ export class BatchRuntime {
       signedClaimsValid: !!claims,
       credentialCurrent: true,
       matchesRegisteredCopy: !!claims,
-      credentialValid: c.evidence.valid,
-      orderActive: !!c.event && !c.closed,
+      credentialValid: evidenceValid,
+      orderActive,
       disclosureMatchesRequest: !!claims && !missing.length,
     };
     return {
@@ -1039,8 +1110,8 @@ export class BatchRuntime {
       checks,
       claims,
       productState: {
-        productStatus: ['NONE', 'ACTIVE', 'SUSPENDED', 'RECALLED'][Number(c.evidence.batch.status)],
-        productTransferable: c.evidence.transferable,
+        productStatus: ['NONE', 'ACTIVE', 'SUSPENDED', 'RECALLED'][batchStatus],
+        productTransferable: transferable,
       },
     };
   }

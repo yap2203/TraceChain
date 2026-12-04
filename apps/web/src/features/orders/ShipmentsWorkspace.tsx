@@ -53,6 +53,7 @@ import {
 import type { WorkspaceRole } from '../workspaces/workspace-navigation';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { ShipmentWorkflowDetail } from './ShipmentWorkflowDetail';
+import { OptionalCompanyVcSection } from './OptionalCompanyVcSection';
 import { DistributorIngredientDeliveries } from './DistributorIngredientDeliveries';
 import { DistributorIngredientDeliveryReview } from './DistributorIngredientDeliveryReview';
 import { DistributorIngredientDispatchForm } from './DistributorIngredientDispatchForm';
@@ -1829,11 +1830,7 @@ export function ShipmentsWorkspace({
           workflowVariant={distributorIngredientDelivery ? 'ingredient-delivery' : 'shipment'}
           additionalContent={
             (shipment.qrPayload && same(shipment.sender, data.actor)) ||
-            (role === 'distributor' &&
-              shipment.kind === 'ingredient' &&
-              Number(shipment.status) < 3 &&
-              same(shipment.recipient, data.actor) &&
-              Number(shipment.custodyDecision) === 1) ? (
+            shipment.kind === 'ingredient' ? (
               <div className="workspace-arrival-detail__extras">
                 {shipment.qrPayload && same(shipment.sender, data.actor) && (
                   <ProductQrDisplay
@@ -1886,6 +1883,14 @@ export function ShipmentsWorkspace({
                       </div>
                     </section>
                   )}
+                <OptionalCompanyVcSection
+                  key={`attach-shipment-${shipment.shipmentId}`}
+                  resourceType={shipment.kind === 'product' ? 'CUSTODY_TRANSFER' : 'SHIPMENT'}
+                  resourceId={shipment.shipmentId}
+                  actor={data.actor}
+                  credentials={shipment.companyCredentials}
+                  onAttached={() => load()}
+                />
               </div>
             ) : undefined
           }

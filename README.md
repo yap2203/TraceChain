@@ -339,13 +339,24 @@ issuance files. No new environment variable is needed. The web offers it on the 
 
 Run its tests with `npm run test:ingredient-credentials`.
 
+## Optional Company Role VC Attachment
+
+Participating companies can optionally attach their registered Company Role VC (`bytes32 credentialId` from `CredentialRegistry`, or `bytes32(0)` when skipped) to Orders, Road Shipments, Custody Positions, and Custody Transfers without duplicating VCs or CIDs. Attachment is independent per participating company and separate from holder-approved VP disclosure.
+
+| Method and path                                          | Caller                    | Purpose                                                                          |
+| -------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------- |
+| `POST /api/orders/prepare` (`attach-company-credential`) | Participating company     | Prepare `SupplyChainOrders.attachCompanyCredential` for Order, Shipment, or Pos  |
+| `POST /api/custody-transfers/transactions/attach-credential` | Transfer participant  | Prepare `CustodyTransfer.attachTransferCredential` for Sender or Recipient       |
+
 ## Smart contracts
 
 Sepolia uses ten contracts: `StakeholderRegistry`, `CredentialRegistry`, `CompanyProofRegistry`,
 `EvidenceRegistry`, `IngredientRegistry`, `ProductRegistry`, `CustodyTransfer` and
 `SupplyChainOrders`, plus `IngredientDelivery` and `ProductDelivery`, which are created automatically.
 Changing a contract requires a new deployment. Product credential support changed `CredentialRegistry`
-and the `StakeholderRegistry` defaults, so suites deployed from earlier code must be redeployed to use it.
+and the `StakeholderRegistry` defaults, and universal credential attachments extended
+`CompanyProofRegistry` (`attachCredential`, `removeAttachment`, `getAttachment`), so suites deployed
+from earlier code must be redeployed to use them.
 See the [contract reference](packages/contracts/README.md).
 
 ## Repository structure

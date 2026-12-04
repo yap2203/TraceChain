@@ -15,12 +15,14 @@ const custodyTransferAbi = [
   'event ReceiptConfirmed(bytes32 indexed transferId,address indexed recipient,uint256 usable,uint256 damaged,uint256 rejected,bytes32 receiptHash,string receiptCid)',
   'event TransferStatusChanged(bytes32 indexed transferId,uint8 status,bytes32 reasonHash)',
   'event TransferRejected(bytes32 indexed transferId,address indexed recipient,bytes32 reasonHash,string rejectionCid)',
-  'function getTransfer(bytes32 id) view returns (tuple(bytes32 productBatchId,address sender,address recipient,uint256 quantity,bytes32 shipmentHash,string shipmentCid,uint64 dispatchedAt,uint64 expectedAt,uint8 status,uint256 usable,uint256 damaged,uint256 rejected))',
+  'event TransferCredentialAttached(bytes32 indexed transferId,address indexed company,bytes32 indexed credentialId)',
+  'function getTransfer(bytes32 id) view returns (tuple(bytes32 productBatchId,address sender,address recipient,uint256 quantity,bytes32 shipmentHash,string shipmentCid,uint64 dispatchedAt,uint64 expectedAt,uint8 status,uint256 usable,uint256 damaged,uint256 rejected,bytes32 senderCredentialId,bytes32 recipientCredentialId))',
   'function getDiscrepancy(bytes32 id) view returns (tuple(uint8 kind,uint256 actualQuantity,bytes32 detailsHash,string evidenceCid,bool resolved))',
   'function confirmReceipt(bytes32 transferId,uint256 totalReceived,uint256 damaged,uint256 rejectedQuantity,bytes32 receiptHash,string receiptCid)',
   'function reportDiscrepancy(bytes32 transferId,uint8 kind,uint256 actualQuantity,bytes32 detailsHash,string evidenceCid)',
   'function reject(bytes32 transferId,bytes32 reasonHash,string rejectionCid)',
   'function resolveDiscrepancy(bytes32 transferId,bool acceptActual,bytes32 reasonHash)',
+  'function attachTransferCredential(bytes32 transferId,bytes32 credentialId)',
 ] as const;
 
 const custodyTransferInterface = new Interface(custodyTransferAbi);
@@ -64,6 +66,12 @@ export interface CustodyTransferGateway {
     reasonHash: string;
     transferId: string;
   }): PreparedCustodyTransferTransaction;
+  prepareAttachCredential?(input: {
+    chainId: number;
+    contractAddress: string;
+    credentialId: string;
+    transferId: string;
+  }): PreparedCustodyTransferTransaction;
 }
 
 export class EthersCustodyTransferGateway implements CustodyTransferGateway {
@@ -89,6 +97,10 @@ export class EthersCustodyTransferGateway implements CustodyTransferGateway {
         sender: getAddress(String(transfer.sender)),
         status: Number(transfer.status),
         usable: BigInt(transfer.usable),
+        ...(transfer.senderCredentialId ? { senderCredentialId: String(transfer.senderCredentialId) } : {}),
+        ...(transfer.recipientCredentialId
+          ? { recipientCredentialId: String(transfer.recipientCredentialId) }
+          : {}),
       };
     } catch (error) {
       if (isMissingTransferError(error)) return null;
@@ -236,6 +248,22 @@ export class EthersCustodyTransferGateway implements CustodyTransferGateway {
         input.transferId,
         input.acceptActual,
         input.reasonHash,
+      ]),
+    );
+  }
+
+  prepareAttachCredential(input: {
+    chainId: number;
+    contractAddress: string;
+    credentialId: string;
+    transferId: string;
+  }) {
+    return prepared(
+      input.chainId,
+      input.contractAddress,
+      custodyTransferInterface.encodeFunctionData('attachTransferCredential', [
+        input.transferId,
+        input.credentialId,
       ]),
     );
   }
