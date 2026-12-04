@@ -534,11 +534,16 @@ it('lets a Supplier review, selectively disclose, and approve or reject Custody 
     </MemoryRouter>,
   );
 
-  expect(await screen.findByText(/Custody & Ingredient VP Requests/i)).toBeTruthy();
+  expect(await screen.findByText('Ingredient Batch · Custody VP')).toBeTruthy();
   expect(screen.getByText('Verify origin before custody intake')).toBeTruthy();
+  expect(screen.getByText('Request pending')).toBeTruthy();
+  const table = screen.getByRole('table', { name: 'Evidence requests' });
+  expect(table.textContent).toContain('Verify origin before custody intake');
+  expect(screen.queryByText(/Custody & Ingredient VP Requests/i)).toBeNull();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Review & respond' }));
+  fireEvent.click(screen.getByRole('button', { name: /Review custody VP request/ }));
   expect(await screen.findByText('Select claims to disclose')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Back to evidence requests' })).toBeTruthy();
 
   // Toggle optional claim (allergenDeclaration) on before approving
   const optionalCheckbox = screen.getByLabelText(/Allergen declaration/i);
@@ -640,12 +645,13 @@ it('surfaces Custody VP list errors and formats structured claims, friendly labe
     </MemoryRouter>,
   );
 
-  expect(await screen.findByText(/Ingredient Batch VC · Custody offer/)).toBeTruthy();
-  expect(screen.getAllByText(/Requested by Distributor/)).toHaveLength(2);
-  expect(screen.getByText('Requested')).toBeTruthy();
+  expect(await screen.findByText('Ingredient Batch · Custody VP')).toBeTruthy();
+  expect(screen.getByText('Company Identity · Custody VP')).toBeTruthy();
+  expect(screen.getByText('Request pending')).toBeTruthy();
   expect(screen.getByText('Expired')).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Open custody VP request/ })).toBeTruthy();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Review & respond' }));
+  fireEvent.click(screen.getByRole('button', { name: /Review custody VP request/ }));
   expect(await screen.findByText('Select claims to disclose')).toBeTruthy();
 
   // Non-_sd mandatory claim (ingredientName) is locked checked & disabled
@@ -657,4 +663,46 @@ it('surfaces Custody VP list errors and formats structured claims, friendly labe
   expect(screen.getByText(/No allergens declared \(Nut-free facility\)/)).toBeTruthy();
   expect(screen.getByText(/Fair Trade by FT Cert \(FT-1\)/)).toBeTruthy();
   expect(screen.queryByText(/\[object Object\]/)).toBeNull();
+});
+
+it('lets a requester filter, open, and verify a submitted Custody VP request from the unified table', async () => {
+  cleanup();
+  const requestId = '0x' + '99'.repeat(32);
+  api.requests.mockResolvedValue({ actor: distributor, requests: [] });
+  api.vpList.mockResolvedValue([
+    {
+      requestId,
+      status: 'SUBMITTED',
+      resourceType: 'CUSTODY_OFFER',
+      resourceId: '0x' + '88'.repeat(32),
+      credentialKind: 'COMPANY_ROLE',
+      requester: distributor,
+      requesterRole: 'DISTRIBUTOR',
+      holderWallet: supplier,
+      holderRole: 'SUPPLIER',
+      purpose: 'Verify supplier license before intake',
+      requestedClaims: ['companyName'],
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    },
+  ]);
+  api.vpVerify.mockResolvedValue({ status: 'VERIFIED' });
+
+  render(
+    <MemoryRouter>
+      <InformationRequestsWorkspace role="distributor" initialDirection="sent" />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText('Company Identity · Custody VP')).toBeTruthy();
+  expect(screen.getByText('Submitted')).toBeTruthy();
+
+  // Filter by "Needs your action" — submitted sent request needs requester verification
+  fireEvent.click(screen.getByRole('button', { name: /Needs your action/ }));
+  expect(screen.getByText('Verify supplier license before intake')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: /Review custody VP request/ }));
+  const verifyBtn = await screen.findByRole('button', { name: 'Verify VP' });
+  fireEvent.click(verifyBtn);
+  expect(await screen.findByText('Verifiable presentation verified.')).toBeTruthy();
+  expect(api.vpVerify).toHaveBeenCalledWith(requestId, distributor);
 });

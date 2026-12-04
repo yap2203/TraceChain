@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Building2, Eye, PackageCheck, ShieldCheck } from 'lucide-react';
+import { Building2, Eye, FileCheck2, ShieldCheck } from 'lucide-react';
 import { getMyCompanyIdentity, type CompanyIdentityResponse } from '../auth/auth.api';
 import { reportError } from '../../components/ui/feedback';
 import { Alert, Badge, Btn, Card } from '../workspaces/shared/ui';
@@ -128,7 +128,7 @@ function CompanyIdentityCard({
         }}
       >
         <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-          <Building2 size={16} aria-hidden="true" />
+          <Building2 size={16} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
           {title}
         </strong>
         <Badge
@@ -190,7 +190,7 @@ function CompanyIdentityCard({
 
 export function CredentialAttachmentPanel({
   title = 'Credential Attachments',
-  description = 'Attached credentials and verifiable presentation (VP) disclosure status. Full claims are only shown after holder-approved VP verification.',
+  description = 'Verify attached credentials via holder-approved VP.',
   actor,
   items,
   onAttachCompanyRole,
@@ -222,6 +222,168 @@ export function CredentialAttachmentPanel({
   }).length;
   const verifiedCount = items.filter((item) => resolveVpStatus(item) === 'VERIFIED').length;
 
+  const batchItems = items.filter((item) => item.credentialType === 'INGREDIENT_BATCH');
+  const companyItems = items.filter((item) => item.credentialType === 'COMPANY_ROLE');
+
+  const renderItem = (item: CredentialAttachmentItem) => {
+    const isCompanyRole = item.credentialType === 'COMPANY_ROLE';
+    const TypeIcon = isCompanyRole ? Building2 : FileCheck2;
+    const typeLabel = `${isCompanyRole ? 'Company Role VC' : 'Ingredient Batch VC'} · ${
+      item.required ? 'Mandatory' : 'Optional'
+    }`;
+    const vpStatus = resolveVpStatus(item);
+    const vpBadge = vpStatus ? VP_STATUS_BADGE[vpStatus] : null;
+    const isActorSlot = !!actor && !!item.wallet && same(item.wallet, actor);
+    const canAttach =
+      !item.attached &&
+      isCompanyRole &&
+      !!onAttachCompanyRole &&
+      (item.canAttach ?? isActorSlot);
+    const canRequestVp =
+      !!onRequestVp &&
+      item.canRequestVp !== false &&
+      item.attached &&
+      !isActorSlot &&
+      vpStatus !== 'VERIFIED' &&
+      vpStatus !== 'REQUEST_PENDING' &&
+      vpStatus !== 'SUBMITTED';
+    const canVerifyVp = !!onVerifyVp && !isActorSlot && vpStatus === 'SUBMITTED';
+    const canPreview = vpStatus === 'VERIFIED';
+
+    return (
+      <div
+        key={item.id}
+        style={{
+          border: item.attached ? '1px solid var(--c-border)' : '1px dashed var(--c-border)',
+          borderRadius: '10px',
+          background: item.attached ? 'var(--c-surface2)' : 'var(--c-surface)',
+          padding: '0.75rem 0.9rem',
+          display: 'grid',
+          gap: '0.55rem',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'flex-start',
+            gap: '0.6rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'grid', gap: '0.25rem' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.45rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <TypeIcon size={15} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
+              <Badge
+                variant={item.required ? 'pending' : 'default'}
+                label={typeLabel}
+                size="xs"
+              />
+              {item.roleLabel && (
+                <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--c-text)' }}>
+                  {item.roleLabel}
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: '0.875rem', color: 'var(--c-text)' }}>
+              {item.holderName ? (
+                <strong>{item.holderName}</strong>
+              ) : item.wallet ? (
+                <span style={{ color: 'var(--c-text2)' }}>{shortWallet(item.wallet)}</span>
+              ) : (
+                <span style={{ color: 'var(--c-text2)' }}>Unassigned holder</span>
+              )}
+              {item.issuer && <span style={{ color: 'var(--c-text2)' }}> · Issuer: {item.issuer}</span>}
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              gap: '0.4rem',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+            }}
+          >
+            <Badge
+              variant={item.attached ? 'active' : 'default'}
+              label={item.attached ? 'Attached' : 'Not attached'}
+              size="xs"
+            />
+            {vpBadge && <Badge variant={vpBadge.variant} label={vpBadge.label} size="xs" />}
+          </div>
+        </div>
+
+        {(canAttach || canRequestVp || canVerifyVp || canPreview) && (
+          <div
+            style={{
+              display: 'flex',
+              gap: '0.5rem',
+              flexWrap: 'wrap',
+              justifyContent: 'flex-end',
+            }}
+          >
+            {canAttach && (
+              <Btn
+                size="sm"
+                loading={attachingItemId === item.id}
+                onClick={() => void onAttachCompanyRole?.(item)}
+              >
+                Attach my Company Role VC (optional)
+              </Btn>
+            )}
+            {canRequestVp && (
+              <Btn
+                size="sm"
+                variant="secondary"
+                loading={requestingItemId === item.id}
+                onClick={() => void onRequestVp?.(item)}
+              >
+                Request VP
+              </Btn>
+            )}
+            {canVerifyVp && (
+              <Btn
+                size="sm"
+                variant="primary"
+                loading={verifyingItemId === item.id}
+                onClick={() => void onVerifyVp?.(item)}
+              >
+                Verify VP
+              </Btn>
+            )}
+            {canPreview && (
+              <Btn
+                size="sm"
+                variant="secondary"
+                icon={<Eye size={14} aria-hidden="true" />}
+                onClick={() =>
+                  setPreviewDoc({
+                    credentialType: item.credentialType,
+                    issuer: item.issuer,
+                    credentialId: item.credentialId,
+                    wallet: item.wallet,
+                    companyName: isCompanyRole ? item.holderName : undefined,
+                    ...item.verifiedDocument,
+                  })
+                }
+              >
+                Preview credential
+              </Btn>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <Card>
       <div style={{ display: 'grid', gap: '0.75rem' }}>
@@ -235,7 +397,7 @@ export function CredentialAttachmentPanel({
           }}
         >
           <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-            <ShieldCheck size={16} aria-hidden="true" />
+            <ShieldCheck size={16} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
             {title}
           </strong>
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -256,162 +418,31 @@ export function CredentialAttachmentPanel({
         {items.length === 0 ? (
           <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>{emptyMessage}</p>
         ) : (
-          <div style={{ display: 'grid', gap: '0.65rem' }}>
-            {items.map((item) => {
-              const isCompanyRole = item.credentialType === 'COMPANY_ROLE';
-              const TypeIcon = isCompanyRole ? Building2 : PackageCheck;
-              const typeLabel = `${isCompanyRole ? 'Company Role VC' : 'Ingredient Batch VC'} · ${
-                item.required ? 'Mandatory' : 'Optional'
-              }`;
-              const vpStatus = resolveVpStatus(item);
-              const vpBadge = vpStatus ? VP_STATUS_BADGE[vpStatus] : null;
-              const isActorSlot = !!actor && !!item.wallet && same(item.wallet, actor);
-              const canAttach =
-                !item.attached &&
-                isCompanyRole &&
-                !!onAttachCompanyRole &&
-                (item.canAttach ?? isActorSlot);
-              const canRequestVp =
-                !!onRequestVp &&
-                item.canRequestVp !== false &&
-                item.attached &&
-                !isActorSlot &&
-                vpStatus !== 'VERIFIED' &&
-                vpStatus !== 'REQUEST_PENDING' &&
-                vpStatus !== 'SUBMITTED';
-              const canVerifyVp = !!onVerifyVp && !isActorSlot && vpStatus === 'SUBMITTED';
-              const canPreview = vpStatus === 'VERIFIED';
-
-              return (
-                <div
-                  key={item.id}
-                  style={{
-                    border: item.attached
-                      ? '1px solid var(--c-border)'
-                      : '1px dashed var(--c-border)',
-                    borderRadius: '10px',
-                    background: item.attached ? 'var(--c-surface2)' : 'var(--c-surface)',
-                    padding: '0.75rem 0.9rem',
-                    display: 'grid',
-                    gap: '0.55rem',
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'flex-start',
-                      gap: '0.6rem',
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <div style={{ display: 'grid', gap: '0.25rem' }}>
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '0.45rem',
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <TypeIcon size={15} aria-hidden="true" />
-                        <Badge
-                          variant={item.required ? 'pending' : 'default'}
-                          label={typeLabel}
-                          size="xs"
-                        />
-                        {item.roleLabel && (
-                          <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--c-text)' }}>
-                            {item.roleLabel}
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: '0.875rem', color: 'var(--c-text)' }}>
-                        {item.holderName ? (
-                          <strong>{item.holderName}</strong>
-                        ) : item.wallet ? (
-                          <span style={{ color: 'var(--c-text2)' }}>{shortWallet(item.wallet)}</span>
-                        ) : (
-                          <span style={{ color: 'var(--c-text2)' }}>Unassigned holder</span>
-                        )}
-                        {item.issuer && (
-                          <span style={{ color: 'var(--c-text2)' }}> · Issuer: {item.issuer}</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div
-                      style={{
-                        display: 'flex',
-                        gap: '0.4rem',
-                        flexWrap: 'wrap',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <Badge
-                        variant={item.attached ? 'active' : 'default'}
-                        label={item.attached ? 'Attached' : 'Not attached'}
-                        size="xs"
-                      />
-                      {vpBadge && <Badge variant={vpBadge.variant} label={vpBadge.label} size="xs" />}
-                    </div>
-                  </div>
-
-                  {(canAttach || canRequestVp || canVerifyVp || canPreview) && (
-                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      {canAttach && (
-                        <Btn
-                          size="sm"
-                          loading={attachingItemId === item.id}
-                          onClick={() => void onAttachCompanyRole?.(item)}
-                        >
-                          Attach my Company Role VC (optional)
-                        </Btn>
-                      )}
-                      {canRequestVp && (
-                        <Btn
-                          size="sm"
-                          variant="secondary"
-                          loading={requestingItemId === item.id}
-                          onClick={() => void onRequestVp?.(item)}
-                        >
-                          Request VP
-                        </Btn>
-                      )}
-                      {canVerifyVp && (
-                        <Btn
-                          size="sm"
-                          variant="primary"
-                          loading={verifyingItemId === item.id}
-                          onClick={() => void onVerifyVp?.(item)}
-                        >
-                          Verify VP
-                        </Btn>
-                      )}
-                      {canPreview && (
-                        <Btn
-                          size="sm"
-                          variant="secondary"
-                          icon={<Eye size={14} aria-hidden="true" />}
-                          onClick={() =>
-                            setPreviewDoc({
-                              credentialType: item.credentialType,
-                              issuer: item.issuer,
-                              credentialId: item.credentialId,
-                              wallet: item.wallet,
-                              companyName: isCompanyRole ? item.holderName : undefined,
-                              ...item.verifiedDocument,
-                            })
-                          }
-                        >
-                          Preview credential
-                        </Btn>
-                      )}
-                    </div>
-                  )}
+          <div style={{ display: 'grid', gap: '0.85rem' }}>
+            {batchItems.length > 0 && (
+              <div style={{ display: 'grid', gap: '0.5rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <FileCheck2 size={15} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
+                  <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--c-text)' }}>
+                    Batch Evidence
+                  </span>
+                  <Badge variant="default" label="Mandatory" size="xs" />
                 </div>
-              );
-            })}
+                <div style={{ display: 'grid', gap: '0.55rem' }}>{batchItems.map(renderItem)}</div>
+              </div>
+            )}
+            {companyItems.length > 0 && (
+              <div style={{ display: 'grid', gap: '0.5rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <Building2 size={15} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
+                  <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--c-text)' }}>
+                    Company Identity
+                  </span>
+                  <Badge variant="default" label="Optional" size="xs" />
+                </div>
+                <div style={{ display: 'grid', gap: '0.55rem' }}>{companyItems.map(renderItem)}</div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -463,74 +494,92 @@ export function OptionalCompanyVcSelector({
     identity.lifecycleStatus === 'ACTIVE' &&
     !/^0x0{64}$/i.test(identity.registryCredentialId);
 
+  const isOn = attach && eligible;
+
   return (
     <Card>
-      <div style={{ display: 'grid', gap: '0.6rem' }}>
+      {loading && (
+        <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
+          Checking Company Role VC…
+        </p>
+      )}
+      {!loading && error && (
+        <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>{error}</p>
+      )}
+      {!loading && identity && (
         <div
           style={{
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            gap: '0.5rem',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
           }}
         >
-          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-            <ShieldCheck size={16} aria-hidden="true" />
-            Company Role VC (optional)
-          </strong>
-          <Badge variant="default" label="Optional" />
-        </div>
-        <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
-          Attaching your Company Role VC is optional. Skipping attachment will not prevent creating or
-          continuing this order.
-        </p>
-        {loading && <p style={{ margin: 0, fontSize: '0.875rem' }}>Checking Company Role VC…</p>}
-        {!loading && error && <p style={{ margin: 0, fontSize: '0.875rem' }}>{error}</p>}
-        {!loading && identity && (
-          <>
-            <CompanyIdentityCard
-              title={`${identity.companyName} (${identity.role})`}
-              status={identity.lifecycleStatus}
-              companyName={identity.companyName}
-              registrationNumber={identity.companyRegistrationNumber}
-              companyRole={identity.role}
-              issuer={`${identity.issuerName} (${identity.issuerDid})`}
-              issuedAt={identity.issuedAt}
-              expiresAt={identity.expiresAt}
-              wallet={identity.associatedWallet}
-              did={identity.subjectDid}
-            />
-            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-              <label
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.4rem',
-                  cursor: eligible ? 'pointer' : 'not-allowed',
-                }}
-              >
-                <input
-                  type="radio"
-                  name="optional-company-vc"
-                  checked={attach && eligible}
-                  disabled={!eligible}
-                  onChange={() => onChange(true, identity.registryCredentialId)}
-                />
-                Attach Company Role VC
-              </label>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
-                <input
-                  type="radio"
-                  name="optional-company-vc"
-                  checked={!attach}
-                  onChange={() => onChange(false, null)}
-                />
-                Skip for now
-              </label>
+          <div style={{ display: 'grid', gap: '0.2rem', minWidth: 0 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.45rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <ShieldCheck size={16} aria-hidden="true" style={{ color: 'var(--c-teal)', flexShrink: 0 }} />
+              <strong>Company Role VC</strong>
+              <span style={{ fontSize: '0.875rem', color: 'var(--c-text)' }}>
+                {identity.companyName} ({identity.role})
+              </span>
+              <Badge
+                variant={statusVariant(identity.lifecycleStatus)}
+                label={friendlyCredentialStatus(identity.lifecycleStatus) ?? identity.lifecycleStatus}
+                size="xs"
+              />
             </div>
-          </>
-        )}
-      </div>
+            <p style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--c-text2)' }}>
+              Optional. Attach to share identity; skip anytime.
+            </p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
+            <span style={{ fontSize: '0.84rem', fontWeight: 500, color: 'var(--c-text)' }}>
+              Attach
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isOn}
+              aria-label="Attach Company Role VC"
+              disabled={!eligible}
+              onClick={() => onChange(!isOn, !isOn ? identity.registryCredentialId : null)}
+              style={{
+                width: '40px',
+                height: '22px',
+                borderRadius: '999px',
+                border: 'none',
+                padding: '2px',
+                background: isOn ? 'var(--c-teal)' : 'var(--c-border2)',
+                cursor: eligible ? 'pointer' : 'not-allowed',
+                opacity: eligible ? 1 : 0.5,
+                display: 'inline-flex',
+                alignItems: 'center',
+                transition: 'background-color 150ms ease',
+              }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  width: '18px',
+                  height: '18px',
+                  borderRadius: '999px',
+                  background: '#fff',
+                  transform: isOn ? 'translateX(18px)' : 'translateX(0)',
+                  transition: 'transform 150ms ease',
+                }}
+              />
+            </button>
+          </div>
+        </div>
+      )}
     </Card>
   );
 }
@@ -620,18 +669,23 @@ export function OptionalCompanyVcSection({
           }}
         >
           <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-            <ShieldCheck size={16} aria-hidden="true" />
+            <ShieldCheck size={16} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
             Company Role VC Attachments
           </strong>
           <Badge variant="default" label="Optional" />
         </div>
         <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
-          Participating companies may optionally attach their registered Company Role VC. Attaching a
-          reference does not automatically disclose full credential claims; use a VP request for
-          holder-approved verification.
+          Optional company identity attachments; use VP requests to verify claims.
         </p>
         {notice && <Alert type="success" message={notice} />}
         {error && <Alert type="warning" message={error} />}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+          <Building2 size={15} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
+          <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--c-text)' }}>
+            Company Identity
+          </span>
+          <Badge variant="default" label="Optional" size="xs" />
+        </div>
         {credentials.length === 0 ? (
           <p style={{ margin: 0, fontSize: '0.875rem' }}>No credential attached</p>
         ) : (
@@ -652,7 +706,7 @@ export function OptionalCompanyVcSection({
                     did={cred.did}
                   />
                   {onRequestVp && !same(cred.wallet, actor) && (
-                    <div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                       <Btn variant="secondary" onClick={() => onRequestVp(cred.wallet)}>
                         Request VP disclosure
                       </Btn>
@@ -700,7 +754,7 @@ export function OptionalCompanyVcSection({
               wallet={identity.associatedWallet}
               did={identity.subjectDid}
             />
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               <Btn disabled={busy} onClick={() => void handleAttach()}>
                 {busy ? 'Attaching…' : 'Attach my Company Role VC (optional)'}
               </Btn>

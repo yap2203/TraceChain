@@ -3,6 +3,7 @@ import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable
 import { ListToolbar } from '../workspaces/shared/ui/ListPage';
 import { InventorySkeleton } from '../workspaces/shared/ui/InventoryControls';
 import { CustodyIngredientList } from './CustodyIngredientList';
+import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import { OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
 import {
   CURRENT_INGREDIENT_REQUEST_CLAIMS as INGREDIENT_REQUEST_CLAIMS,
@@ -29,7 +30,7 @@ import {
 } from '../workspaces/shared/ui';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { hasPresentationValue } from '../workspaces/shared/operational-format';
-import type { OrderRecord } from './orders.api';
+import type { CredentialPanelData, OrderRecord } from './orders.api';
 
 export interface QuantityRequestInput {
   deadline: string;
@@ -219,6 +220,7 @@ export function CatalogueBrowser({
   if (selected)
     return (
       <CatalogueDetail
+        actor={actor}
         requestProgress={requestProgress}
         item={selected}
         mode={mode}
@@ -481,6 +483,7 @@ function CatalogueCard({
 }
 
 function CatalogueDetail({
+  actor,
   requestProgress,
   item,
   mode,
@@ -495,6 +498,7 @@ function CatalogueDetail({
   role,
   presentation,
 }: {
+  actor: string;
   requestProgress?: string;
   role: WorkspaceRole;
   locations: OrderRecord[];
@@ -542,6 +546,18 @@ function CatalogueDetail({
   ).filter((entry: OrderRecord) => BigInt(entry.available ?? '0') > 0n);
   const [source, setSource] = useState('0');
   const chosenSource = sources[Number(source)];
+  const panelSource = chosenSource?.credentialPanel
+    ? chosenSource
+    : (item.custodyPositions ?? []).find((entry: OrderRecord) => Boolean(entry.credentialPanel));
+  const rawCredentialPanel = panelSource?.credentialPanel as CredentialPanelData | undefined;
+  const filteredCredentialPanel: CredentialPanelData | undefined = rawCredentialPanel
+    ? {
+        ...rawCredentialPanel,
+        items: rawCredentialPanel.items.filter(
+          (entry) => entry.credentialKind === 'INGREDIENT_BATCH' || entry.attached,
+        ),
+      }
+    : undefined;
   const requiresLocation = Number(item.kind) === 1 || Number(item.kind) === 2;
 
   const validQuantity =
@@ -775,6 +791,16 @@ function CatalogueDetail({
             Supplier-provided details are separate from credential verification. Verification does
             not independently prove physical quality.
           </p>
+          {filteredCredentialPanel && (
+            <CredentialPanelWithModal
+              resourceType="CUSTODY_POSITION"
+              resourceId={String(panelSource?.positionId ?? item.itemId)}
+              batchId={String(panelSource?.batchId ?? item.batches?.[0] ?? '') || undefined}
+              actor={actor}
+              actorRole={role.toUpperCase()}
+              panel={filteredCredentialPanel}
+            />
+          )}
         </section>
         {
           <div className="catalogue-detail__actions action-row">

@@ -55,10 +55,13 @@ describe('OptionalCompanyVcSection', () => {
     render(<OptionalCompanyVcSelector attach={false} onChange={onChange} />);
 
     expect(await screen.findByText('Nordic Farms Ltd (SUPPLIER)')).toBeTruthy();
-    expect(screen.getByText('REG-9988')).toBeTruthy();
+    expect(screen.getByText('Optional. Attach to share identity; skip anytime.')).toBeTruthy();
+    expect(screen.queryByText('REG-9988')).toBeNull();
     expect(screen.queryByText(/eyJ/)).toBeNull();
 
-    fireEvent.click(screen.getByLabelText('Attach Company Role VC'));
+    const toggle = screen.getByRole('switch', { name: 'Attach Company Role VC' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
     expect(onChange).toHaveBeenCalledWith(true, CRED_ID);
   });
 
@@ -109,15 +112,19 @@ describe('OptionalCompanyVcSection', () => {
       />,
     );
 
+    expect(screen.getByText('Company Identity')).toBeTruthy();
     expect(screen.getByText('No credential attached')).toBeTruthy();
     expect(screen.getByText('Nordic Farms Ltd')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Request VP disclosure' }));
+    const requestVpBtn = screen.getByRole('button', { name: 'Request VP disclosure' });
+    expect(requestVpBtn.parentElement?.style.justifyContent).toBe('flex-end');
+    fireEvent.click(requestVpBtn);
     expect(onRequestVp).toHaveBeenCalledWith(SUPPLIER);
 
     const attachBtn = await screen.findByRole('button', {
       name: 'Attach my Company Role VC (optional)',
     });
+    expect(attachBtn.parentElement?.style.justifyContent).toBe('flex-end');
     fireEvent.click(attachBtn);
     expect(api.attachCompanyCredential).toHaveBeenCalledWith({
       target: 0,
@@ -204,19 +211,30 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
     expect(screen.getByText('1 pending VP')).toBeTruthy();
     expect(screen.getByText('1 verified')).toBeTruthy();
 
+    expect(screen.getByText('Batch Evidence')).toBeTruthy();
+    expect(screen.getByText('Mandatory')).toBeTruthy();
+    expect(screen.getByText('Company Identity')).toBeTruthy();
+    expect(screen.getByText('Optional')).toBeTruthy();
+
     expect(screen.getAllByText('Company Role VC · Optional')).toHaveLength(3);
     expect(screen.getByText('Ingredient Batch VC · Mandatory')).toBeTruthy();
     expect(screen.getByText('Verified')).toBeTruthy();
     expect(screen.getByText('Request pending')).toBeTruthy();
     expect(screen.getByText('Not disclosed')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Attach my Company Role VC (optional)' }));
+    const attachBtn = screen.getByRole('button', { name: 'Attach my Company Role VC (optional)' });
+    expect(attachBtn.parentElement?.style.justifyContent).toBe('flex-end');
+    fireEvent.click(attachBtn);
     expect(onAttachCompanyRole).toHaveBeenCalledWith(items[3]);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Request VP' }));
+    const requestVpBtn = screen.getByRole('button', { name: 'Request VP' });
+    expect(requestVpBtn.parentElement?.style.justifyContent).toBe('flex-end');
+    fireEvent.click(requestVpBtn);
     expect(onRequestVp).toHaveBeenCalledWith(items[2]);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preview credential' }));
+    const previewBtn = screen.getByRole('button', { name: 'Preview credential' });
+    expect(previewBtn.parentElement?.style.justifyContent).toBe('flex-end');
+    fireEvent.click(previewBtn);
     expect(screen.getByText('Verified Credential Document')).toBeTruthy();
     expect(screen.getByText('Disclosed Company Identity')).toBeTruthy();
     expect(screen.queryByText('Registration no.')).toBeNull();

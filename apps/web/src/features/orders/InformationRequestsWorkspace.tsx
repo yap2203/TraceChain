@@ -90,6 +90,7 @@ import {
   DeadlineCell,
   EvidenceStatusSelect,
   matchesStatusFilter,
+  type EvidenceGroup,
   type EvidenceStatusFilter,
 } from './EvidenceParts';
 import { PaginatedTable, PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
@@ -229,33 +230,7 @@ export function InformationRequestsWorkspace({
     () => rows.filter((row) => row.direction === direction),
     [direction, rows],
   );
-  const visibleRows = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase();
-    return (
-      directionRows
-        .filter((row) => {
-          const group = requestGroup(row, direction);
-          return (
-            matchesStatusFilter(status, group) &&
-            (!query ||
-              [row.company, row.purpose, proofStatusLabel(row.status), contextLabel(row.context)]
-                .join(' ')
-                .toLocaleLowerCase()
-                .includes(query))
-          );
-        })
-        // Newest first; the API has no request time, so the latest deadline stands in for it.
-        .sort((a, b) => b.expiresAt - a.expiresAt)
-    );
-  }, [direction, directionRows, search, status]);
-  const pagination = usePagination(
-    visibleRows.map((row) => row.requestId),
-    [search, status],
-    direction,
-    'company-evidence-pagination',
-  );
-
-  const visibleVpRequests = useMemo(() => {
+  const directionVpRequests = useMemo(() => {
     if (!data?.actor) return [];
     return custodyVpRequests.filter((req) =>
       direction === 'received'
@@ -263,10 +238,65 @@ export function InformationRequestsWorkspace({
         : same(req.requester, data.actor),
     );
   }, [custodyVpRequests, data?.actor, direction]);
+  const visibleItems = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase();
+    const companyItems: UnifiedEvidenceItem[] = directionRows
+      .filter((row) => {
+        const group = requestGroup(row, direction);
+        return (
+          matchesStatusFilter(status, group) &&
+          (!query ||
+            [row.company, row.purpose, proofStatusLabel(row.status), contextLabel(row.context)]
+              .join(' ')
+              .toLocaleLowerCase()
+              .includes(query))
+        );
+      })
+      .map((row) => ({
+        kind: 'company',
+        requestId: row.requestId,
+        expiresAt: row.expiresAt,
+        row,
+      }));
+    const vpItems: UnifiedEvidenceItem[] = directionVpRequests
+      .filter((req) => {
+        const group = vpRequestGroup(req, direction);
+        if (!matchesStatusFilter(status, group)) return false;
+        if (!query) return true;
+        const counterparty = resolveVpCounterparty(req, direction, data?.companies);
+        return [
+          counterparty.name,
+          counterparty.wallet,
+          counterparty.roleLabel,
+          req.purpose,
+          vpCategoryLabel(req.credentialKind),
+          vpStatusLabel(req.status),
+          RESOURCE_TYPE_LABELS[req.resourceType] ?? req.resourceType,
+          ...req.requestedClaims.map((c) => vpClaimLabel(req.credentialKind, c)),
+        ]
+          .join(' ')
+          .toLocaleLowerCase()
+          .includes(query);
+      })
+      .map((req) => ({
+        kind: 'custodyVp',
+        requestId: `custody-vp:${req.requestId}`,
+        expiresAt: req.expiresAt,
+        req,
+      }));
+    // Newest first; the API has no request time, so the latest deadline stands in for it.
+    return [...companyItems, ...vpItems].sort((a, b) => b.expiresAt - a.expiresAt);
+  }, [data?.companies, direction, directionRows, directionVpRequests, search, status]);
+  const pagination = usePagination(
+    visibleItems.map((item) => item.requestId),
+    [search, status],
+    direction,
+    'company-evidence-pagination',
+  );
 
-  const actionCount = directionRows.filter(
-    (row) => requestGroup(row, direction) === 'action',
-  ).length;
+  const actionCount =
+    directionRows.filter((row) => requestGroup(row, direction) === 'action').length +
+    directionVpRequests.filter((req) => vpRequestGroup(req, direction) === 'action').length;
 
   if (params.get('new') === 'product' && role !== 'admin')
     return (
@@ -287,6 +317,40 @@ export function InformationRequestsWorkspace({
         )}
       </div>
     );
+
+  if (requestDetail && context === 'custody-vp') {
+    const vpReq = custodyVpRequests.find((item) => same(item.requestId, reference));
+    const vpDirection =
+      vpReq && data?.actor
+        ? same(vpReq.holderWallet, data.actor)
+          ? 'received'
+          : 'sent'
+        : direction;
+    const vpListPath = `${workspacePath(role, 'requests')}?direction=${vpDirection}`;
+    return (
+      <div className="information-requests-page is-detail">
+        <BackNavigation to={vpListPath}>Back to evidence requests</BackNavigation>
+        {error && <Alert type="error" message={error} />}
+        {custodyVpError && <Alert type="warning" message={custodyVpError} />}
+        {loading && !data ? (
+          <LoadingIndicator page layout="detail" label="Loading request…" />
+        ) : !vpReq || !data?.actor ? (
+          <Alert
+            type="warning"
+            message="This Custody VP request is not available to your company."
+          />
+        ) : (
+          <CustodyVpDetailCard
+            key={vpReq.requestId}
+            req={vpReq}
+            actor={data.actor}
+            companies={data.companies}
+            onChanged={load}
+          />
+        )}
+      </div>
+    );
+  }
 
   if (requestDetail)
     return (
@@ -500,7 +564,16 @@ export function InformationRequestsWorkspace({
                     }}
                   >
                     {label}
-                    <strong>{rows.filter((row) => row.direction === value).length}</strong>
+                    <strong>
+                      {rows.filter((row) => row.direction === value).length +
+                        (data?.actor
+                          ? custodyVpRequests.filter((req) =>
+                              value === 'received'
+                                ? same(req.holderWallet, data.actor)
+                                : same(req.requester, data.actor),
+                            ).length
+                          : 0)}
+                    </strong>
                   </button>
                 );
               })}
@@ -515,12 +588,13 @@ export function InformationRequestsWorkspace({
       )}
       {!showEvidence && (!error || data) && (
         <ListResultCount
-          count={data ? visibleRows.length : undefined}
+          count={data ? visibleItems.length : undefined}
           singular="request"
           plural="requests"
         />
       )}
       {error && <Alert type="error" message={error} />}
+      {!showEvidence && custodyVpError && <Alert type="warning" message={custodyVpError} />}
       {!showEvidence && unreadable > 0 && (
         <Alert
           type="warning"
@@ -537,7 +611,7 @@ export function InformationRequestsWorkspace({
         <Fragment key={ingredientMount}>{children}</Fragment>
       ) : loading && !data ? (
         <LoadingIndicator page layout="table" label="Loading evidence requests…" />
-      ) : error && !data ? null : visibleRows.length ? (
+      ) : error && !data ? null : visibleItems.length ? (
         <div className="evidence-table-card">
           <PaginatedTable paginate={false}>
             <table className="evidence-table" aria-label="Evidence requests">
@@ -556,21 +630,36 @@ export function InformationRequestsWorkspace({
                 </tr>
               </thead>
               <tbody>
-                {visibleRows.slice(pagination.start, pagination.end).map((row) => (
-                  <EvidenceRequestRow
-                    key={row.requestId}
-                    row={row}
-                    actionable={requestGroup(row, direction) === 'action'}
-                    logoPath={
-                      data?.companies?.find(
-                        (company) =>
-                          company.companyName.toLocaleLowerCase() ===
-                          row.company.toLocaleLowerCase(),
-                      )?.logoPath
-                    }
-                    onOpen={() => setParams({ context: row.context, referenceId: row.referenceId })}
-                  />
-                ))}
+                {visibleItems.slice(pagination.start, pagination.end).map((item) =>
+                  item.kind === 'company' ? (
+                    <EvidenceRequestRow
+                      key={item.requestId}
+                      row={item.row}
+                      actionable={requestGroup(item.row, direction) === 'action'}
+                      logoPath={
+                        data?.companies?.find(
+                          (company) =>
+                            company.companyName.toLocaleLowerCase() ===
+                            item.row.company.toLocaleLowerCase(),
+                        )?.logoPath
+                      }
+                      onOpen={() =>
+                        setParams({ context: item.row.context, referenceId: item.row.referenceId })
+                      }
+                    />
+                  ) : (
+                    <CustodyVpRequestRow
+                      key={item.requestId}
+                      req={item.req}
+                      direction={direction}
+                      actionable={vpRequestGroup(item.req, direction) === 'action'}
+                      companies={data?.companies}
+                      onOpen={() =>
+                        setParams({ context: 'custody-vp', referenceId: item.req.requestId })
+                      }
+                    />
+                  ),
+                )}
               </tbody>
             </table>
           </PaginatedTable>
@@ -578,9 +667,13 @@ export function InformationRequestsWorkspace({
       ) : (
         <EmptyState
           icon={<Inbox size={30} />}
-          title={directionRows.length ? 'No requests match these filters' : 'No evidence requests'}
+          title={
+            directionRows.length + directionVpRequests.length
+              ? 'No requests match these filters'
+              : 'No evidence requests'
+          }
           sub={
-            directionRows.length
+            directionRows.length + directionVpRequests.length
               ? 'Change the search or status filter.'
               : direction === 'received'
                 ? 'Requests from other companies for your company evidence appear here.'
@@ -589,15 +682,6 @@ export function InformationRequestsWorkspace({
         />
       )}
       {!showEvidence && data && <PaginationBar pagination={pagination} label="Evidence pages" />}
-      {!showEvidence && !loading && data && (visibleVpRequests.length > 0 || !!custodyVpError) && (
-        <CustodyVpRequestsSection
-          requests={visibleVpRequests}
-          actor={data.actor}
-          direction={direction}
-          loadError={custodyVpError}
-          onChanged={load}
-        />
-      )}
     </div>
   );
 }
@@ -1114,59 +1198,185 @@ function vpClaimLabel(credentialKind: CustodyVpRequest['credentialKind'], key: s
   return credentialKind === 'INGREDIENT_BATCH' ? ingredientClaimLabel(key) : friendlyClaim(key);
 }
 
-function CustodyVpRequestsSection({
-  requests,
-  actor,
+type UnifiedEvidenceItem =
+  | { kind: 'company'; requestId: string; expiresAt: number; row: CompanyProofRequestRow }
+  | { kind: 'custodyVp'; requestId: string; expiresAt: number; req: CustodyVpRequest };
+
+function vpCategoryLabel(credentialKind: CustodyVpRequest['credentialKind']) {
+  return credentialKind === 'INGREDIENT_BATCH'
+    ? 'Ingredient Batch · Custody VP'
+    : 'Company Identity · Custody VP';
+}
+
+function vpStatusLabel(status: CustodyVpRequest['status']): string {
+  if (status === 'REQUESTED') return 'Request pending';
+  if (status === 'SUBMITTED') return 'Submitted';
+  if (status === 'VERIFIED') return 'Verified';
+  if (status === 'REJECTED') return 'Rejected';
+  if (status === 'VERIFICATION_FAILED') return 'Verification failed';
+  if (status === 'EXPIRED') return 'Expired';
+  if (status === 'REVOKED') return 'Revoked';
+  return friendlyCredentialStatus(status) ?? status;
+}
+
+function isVpClosed(req: CustodyVpRequest) {
+  return (
+    ['VERIFIED', 'REJECTED', 'VERIFICATION_FAILED', 'EXPIRED', 'REVOKED'].includes(req.status) ||
+    req.expiresAt * 1000 <= Date.now()
+  );
+}
+
+function vpRequestGroup(req: CustodyVpRequest, direction: 'received' | 'sent'): EvidenceGroup {
+  if (isVpClosed(req)) return 'closed';
+  if (direction === 'received' && req.status === 'REQUESTED') return 'action';
+  if (direction === 'sent' && req.status === 'SUBMITTED') return 'action';
+  return 'open';
+}
+
+function resolveVpCounterparty(
+  req: CustodyVpRequest,
+  direction: 'received' | 'sent',
+  companies?: OrdersState['companies'],
+) {
+  const wallet = direction === 'received' ? req.requester : req.holderWallet;
+  const rawRole = direction === 'received' ? req.requesterRole : req.holderRole;
+  const roleLabel = formatRole(rawRole);
+  const company = companies?.find((entry) => same(entry.wallet, wallet));
+  const name = company?.companyName || roleLabel || shortWallet(wallet) || 'Counterparty';
+  const meta = company?.companyName
+    ? [roleLabel, shortWallet(wallet)].filter(Boolean).join(' · ')
+    : shortWallet(wallet);
+  return { wallet, roleLabel, name, meta, logoPath: company?.logoPath };
+}
+
+function CustodyVpRequestRow({
+  req,
   direction,
-  loadError,
+  actionable,
+  companies,
+  onOpen,
+}: {
+  req: CustodyVpRequest;
+  direction: 'received' | 'sent';
+  actionable: boolean;
+  companies?: OrdersState['companies'];
+  onOpen: () => void;
+}) {
+  const counterparty = resolveVpCounterparty(req, direction, companies);
+  const verb = actionable ? 'Review' : 'Open';
+  return (
+    <tr className={actionable ? 'is-actionable' : undefined} onClick={onOpen}>
+      <td>
+        <span className="evidence-table__company">
+          <CompanyAvatar name={counterparty.name} logoPath={counterparty.logoPath} size="sm" />
+          <span>
+            <strong>{counterparty.name}</strong>
+            {counterparty.meta && <small>{counterparty.meta}</small>}
+          </span>
+        </span>
+      </td>
+      <td>
+        <span className="evidence-table__stack">
+          <Badge size="xs" variant="default" label={vpCategoryLabel(req.credentialKind)} />
+          <small title={req.purpose}>{req.purpose}</small>
+        </span>
+      </td>
+      <td>
+        <span className="evidence-table__stack">
+          <strong>
+            {req.requestedClaims.length}{' '}
+            {req.requestedClaims.length === 1 ? 'claim' : 'claims'}
+          </strong>
+          <small>{RESOURCE_TYPE_LABELS[req.resourceType] ?? formatRole(req.resourceType)}</small>
+        </span>
+      </td>
+      <DeadlineCell dueAt={req.expiresAt} closed={isVpClosed(req)} />
+      <td>
+        <Badge label={vpStatusLabel(req.status)} variant={vpStatusVariant(req.status)} />
+      </td>
+      <td className="evidence-table__action">
+        <Btn
+          size="xs"
+          variant={actionable ? 'primary' : 'outline'}
+          aria-label={`${verb} custody VP request from ${counterparty.name}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpen();
+          }}
+        >
+          {verb}
+        </Btn>
+      </td>
+    </tr>
+  );
+}
+
+function CustodyVpDetailCard({
+  req,
+  actor,
+  companies,
   onChanged,
 }: {
-  requests: CustodyVpRequest[];
+  req: CustodyVpRequest;
   actor: string;
-  direction: 'received' | 'sent';
-  loadError?: string;
+  companies?: OrdersState['companies'];
   onChanged: () => Promise<unknown> | void;
 }) {
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const isHolder = same(req.holderWallet, actor);
+  const isRequester = same(req.requester, actor);
+  const direction = isHolder ? 'received' : 'sent';
+  const counterparty = resolveVpCounterparty(req, direction, companies);
+
   const [material, setMaterial] = useState<CustodyVpMaterial | null>(null);
+  const [materialLoading, setMaterialLoading] = useState(isHolder && req.status === 'REQUESTED');
   const [selectedClaims, setSelectedClaims] = useState<string[]>([]);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busy, setBusy] = useState<'approve' | 'reject' | 'verify' | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  const openReview = async (req: CustodyVpRequest) => {
-    setBusyId(req.requestId);
-    setError('');
-    setNotice('');
-    try {
-      const loaded = await getCustodyCredentialVpMaterial(req.requestId);
-      setActiveId(req.requestId);
-      setMaterial(loaded);
-      const alwaysClaims: readonly string[] =
-        req.credentialKind === 'INGREDIENT_BATCH'
-          ? INGREDIENT_ALWAYS_CLAIMS
-          : COMPANY_ALWAYS_CLAIMS;
-      const claimKeys = Object.keys(loaded.claims ?? {});
-      const mandatoryKeys = claimKeys.filter(
-        (c) => req.requestedClaims.includes(c) || alwaysClaims.includes(c),
-      );
-      const initial = Array.from(
-        new Set([
-          ...mandatoryKeys,
-          ...(req.requestedClaims.length ? [] : claimKeys),
-        ]),
-      );
-      setSelectedClaims(initial.length ? initial : claimKeys);
-    } catch (cause) {
-      setError(reportError(cause, 'Could not load credential material for this VP request.'));
-    } finally {
-      setBusyId(null);
+  useEffect(() => {
+    if (!isHolder || req.status !== 'REQUESTED') {
+      setMaterialLoading(false);
+      return;
     }
-  };
+    let cancelled = false;
+    setMaterialLoading(true);
+    setError('');
+    void getCustodyCredentialVpMaterial(req.requestId)
+      .then((loaded) => {
+        if (cancelled) return;
+        setMaterial(loaded);
+        const alwaysClaims: readonly string[] =
+          req.credentialKind === 'INGREDIENT_BATCH'
+            ? INGREDIENT_ALWAYS_CLAIMS
+            : COMPANY_ALWAYS_CLAIMS;
+        const claimKeys = Object.keys(loaded.claims ?? {});
+        const mandatoryKeys = claimKeys.filter(
+          (c) => req.requestedClaims.includes(c) || alwaysClaims.includes(c),
+        );
+        const initial = Array.from(
+          new Set([
+            ...mandatoryKeys,
+            ...(req.requestedClaims.length ? [] : claimKeys),
+          ]),
+        );
+        setSelectedClaims(initial.length ? initial : claimKeys);
+      })
+      .catch((cause) => {
+        if (cancelled) return;
+        setError(reportError(cause, 'Could not load credential material for this VP request.'));
+      })
+      .finally(() => {
+        if (!cancelled) setMaterialLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isHolder, req.credentialKind, req.requestId, req.requestedClaims, req.status]);
 
-  const handleApprove = async (req: CustodyVpRequest) => {
-    if (!material || activeId !== req.requestId) return;
-    setBusyId(req.requestId);
+  const handleApprove = async () => {
+    if (!material) return;
+    setBusy('approve');
     setError('');
     setNotice('');
     try {
@@ -1181,38 +1391,34 @@ function CustodyVpRequestsSection({
         actor,
         material.bindingTransaction,
       );
-      setActiveId(null);
       setMaterial(null);
       setNotice('Verifiable presentation signed and submitted.');
       await onChanged();
     } catch (cause) {
       setError(reportError(cause, 'Could not submit verifiable presentation.'));
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   };
 
-  const handleReject = async (req: CustodyVpRequest) => {
-    setBusyId(req.requestId);
+  const handleReject = async () => {
+    setBusy('reject');
     setError('');
     setNotice('');
     try {
       await rejectCustodyCredentialVp(req.requestId, actor);
-      if (activeId === req.requestId) {
-        setActiveId(null);
-        setMaterial(null);
-      }
+      setMaterial(null);
       setNotice('Credential presentation request rejected.');
       await onChanged();
     } catch (cause) {
       setError(reportError(cause, 'Could not reject presentation request.'));
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   };
 
-  const handleVerify = async (req: CustodyVpRequest) => {
-    setBusyId(req.requestId);
+  const handleVerify = async () => {
+    setBusy('verify');
     setError('');
     setNotice('');
     try {
@@ -1226,200 +1432,179 @@ function CustodyVpRequestsSection({
     } catch (cause) {
       setError(reportError(cause, 'Could not verify presentation.'));
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   };
 
+  const alwaysClaims: readonly string[] =
+    req.credentialKind === 'INGREDIENT_BATCH'
+      ? INGREDIENT_ALWAYS_CLAIMS
+      : COMPANY_ALWAYS_CLAIMS;
+  const availableKeys = material ? Object.keys(material.claims ?? {}) : [];
+
   return (
     <Card>
-      <div style={{ display: 'grid', gap: '0.85rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-          <h3 style={{ margin: 0, fontSize: '1rem' }}>
-            Custody &amp; Ingredient VP Requests ({direction === 'received' ? 'Received' : 'Sent'})
-          </h3>
-          <Badge variant="default" label={`${requests.length}`} />
+      <div style={{ display: 'grid', gap: '1rem' }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'flex-start',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'grid', gap: '0.35rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <Badge size="xs" variant="default" label={vpCategoryLabel(req.credentialKind)} />
+              <span style={{ fontSize: '0.84rem', color: 'var(--c-text2)' }}>
+                {RESOURCE_TYPE_LABELS[req.resourceType] ?? formatRole(req.resourceType)}
+              </span>
+            </div>
+            <h2 style={{ margin: 0, fontSize: '1.125rem' }}>
+              {isHolder ? `Requested by ${counterparty.name}` : `Requested from ${counterparty.name}`}
+            </h2>
+            {counterparty.meta && (
+              <span style={{ fontSize: '0.84rem', color: 'var(--c-text2)' }}>
+                {counterparty.meta}
+              </span>
+            )}
+          </div>
+          <Badge variant={vpStatusVariant(req.status)} label={vpStatusLabel(req.status)} />
         </div>
-        {loadError && <Alert type="warning" message={loadError} />}
+
+        <div style={{ display: 'grid', gap: '0.35rem' }}>
+          <strong style={{ fontSize: '0.84rem', color: 'var(--c-text2)' }}>Purpose</strong>
+          <p style={{ margin: 0, fontSize: '0.9375rem', color: 'var(--c-text)' }}>{req.purpose}</p>
+        </div>
+
+        {req.requestedClaims.length > 0 && (
+          <div style={{ display: 'grid', gap: '0.35rem' }}>
+            <strong style={{ fontSize: '0.84rem', color: 'var(--c-text2)' }}>
+              Requested claims
+            </strong>
+            <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text)' }}>
+              {req.requestedClaims.map((c) => vpClaimLabel(req.credentialKind, c)).join(', ')}
+            </p>
+          </div>
+        )}
+
         {notice && <Alert type="success" message={notice} />}
         {error && <Alert type="error" message={error} />}
-        <div style={{ display: 'grid', gap: '0.75rem' }}>
-          {requests.map((req) => {
-            const isHolder = same(req.holderWallet, actor);
-            const isRequester = same(req.requester, actor);
-            const reviewing = activeId === req.requestId && material !== null;
-            const availableKeys = reviewing ? Object.keys(material.claims ?? {}) : [];
-            const alwaysClaims: readonly string[] =
-              req.credentialKind === 'INGREDIENT_BATCH'
-                ? INGREDIENT_ALWAYS_CLAIMS
-                : COMPANY_ALWAYS_CLAIMS;
 
-            return (
-              <div
-                key={req.requestId}
-                style={{
-                  border: '1px solid var(--c-border)',
-                  borderRadius: '10px',
-                  background: 'var(--c-surface2)',
-                  padding: '0.85rem 1rem',
-                  display: 'grid',
-                  gap: '0.6rem',
-                }}
-              >
+        {isHolder && req.status === 'REQUESTED' && (
+          <>
+            {materialLoading ? (
+              <LoadingIndicator label="Loading credential claims…" />
+            ) : (
+              material && (
                 <div
                   style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'flex-start',
-                    gap: '0.5rem',
-                    flexWrap: 'wrap',
+                    border: '1px solid var(--c-border)',
+                    borderRadius: '8px',
+                    background: 'var(--c-surface2)',
+                    padding: '0.85rem',
+                    display: 'grid',
+                    gap: '0.6rem',
                   }}
                 >
-                  <div style={{ display: 'grid', gap: '0.2rem' }}>
-                    <strong>
-                      {req.credentialKind === 'INGREDIENT_BATCH'
-                        ? 'Ingredient Batch VC'
-                        : 'Company Role VC'}{' '}
-                      · {RESOURCE_TYPE_LABELS[req.resourceType] ?? formatRole(req.resourceType)}
-                    </strong>
-                    <span style={{ fontSize: '0.84rem', color: 'var(--c-text2)' }}>
-                      {isHolder
-                        ? `Requested by ${formatRole(req.requesterRole)} (${req.requester.slice(0, 8)}…${req.requester.slice(-6)})`
-                        : `Holder: ${formatRole(req.holderRole)} (${req.holderWallet.slice(0, 8)}…${req.holderWallet.slice(-6)})`}
-                    </span>
+                  <strong style={{ fontSize: '0.875rem' }}>Select claims to disclose</strong>
+                  <div style={{ display: 'grid', gap: '0.4rem' }}>
+                    {availableKeys.map((key) => {
+                      const required =
+                        req.requestedClaims.includes(key) || alwaysClaims.includes(key);
+                      const checked = required || selectedClaims.includes(key);
+                      const formattedValue =
+                        formatStructuredClaimValue(key, material.claims[key]) ?? '';
+                      return (
+                        <label
+                          key={key}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.45rem',
+                            fontSize: '0.875rem',
+                            cursor: required ? 'default' : 'pointer',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={required}
+                            onChange={() =>
+                              setSelectedClaims((prev) =>
+                                prev.includes(key)
+                                  ? prev.filter((item) => item !== key)
+                                  : [...prev, key],
+                              )
+                            }
+                          />
+                          <span>
+                            {vpClaimLabel(req.credentialKind, key)}: {formattedValue}
+                            {required ? ' (required)' : ''}
+                          </span>
+                        </label>
+                      );
+                    })}
                   </div>
-                  <Badge
-                    variant={vpStatusVariant(req.status)}
-                    label={friendlyCredentialStatus(req.status) ?? req.status}
-                  />
                 </div>
-                <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text)' }}>{req.purpose}</p>
-                {req.requestedClaims.length > 0 && (
-                  <p style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--c-text2)' }}>
-                    Requested claims:{' '}
-                    {req.requestedClaims.map((c) => vpClaimLabel(req.credentialKind, c)).join(', ')}
-                  </p>
-                )}
+              )
+            )}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: '0.5rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <Btn
+                size="sm"
+                variant="danger"
+                loading={busy === 'reject'}
+                disabled={busy !== null}
+                onClick={() => void handleReject()}
+              >
+                Reject
+              </Btn>
+              {material && (
+                <Btn
+                  size="sm"
+                  loading={busy === 'approve'}
+                  disabled={busy !== null}
+                  onClick={() => void handleApprove()}
+                >
+                  Approve &amp; disclose
+                </Btn>
+              )}
+            </div>
+          </>
+        )}
 
-                {reviewing && (
-                  <div
-                    style={{
-                      border: '1px solid var(--c-border)',
-                      borderRadius: '8px',
-                      background: 'var(--c-surface)',
-                      padding: '0.75rem',
-                      display: 'grid',
-                      gap: '0.6rem',
-                    }}
-                  >
-                    <strong style={{ fontSize: '0.875rem' }}>Select claims to disclose</strong>
-                    <div style={{ display: 'grid', gap: '0.35rem' }}>
-                      {availableKeys.map((key) => {
-                        const required =
-                          req.requestedClaims.includes(key) || alwaysClaims.includes(key);
-                        const checked = required || selectedClaims.includes(key);
-                        const formattedValue =
-                          formatStructuredClaimValue(key, material.claims[key]) ?? '';
-                        return (
-                          <label
-                            key={key}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '0.45rem',
-                              fontSize: '0.84rem',
-                              cursor: required ? 'default' : 'pointer',
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={required}
-                              onChange={() =>
-                                setSelectedClaims((prev) =>
-                                  prev.includes(key)
-                                    ? prev.filter((item) => item !== key)
-                                    : [...prev, key],
-                                )
-                              }
-                            />
-                            <span>
-                              {vpClaimLabel(req.credentialKind, key)}: {formattedValue}
-                              {required ? ' (required)' : ''}
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      <Btn
-                        size="sm"
-                        loading={busyId === req.requestId}
-                        disabled={busyId !== null}
-                        onClick={() => void handleApprove(req)}
-                      >
-                        Approve &amp; disclose
-                      </Btn>
-                      <Btn
-                        size="sm"
-                        variant="danger"
-                        disabled={busyId !== null}
-                        onClick={() => void handleReject(req)}
-                      >
-                        Reject
-                      </Btn>
-                      <Btn
-                        size="sm"
-                        variant="outline"
-                        disabled={busyId !== null}
-                        onClick={() => {
-                          setActiveId(null);
-                          setMaterial(null);
-                        }}
-                      >
-                        Cancel
-                      </Btn>
-                    </div>
-                  </div>
-                )}
-
-                {!reviewing && (
-                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    {isHolder && req.status === 'REQUESTED' && (
-                      <>
-                        <Btn
-                          size="sm"
-                          loading={busyId === req.requestId}
-                          disabled={busyId !== null}
-                          onClick={() => void openReview(req)}
-                        >
-                          Review &amp; respond
-                        </Btn>
-                        <Btn
-                          size="sm"
-                          variant="danger"
-                          disabled={busyId !== null}
-                          onClick={() => void handleReject(req)}
-                        >
-                          Reject
-                        </Btn>
-                      </>
-                    )}
-                    {isRequester && req.status === 'SUBMITTED' && (
-                      <Btn
-                        size="sm"
-                        loading={busyId === req.requestId}
-                        disabled={busyId !== null}
-                        onClick={() => void handleVerify(req)}
-                      >
-                        Verify VP
-                      </Btn>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        {isRequester && req.status === 'SUBMITTED' && (
+          <div style={{ display: 'grid', gap: '0.75rem' }}>
+            <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
+              The holder submitted a verifiable presentation. Verify it to complete this request.
+            </p>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: '0.5rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <Btn
+                size="sm"
+                loading={busy === 'verify'}
+                disabled={busy !== null}
+                onClick={() => void handleVerify()}
+              >
+                Verify VP
+              </Btn>
+            </div>
+          </div>
+        )}
       </div>
     </Card>
   );

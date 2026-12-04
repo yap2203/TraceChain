@@ -3632,3 +3632,267 @@ it('sends the registry proof request before the one-time delivery challenge', as
     transaction: { data: '0xregistry', nextTransactions: [{ data: '0x1234' }] },
   });
 });
+
+it('carries attached custody-offer company VCs forward to RoadShipment and Position when on-chain attachedCredentials is ZeroHash', async () => {
+  const f = fixture(outsider, true, CompanyRole.DISTRIBUTOR);
+  const read = f.gateway.read.getMockImplementation()!;
+  const events = f.gateway.events.getMockImplementation()!;
+  const offerId = id('offer-carry');
+  const offerOperationId = '00000000-0000-4000-8000-000000000099';
+  const shipmentId = id(
+    `logistics:${f.gateway.chainId}:${f.gateway.address}:${seller.toLowerCase()}:${offerOperationId}`,
+  );
+  const positionId = id('warehouse-position-carry');
+  const warehouseLocation = id('warehouse-loc');
+  const supplierCredentialId = id('supplier-vc');
+  const serializedOffer = JSON.stringify({
+    offerId,
+    operationId: offerOperationId,
+    chainId: f.gateway.chainId,
+    ordersAddress: f.gateway.address,
+    sender: seller,
+    distributor: outsider,
+    kind: 1,
+    batchId,
+    metadataHash: id('meta'),
+    quantity: '40',
+    unit: 'g',
+    fromLocation: id('supplier-loc'),
+    toLocation: warehouseLocation,
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    status: 'DISPATCHED',
+    registrationBlockHash: id('reg-block'),
+    supplierCredentialId,
+  });
+
+  f.repository.listPrivate = vi.fn().mockResolvedValue([
+    {
+      id: offerId,
+      owner: seller,
+      recordType: 'custody-offer',
+      participants: [seller, outsider],
+      contentHash: `0x${createHash('sha256').update(serializedOffer).digest('hex')}`,
+      cid: 'CID_OFFER',
+      payload: { iv: '0x', ciphertext: serializedOffer, tag: '0x', algorithm: 'aes-256-gcm' },
+    },
+  ]);
+  f.store.decrypt = vi.fn().mockResolvedValue(serializedOffer);
+  f.gateway.events.mockImplementation(async (contract, event) =>
+    event === 'RoadShipmentDispatched'
+      ? [{ shipmentId }]
+      : event === 'CustodyPositionCreated'
+        ? [{ positionId }]
+        : events(contract, event),
+  );
+  f.gateway.read.mockImplementation(async (contract, method, args = []) => {
+    if (method === 'ingredientDeliveryPolicy' || method === 'custodyPolicy') return 1;
+    if (method === 'get') return { stage: 0 };
+    if (method === 'custodyOrders') return { positionId: id('other'), quantity: '0' };
+    if (method === 'attachedCredentials') return ZeroHash;
+    if (contract === 'credentials' && method === 'getCredential') {
+      return {
+        status: 1,
+        issuedAt: 1700000000,
+        expiresAt: Math.floor(Date.now() / 1000) + 86400,
+        issuer: seller,
+      };
+    }
+    if (contract === 'credentials' && method === 'isCredentialValid') return true;
+    if (method === 'getRoadShipment') {
+      return {
+        shipmentId,
+        sender: seller,
+        recipient: outsider,
+        batchId,
+        fromLocation: id('supplier-loc'),
+        toLocation: warehouseLocation,
+        quantity: '40',
+        status: 1,
+        leg: 1,
+      };
+    }
+    if (method === 'getPosition') {
+      return {
+        position: {
+          batchId,
+          supplier: seller,
+          distributor: outsider,
+          location: warehouseLocation,
+          unit: encodeBytes32String('g'),
+          quantity: '40',
+        },
+        reserved: '0',
+        available: '40',
+      };
+    }
+    if (method === 'isAuthorized' || method === 'isValidTraceabilitySource') return true;
+    return read(contract, method, args);
+  });
+
+  const result = await f.service.state('session');
+  const shipment = result.logistics?.shipments.find((s: any) => s.shipmentId === shipmentId);
+  expect(shipment).toBeDefined();
+  expect(shipment.companyCredentials).toEqual([
+    expect.objectContaining({
+      roleLabel: 'Sender',
+      credentialId: supplierCredentialId,
+      attached: true,
+      status: 'ACTIVE',
+    }),
+    expect.objectContaining({
+      roleLabel: 'Recipient',
+      credentialId: null,
+      attached: false,
+      status: null,
+    }),
+  ]);
+  expect(shipment.credentialPanel.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        credentialKind: 'COMPANY_ROLE',
+        credentialId: supplierCredentialId,
+        attached: true,
+      }),
+      expect.objectContaining({
+        credentialKind: 'COMPANY_ROLE',
+        credentialId: null,
+        attached: false,
+      }),
+    ]),
+  );
+
+  const position = result.logistics?.positions.find((p: any) => p.positionId === positionId);
+  expect(position).toBeDefined();
+  expect(position.companyCredentials).toEqual([
+    expect.objectContaining({
+      roleLabel: 'Supplier',
+      credentialId: supplierCredentialId,
+      attached: true,
+      status: 'ACTIVE',
+    }),
+    expect.objectContaining({
+      roleLabel: 'Distributor',
+      credentialId: null,
+      attached: false,
+      status: null,
+    }),
+  ]);
+  expect(position.credentialPanel.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        credentialKind: 'COMPANY_ROLE',
+        credentialId: supplierCredentialId,
+        attached: true,
+      }),
+      expect.objectContaining({
+        credentialKind: 'COMPANY_ROLE',
+        credentialId: null,
+        attached: false,
+      }),
+    ]),
+  );
+});
+
+it('enriches Manufacturer catalogue custodyPositions with credentialPanel showing Ingredient Batch VC and only attached Company Role VCs', async () => {
+  const f = fixture(buyer, true, CompanyRole.MANUFACTURER);
+  const read = f.gateway.read.getMockImplementation()!;
+  const events = f.gateway.events.getMockImplementation()!;
+  const positionId = id('mfg-catalogue-pos');
+  const warehouseLocation = id('mfg-warehouse');
+  const supplierCredentialId = id('mfg-supplier-vc');
+  const ingredientCredentialId = id('mfg-ingredient-vc');
+  const offerId = id('mfg-offer');
+  const serializedOffer = JSON.stringify({
+    offerId,
+    operationId: '00000000-0000-4000-8000-000000000077',
+    chainId: f.gateway.chainId,
+    ordersAddress: f.gateway.address,
+    sender: seller,
+    distributor: outsider,
+    kind: 1,
+    batchId,
+    metadataHash: id('meta'),
+    quantity: '40',
+    unit: 'g',
+    fromLocation: id('supplier-loc'),
+    toLocation: warehouseLocation,
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    status: 'RECEIVED',
+    registrationBlockHash: id('reg-block'),
+    supplierCredentialId,
+  });
+
+  Object.assign(f.service, {
+    custodyCredentialVp: { listForActor: vi.fn().mockResolvedValue([]) },
+  });
+  f.repository.listPrivate = vi.fn().mockResolvedValue([
+    {
+      id: offerId,
+      owner: seller,
+      recordType: 'custody-offer',
+      participants: [seller, outsider],
+      contentHash: `0x${createHash('sha256').update(serializedOffer).digest('hex')}`,
+      cid: 'CID_OFFER',
+      payload: { iv: '0x', ciphertext: serializedOffer, tag: '0x', algorithm: 'aes-256-gcm' },
+    },
+  ]);
+  f.store.decrypt = vi.fn().mockResolvedValue(serializedOffer);
+  f.gateway.events.mockImplementation(async (contract, event) =>
+    event === 'CustodyPositionCreated' ? [{ positionId }] : events(contract, event),
+  );
+  f.gateway.read.mockImplementation(async (contract, method, args = []) => {
+    if (method === 'ingredientDeliveryPolicy' || method === 'custodyPolicy') return 1;
+    if (method === 'get') return { stage: 0 };
+    if (method === 'custodyOrders') return { positionId: id('other'), quantity: '0' };
+    if (method === 'attachedCredentials') return ZeroHash;
+    if (contract === 'ingredients' && method === 'getBatch') {
+      const base = await read(contract, method, args);
+      return { ...base, credentialId: ingredientCredentialId };
+    }
+    if (contract === 'credentials' && method === 'getCredential') {
+      return {
+        status: 1,
+        issuedAt: 1700000000,
+        expiresAt: Math.floor(Date.now() / 1000) + 86400,
+        issuer: seller,
+      };
+    }
+    if (contract === 'credentials' && method === 'isCredentialValid') return true;
+    if (method === 'getPosition') {
+      return {
+        position: {
+          batchId,
+          supplier: seller,
+          distributor: outsider,
+          location: warehouseLocation,
+          unit: encodeBytes32String('g'),
+          quantity: '40',
+        },
+        reserved: '0',
+        available: '40',
+      };
+    }
+    if (method === 'isAuthorized' || method === 'isValidTraceabilitySource') return true;
+    return read(contract, method, args);
+  });
+
+  const result = await f.service.state('session');
+  const pos = result.catalogue[0]?.custodyPositions?.[0];
+  expect(pos).toBeDefined();
+  expect(pos).not.toHaveProperty('quantity');
+  expect(pos).not.toHaveProperty('reserved');
+  expect(pos.credentialPanel.counts.attached).toBe(2);
+  expect(pos.credentialPanel.items).toHaveLength(2);
+  expect(pos.credentialPanel.items.map((item: any) => item.credentialKind)).toEqual([
+    'INGREDIENT_BATCH',
+    'COMPANY_ROLE',
+  ]);
+  expect(pos.credentialPanel.items[1]).toMatchObject({
+    credentialKind: 'COMPANY_ROLE',
+    holderRole: 'SUPPLIER',
+    attached: true,
+    credentialId: supplierCredentialId,
+  });
+});

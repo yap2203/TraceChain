@@ -4004,6 +4004,67 @@ export class OrdersService {
       }
       return pending;
     };
+    const storedOffers = await this.loadStoredCustodyOffers();
+    const derivedOfferShipmentId = (offer: CustodyOffer) =>
+      offer.shipmentId ??
+      id(
+        `logistics:${this.gateway.chainId}:${this.gateway.address}:${offer.sender.toLowerCase()}:${offer.dispatchOperationId ?? offer.operationId}`,
+      );
+    const shipmentFallbackCredentials = (shipment: ChainRecord) => {
+      const fallbacks = new Map<string, string>();
+      const offer = storedOffers.find(
+        (entry) =>
+          (entry.shipmentId && same(entry.shipmentId, shipment.shipmentId)) ||
+          same(derivedOfferShipmentId(entry), shipment.shipmentId),
+      );
+      if (!offer) return fallbacks;
+      if (
+        offer.supplierCredentialId &&
+        !same(offer.supplierCredentialId, ZeroHash) &&
+        same(offer.sender, shipment.sender)
+      ) {
+        fallbacks.set(shipment.sender.toLowerCase(), offer.supplierCredentialId);
+      }
+      if (
+        offer.distributorCredentialId &&
+        !same(offer.distributorCredentialId, ZeroHash) &&
+        same(offer.distributor, shipment.recipient)
+      ) {
+        fallbacks.set(shipment.recipient.toLowerCase(), offer.distributorCredentialId);
+      }
+      return fallbacks;
+    };
+    const positionFallbackCredentials = (position: ChainRecord) => {
+      const fallbacks = new Map<string, string>();
+      const matchingOffers = storedOffers.filter(
+        (entry) =>
+          same(entry.batchId, position.batchId) &&
+          same(entry.distributor, position.distributor) &&
+          same(entry.toLocation, position.location) &&
+          (!position.supplier || same(entry.sender, position.supplier)),
+      );
+      for (const offer of matchingOffers) {
+        if (
+          position.supplier &&
+          !fallbacks.has(position.supplier.toLowerCase()) &&
+          offer.supplierCredentialId &&
+          !same(offer.supplierCredentialId, ZeroHash) &&
+          same(offer.sender, position.supplier)
+        ) {
+          fallbacks.set(position.supplier.toLowerCase(), offer.supplierCredentialId);
+        }
+        if (
+          position.distributor &&
+          !fallbacks.has(position.distributor.toLowerCase()) &&
+          offer.distributorCredentialId &&
+          !same(offer.distributorCredentialId, ZeroHash) &&
+          same(offer.distributor, position.distributor)
+        ) {
+          fallbacks.set(position.distributor.toLowerCase(), offer.distributorCredentialId);
+        }
+      }
+      return fallbacks;
+    };
     return {
       actor,
       listingBatches,
@@ -4067,6 +4128,7 @@ export class OrdersService {
                       { wallet: position.distributor, roleLabel: 'Distributor' },
                     ],
                     companyCredentialResolver,
+                    positionFallbackCredentials(position),
                   ),
                   resolveBatchIngredientCredential(position.batchId),
                 ]);
@@ -4090,33 +4152,53 @@ export class OrdersService {
               }),
             ),
             shipments: await Promise.all(
-              logistics.shipments.map(async (shipment) => ({
-                ...shipment,
-                senderName: name(shipment.sender),
-                senderLogoPath: logoWallets.has(shipment.sender.toLowerCase())
-                  ? `/branding/${getAddress(shipment.sender)}/logo`
-                  : undefined,
-                recipientName: name(shipment.recipient),
-                recipientLogoPath: logoWallets.has(shipment.recipient.toLowerCase())
-                  ? `/branding/${getAddress(shipment.recipient)}/logo`
-                  : undefined,
-                itemName: catalogue.find((item) =>
-                  item.batches.some((batch: string) => same(batch, shipment.batchId)),
-                )?.name,
-                unit:
-                  shipment.unit ??
-                  catalogue.find((item) =>
+              logistics.shipments.map(async (shipment) => {
+                const [companyCredentials, ingredientCredential] = await Promise.all([
+                  this.attachedCompanyCredentials(
+                    shipment.shipmentId,
+                    [
+                      { wallet: shipment.sender, roleLabel: 'Sender' },
+                      { wallet: shipment.recipient, roleLabel: 'Recipient' },
+                    ],
+                    companyCredentialResolver,
+                    shipmentFallbackCredentials(shipment),
+                  ),
+                  shipment.product
+                    ? Promise.resolve(undefined)
+                    : resolveBatchIngredientCredential(shipment.batchId),
+                ]);
+                return {
+                  ...shipment,
+                  senderName: name(shipment.sender),
+                  senderLogoPath: logoWallets.has(shipment.sender.toLowerCase())
+                    ? `/branding/${getAddress(shipment.sender)}/logo`
+                    : undefined,
+                  recipientName: name(shipment.recipient),
+                  recipientLogoPath: logoWallets.has(shipment.recipient.toLowerCase())
+                    ? `/branding/${getAddress(shipment.recipient)}/logo`
+                    : undefined,
+                  itemName: catalogue.find((item) =>
                     item.batches.some((batch: string) => same(batch, shipment.batchId)),
-                  )?.unit,
-                companyCredentials: await this.attachedCompanyCredentials(
-                  shipment.shipmentId,
-                  [
-                    { wallet: shipment.sender, roleLabel: 'Sender' },
-                    { wallet: shipment.recipient, roleLabel: 'Recipient' },
-                  ],
-                  companyCredentialResolver,
-                ),
-              })),
+                  )?.name,
+                  unit:
+                    shipment.unit ??
+                    catalogue.find((item) =>
+                      item.batches.some((batch: string) => same(batch, shipment.batchId)),
+                    )?.unit,
+                  companyCredentials,
+                  ...(ingredientCredential ? { ingredientCredential } : {}),
+                  credentialPanel: buildCredentialPanel({
+                    resourceType: 'SHIPMENT',
+                    resourceId: shipment.shipmentId,
+                    batchId: shipment.product ? undefined : shipment.batchId,
+                    supplierWallet: shipment.sender,
+                    actorRole: session.role,
+                    ingredientCredential,
+                    companyCredentials,
+                    vpRequests,
+                  }),
+                };
+              }),
             ),
           }
         : undefined,
@@ -4148,59 +4230,111 @@ export class OrdersService {
         ? { supplierStock: supplierStock(actor, catalogue, orders, Math.floor(Date.now() / 1000)) }
         : {}),
       role: session.role,
-      catalogue: catalogue
-        .filter((item) => {
-          if (session.role === CompanyRole.SYSTEM_ADMIN) return true;
-          if (session.role === CompanyRole.SUPPLIER) return same(item.seller, actor);
-          if (session.role === CompanyRole.MANUFACTURER)
-            return Number(item.kind) === 1 || same(item.seller, actor);
-          if (session.role === CompanyRole.RETAILER) return Number(item.kind) === 2;
-          return (
-            orders.some((order) => same(order.itemId, item.itemId)) ||
-            item.batches.some(
-              (batch: string) =>
-                logistics?.positions.some(
-                  (position) => same(position.distributor, actor) && same(position.batchId, batch),
-                ) ||
-                logistics?.shipments.some((shipment) => same(shipment.batchId, batch)) ||
-                shipments.some((shipment) =>
-                  same(shipment.batchId ?? shipment.productBatchId, batch),
-                ),
-            )
-          );
-        })
-        .map((item) => ({
-          ...item,
-          custodyPositions:
-            warehouseSupported && Number(item.kind) === 1
-              ? (logistics?.positions ?? [])
-                  .filter(
+      catalogue: await Promise.all(
+        catalogue
+          .filter((item) => {
+            if (session.role === CompanyRole.SYSTEM_ADMIN) return true;
+            if (session.role === CompanyRole.SUPPLIER) return same(item.seller, actor);
+            if (session.role === CompanyRole.MANUFACTURER)
+              return Number(item.kind) === 1 || same(item.seller, actor);
+            if (session.role === CompanyRole.RETAILER) return Number(item.kind) === 2;
+            return (
+              orders.some((order) => same(order.itemId, item.itemId)) ||
+              item.batches.some(
+                (batch: string) =>
+                  logistics?.positions.some(
+                    (position) => same(position.distributor, actor) && same(position.batchId, batch),
+                  ) ||
+                  logistics?.shipments.some((shipment) => same(shipment.batchId, batch)) ||
+                  shipments.some((shipment) =>
+                    same(shipment.batchId ?? shipment.productBatchId, batch),
+                  ),
+              )
+            );
+          })
+          .map(async (item) => ({
+            ...item,
+            custodyPositions:
+              warehouseSupported && Number(item.kind) === 1
+                ? await Promise.all(
+                    (logistics?.positions ?? [])
+                      .filter(
+                        (position) =>
+                          item.batches.some((batch: string) => same(batch, position.batchId)) &&
+                          (session.role !== CompanyRole.DISTRIBUTOR ||
+                            same(position.distributor, actor)) &&
+                          (session.role !== CompanyRole.SUPPLIER || same(position.supplier, actor)),
+                      )
+                      .map(async (position) => {
+                        const base = {
+                          ...cataloguePosition(position),
+                          distributorName: name(position.distributor),
+                          supplierName: name(position.supplier),
+                        };
+                        if (
+                          !this.custodyCredentialVp ||
+                          session.role !== CompanyRole.MANUFACTURER
+                        ) {
+                          return base;
+                        }
+                        const [companyCredentials, ingredientCredential] = await Promise.all([
+                          this.attachedCompanyCredentials(
+                            position.positionId,
+                            [
+                              { wallet: position.supplier, roleLabel: 'Supplier' },
+                              { wallet: position.distributor, roleLabel: 'Distributor' },
+                            ],
+                            companyCredentialResolver,
+                            positionFallbackCredentials(position),
+                          ),
+                          resolveBatchIngredientCredential(position.batchId),
+                        ]);
+                        const fullPanel = buildCredentialPanel({
+                          resourceType: 'CUSTODY_POSITION',
+                          resourceId: position.positionId,
+                          batchId: position.batchId,
+                          supplierWallet: position.supplier,
+                          actorRole: session.role,
+                          ingredientCredential,
+                          companyCredentials,
+                          vpRequests,
+                        });
+                        const items = fullPanel.items.filter(
+                          (entry) => entry.credentialKind === 'INGREDIENT_BATCH' || entry.attached,
+                        );
+                        return {
+                          ...base,
+                          credentialPanel: {
+                            counts: {
+                              attached: items.filter((entry) => entry.attached).length,
+                              pendingVp: items.filter(
+                                (entry) =>
+                                  entry.vpStatus === 'REQUESTED' || entry.vpStatus === 'SUBMITTED',
+                              ).length,
+                              verified: items.filter((entry) => entry.vpStatus === 'VERIFIED')
+                                .length,
+                            },
+                            items,
+                          },
+                        };
+                      }),
+                  )
+                : undefined,
+            storageLocations:
+              Number(item.kind) === 2
+                ? logistics?.productPositions.filter(
                     (position) =>
                       item.batches.some((batch: string) => same(batch, position.batchId)) &&
-                      (session.role !== CompanyRole.DISTRIBUTOR ||
-                        same(position.distributor, actor)) &&
-                      (session.role !== CompanyRole.SUPPLIER || same(position.supplier, actor)),
+                      (session.role !== CompanyRole.DISTRIBUTOR || same(position.distributor, actor)),
                   )
-                  .map((position) => ({
-                    ...cataloguePosition(position),
-                    distributorName: name(position.distributor),
-                    supplierName: name(position.supplier),
-                  }))
+                : undefined,
+            sellerName: name(item.seller),
+            sellerRole: role(item.seller),
+            sellerLogoPath: logoWallets.has(item.seller.toLowerCase())
+              ? `/branding/${getAddress(item.seller)}/logo`
               : undefined,
-          storageLocations:
-            Number(item.kind) === 2
-              ? logistics?.productPositions.filter(
-                  (position) =>
-                    item.batches.some((batch: string) => same(batch, position.batchId)) &&
-                    (session.role !== CompanyRole.DISTRIBUTOR || same(position.distributor, actor)),
-                )
-              : undefined,
-          sellerName: name(item.seller),
-          sellerRole: role(item.seller),
-          sellerLogoPath: logoWallets.has(item.seller.toLowerCase())
-            ? `/branding/${getAddress(item.seller)}/logo`
-            : undefined,
-        })),
+          })),
+      ),
       orders: await Promise.all(
         orders.map(async (order) => {
           const itemKind = Number(order.item?.kind);
@@ -4286,16 +4420,51 @@ export class OrdersService {
               { wallet: shipment.recipient, roleLabel: 'Recipient' },
             ],
             companyCredentialResolver,
+            shipmentFallbackCredentials(shipment),
           ),
         })),
       ),
       locations: safeLocations,
     };
   }
+  private async loadStoredCustodyOffers(): Promise<CustodyOffer[]> {
+    if (!this.repository.listPrivate) return [];
+    let records;
+    try {
+      records = await this.repository.listPrivate('transfers');
+    } catch {
+      return [];
+    }
+    const offers: CustodyOffer[] = [];
+    for (const record of records) {
+      if (record.recordType !== 'custody-offer') continue;
+      try {
+        const serialized = await this.store.decrypt(record.payload);
+        if (!same(record.contentHash, `0x${createHash('sha256').update(serialized).digest('hex')}`))
+          continue;
+        const offer = JSON.parse(serialized) as CustodyOffer;
+        if (
+          !same(offer.offerId, record.id) ||
+          !same(record.owner, offer.sender) ||
+          !record.participants?.some((wallet) => same(wallet, offer.distributor)) ||
+          offer.chainId !== this.gateway.chainId ||
+          !same(offer.ordersAddress, this.gateway.address) ||
+          offer.status === 'REJECTED'
+        ) {
+          continue;
+        }
+        offers.push(offer);
+      } catch {
+        // Ignore unreadable local offer records when enriching state.
+      }
+    }
+    return offers.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  }
   private async attachedCompanyCredentials(
     resourceId: string,
     participants: Array<{ wallet: string; roleLabel: string }>,
     resolver: ReturnType<typeof createCompanyCredentialResolver>,
+    fallbackCredentialIds?: Map<string, string>,
   ): Promise<AttachedCompanyCredentialView[]> {
     return Promise.all(
       participants.map(async ({ wallet, roleLabel }) => {
@@ -4311,11 +4480,14 @@ export class OrdersService {
         } catch {
           credentialId = undefined;
         }
-        return resolver(
-          wallet,
-          roleLabel,
-          typeof credentialId === 'string' ? credentialId : ZeroHash,
-        );
+        const onChainId =
+          typeof credentialId === 'string' && !same(credentialId, ZeroHash)
+            ? credentialId
+            : undefined;
+        const fallbackId = fallbackCredentialIds?.get(wallet.toLowerCase());
+        const resolvedId =
+          onChainId ?? (fallbackId && !same(fallbackId, ZeroHash) ? fallbackId : ZeroHash);
+        return resolver(wallet, roleLabel, resolvedId);
       }),
     );
   }

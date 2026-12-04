@@ -56,6 +56,7 @@ import {
 import type { WorkspaceRole } from '../workspaces/workspace-navigation';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { ShipmentWorkflowDetail } from './ShipmentWorkflowDetail';
+import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import { OptionalCompanyVcSection } from './OptionalCompanyVcSection';
 import { DistributorIngredientDeliveries } from './DistributorIngredientDeliveries';
 import { DistributorIngredientDeliveryReview } from './DistributorIngredientDeliveryReview';
@@ -2062,14 +2063,28 @@ export function ShipmentsWorkspace({
                       </div>
                     </section>
                   )}
-                <OptionalCompanyVcSection
-                  key={`attach-shipment-${shipment.shipmentId}`}
-                  resourceType={shipment.kind === 'product' ? 'CUSTODY_TRANSFER' : 'SHIPMENT'}
-                  resourceId={shipment.shipmentId}
-                  actor={data.actor}
-                  credentials={shipment.companyCredentials}
-                  onAttached={() => load()}
-                />
+                {shipment.kind === 'product' && !shipment.credentialPanel ? (
+                  <OptionalCompanyVcSection
+                    key={`attach-shipment-${shipment.shipmentId}`}
+                    resourceType="CUSTODY_TRANSFER"
+                    resourceId={shipment.shipmentId}
+                    actor={data.actor}
+                    credentials={shipment.companyCredentials}
+                    onAttached={() => load()}
+                  />
+                ) : (
+                  <CredentialPanelWithModal
+                    key={`attach-shipment-${shipment.shipmentId}`}
+                    resourceType="SHIPMENT"
+                    resourceId={shipment.shipmentId}
+                    batchId={shipment.batchId}
+                    actor={data.actor}
+                    actorRole={role.toUpperCase()}
+                    panel={shipment.credentialPanel}
+                    fallbackCredentials={shipment.companyCredentials}
+                    onChanged={() => load()}
+                  />
+                )}
               </div>
             ) : undefined
           }
