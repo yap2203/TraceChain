@@ -281,8 +281,16 @@ describe('on-chain warehouse views', () => {
 
     const result = await readLogistics(f, manufacturer, false, false, false, false, 'browse');
     expect(result.productPositions).toEqual([
-      { batchId: prodA, distributor, location, warehouseName: 'Warehouse A', available: '42' },
       {
+        positionId: expect.stringMatching(/^0x[0-9a-fA-F]{64}$/),
+        batchId: prodA,
+        distributor,
+        location,
+        warehouseName: 'Warehouse A',
+        available: '42',
+      },
+      {
+        positionId: expect.stringMatching(/^0x[0-9a-fA-F]{64}$/),
         batchId: prodB,
         distributor: distB,
         location: locB,

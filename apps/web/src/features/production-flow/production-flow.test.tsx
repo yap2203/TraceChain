@@ -346,7 +346,7 @@ describe('production transaction workflow', () => {
         state: 'TRANSACTION_REQUIRED',
         transaction: TRANSACTION,
       })
-      .mockRejectedValueOnce(new Error('raw provider internals'));
+      .mockRejectedValueOnce(Object.assign(new Error('raw provider internals'), { status: 400 }));
 
     await expect(completePreparedWorkflow(prepare)).rejects.toMatchObject({
       code: 'CONFIRMATION_REFRESH_PENDING',

@@ -1361,10 +1361,7 @@ export function OrdersPage({
                               setDecisionReason('Request approved');
                             }}
                           >
-                            {batchPreview?.orderId === order.orderId &&
-                            batchPreview?.model === 'batch-v1'
-                              ? 'Approve and attach VC'
-                              : 'Approve'}
+                            Approve
                           </Btn>
                         </>
                       )}
@@ -1378,9 +1375,8 @@ export function OrdersPage({
                       >
                         {error && <Alert type="error" announce={false} message={error} />}
                         <p>
-                          {batchPreview?.model === 'batch-v1'
-                            ? 'Approves this order and attaches its existing Batch VC. No new credential is issued and no stock moves.'
-                            : 'Records your decision only. Credential registration and delivery arrangement are separate actions. No stock moves.'}
+                          Records your decision only. Credential registration and delivery
+                          arrangement are separate actions. No stock moves.
                         </p>
                         <Input
                           label="Decision reason"
@@ -1414,6 +1410,13 @@ export function OrdersPage({
                                   prepared.transaction,
                                   data.actor,
                                 );
+                                if (
+                                  pendingDecision === 1 &&
+                                  order.custodyOrder &&
+                                  !order.custodyOrder.arranged
+                                ) {
+                                  await releaseDelivery(order.orderId);
+                                }
                                 setConfirmedDecision({
                                   orderId: order.orderId,
                                   status: pendingDecision,
@@ -1488,11 +1491,7 @@ export function OrdersPage({
                               })
                             }
                           >
-                            {pendingDecision === 1 &&
-                            batchPreview?.orderId === order.orderId &&
-                            batchPreview?.model === 'batch-v1'
-                              ? 'Approve and attach VC'
-                              : `Confirm ${pendingDecision === 1 ? 'approval' : 'rejection'}`}
+                            {`Confirm ${pendingDecision === 1 ? 'approval' : 'rejection'}`}
                           </Btn>
                         </div>
                       </Modal>

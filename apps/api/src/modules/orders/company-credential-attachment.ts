@@ -1,24 +1,12 @@
+import type {
+  AttachedCompanyCredentialView,
+  AttachedCredentialStatus,
+} from '@tracechain/shared';
 import { getAddress, ZeroHash } from 'ethers';
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
 import type { OrdersGateway } from './orders.gateway.js';
 
-export type AttachedCredentialStatus =
-  | 'ACTIVE'
-  | 'SUSPENDED'
-  | 'REVOKED'
-  | 'EXPIRED'
-  | 'UNAVAILABLE';
-
-export interface AttachedCompanyCredentialView {
-  wallet: string;
-  roleLabel: string;
-  credentialId: string | null;
-  attached: boolean;
-  status: AttachedCredentialStatus | null;
-  issuer?: string;
-  issuedAt?: string;
-  expiresAt?: string;
-}
+export type { AttachedCompanyCredentialView, AttachedCredentialStatus };
 
 const ZERO_BYTES32 = ZeroHash.toLowerCase();
 

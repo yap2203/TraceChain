@@ -7,9 +7,11 @@ import {
   buildCredentialPanel,
   CustodyCredentialVpError,
   resolveIngredientCredential,
+  resolveProductCredential,
   type CustodyCredentialVpService,
   type CustodyVpRequestSummary,
   type IngredientCredentialView,
+  type ProductCredentialView,
 } from './custody-credential-vp.js';
 import { createHash } from 'node:crypto';
 import { productRequestStatus } from '../product-credentials/product-presentation.request.js';
@@ -288,15 +290,29 @@ export class OrdersService {
     const companyCredentialResolver =
       shared?.companyCredentialResolver ??
       createCompanyCredentialResolver(this.gateway, this.store);
-    const [summary, resolved, events, ingredientCredential, companyCredentials] = await Promise.all([
+    const [
+      summary,
+      resolved,
+      events,
+      ingredientCredential,
+      productCredential,
+      companyCredentials,
+    ] = await Promise.all([
       this.offerBatchSummary(offer),
       this.directory?.resolveMany([offer.sender, offer.distributor]),
       this.gateway.events('orders', 'LocationRegistered'),
       offer.kind === 1
         ? resolveIngredientCredential(this.gateway, offer.batchId)
         : Promise.resolve(undefined),
+      offer.kind === 2
+        ? resolveProductCredential(this.gateway, this.store, offer.batchId)
+        : Promise.resolve(undefined),
       Promise.all([
-        companyCredentialResolver(offer.sender, 'Supplier', offer.supplierCredentialId),
+        companyCredentialResolver(
+          offer.sender,
+          offer.kind === 2 ? 'Manufacturer' : 'Supplier',
+          offer.supplierCredentialId,
+        ),
         companyCredentialResolver(offer.distributor, 'Distributor', offer.distributorCredentialId),
       ]),
     ]);
@@ -343,10 +359,11 @@ export class OrdersService {
     const credentialPanel = buildCredentialPanel({
       resourceType: 'CUSTODY_OFFER',
       resourceId: offer.offerId,
-      batchId: offer.kind === 1 ? offer.batchId : undefined,
-      supplierWallet: offer.sender,
+      batchId: offer.batchId,
+      ...(offer.kind === 2 ? { manufacturerWallet: offer.sender } : { supplierWallet: offer.sender }),
       actorRole: shared?.actorRole,
       ingredientCredential,
+      ...(productCredential ? { productCredential } : {}),
       companyCredentials,
       vpRequests: shared?.vpRequests ?? [],
     });
@@ -361,6 +378,7 @@ export class OrdersService {
       toLocationName,
       toLocationAddress,
       ...(ingredientCredential ? { ingredientCredential } : {}),
+      ...(productCredential ? { productCredential } : {}),
       credentialPanel,
     };
   }
@@ -4004,6 +4022,17 @@ export class OrdersService {
       }
       return pending;
     };
+    const productCredentialCache = new Map<string, Promise<ProductCredentialView | undefined>>();
+    const resolveBatchProductCredential = (batchId?: string) => {
+      if (!batchId || same(batchId, ZeroHash)) return Promise.resolve(undefined);
+      const key = batchId.toLowerCase();
+      let pending = productCredentialCache.get(key);
+      if (!pending) {
+        pending = resolveProductCredential(this.gateway, this.store, batchId);
+        productCredentialCache.set(key, pending);
+      }
+      return pending;
+    };
     const storedOffers = await this.loadStoredCustodyOffers();
     const derivedOfferShipmentId = (offer: CustodyOffer) =>
       offer.shipmentId ??
@@ -4096,28 +4125,62 @@ export class OrdersService {
                 };
               }),
             ),
-            productPositions: logistics.productPositions
-              .filter(
-                (position) =>
-                  session.role === CompanyRole.SYSTEM_ADMIN ||
-                  same(position.distributor, actor) ||
-                  (session.role === CompanyRole.MANUFACTURER &&
-                    catalogue.some(
-                      (item) =>
-                        Number(item.kind) === 2 &&
-                        same(item.seller, actor) &&
-                        item.batches.some((batch: string) => same(batch, position.batchId)),
-                    )),
-              )
-              .map((position) => ({
-                ...position,
-                quantity: position.available,
-                unit:
-                  catalogue.find((item) =>
+            productPositions: await Promise.all(
+              logistics.productPositions
+                .filter(
+                  (position) =>
+                    session.role === CompanyRole.SYSTEM_ADMIN ||
+                    same(position.distributor, actor) ||
+                    (session.role === CompanyRole.MANUFACTURER &&
+                      catalogue.some(
+                        (item) =>
+                          Number(item.kind) === 2 &&
+                          same(item.seller, actor) &&
+                          item.batches.some((batch: string) => same(batch, position.batchId)),
+                      )),
+                )
+                .map(async (position) => {
+                  const catalogueItem = catalogue.find((item) =>
                     item.batches.some((batch: string) => same(batch, position.batchId)),
-                  )?.unit ?? 'Unavailable',
-                distributorName: name(position.distributor),
-              })),
+                  );
+                  const manufacturer = catalogueItem?.seller;
+                  const [companyCredentials, productCredential] = await Promise.all([
+                    this.attachedCompanyCredentials(
+                      position.positionId,
+                      [
+                        ...(manufacturer
+                          ? [{ wallet: manufacturer, roleLabel: 'Manufacturer' }]
+                          : []),
+                        { wallet: position.distributor, roleLabel: 'Distributor' },
+                      ],
+                      companyCredentialResolver,
+                      positionFallbackCredentials({
+                        ...position,
+                        ...(manufacturer ? { supplier: manufacturer } : {}),
+                      }),
+                    ),
+                    resolveBatchProductCredential(position.batchId),
+                  ]);
+                  return {
+                    ...position,
+                    quantity: position.available,
+                    unit: catalogueItem?.unit ?? 'Unavailable',
+                    distributorName: name(position.distributor),
+                    companyCredentials,
+                    ...(productCredential ? { productCredential } : {}),
+                    credentialPanel: buildCredentialPanel({
+                      resourceType: 'CUSTODY_POSITION',
+                      resourceId: position.positionId,
+                      batchId: position.batchId,
+                      manufacturerWallet: manufacturer,
+                      actorRole: session.role,
+                      ...(productCredential ? { productCredential } : {}),
+                      companyCredentials,
+                      vpRequests,
+                    }),
+                  };
+                }),
+            ),
             positions: await Promise.all(
               logistics.positions.filter(ownsInventory).map(async (position) => {
                 const [companyCredentials, ingredientCredential] = await Promise.all([
@@ -4153,20 +4216,62 @@ export class OrdersService {
             ),
             shipments: await Promise.all(
               logistics.shipments.map(async (shipment) => {
-                const [companyCredentials, ingredientCredential] = await Promise.all([
-                  this.attachedCompanyCredentials(
-                    shipment.shipmentId,
-                    [
-                      { wallet: shipment.sender, roleLabel: 'Sender' },
-                      { wallet: shipment.recipient, roleLabel: 'Recipient' },
-                    ],
-                    companyCredentialResolver,
-                    shipmentFallbackCredentials(shipment),
-                  ),
-                  shipment.product
-                    ? Promise.resolve(undefined)
-                    : resolveBatchIngredientCredential(shipment.batchId),
-                ]);
+                const isProductShipment = Boolean(shipment.product || shipment.kind === 'product');
+                const shipmentBatchId = shipment.batchId ?? shipment.productBatchId;
+                const transferFallback = async () => {
+                  const fallbacks = shipmentFallbackCredentials(shipment);
+                  if (!isProductShipment) return fallbacks;
+                  let senderCred =
+                    typeof shipment.senderCredentialId === 'string'
+                      ? shipment.senderCredentialId
+                      : undefined;
+                  let recipientCred =
+                    typeof shipment.recipientCredentialId === 'string'
+                      ? shipment.recipientCredentialId
+                      : undefined;
+                  if (!senderCred && !recipientCred) {
+                    const transfer = (await this.optionalRead('custody', 'getTransfer', [
+                      shipment.shipmentId,
+                    ])) as
+                      | { senderCredentialId?: string; recipientCredentialId?: string }
+                      | undefined;
+                    senderCred = transfer?.senderCredentialId;
+                    recipientCred = transfer?.recipientCredentialId;
+                  }
+                  if (
+                    senderCred &&
+                    !same(senderCred, ZeroHash) &&
+                    !fallbacks.has(shipment.sender.toLowerCase())
+                  ) {
+                    fallbacks.set(shipment.sender.toLowerCase(), senderCred);
+                  }
+                  if (
+                    recipientCred &&
+                    !same(recipientCred, ZeroHash) &&
+                    !fallbacks.has(shipment.recipient.toLowerCase())
+                  ) {
+                    fallbacks.set(shipment.recipient.toLowerCase(), recipientCred);
+                  }
+                  return fallbacks;
+                };
+                const [companyCredentials, ingredientCredential, productCredential] =
+                  await Promise.all([
+                    this.attachedCompanyCredentials(
+                      shipment.shipmentId,
+                      [
+                        { wallet: shipment.sender, roleLabel: 'Sender' },
+                        { wallet: shipment.recipient, roleLabel: 'Recipient' },
+                      ],
+                      companyCredentialResolver,
+                      await transferFallback(),
+                    ),
+                    isProductShipment
+                      ? Promise.resolve(undefined)
+                      : resolveBatchIngredientCredential(shipmentBatchId),
+                    isProductShipment
+                      ? resolveBatchProductCredential(shipmentBatchId)
+                      : Promise.resolve(undefined),
+                  ]);
                 return {
                   ...shipment,
                   senderName: name(shipment.sender),
@@ -4178,22 +4283,26 @@ export class OrdersService {
                     ? `/branding/${getAddress(shipment.recipient)}/logo`
                     : undefined,
                   itemName: catalogue.find((item) =>
-                    item.batches.some((batch: string) => same(batch, shipment.batchId)),
+                    item.batches.some((batch: string) => same(batch, shipmentBatchId)),
                   )?.name,
                   unit:
                     shipment.unit ??
                     catalogue.find((item) =>
-                      item.batches.some((batch: string) => same(batch, shipment.batchId)),
+                      item.batches.some((batch: string) => same(batch, shipmentBatchId)),
                     )?.unit,
                   companyCredentials,
                   ...(ingredientCredential ? { ingredientCredential } : {}),
+                  ...(productCredential ? { productCredential } : {}),
                   credentialPanel: buildCredentialPanel({
-                    resourceType: 'SHIPMENT',
+                    resourceType: isProductShipment ? 'CUSTODY_TRANSFER' : 'SHIPMENT',
                     resourceId: shipment.shipmentId,
-                    batchId: shipment.product ? undefined : shipment.batchId,
-                    supplierWallet: shipment.sender,
+                    batchId: shipmentBatchId,
+                    ...(isProductShipment
+                      ? { manufacturerWallet: shipment.sender }
+                      : { supplierWallet: shipment.sender }),
                     actorRole: session.role,
                     ingredientCredential,
+                    ...(productCredential ? { productCredential } : {}),
                     companyCredentials,
                     vpRequests,
                   }),
@@ -4343,7 +4452,7 @@ export class OrdersService {
             order.requestedBatch && !same(order.requestedBatch, ZeroHash)
               ? order.requestedBatch
               : order.proposedBatch;
-          const [companyCredentials, ingredientCredential] = await Promise.all([
+          const [companyCredentials, ingredientCredential, productCredential] = await Promise.all([
             this.attachedCompanyCredentials(
               order.orderId,
               [
@@ -4357,14 +4466,20 @@ export class OrdersService {
                 },
                 ...(order.delivery?.distributor
                   ? [{ wallet: order.delivery.distributor, roleLabel: 'Distributor' }]
-                  : order.custodyOrder?.distributor
-                    ? [{ wallet: order.custodyOrder.distributor, roleLabel: 'Distributor' }]
-                    : []),
+                  : order.productDelivery?.distributor &&
+                      !same(order.productDelivery.distributor, ZeroAddress)
+                    ? [{ wallet: order.productDelivery.distributor, roleLabel: 'Distributor' }]
+                    : order.custodyOrder?.distributor
+                      ? [{ wallet: order.custodyOrder.distributor, roleLabel: 'Distributor' }]
+                      : []),
               ],
               companyCredentialResolver,
             ),
             isIngredientOrder
               ? resolveBatchIngredientCredential(batchId)
+              : Promise.resolve(undefined),
+            !isIngredientOrder
+              ? resolveBatchProductCredential(batchId)
               : Promise.resolve(undefined),
           ]);
           return {
@@ -4389,13 +4504,17 @@ export class OrdersService {
             deliveryQr: order.delivery ? this.deliveryQr(order.orderId) : undefined,
             companyCredentials,
             ...(ingredientCredential ? { ingredientCredential } : {}),
+            ...(productCredential ? { productCredential } : {}),
             credentialPanel: buildCredentialPanel({
               resourceType: 'ORDER',
               resourceId: order.orderId,
-              batchId: isIngredientOrder ? batchId : undefined,
-              supplierWallet: order.seller,
+              batchId,
+              ...(isIngredientOrder
+                ? { supplierWallet: order.seller }
+                : { manufacturerWallet: order.seller }),
               actorRole: session.role,
               ingredientCredential,
+              ...(productCredential ? { productCredential } : {}),
               companyCredentials,
               vpRequests,
             }),
@@ -4845,17 +4964,6 @@ export class OrdersService {
           'REQUEST_ALREADY_DECIDED',
           'A final decision is already recorded. Refresh this request.',
         );
-      if (input.decision === 1) {
-        const item = await this.gateway.read('orders', 'getItem', [order.itemId]);
-        const attached = await (
-          Number(item.kind) === 1 ? this.ingredientCredentials : this.productCredentials
-        )?.approvalState?.(sessionId, input.orderId);
-        if (attached && input.withRelease)
-          throw new OrdersError(
-            'DELIVERY_ACTION_SEPARATE',
-            'Approve and attach the existing Batch VC first. Arrange delivery as a separate action.',
-          );
-      }
       // Legacy combined callers retain their existing policy; normal approval never requests it.
       if (input.withRelease && input.decision === 1)
         releaseTransaction = await this.releaseAfterApproval(session, input.orderId, order);

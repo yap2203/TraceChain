@@ -1247,11 +1247,11 @@ describe('browse and request-only UI', () => {
     },
   );
   it.each([
-    ['confirmed', true, 0, 0],
-    ['unsupported', true, 0, 0],
-    ['no release needed', false, 0, 0],
+    ['confirmed', true, 0, 1],
+    ['unsupported', true, 0, 1],
+    ['no release needed', false, 0, 1],
   ])(
-    'keeps custody approval separate even if a wallet can batch: %s',
+    'releases custody delivery separately after approval even if a wallet can batch: %s',
     async (outcome, hasRelease, batches, separateReleases) => {
       batch.supported.mockResolvedValue(true);
       batch.send.mockReset().mockResolvedValue(outcome);

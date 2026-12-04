@@ -1,23 +1,38 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { getAddress, hexlify, id, ZeroAddress, ZeroHash } from 'ethers';
+import { decodeBytes32String, getAddress, hexlify, id, ZeroAddress, ZeroHash } from 'ethers';
 import { z } from 'zod';
 import {
+  BATCH_DISPLAY_FIELDS,
   companyDisclosureGroup,
   CompanyRole,
   expandIngredientRequestedClaims,
   parseWalletPresentation,
   verifyWalletPresentation,
+  type AttachedCompanyCredentialView,
+  type AttachedCredentialStatus,
+  type CredentialActorRole,
+  type CredentialPanelData,
+  type CredentialPanelItem,
+  type CredentialPanelProvider,
+  type CredentialVpKind,
+  type CredentialVpRequestView,
+  type CredentialVpResourceType,
+  type CredentialVpStatus,
 } from '@tracechain/shared';
 import {
   COMPANY_IDENTITY_BINDING_CLAIMS,
   COMPANY_IDENTITY_SD_VCT_V4,
   companyRoleCredentialSchema,
+  findManufacturerIssuerDid,
   findSupplierIssuerDid,
+  presentBatchSdJwt,
   presentIngredientSdJwt,
   readIngredientSdJwtClaims,
+  verifyBatchDisclosure,
   verifyCompanyIdentitySdJwt,
   verifyCompanyRoleCredential,
   verifyIngredientSdJwtPresentation,
+  type BatchCredentialClaims,
   type CompanyRoleCredential,
 } from '@tracechain/ssi';
 import { assertAuthorizationAvailable, type AuthService } from '../auth/auth.service.js';
@@ -31,10 +46,6 @@ import type { ProductionFlowRepository } from '../production-flow/production-flo
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
 import type { CompanyRoleIssuanceRepository } from '../ssi/issuance.repository.js';
 import type { TraceChainAgentProvider } from '../ssi/ssi.service.js';
-import type {
-  AttachedCompanyCredentialView,
-  AttachedCredentialStatus,
-} from './company-credential-attachment.js';
 import type { OrdersGateway } from './orders.gateway.js';
 
 export const CUSTODY_CREDENTIAL_VP_KIND = 'custody-credential-vp' as const;
@@ -79,23 +90,24 @@ const COMPANY_METADATA_KEYS = new Set([
   'policyVersion',
 ]);
 
-export type CustodyVpResourceType =
-  | 'CUSTODY_OFFER'
-  | 'SHIPMENT'
-  | 'CUSTODY_POSITION'
-  | 'ORDER';
+export type {
+  AttachedCompanyCredentialView,
+  AttachedCredentialStatus,
+  CredentialActorRole,
+  CredentialPanelData,
+  CredentialPanelItem,
+  CredentialPanelProvider,
+  CredentialVpKind,
+  CredentialVpRequestView,
+  CredentialVpResourceType,
+  CredentialVpStatus,
+};
 
-export type CustodyVpCredentialKind = 'COMPANY_ROLE' | 'INGREDIENT_BATCH';
+export type CustodyVpResourceType = CredentialVpResourceType;
 
-export type CustodyVpStatus =
-  | 'NOT_REQUESTED'
-  | 'REQUESTED'
-  | 'SUBMITTED'
-  | 'VERIFIED'
-  | 'REJECTED'
-  | 'VERIFICATION_FAILED'
-  | 'EXPIRED'
-  | 'REVOKED';
+export type CustodyVpCredentialKind = CredentialVpKind;
+
+export type CustodyVpStatus = CredentialVpStatus;
 
 export class CustodyCredentialVpError extends Error {
   constructor(
@@ -110,10 +122,16 @@ export class CustodyCredentialVpError extends Error {
 
 export const createCustodyVpRequestSchema = z
   .object({
-    resourceType: z.enum(['CUSTODY_OFFER', 'SHIPMENT', 'CUSTODY_POSITION', 'ORDER']),
+    resourceType: z.enum([
+      'CUSTODY_OFFER',
+      'SHIPMENT',
+      'CUSTODY_POSITION',
+      'ORDER',
+      'CUSTODY_TRANSFER',
+    ]),
     resourceId: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
     holderWallet: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
-    credentialKind: z.enum(['COMPANY_ROLE', 'INGREDIENT_BATCH']),
+    credentialKind: z.enum(['COMPANY_ROLE', 'INGREDIENT_BATCH', 'PRODUCT_BATCH']),
     batchId: z
       .string()
       .regex(/^0x[0-9a-fA-F]{64}$/)
@@ -140,12 +158,18 @@ const storedRequestSchema = z
     registry: z.string().min(1),
     requestId: z.string().min(1),
     requester: z.string().min(1),
-    requesterRole: z.enum(['DISTRIBUTOR', 'MANUFACTURER']),
+    requesterRole: z.enum(['SUPPLIER', 'DISTRIBUTOR', 'MANUFACTURER', 'RETAILER']),
     holderWallet: z.string().min(1),
-    holderRole: z.enum(['SUPPLIER', 'DISTRIBUTOR']),
-    resourceType: z.enum(['CUSTODY_OFFER', 'SHIPMENT', 'CUSTODY_POSITION', 'ORDER']),
+    holderRole: z.enum(['SUPPLIER', 'DISTRIBUTOR', 'MANUFACTURER', 'RETAILER']),
+    resourceType: z.enum([
+      'CUSTODY_OFFER',
+      'SHIPMENT',
+      'CUSTODY_POSITION',
+      'ORDER',
+      'CUSTODY_TRANSFER',
+    ]),
     resourceId: z.string().min(1),
-    credentialKind: z.enum(['COMPANY_ROLE', 'INGREDIENT_BATCH']),
+    credentialKind: z.enum(['COMPANY_ROLE', 'INGREDIENT_BATCH', 'PRODUCT_BATCH']),
     batchId: z.string().optional(),
     purpose: z.string().min(1),
     requestedClaims: z.array(z.string()),
@@ -157,23 +181,7 @@ const storedRequestSchema = z
 
 export type StoredCustodyVpRequest = z.infer<typeof storedRequestSchema>;
 
-export interface CustodyVpRequestSummary {
-  requestId: string;
-  status: CustodyVpStatus;
-  resourceType: CustodyVpResourceType;
-  resourceId: string;
-  credentialKind: CustodyVpCredentialKind;
-  batchId?: string;
-  requester: string;
-  requesterRole: 'DISTRIBUTOR' | 'MANUFACTURER';
-  holderWallet: string;
-  holderRole: 'SUPPLIER' | 'DISTRIBUTOR';
-  purpose: string;
-  requestedClaims: string[];
-  expiresAt: number;
-  createdAt?: number;
-  disclosedClaims?: Record<string, unknown>;
-}
+export type CustodyVpRequestSummary = CredentialVpRequestView;
 
 export interface IngredientCredentialView {
   batchId: string;
@@ -186,31 +194,18 @@ export interface IngredientCredentialView {
   expiresAt?: string;
 }
 
-export interface CredentialPanelItem {
-  id: string;
-  credentialKind: CustodyVpCredentialKind;
-  label: string;
-  holderWallet: string;
-  holderRole: 'SUPPLIER' | 'DISTRIBUTOR' | 'MANUFACTURER' | 'RETAILER';
-  mandatory: boolean;
-  attached: boolean;
+export interface ProductCredentialView {
+  batchId: string;
   credentialId: string | null;
-  attachmentStatus: AttachedCredentialStatus | null;
-  vpRequestId?: string;
-  vpStatus: CustodyVpStatus;
-  canRequestVp: boolean;
-  disclosedClaims?: Record<string, unknown>;
-  expiresAt?: number;
+  attached: boolean;
+  status: AttachedCredentialStatus | null;
+  valid: boolean;
+  issuer?: string;
+  issuedAt?: string;
+  expiresAt?: string;
 }
 
-export interface CredentialPanel {
-  counts: {
-    attached: number;
-    pendingVp: number;
-    verified: number;
-  };
-  items: CredentialPanelItem[];
-}
+export type CredentialPanel = CredentialPanelData;
 
 export interface CustodyCredentialVpDependencies {
   authService: Pick<AuthService, 'getSession'>;
@@ -327,6 +322,107 @@ export async function resolveIngredientCredential(
   }
 }
 
+export async function resolveProductCredential(
+  gateway: Pick<OrdersGateway, 'read'>,
+  contentStore: Pick<CredentialContentStore, 'retrieveAndDecrypt'>,
+  batchId: string | undefined,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<ProductCredentialView | undefined> {
+  if (!batchId || same(batchId, ZeroHash)) return undefined;
+  let product: Record<string, unknown> | undefined;
+  try {
+    product = await gateway.read('products', 'getProduct', [batchId]);
+  } catch {
+    return undefined;
+  }
+  if (!product || !product.manufacturer || same(String(product.manufacturer), ZeroAddress)) {
+    return undefined;
+  }
+  const publicCid = typeof product.publicCid === 'string' ? product.publicCid : '';
+  const metadataHash = typeof product.metadataHash === 'string' ? product.metadataHash : undefined;
+  if (!publicCid || !contentStore.retrieveAndDecrypt) {
+    return {
+      batchId,
+      credentialId: null,
+      attached: false,
+      status: null,
+      valid: false,
+    };
+  }
+  let credentialId: string | undefined;
+  try {
+    const serialized = await contentStore.retrieveAndDecrypt(publicCid);
+    if (!serialized || (metadataHash && !same(sha256(serialized), metadataHash))) {
+      return {
+        batchId,
+        credentialId: null,
+        attached: false,
+        status: 'UNAVAILABLE',
+        valid: false,
+      };
+    }
+    const metadata = JSON.parse(serialized) as {
+      batchCredential?: { credentialId?: unknown };
+    };
+    credentialId =
+      typeof metadata?.batchCredential?.credentialId === 'string'
+        ? metadata.batchCredential.credentialId
+        : undefined;
+  } catch {
+    return {
+      batchId,
+      credentialId: null,
+      attached: false,
+      status: 'UNAVAILABLE',
+      valid: false,
+    };
+  }
+  if (!credentialId || same(credentialId, ZeroHash)) {
+    return {
+      batchId,
+      credentialId: null,
+      attached: false,
+      status: null,
+      valid: false,
+    };
+  }
+  try {
+    const [record, valid] = await Promise.all([
+      gateway.read('credentials', 'getCredential', [credentialId]),
+      gateway
+        .read('credentials', 'isCredentialValid', [credentialId])
+        .then((v) => Boolean(v))
+        .catch(() => false),
+    ]);
+    const expiresAtNum = Number(record?.expiresAt ?? 0);
+    const issuedAtNum = Number(record?.issuedAt ?? 0);
+    const status = mapOnChainCredentialStatus(
+      Number(record?.status ?? 0),
+      expiresAtNum,
+      valid,
+      nowSeconds,
+    );
+    return {
+      batchId,
+      credentialId,
+      attached: true,
+      status,
+      valid,
+      ...(typeof record?.issuer === 'string' ? { issuer: record.issuer } : {}),
+      ...(issuedAtNum > 0 ? { issuedAt: new Date(issuedAtNum * 1000).toISOString() } : {}),
+      ...(expiresAtNum > 0 ? { expiresAt: new Date(expiresAtNum * 1000).toISOString() } : {}),
+    };
+  } catch {
+    return {
+      batchId,
+      credentialId,
+      attached: true,
+      status: 'UNAVAILABLE',
+      valid: false,
+    };
+  }
+}
+
 function normalizeActorRole(
   role: CompanyRole | CredentialPanelItem['holderRole'] | 'SYSTEM_ADMIN' | undefined,
 ): 'SUPPLIER' | 'DISTRIBUTOR' | 'MANUFACTURER' | 'RETAILER' | 'SYSTEM_ADMIN' | undefined {
@@ -349,9 +445,32 @@ function canActorRequestVp(
   credentialKind: CustodyVpCredentialKind,
 ): boolean {
   if (!holderWallet || same(holderWallet, ZeroAddress)) return false;
-  if (actorRole === 'DISTRIBUTOR') return holderRole === 'SUPPLIER';
+  if (actorRole === 'DISTRIBUTOR') {
+    if (holderRole === 'SUPPLIER') {
+      return credentialKind === 'COMPANY_ROLE' || credentialKind === 'INGREDIENT_BATCH';
+    }
+    if (holderRole === 'MANUFACTURER') {
+      return credentialKind === 'COMPANY_ROLE' || credentialKind === 'PRODUCT_BATCH';
+    }
+    if (holderRole === 'RETAILER') return credentialKind === 'COMPANY_ROLE';
+    return false;
+  }
   if (actorRole === 'MANUFACTURER') {
-    if (holderRole === 'SUPPLIER') return true;
+    if (holderRole === 'SUPPLIER') {
+      return credentialKind === 'COMPANY_ROLE' || credentialKind === 'INGREDIENT_BATCH';
+    }
+    if (holderRole === 'DISTRIBUTOR' || holderRole === 'RETAILER') {
+      return credentialKind === 'COMPANY_ROLE';
+    }
+    return false;
+  }
+  if (actorRole === 'SUPPLIER') {
+    return holderRole === 'MANUFACTURER' && credentialKind === 'COMPANY_ROLE';
+  }
+  if (actorRole === 'RETAILER') {
+    if (holderRole === 'MANUFACTURER') {
+      return credentialKind === 'COMPANY_ROLE' || credentialKind === 'PRODUCT_BATCH';
+    }
     if (holderRole === 'DISTRIBUTOR') return credentialKind === 'COMPANY_ROLE';
     return false;
   }
@@ -363,8 +482,10 @@ export function buildCredentialPanel(input: {
   resourceId: string;
   batchId?: string;
   supplierWallet?: string;
+  manufacturerWallet?: string;
   actorRole?: CompanyRole | CredentialPanelItem['holderRole'] | 'SYSTEM_ADMIN';
   ingredientCredential?: IngredientCredentialView;
+  productCredential?: ProductCredentialView;
   companyCredentials?: AttachedCompanyCredentialView[];
   vpRequests?: CustodyVpRequestSummary[];
 }): CredentialPanel {
@@ -373,7 +494,7 @@ export function buildCredentialPanel(input: {
   const vps = (input.vpRequests ?? []).filter(
     (vp) =>
       (vp.resourceType === input.resourceType && same(vp.resourceId, input.resourceId)) ||
-      (vp.credentialKind === 'INGREDIENT_BATCH' &&
+      ((vp.credentialKind === 'INGREDIENT_BATCH' || vp.credentialKind === 'PRODUCT_BATCH') &&
         !!input.batchId &&
         !!vp.batchId &&
         same(vp.batchId, input.batchId) &&
@@ -385,7 +506,7 @@ export function buildCredentialPanel(input: {
       (vp) =>
         vp.credentialKind === kind &&
         same(vp.holderWallet, holderWallet) &&
-        (kind !== 'INGREDIENT_BATCH' ||
+        ((kind !== 'INGREDIENT_BATCH' && kind !== 'PRODUCT_BATCH') ||
           (!!input.batchId && !!vp.batchId && same(vp.batchId, input.batchId))),
     );
     if (!matching.length) return undefined;
@@ -396,7 +517,7 @@ export function buildCredentialPanel(input: {
     )[0];
   };
 
-  if (input.ingredientCredential || input.batchId) {
+  if (input.ingredientCredential || (input.batchId && !input.productCredential)) {
     const holder = input.supplierWallet ?? ZeroAddress;
     const vp = pickLatestVp('INGREDIENT_BATCH', holder);
     items.push({
@@ -412,6 +533,34 @@ export function buildCredentialPanel(input: {
       ...(vp ? { vpRequestId: vp.requestId } : {}),
       vpStatus: vp?.status ?? 'NOT_REQUESTED',
       canRequestVp: canActorRequestVp(actorRole, 'SUPPLIER', holder, 'INGREDIENT_BATCH'),
+      ...(vp?.status === 'VERIFIED' && vp.disclosedClaims
+        ? { disclosedClaims: vp.disclosedClaims }
+        : {}),
+      ...(vp?.expiresAt ? { expiresAt: vp.expiresAt } : {}),
+    });
+  }
+
+  if (input.productCredential) {
+    const holder =
+      input.manufacturerWallet ??
+      input.companyCredentials?.find((c) => c.roleLabel.toUpperCase() === 'MANUFACTURER')
+        ?.wallet ??
+      ZeroAddress;
+    const batchIdForProduct = input.productCredential.batchId ?? input.batchId;
+    const vp = pickLatestVp('PRODUCT_BATCH', holder);
+    items.push({
+      id: `product:${batchIdForProduct ?? input.resourceId}`,
+      credentialKind: 'PRODUCT_BATCH',
+      label: 'Product Batch Credential',
+      holderWallet: holder,
+      holderRole: 'MANUFACTURER',
+      mandatory: true,
+      attached: Boolean(input.productCredential.attached),
+      credentialId: input.productCredential.credentialId ?? null,
+      attachmentStatus: input.productCredential.status ?? null,
+      ...(vp ? { vpRequestId: vp.requestId } : {}),
+      vpStatus: vp?.status ?? 'NOT_REQUESTED',
+      canRequestVp: canActorRequestVp(actorRole, 'MANUFACTURER', holder, 'PRODUCT_BATCH'),
       ...(vp?.status === 'VERIFIED' && vp.disclosedClaims
         ? { disclosedClaims: vp.disclosedClaims }
         : {}),
@@ -463,8 +612,14 @@ export function buildCredentialPanel(input: {
   };
 }
 
-export class CustodyCredentialVpService {
+export class CustodyCredentialVpService
+  implements CredentialPanelProvider<Parameters<typeof buildCredentialPanel>[0]>
+{
   constructor(private readonly dependencies: CustodyCredentialVpDependencies) {}
+
+  buildPanel(input: Parameters<typeof buildCredentialPanel>[0]): CredentialPanelData {
+    return buildCredentialPanel(input);
+  }
 
   async createRequest(sessionId: string | undefined, rawInput: CreateCustodyVpRequestInput) {
     const input = createCustodyVpRequestSchema.parse(rawInput);
@@ -482,17 +637,21 @@ export class CustodyCredentialVpService {
     }
 
     const requesterRole = session.role;
-    if (requesterRole !== CompanyRole.DISTRIBUTOR && requesterRole !== CompanyRole.MANUFACTURER) {
+    const requesterRoleName = normalizeActorRole(requesterRole);
+    if (
+      !requesterRoleName ||
+      requesterRoleName === 'SYSTEM_ADMIN'
+    ) {
       throw new CustodyCredentialVpError(
         'PERMISSION_DENIED',
-        'Only Distributors and Manufacturers can request custody credential presentations.',
+        'Your role is not permitted to request custody credential presentations.',
         403,
       );
     }
 
     const { holderRole, resolvedBatchId } = await this.enforcePermissionMatrix({
       actor,
-      requesterRole,
+      requesterRole: requesterRole!,
       holderWallet,
       resourceType: input.resourceType,
       resourceId: input.resourceId,
@@ -519,7 +678,7 @@ export class CustodyCredentialVpService {
       registry: references.domain.verifyingContract,
       requestId,
       requester: actor,
-      requesterRole: requesterRole === CompanyRole.DISTRIBUTOR ? 'DISTRIBUTOR' : 'MANUFACTURER',
+      requesterRole: requesterRoleName,
       holderWallet,
       holderRole,
       resourceType: input.resourceType,
@@ -666,6 +825,46 @@ export class CustodyCredentialVpService {
       return {
         requestId,
         credentialKind: 'INGREDIENT_BATCH' as const,
+        sdJwt,
+        requestedClaims: request.requestedClaims,
+        claims: extractDisclosedClaims(disclosed, INGREDIENT_METADATA_KEYS),
+        walletContext: {
+          ...domain,
+          holder: actor,
+          verifier: request.requester,
+          challenge: request.challenge,
+          requestId,
+          purpose: request.purpose,
+          batchId,
+          issuedAt: now,
+          expiresAt: Number.isFinite(Number(claims.exp))
+            ? Math.min(request.expiresAt, Number(claims.exp))
+            : request.expiresAt,
+        },
+        walletDomain: domain,
+        rawClaimsCount: Object.keys(claims).length,
+      };
+    }
+
+    if (request.credentialKind === 'PRODUCT_BATCH') {
+      const agent = await this.agent();
+      const batchId = request.batchId ?? request.resourceId;
+      const { fullSdJwt, claims } = await this.loadProductBatchSdJwt(batchId, actor);
+      const unsupported = request.requestedClaims.filter(
+        (key) => !(BATCH_DISPLAY_FIELDS as readonly string[]).includes(key),
+      );
+      if (unsupported.length) {
+        throw new CustodyCredentialVpError(
+          'PRESENTATION_CLAIMS_UNSUPPORTED',
+          `Unsupported product batch disclosure claims: ${unsupported.join(', ')}`,
+          400,
+        );
+      }
+      const sdJwt = await presentBatchSdJwt(agent, fullSdJwt, request.requestedClaims);
+      const disclosed = await readIngredientSdJwtClaims(sdJwt);
+      return {
+        requestId,
+        credentialKind: 'PRODUCT_BATCH' as const,
         sdJwt,
         requestedClaims: request.requestedClaims,
         claims: extractDisclosedClaims(disclosed, INGREDIENT_METADATA_KEYS),
@@ -903,69 +1102,235 @@ export class CustodyCredentialVpService {
     resourceId: string;
     credentialKind: CustodyVpCredentialKind;
     batchId?: string;
-  }): Promise<{ holderRole: 'SUPPLIER' | 'DISTRIBUTOR'; resolvedBatchId?: string }> {
+  }): Promise<{ holderRole: CredentialActorRole; resolvedBatchId?: string }> {
     const { actor, requesterRole, holderWallet, resourceType, resourceId, credentialKind } = input;
 
-    if (requesterRole === CompanyRole.DISTRIBUTOR) {
-      if (!['CUSTODY_OFFER', 'SHIPMENT', 'CUSTODY_POSITION'].includes(resourceType)) {
-        throw new CustodyCredentialVpError(
-          'PERMISSION_DENIED',
-          'Distributors can only request custody presentations for offers, shipments, or custody positions.',
-          403,
-        );
+    const requireKind = (
+      allowed: readonly CustodyVpCredentialKind[],
+      message: string,
+    ) => {
+      if (!allowed.includes(credentialKind)) {
+        throw new CustodyCredentialVpError('PERMISSION_DENIED', message, 403);
       }
-      await this.assertOnChainRole(holderWallet, 'SUPPLIER');
+    };
 
+    if (requesterRole === CompanyRole.DISTRIBUTOR) {
       if (resourceType === 'CUSTODY_OFFER') {
         const offer = await this.readCustodyOffer(resourceId);
         if (!same(offer.distributor, actor) || !same(offer.sender, holderWallet)) {
           throw new CustodyCredentialVpError(
             'PERMISSION_DENIED',
-            'You must be the participating Distributor and the holder must be the offering Supplier.',
-            403,
-          );
-        }
-        if (offer.kind === 2 && credentialKind === 'INGREDIENT_BATCH') {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'Ingredient batch presentations cannot be requested for product custody offers.',
+            'You must be the participating Distributor and the holder must be the offering counterparty.',
             403,
           );
         }
         this.assertBatchMatches(input.batchId, offer.batchId);
+        if (offer.kind === 2) {
+          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
+          requireKind(
+            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+            'Only COMPANY_ROLE or PRODUCT_BATCH presentations can be requested for product custody offers.',
+          );
+          return { holderRole: 'MANUFACTURER', resolvedBatchId: input.batchId ?? offer.batchId };
+        }
+        await this.assertOnChainRole(holderWallet, 'SUPPLIER');
+        requireKind(
+          ['COMPANY_ROLE', 'INGREDIENT_BATCH'],
+          'Only COMPANY_ROLE or INGREDIENT_BATCH presentations can be requested for ingredient custody offers.',
+        );
         return { holderRole: 'SUPPLIER', resolvedBatchId: input.batchId ?? offer.batchId };
       }
 
       if (resourceType === 'SHIPMENT') {
         const shipment = await this.readShipment(resourceId);
-        if (!same(shipment.recipient, actor) || !same(shipment.sender, holderWallet)) {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'You must be the receiving Distributor and the holder must be the sending Supplier.',
-            403,
-          );
-        }
         this.assertBatchMatches(input.batchId, shipment.batchId);
-        return { holderRole: 'SUPPLIER', resolvedBatchId: input.batchId ?? shipment.batchId };
-      }
-
-      const position = await this.readCustodyPosition(resourceId);
-      if (!same(position.distributor, actor) || !same(position.supplier, holderWallet)) {
+        if (same(shipment.recipient, actor) && same(shipment.sender, holderWallet)) {
+          const holderRole = await this.resolveAuthorizedRole(holderWallet, [
+            'SUPPLIER',
+            'MANUFACTURER',
+          ]);
+          if (holderRole === 'SUPPLIER') {
+            requireKind(
+              ['COMPANY_ROLE', 'INGREDIENT_BATCH'],
+              'Distributors can only request COMPANY_ROLE or INGREDIENT_BATCH from Suppliers.',
+            );
+          } else {
+            requireKind(
+              ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+              'Distributors can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
+            );
+          }
+          return { holderRole, resolvedBatchId: input.batchId ?? shipment.batchId };
+        }
+        if (
+          (same(shipment.sender, actor) || same(shipment.carrier, actor)) &&
+          same(shipment.recipient, holderWallet)
+        ) {
+          await this.assertOnChainRole(holderWallet, 'RETAILER');
+          requireKind(
+            ['COMPANY_ROLE'],
+            'Distributors can only request COMPANY_ROLE presentations from Retailers.',
+          );
+          return { holderRole: 'RETAILER', resolvedBatchId: input.batchId ?? shipment.batchId };
+        }
         throw new CustodyCredentialVpError(
           'PERMISSION_DENIED',
-          'You must be the custody Distributor and the holder must be the position Supplier.',
+          'You are not a participating Distributor for this shipment and holder.',
           403,
         );
       }
-      this.assertBatchMatches(input.batchId, position.batchId);
-      return { holderRole: 'SUPPLIER', resolvedBatchId: input.batchId ?? position.batchId };
+
+      if (resourceType === 'CUSTODY_TRANSFER') {
+        const transfer = await this.readCustodyTransfer(resourceId);
+        this.assertBatchMatches(input.batchId, transfer.batchId);
+        const participating = same(transfer.sender, actor) || same(transfer.recipient, actor);
+        if (!participating) {
+          throw new CustodyCredentialVpError(
+            'PERMISSION_DENIED',
+            'You must be a participating Distributor on this custody transfer.',
+            403,
+          );
+        }
+        if (same(transfer.sender, actor) && same(transfer.recipient, holderWallet)) {
+          await this.assertOnChainRole(holderWallet, 'RETAILER');
+          requireKind(
+            ['COMPANY_ROLE'],
+            'Distributors can only request COMPANY_ROLE presentations from Retailers.',
+          );
+          return { holderRole: 'RETAILER', resolvedBatchId: input.batchId ?? transfer.batchId };
+        }
+        const productManufacturer = await this.readProductManufacturer(
+          input.batchId ?? transfer.batchId,
+        );
+        if (
+          (same(transfer.recipient, actor) && same(transfer.sender, holderWallet)) ||
+          (productManufacturer && same(productManufacturer, holderWallet))
+        ) {
+          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
+          requireKind(
+            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+            'Distributors can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
+          );
+          return {
+            holderRole: 'MANUFACTURER',
+            resolvedBatchId: input.batchId ?? transfer.batchId,
+          };
+        }
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'The requested holder is not a Manufacturer or Retailer counterparty on this transfer.',
+          403,
+        );
+      }
+
+      if (resourceType === 'ORDER') {
+        const orderContext = await this.readOrderParticipants(resourceId);
+        this.assertBatchMatches(input.batchId, orderContext.batchId);
+        if (
+          (same(orderContext.buyer, actor) || same(orderContext.distributor, actor)) &&
+          same(orderContext.supplier, holderWallet)
+        ) {
+          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
+          requireKind(
+            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+            'Distributors can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
+          );
+          return {
+            holderRole: 'MANUFACTURER',
+            resolvedBatchId: input.batchId ?? orderContext.batchId,
+          };
+        }
+        if (
+          (same(orderContext.supplier, actor) || same(orderContext.distributor, actor)) &&
+          same(orderContext.buyer, holderWallet)
+        ) {
+          await this.assertOnChainRole(holderWallet, 'RETAILER');
+          requireKind(
+            ['COMPANY_ROLE'],
+            'Distributors can only request COMPANY_ROLE presentations from Retailers.',
+          );
+          return { holderRole: 'RETAILER', resolvedBatchId: input.batchId ?? orderContext.batchId };
+        }
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'You are not a participating Distributor for this order and holder.',
+          403,
+        );
+      }
+
+      // CUSTODY_POSITION
+      const ingredientPos = await this.tryReadCustodyPosition(resourceId);
+      if (ingredientPos) {
+        if (!same(ingredientPos.distributor, actor)) {
+          throw new CustodyCredentialVpError(
+            'PERMISSION_DENIED',
+            'You must be the custody Distributor for this position.',
+            403,
+          );
+        }
+        this.assertBatchMatches(input.batchId, ingredientPos.batchId);
+        if (same(ingredientPos.supplier, holderWallet)) {
+          await this.assertOnChainRole(holderWallet, 'SUPPLIER');
+          requireKind(
+            ['COMPANY_ROLE', 'INGREDIENT_BATCH'],
+            'Distributors can only request COMPANY_ROLE or INGREDIENT_BATCH from Suppliers.',
+          );
+          return {
+            holderRole: 'SUPPLIER',
+            resolvedBatchId: input.batchId ?? ingredientPos.batchId,
+          };
+        }
+        if (await this.manufacturerHasOrderForPosition(holderWallet, resourceId)) {
+          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
+          requireKind(
+            ['COMPANY_ROLE'],
+            'Distributors can only request COMPANY_ROLE from ordering Manufacturers on ingredient positions.',
+          );
+          return {
+            holderRole: 'MANUFACTURER',
+            resolvedBatchId: input.batchId ?? ingredientPos.batchId,
+          };
+        }
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'The requested holder is not the position Supplier or an ordering Manufacturer.',
+          403,
+        );
+      }
+
+      const productPos = await this.readProductPosition(resourceId, input.batchId);
+      if (!same(productPos.manufacturer, holderWallet)) {
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'The requested holder is not the product Manufacturer.',
+          403,
+        );
+      }
+      await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
+      const distributorHasStock = await this.hasProductStock(
+        productPos.batchId,
+        actor,
+        productPos.location,
+      );
+      if (!distributorHasStock && productPos.totalQuantity <= 0n) {
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'No active product position stock found for this Distributor.',
+          403,
+        );
+      }
+      requireKind(
+        ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+        'Distributors can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
+      );
+      return { holderRole: 'MANUFACTURER', resolvedBatchId: productPos.batchId };
     }
 
     if (requesterRole === CompanyRole.MANUFACTURER) {
-      if (!['CUSTODY_POSITION', 'ORDER'].includes(resourceType)) {
+      if (!['CUSTODY_POSITION', 'ORDER', 'CUSTODY_TRANSFER', 'SHIPMENT'].includes(resourceType)) {
         throw new CustodyCredentialVpError(
           'PERMISSION_DENIED',
-          'Manufacturers can only request custody presentations for custody positions or orders.',
+          'Manufacturers can only request presentations for custody positions, orders, transfers, or shipments.',
           403,
         );
       }
@@ -983,17 +1348,18 @@ export class CustodyCredentialVpService {
         this.assertBatchMatches(input.batchId, position.batchId);
         if (same(position.supplier, holderWallet)) {
           await this.assertOnChainRole(holderWallet, 'SUPPLIER');
+          requireKind(
+            ['COMPANY_ROLE', 'INGREDIENT_BATCH'],
+            'Manufacturers can only request COMPANY_ROLE or INGREDIENT_BATCH from Suppliers.',
+          );
           return { holderRole: 'SUPPLIER', resolvedBatchId: input.batchId ?? position.batchId };
         }
         if (same(position.distributor, holderWallet)) {
           await this.assertOnChainRole(holderWallet, 'DISTRIBUTOR');
-          if (credentialKind !== 'COMPANY_ROLE') {
-            throw new CustodyCredentialVpError(
-              'PERMISSION_DENIED',
-              'Manufacturers can only request COMPANY_ROLE presentations from Distributors.',
-              403,
-            );
-          }
+          requireKind(
+            ['COMPANY_ROLE'],
+            'Manufacturers can only request COMPANY_ROLE presentations from Distributors.',
+          );
           return { holderRole: 'DISTRIBUTOR', resolvedBatchId: input.batchId ?? position.batchId };
         }
         throw new CustodyCredentialVpError(
@@ -1003,38 +1369,361 @@ export class CustodyCredentialVpService {
         );
       }
 
-      const orderContext = await this.readOrderParticipants(resourceId);
-      if (!same(orderContext.buyer, actor)) {
-        throw new CustodyCredentialVpError(
-          'PERMISSION_DENIED',
-          'Only the ordering Manufacturer can request custody presentations for this order.',
-          403,
-        );
-      }
-      this.assertBatchMatches(input.batchId, orderContext.batchId);
-      if (same(orderContext.supplier, holderWallet)) {
-        await this.assertOnChainRole(holderWallet, 'SUPPLIER');
-        return { holderRole: 'SUPPLIER', resolvedBatchId: input.batchId ?? orderContext.batchId };
-      }
-      if (orderContext.distributor && same(orderContext.distributor, holderWallet)) {
-        await this.assertOnChainRole(holderWallet, 'DISTRIBUTOR');
-        if (credentialKind !== 'COMPANY_ROLE') {
+      if (resourceType === 'CUSTODY_TRANSFER') {
+        const transfer = await this.readCustodyTransfer(resourceId);
+        this.assertBatchMatches(input.batchId, transfer.batchId);
+        const participating = same(transfer.sender, actor) || same(transfer.recipient, actor);
+        if (!participating) {
           throw new CustodyCredentialVpError(
             'PERMISSION_DENIED',
-            'Manufacturers can only request COMPANY_ROLE presentations from Distributors.',
+            'You must be a participating Manufacturer on this custody transfer.',
             403,
           );
         }
-        return {
-          holderRole: 'DISTRIBUTOR',
-          resolvedBatchId: input.batchId ?? orderContext.batchId,
-        };
+        const isCounterparty =
+          (same(transfer.sender, actor) && same(transfer.recipient, holderWallet)) ||
+          (same(transfer.recipient, actor) && same(transfer.sender, holderWallet));
+        if (!isCounterparty) {
+          throw new CustodyCredentialVpError(
+            'PERMISSION_DENIED',
+            'The requested holder is not the counterparty on this custody transfer.',
+            403,
+          );
+        }
+        const holderRole = await this.resolveAuthorizedRole(holderWallet, [
+          'DISTRIBUTOR',
+          'RETAILER',
+        ]);
+        requireKind(
+          ['COMPANY_ROLE'],
+          'Manufacturers can only request COMPANY_ROLE presentations on custody transfers.',
+        );
+        return { holderRole, resolvedBatchId: input.batchId ?? transfer.batchId };
+      }
+
+      if (resourceType === 'SHIPMENT') {
+        const shipment = await this.readShipment(resourceId);
+        this.assertBatchMatches(input.batchId, shipment.batchId);
+        if (!same(shipment.sender, actor) || !same(shipment.recipient, holderWallet)) {
+          throw new CustodyCredentialVpError(
+            'PERMISSION_DENIED',
+            'You must be the sending Manufacturer and the holder must be the receiving Retailer.',
+            403,
+          );
+        }
+        await this.assertOnChainRole(holderWallet, 'RETAILER');
+        requireKind(
+          ['COMPANY_ROLE'],
+          'Manufacturers can only request COMPANY_ROLE presentations from Retailers.',
+        );
+        return { holderRole: 'RETAILER', resolvedBatchId: input.batchId ?? shipment.batchId };
+      }
+
+      // ORDER
+      const orderContext = await this.readOrderParticipants(resourceId);
+      this.assertBatchMatches(input.batchId, orderContext.batchId);
+      if (same(orderContext.buyer, actor)) {
+        if (same(orderContext.supplier, holderWallet)) {
+          await this.assertOnChainRole(holderWallet, 'SUPPLIER');
+          requireKind(
+            ['COMPANY_ROLE', 'INGREDIENT_BATCH'],
+            'Manufacturers can only request COMPANY_ROLE or INGREDIENT_BATCH from Suppliers.',
+          );
+          return { holderRole: 'SUPPLIER', resolvedBatchId: input.batchId ?? orderContext.batchId };
+        }
+        if (orderContext.distributor && same(orderContext.distributor, holderWallet)) {
+          await this.assertOnChainRole(holderWallet, 'DISTRIBUTOR');
+          requireKind(
+            ['COMPANY_ROLE'],
+            'Manufacturers can only request COMPANY_ROLE presentations from Distributors.',
+          );
+          return {
+            holderRole: 'DISTRIBUTOR',
+            resolvedBatchId: input.batchId ?? orderContext.batchId,
+          };
+        }
+      }
+      if (same(orderContext.supplier, actor)) {
+        if (orderContext.distributor && same(orderContext.distributor, holderWallet)) {
+          await this.assertOnChainRole(holderWallet, 'DISTRIBUTOR');
+          requireKind(
+            ['COMPANY_ROLE'],
+            'Manufacturers can only request COMPANY_ROLE presentations from Distributors.',
+          );
+          return {
+            holderRole: 'DISTRIBUTOR',
+            resolvedBatchId: input.batchId ?? orderContext.batchId,
+          };
+        }
+        if (same(orderContext.buyer, holderWallet)) {
+          const holderRole = await this.resolveAuthorizedRole(holderWallet, [
+            'RETAILER',
+            'DISTRIBUTOR',
+          ]);
+          requireKind(
+            ['COMPANY_ROLE'],
+            'Manufacturers can only request COMPANY_ROLE presentations from order buyers.',
+          );
+          return { holderRole, resolvedBatchId: input.batchId ?? orderContext.batchId };
+        }
       }
       throw new CustodyCredentialVpError(
         'PERMISSION_DENIED',
-        'The requested holder is not a Supplier or Distributor on this order.',
+        'You are not a participating Manufacturer for this order and holder.',
         403,
       );
+    }
+
+    if (requesterRole === CompanyRole.SUPPLIER) {
+      if (!['ORDER', 'SHIPMENT', 'CUSTODY_POSITION'].includes(resourceType)) {
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'Suppliers can only request presentations for orders, shipments, or custody positions.',
+          403,
+        );
+      }
+      await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
+      requireKind(
+        ['COMPANY_ROLE'],
+        'Suppliers can only request COMPANY_ROLE presentations from Manufacturers.',
+      );
+
+      if (resourceType === 'ORDER') {
+        const orderContext = await this.readOrderParticipants(resourceId);
+        if (!same(orderContext.supplier, actor) || !same(orderContext.buyer, holderWallet)) {
+          throw new CustodyCredentialVpError(
+            'PERMISSION_DENIED',
+            'You must be the selling Supplier and the holder must be the buying Manufacturer.',
+            403,
+          );
+        }
+        this.assertBatchMatches(input.batchId, orderContext.batchId);
+        return {
+          holderRole: 'MANUFACTURER',
+          resolvedBatchId: input.batchId ?? orderContext.batchId,
+        };
+      }
+
+      if (resourceType === 'SHIPMENT') {
+        const shipment = await this.readShipment(resourceId);
+        if (!same(shipment.sender, actor) || !same(shipment.recipient, holderWallet)) {
+          throw new CustodyCredentialVpError(
+            'PERMISSION_DENIED',
+            'You must be the sending Supplier and the holder must be the receiving Manufacturer.',
+            403,
+          );
+        }
+        this.assertBatchMatches(input.batchId, shipment.batchId);
+        return {
+          holderRole: 'MANUFACTURER',
+          resolvedBatchId: input.batchId ?? shipment.batchId,
+        };
+      }
+
+      // CUSTODY_POSITION
+      const position = await this.readCustodyPosition(resourceId);
+      if (
+        !same(position.supplier, actor) ||
+        !(await this.manufacturerHasOrderForPosition(holderWallet, resourceId))
+      ) {
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'You must be the position Supplier and the Manufacturer must have an order for this position.',
+          403,
+        );
+      }
+      this.assertBatchMatches(input.batchId, position.batchId);
+      return { holderRole: 'MANUFACTURER', resolvedBatchId: input.batchId ?? position.batchId };
+    }
+
+    if (requesterRole === CompanyRole.RETAILER) {
+      if (!['ORDER', 'SHIPMENT', 'CUSTODY_TRANSFER', 'CUSTODY_POSITION'].includes(resourceType)) {
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'Retailers can only request presentations for orders, shipments, custody transfers, or custody positions.',
+          403,
+        );
+      }
+
+      if (resourceType === 'ORDER') {
+        const orderContext = await this.readOrderParticipants(resourceId);
+        if (!same(orderContext.buyer, actor)) {
+          throw new CustodyCredentialVpError(
+            'PERMISSION_DENIED',
+            'Only the buying Retailer can request presentations for this order.',
+            403,
+          );
+        }
+        this.assertBatchMatches(input.batchId, orderContext.batchId);
+        const batchId = input.batchId ?? orderContext.batchId;
+        const productManufacturer = await this.readProductManufacturer(batchId);
+        if (orderContext.distributor && same(orderContext.distributor, holderWallet)) {
+          await this.assertOnChainRole(holderWallet, 'DISTRIBUTOR');
+          requireKind(
+            ['COMPANY_ROLE'],
+            'Retailers can only request COMPANY_ROLE presentations from Distributors.',
+          );
+          return { holderRole: 'DISTRIBUTOR', resolvedBatchId: batchId };
+        }
+        if (same(orderContext.supplier, holderWallet)) {
+          const holderRole = await this.resolveAuthorizedRole(holderWallet, [
+            'MANUFACTURER',
+            'DISTRIBUTOR',
+          ]);
+          if (holderRole === 'DISTRIBUTOR') {
+            requireKind(
+              ['COMPANY_ROLE'],
+              'Retailers can only request COMPANY_ROLE presentations from Distributors.',
+            );
+          } else {
+            requireKind(
+              ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+              'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
+            );
+          }
+          return { holderRole, resolvedBatchId: batchId };
+        }
+        if (productManufacturer && same(productManufacturer, holderWallet)) {
+          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
+          requireKind(
+            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+            'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
+          );
+          return { holderRole: 'MANUFACTURER', resolvedBatchId: batchId };
+        }
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'The requested holder is not a Manufacturer or Distributor on this order.',
+          403,
+        );
+      }
+
+      if (resourceType === 'SHIPMENT') {
+        const shipment = await this.readShipment(resourceId);
+        if (!same(shipment.recipient, actor)) {
+          throw new CustodyCredentialVpError(
+            'PERMISSION_DENIED',
+            'Only the receiving Retailer can request presentations for this shipment.',
+            403,
+          );
+        }
+        this.assertBatchMatches(input.batchId, shipment.batchId);
+        const batchId = input.batchId ?? shipment.batchId;
+        const productManufacturer = await this.readProductManufacturer(batchId);
+        if (same(shipment.carrier, holderWallet)) {
+          await this.assertOnChainRole(holderWallet, 'DISTRIBUTOR');
+          requireKind(
+            ['COMPANY_ROLE'],
+            'Retailers can only request COMPANY_ROLE presentations from Distributors.',
+          );
+          return { holderRole: 'DISTRIBUTOR', resolvedBatchId: batchId };
+        }
+        if (same(shipment.sender, holderWallet)) {
+          const holderRole = await this.resolveAuthorizedRole(holderWallet, [
+            'MANUFACTURER',
+            'DISTRIBUTOR',
+          ]);
+          if (holderRole === 'DISTRIBUTOR') {
+            requireKind(
+              ['COMPANY_ROLE'],
+              'Retailers can only request COMPANY_ROLE presentations from Distributors.',
+            );
+          } else {
+            requireKind(
+              ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+              'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
+            );
+          }
+          return { holderRole, resolvedBatchId: batchId };
+        }
+        if (productManufacturer && same(productManufacturer, holderWallet)) {
+          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
+          requireKind(
+            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+            'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
+          );
+          return { holderRole: 'MANUFACTURER', resolvedBatchId: batchId };
+        }
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'The requested holder is not a Manufacturer or Distributor on this shipment.',
+          403,
+        );
+      }
+
+      if (resourceType === 'CUSTODY_TRANSFER') {
+        const transfer = await this.readCustodyTransfer(resourceId);
+        if (!same(transfer.recipient, actor) && !same(transfer.sender, actor)) {
+          throw new CustodyCredentialVpError(
+            'PERMISSION_DENIED',
+            'Only a participating Retailer can request presentations for this custody transfer.',
+            403,
+          );
+        }
+        this.assertBatchMatches(input.batchId, transfer.batchId);
+        const batchId = input.batchId ?? transfer.batchId;
+        const productManufacturer = await this.readProductManufacturer(batchId);
+        if (same(transfer.sender, holderWallet)) {
+          const holderRole = await this.resolveAuthorizedRole(holderWallet, [
+            'MANUFACTURER',
+            'DISTRIBUTOR',
+          ]);
+          if (holderRole === 'DISTRIBUTOR') {
+            requireKind(
+              ['COMPANY_ROLE'],
+              'Retailers can only request COMPANY_ROLE presentations from Distributors.',
+            );
+          } else {
+            requireKind(
+              ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+              'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
+            );
+          }
+          return { holderRole, resolvedBatchId: batchId };
+        }
+        if (productManufacturer && same(productManufacturer, holderWallet)) {
+          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
+          requireKind(
+            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+            'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
+          );
+          return { holderRole: 'MANUFACTURER', resolvedBatchId: batchId };
+        }
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'The requested holder is not a Manufacturer or Distributor on this custody transfer.',
+          403,
+        );
+      }
+
+      // CUSTODY_POSITION (product position)
+      const productPos = await this.readProductPosition(resourceId, input.batchId);
+      if (same(productPos.manufacturer, holderWallet)) {
+        await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
+        requireKind(
+          ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+          'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
+        );
+        return { holderRole: 'MANUFACTURER', resolvedBatchId: productPos.batchId };
+      }
+      await this.assertOnChainRole(holderWallet, 'DISTRIBUTOR');
+      const distributorHasStock = await this.hasProductStock(
+        productPos.batchId,
+        holderWallet,
+        productPos.location,
+      );
+      if (!distributorHasStock) {
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'The requested Distributor has no active stock for this product position.',
+          403,
+        );
+      }
+      requireKind(
+        ['COMPANY_ROLE'],
+        'Retailers can only request COMPANY_ROLE presentations from Distributors.',
+      );
+      return { holderRole: 'DISTRIBUTOR', resolvedBatchId: productPos.batchId };
     }
 
     throw new CustodyCredentialVpError(
@@ -1044,7 +1733,25 @@ export class CustodyCredentialVpService {
     );
   }
 
-  private async assertOnChainRole(wallet: string, expectedRole: 'SUPPLIER' | 'DISTRIBUTOR') {
+  private async resolveAuthorizedRole<T extends CredentialActorRole>(
+    wallet: string,
+    candidates: readonly T[],
+  ): Promise<T> {
+    for (const candidate of candidates) {
+      const authorized = await this.dependencies.gateway
+        .read('stakeholders', 'isAuthorized', [wallet, ROLE_NUMBERS[candidate]])
+        .then((v) => Boolean(v))
+        .catch(() => false);
+      if (authorized) return candidate;
+    }
+    throw new CustodyCredentialVpError(
+      'PERMISSION_DENIED',
+      `The target holder wallet is not an active ${candidates.join(' or ')}.`,
+      403,
+    );
+  }
+
+  private async assertOnChainRole(wallet: string, expectedRole: CredentialActorRole) {
     const authorized = await this.dependencies.gateway
       .read('stakeholders', 'isAuthorized', [wallet, ROLE_NUMBERS[expectedRole]])
       .then((v) => Boolean(v))
@@ -1124,6 +1831,7 @@ export class CustodyCredentialVpService {
       return {
         sender: String(road.sender),
         recipient: String(road.recipient),
+        carrier: undefined as string | undefined,
         batchId: typeof road.batchId === 'string' ? road.batchId : undefined,
       };
     }
@@ -1134,19 +1842,73 @@ export class CustodyCredentialVpService {
       return {
         sender: String(direct.sender),
         recipient: String(direct.recipient),
+        carrier: undefined as string | undefined,
         batchId: typeof direct.batchId === 'string' ? direct.batchId : undefined,
+      };
+    }
+    const pd = await this.dependencies.gateway
+      .read('productDelivery', 'get', [shipmentId])
+      .catch(() => undefined);
+    if (pd && Number(pd.mode) > 0) {
+      const order = await this.dependencies.gateway
+        .read('orders', 'getOrder', [shipmentId])
+        .catch(() => undefined);
+      if (order?.buyer && order?.seller && !same(order.buyer, ZeroAddress)) {
+        const requestedBatch = await this.dependencies.gateway
+          .read('orders', 'requestedBatch', [shipmentId])
+          .catch(() => undefined);
+        const batchId =
+          typeof requestedBatch === 'string' && !same(requestedBatch, ZeroHash)
+            ? requestedBatch
+            : typeof order.proposedBatch === 'string' && !same(order.proposedBatch, ZeroHash)
+              ? order.proposedBatch
+              : undefined;
+        return {
+          sender: String(order.seller),
+          recipient: String(order.buyer),
+          carrier:
+            typeof pd.distributor === 'string' && !same(pd.distributor, ZeroAddress)
+              ? String(pd.distributor)
+              : undefined,
+          batchId,
+        };
+      }
+    }
+    const transfer = await this.dependencies.gateway
+      .read('custody', 'getTransfer', [shipmentId])
+      .catch(() => undefined);
+    if (transfer?.sender && transfer?.recipient && !same(transfer.sender, ZeroAddress)) {
+      return {
+        sender: String(transfer.sender),
+        recipient: String(transfer.recipient),
+        carrier: undefined as string | undefined,
+        batchId: typeof transfer.productBatchId === 'string' ? transfer.productBatchId : undefined,
       };
     }
     throw new CustodyCredentialVpError('RESOURCE_NOT_FOUND', 'Shipment not found.', 404);
   }
 
-  private async readCustodyPosition(positionId: string) {
+  private async readCustodyTransfer(transferId: string) {
+    const transfer = await this.dependencies.gateway
+      .read('custody', 'getTransfer', [transferId])
+      .catch(() => undefined);
+    if (!transfer?.sender || !transfer?.recipient || same(transfer.sender, ZeroAddress)) {
+      throw new CustodyCredentialVpError('RESOURCE_NOT_FOUND', 'Custody transfer not found.', 404);
+    }
+    return {
+      sender: String(transfer.sender),
+      recipient: String(transfer.recipient),
+      batchId: typeof transfer.productBatchId === 'string' ? transfer.productBatchId : undefined,
+    };
+  }
+
+  private async tryReadCustodyPosition(positionId: string) {
     const raw = await this.dependencies.gateway
       .read('delivery', 'getPosition', [positionId])
       .catch(() => undefined);
     const pos = raw?.position ?? raw;
     if (!pos?.supplier || !pos?.distributor || same(pos.supplier, ZeroAddress)) {
-      throw new CustodyCredentialVpError('RESOURCE_NOT_FOUND', 'Custody position not found.', 404);
+      return undefined;
     }
     const quantity = pos.quantity !== undefined ? BigInt(pos.quantity) : 0n;
     const available = raw?.available !== undefined ? BigInt(raw.available) : quantity;
@@ -1157,6 +1919,54 @@ export class CustodyCredentialVpService {
       quantity,
       available,
     };
+  }
+
+  private async readCustodyPosition(positionId: string) {
+    const pos = await this.tryReadCustodyPosition(positionId);
+    if (!pos) {
+      throw new CustodyCredentialVpError('RESOURCE_NOT_FOUND', 'Custody position not found.', 404);
+    }
+    return pos;
+  }
+
+  private async readProductManufacturer(batchId: string | undefined) {
+    if (!batchId || same(batchId, ZeroHash)) return undefined;
+    const product = await this.dependencies.gateway
+      .read('products', 'getProduct', [batchId])
+      .catch(() => undefined);
+    if (!product?.manufacturer || same(String(product.manufacturer), ZeroAddress)) {
+      return undefined;
+    }
+    return String(product.manufacturer);
+  }
+
+  private async readProductPosition(resourceId: string, batchId?: string) {
+    const productBatchId = batchId ?? resourceId;
+    const product = await this.dependencies.gateway
+      .read('products', 'getProduct', [productBatchId])
+      .catch(() => undefined);
+    if (!product?.manufacturer || same(String(product.manufacturer), ZeroAddress)) {
+      throw new CustodyCredentialVpError('RESOURCE_NOT_FOUND', 'Custody position not found.', 404);
+    }
+    return {
+      batchId: productBatchId,
+      manufacturer: String(product.manufacturer),
+      totalQuantity: product.totalQuantity !== undefined ? BigInt(product.totalQuantity) : 0n,
+      location: !same(resourceId, productBatchId) ? resourceId : undefined,
+    };
+  }
+
+  private async hasProductStock(batchId: string, holder: string, location?: string) {
+    if (location) {
+      const stock = await this.dependencies.gateway
+        .read('custody', 'locationStock', [batchId, holder, location])
+        .catch(() => 0n);
+      if (BigInt(stock ?? 0) > 0n) return true;
+    }
+    const inv = await this.dependencies.gateway
+      .read('custody', 'getInventory', [batchId, holder])
+      .catch(() => undefined);
+    return BigInt(inv?.available ?? 0) > 0n || BigInt(inv?.reserved ?? 0) > 0n;
   }
 
   private async readOrderParticipants(orderId: string) {
@@ -1183,13 +1993,22 @@ export class CustodyCredentialVpService {
         ? delivery.distributor
         : undefined;
     if (!distributor) {
+      const productDelivery = await this.dependencies.gateway
+        .read('productDelivery', 'get', [orderId])
+        .catch(() => undefined);
+      if (
+        typeof productDelivery?.distributor === 'string' &&
+        !same(productDelivery.distributor, ZeroAddress)
+      ) {
+        distributor = productDelivery.distributor;
+      }
+    }
+    if (!distributor) {
       const custodyOrder = await this.dependencies.gateway
         .read('delivery', 'custodyOrders', [orderId])
         .catch(() => undefined);
       if (custodyOrder?.positionId && !same(custodyOrder.positionId, ZeroHash)) {
-        const pos = await this.readCustodyPosition(String(custodyOrder.positionId)).catch(
-          () => undefined,
-        );
+        const pos = await this.tryReadCustodyPosition(String(custodyOrder.positionId));
         distributor = pos?.distributor;
       }
     }
@@ -1311,6 +2130,146 @@ export class CustodyCredentialVpService {
       }
     }
 
+    if (request.credentialKind === 'PRODUCT_BATCH') {
+      const batchId = request.batchId ?? request.resourceId;
+      const product = await this.dependencies.gateway
+        .read('products', 'getProduct', [batchId])
+        .catch(() => undefined);
+      if (
+        !product ||
+        !product.manufacturer ||
+        !same(String(product.manufacturer), request.holderWallet)
+      ) {
+        return {
+          valid: false,
+          revoked: true,
+          reason: 'Product batch is missing or not owned by the holder.',
+        };
+      }
+      const transferable = await this.dependencies.gateway
+        .read('products', 'isTransferable', [batchId])
+        .catch(() => false);
+      if (transferable !== true) {
+        return {
+          valid: false,
+          revoked: true,
+          reason: 'Product batch is not transferable on-chain.',
+        };
+      }
+      const { metadata, batchCredential } = await this.readVerifiedProductMetadata(product).catch(
+        (error) => ({
+          metadata: undefined,
+          batchCredential: undefined,
+          error: error instanceof Error ? error.message : 'Product metadata is unavailable.',
+        }),
+      );
+      const credentialId =
+        typeof batchCredential?.credentialId === 'string'
+          ? batchCredential.credentialId
+          : undefined;
+      if (!metadata || !batchCredential || !credentialId || same(credentialId, ZeroHash)) {
+        return {
+          valid: false,
+          revoked: true,
+          reason: 'Product batch credential is not registered in verified metadata.',
+        };
+      }
+      const onChainValid = await this.dependencies.gateway
+        .read('credentials', 'isCredentialValid', [credentialId])
+        .catch(() => false);
+      if (onChainValid !== true) {
+        return {
+          valid: false,
+          revoked: true,
+          reason: 'Product batch credential is revoked or no longer valid on-chain.',
+        };
+      }
+      const issuerDid = await findManufacturerIssuerDid(agent, request.holderWallet);
+      if (!issuerDid) {
+        return { valid: false, reason: 'Manufacturer issuer DID could not be resolved.' };
+      }
+      try {
+        const sdJwtPayload = JSON.parse(
+          Buffer.from(parsedProof.presentation.split('.')[1] ?? '', 'base64url').toString('utf8'),
+        ) as Record<string, unknown>;
+        const batchRegistry =
+          (await this.dependencies.gateway
+            .read('orders', 'products')
+            .then((v) => (typeof v === 'string' && !same(v, ZeroAddress) ? v : undefined))
+            .catch(() => undefined)) ?? String(sdJwtPayload.batchRegistry ?? '');
+        const credentialRegistry =
+          typeof batchCredential.credentialRegistry === 'string'
+            ? batchCredential.credentialRegistry
+            : String(sdJwtPayload.credentialRegistry ?? '');
+        const onChainLinks = await this.dependencies.gateway
+          .read('products', 'getIngredientLinks', [batchId])
+          .catch(() => undefined);
+        const ingredientLinks = Array.isArray(onChainLinks)
+          ? onChainLinks.map((link: Record<string, unknown>) => ({
+              batchId: String(link.batchId),
+              quantity: String(link.quantity),
+            }))
+          : Array.isArray(metadata.ingredientLinks)
+            ? (metadata.ingredientLinks as Array<{ batchId: string; quantity: string }>)
+            : undefined;
+        const rawUnit = String(product.unit ?? metadata.unit ?? '');
+        const unit = /^0x[0-9a-fA-F]{64}$/.test(rawUnit)
+          ? decodeBytes32String(rawUnit)
+          : rawUnit;
+        const ecosystemId = expectedEcosystemId ?? String(sdJwtPayload.ecosystemId ?? '');
+        if (expectedEcosystemId && sdJwtPayload.ecosystemId !== expectedEcosystemId) {
+          return { valid: false, reason: 'Product batch credential ecosystemId mismatch.' };
+        }
+        const expectedClaims: BatchCredentialClaims = {
+          ...(metadata.category ? { category: String(metadata.category) } : {}),
+          ...(metadata.productionLocationName
+            ? { productionLocationName: String(metadata.productionLocationName) }
+            : {}),
+          ...(metadata.quality ? { quality: metadata.quality as BatchCredentialClaims['quality'] } : {}),
+          ...(Array.isArray(metadata.certifications)
+            ? { certifications: metadata.certifications as BatchCredentialClaims['certifications'] }
+            : {}),
+          ...(ingredientLinks ? { ingredientLinks } : {}),
+          credentialId,
+          credentialModel: 'batch-v1',
+          ecosystemId,
+          chainId: domain.chainId,
+          credentialRegistry,
+          batchRegistry,
+          batchKind: 'product',
+          batchId,
+          issuerWallet: getAddress(String(product.manufacturer)),
+          batchReference: String(metadata.batchReference ?? ''),
+          name: String(metadata.productName ?? metadata.name ?? ''),
+          totalRegisteredQuantity: String(product.totalQuantity ?? ''),
+          unit,
+          producedAt: Number(product.producedAt ?? 0),
+          expiresAt: Number(product.expiresAt ?? 0),
+        };
+        if (!Number.isFinite(expectedClaims.expiresAt) || expectedClaims.expiresAt <= now) {
+          return { valid: false, reason: 'Product batch credential has expired.' };
+        }
+        const disclosed = await verifyBatchDisclosure(agent, parsedProof.presentation, {
+          claims: expectedClaims,
+          issuerDid,
+          now: walletProofNow,
+          fields: request.requestedClaims,
+        });
+        return {
+          valid: true,
+          disclosedClaims: extractDisclosedClaims(disclosed, INGREDIENT_METADATA_KEYS),
+        };
+      } catch (error) {
+        return {
+          valid: false,
+          reason:
+            error instanceof Error
+              ? error.message
+              : 'Product batch SD-JWT presentation verification failed.',
+        };
+      }
+    }
+
     // COMPANY_ROLE
     const issuerDid = await this.trustedAuthorityDid();
     try {
@@ -1425,6 +2384,78 @@ export class CustodyCredentialVpService {
       throw new CustodyCredentialVpError(
         'INGREDIENT_CREDENTIAL_FORMAT_UNSUPPORTED',
         'The stored ingredient credential is not an SD-JWT.',
+        409,
+      );
+    }
+    const claims = await readIngredientSdJwtClaims(parsed.sdJwt);
+    return { fullSdJwt: parsed.sdJwt, claims };
+  }
+
+  private async readVerifiedProductMetadata(product: Record<string, unknown>) {
+    const publicCid = typeof product.publicCid === 'string' ? product.publicCid : '';
+    const metadataHash = typeof product.metadataHash === 'string' ? product.metadataHash : undefined;
+    if (!publicCid) {
+      throw new CustodyCredentialVpError(
+        'PRODUCT_CREDENTIAL_NOT_FOUND',
+        'No public metadata CID is stored for this product batch.',
+        404,
+      );
+    }
+    const serialized = await this.retrieveRaw(publicCid);
+    if (metadataHash && !same(sha256(serialized), metadataHash)) {
+      throw new CustodyCredentialVpError(
+        'CONTENT_HASH_MISMATCH',
+        'The product metadata hash does not match the on-chain commitment.',
+        409,
+      );
+    }
+    const metadata = JSON.parse(serialized) as Record<string, unknown>;
+    const batchCredential =
+      metadata.batchCredential && typeof metadata.batchCredential === 'object'
+        ? (metadata.batchCredential as Record<string, unknown>)
+        : undefined;
+    return { metadata, batchCredential };
+  }
+
+  private async loadProductBatchSdJwt(batchId: string, manufacturerWallet: string) {
+    const product = await this.dependencies.gateway
+      .read('products', 'getProduct', [batchId])
+      .catch(() => undefined);
+    if (!product || !same(String(product.manufacturer), manufacturerWallet)) {
+      throw new CustodyCredentialVpError(
+        'PRODUCT_CREDENTIAL_NOT_FOUND',
+        'The Manufacturer product batch credential could not be found.',
+        404,
+      );
+    }
+    const { batchCredential } = await this.readVerifiedProductMetadata(product);
+    const cid =
+      typeof batchCredential?.encryptedCredentialCid === 'string'
+        ? batchCredential.encryptedCredentialCid
+        : '';
+    if (!cid) {
+      throw new CustodyCredentialVpError(
+        'PRODUCT_CREDENTIAL_NOT_FOUND',
+        'No encrypted product batch credential is stored for this batch.',
+        404,
+      );
+    }
+    const raw = await this.retrieveRaw(cid);
+    const parsed = JSON.parse(raw) as { sdJwt?: string };
+    if (!parsed.sdJwt) {
+      throw new CustodyCredentialVpError(
+        'PRODUCT_CREDENTIAL_FORMAT_UNSUPPORTED',
+        'The stored product batch credential is not an SD-JWT.',
+        409,
+      );
+    }
+    if (
+      typeof batchCredential?.credentialHash === 'string' &&
+      !same(sha256(parsed.sdJwt), batchCredential.credentialHash)
+    ) {
+      throw new CustodyCredentialVpError(
+        'CONTENT_HASH_MISMATCH',
+        'The product batch credential hash does not match the verified metadata.',
         409,
       );
     }

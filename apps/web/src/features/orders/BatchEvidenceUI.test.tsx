@@ -119,7 +119,7 @@ it.each([
         <OrdersPage role={role} mode="manage" initialOrderId="request" />
       </MemoryRouter>,
     );
-    const approve = await screen.findByRole('button', { name: 'Approve and attach VC' });
+    const approve = await screen.findByRole('button', { name: 'Approve' });
     expect(
       screen.getByRole('region', {
         name: role === 'manufacturer' ? 'Product credential' : 'Ingredient credential',
@@ -131,7 +131,7 @@ it.each([
     const dialog = screen.getByRole('dialog');
     fireEvent.click(
       Array.from(dialog.querySelectorAll('button')).find(
-        (b) => b.textContent === 'Approve and attach VC',
+        (b) => b.textContent === 'Confirm approval',
       )!,
     );
     await waitFor(() => expect(mock.submit).toHaveBeenCalledTimes(1));

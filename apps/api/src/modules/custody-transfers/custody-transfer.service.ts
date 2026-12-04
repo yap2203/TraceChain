@@ -4,6 +4,7 @@ import { getAddress, id, sha256, toUtf8Bytes, ZeroHash } from 'ethers';
 
 import type { AuthService } from '../auth/auth.service.js';
 import type { AttachedCompanyCredentialView } from '../orders/company-credential-attachment.js';
+import type { CredentialPanel } from '../orders/custody-credential-vp.js';
 import type { TraceabilityMetadataReader } from '../product-traceability/product-traceability.types.js';
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
 import type { StakeholderDirectory } from '../stakeholder-directory/stakeholder-directory.service.js';
@@ -58,6 +59,15 @@ interface CustodyTransferServiceDependencies {
     credentialId: string | undefined | null,
   ) => Promise<AttachedCompanyCredentialView>;
   isValidCompanyRoleCredential?: (credentialId: string, subject: string) => Promise<boolean>;
+  buildCredentialPanel?: (input: {
+    transferId: string;
+    productBatchId: string;
+    sender: string;
+    recipient: string;
+    actorWallet?: string;
+    actorRole?: CompanyRole;
+    companyCredentials?: AttachedCompanyCredentialView[];
+  }) => Promise<CredentialPanel | undefined>;
 }
 
 export class CustodyTransferService {
@@ -104,7 +114,10 @@ export class CustodyTransferService {
     const transfer = await this.lookupTransfer(qr.transferId);
     if (transfer.status !== AWAITING_RECEIPT_STATUS) throw transferStatusError(transfer.status);
     this.requireRecipient(session.address, transfer.recipient);
-    return this.safeSummary(qr.transferId, transfer);
+    return this.safeSummary(qr.transferId, transfer, {
+      actorWallet: session.address,
+      actorRole: session.onChainAuthorization?.role,
+    });
   }
 
   async getTransfer(sessionId: string | undefined, parameters: unknown) {
@@ -112,7 +125,10 @@ export class CustodyTransferService {
     const transferId = this.transferId(parameters);
     const transfer = await this.lookupTransfer(transferId);
     this.requireParticipantOrAdmin(session.address, session.onChainAuthorization?.role, transfer);
-    const summary = await this.safeSummary(transferId, transfer);
+    const summary = await this.safeSummary(transferId, transfer, {
+      actorWallet: session.address,
+      actorRole: session.onChainAuthorization?.role,
+    });
     if (transfer.status !== 2) return summary;
     const details = await this.authoritativePrivateDetails(transferId, transfer);
     return {
@@ -276,7 +292,7 @@ export class CustodyTransferService {
   }
 
   async listDiscrepancies(sessionId: string | undefined) {
-    await this.requireAdmin(sessionId);
+    const session = await this.requireAdmin(sessionId);
     let discrepancies;
     try {
       discrepancies = await this.dependencies.gateway.listDiscrepancies();
@@ -291,7 +307,10 @@ export class CustodyTransferService {
       discrepancies: await Promise.all(
         discrepancies.map(async (discrepancy) => {
           const transfer = await this.lookupTransfer(discrepancy.transferId);
-          const summary = await this.safeSummary(discrepancy.transferId, transfer);
+          const summary = await this.safeSummary(discrepancy.transferId, transfer, {
+            actorWallet: session.address,
+            actorRole: session.onChainAuthorization?.role,
+          });
           return {
             ...summary,
             actualQuantity: discrepancy.actualQuantity.toString(),
@@ -641,6 +660,7 @@ export class CustodyTransferService {
   private async safeSummary(
     transferId: string,
     transfer: CustodyTransferRecord,
+    actor?: { actorWallet?: string; actorRole?: CompanyRole },
   ): Promise<CustodyTransferSummary> {
     const [identities, product] = await Promise.all([
       this.dependencies.stakeholderDirectory?.resolveMany([transfer.sender, transfer.recipient]) ??
@@ -657,6 +677,17 @@ export class CustodyTransferService {
           resolveCredential(transfer.sender, 'Sender', transfer.senderCredentialId),
           resolveCredential(transfer.recipient, 'Recipient', transfer.recipientCredentialId),
         ])
+      : undefined;
+    const credentialPanel = this.dependencies.buildCredentialPanel
+      ? await this.dependencies.buildCredentialPanel({
+          transferId,
+          productBatchId: transfer.productBatchId,
+          sender: transfer.sender,
+          recipient: transfer.recipient,
+          actorWallet: actor?.actorWallet,
+          actorRole: actor?.actorRole,
+          companyCredentials,
+        })
       : undefined;
     return {
       damaged: transfer.damaged.toString(),
@@ -675,6 +706,7 @@ export class CustodyTransferService {
       transferId,
       usable: transfer.usable.toString(),
       ...(companyCredentials ? { companyCredentials } : {}),
+      ...(credentialPanel ? { credentialPanel } : {}),
     };
   }
 }

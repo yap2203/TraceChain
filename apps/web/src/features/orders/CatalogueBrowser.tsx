@@ -548,13 +548,18 @@ function CatalogueDetail({
   const chosenSource = sources[Number(source)];
   const panelSource = chosenSource?.credentialPanel
     ? chosenSource
-    : (item.custodyPositions ?? []).find((entry: OrderRecord) => Boolean(entry.credentialPanel));
+    : [...(item.custodyPositions ?? []), ...(item.storageLocations ?? [])].find(
+        (entry: OrderRecord) => Boolean(entry.credentialPanel),
+      );
   const rawCredentialPanel = panelSource?.credentialPanel as CredentialPanelData | undefined;
   const filteredCredentialPanel: CredentialPanelData | undefined = rawCredentialPanel
     ? {
         ...rawCredentialPanel,
         items: rawCredentialPanel.items.filter(
-          (entry) => entry.credentialKind === 'INGREDIENT_BATCH' || entry.attached,
+          (entry) =>
+            entry.credentialKind === 'INGREDIENT_BATCH' ||
+            entry.credentialKind === 'PRODUCT_BATCH' ||
+            entry.attached,
         ),
       }
     : undefined;

@@ -6,7 +6,16 @@ import {
 } from '../workspaces/action-counts';
 import { apiErrorMessage } from '../../components/ui/feedback';
 import { authRequestScope } from '../auth/auth-request-scope';
-import type { WalletProofContext } from '@tracechain/shared';
+import type {
+  AttachedCompanyCredentialView as SharedAttachedCompanyCredentialView,
+  CredentialPanelData,
+  CredentialPanelItem,
+  CredentialVpKind,
+  CredentialVpRequestView,
+  CredentialVpResourceType,
+  CredentialVpStatus,
+  WalletProofContext,
+} from '@tracechain/shared';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 export type OrderRecord = Record<string, any>;
@@ -517,18 +526,19 @@ export async function imageFilePayload(file: File): Promise<CatalogueImageUpload
 export const prepareLogistics = (input: Record<string, unknown>) =>
   request<{ resultId: string; transaction: PreparedTransaction }>('/logistics/prepare', input);
 
-export interface AttachedCompanyCredentialView {
-  wallet: string;
-  roleLabel: string;
-  credentialId: string | null;
-  attached: boolean;
-  status: 'ACTIVE' | 'SUSPENDED' | 'REVOKED' | 'EXPIRED' | 'UNAVAILABLE' | null;
+export type {
+  CredentialPanelData,
+  CredentialPanelItem,
+  CredentialVpKind,
+  CredentialVpRequestView,
+  CredentialVpResourceType,
+  CredentialVpStatus,
+};
+
+export interface AttachedCompanyCredentialView extends SharedAttachedCompanyCredentialView {
   companyName?: string;
   registrationNumber?: string;
   companyRole?: string;
-  issuer?: string;
-  issuedAt?: string;
-  expiresAt?: string;
   did?: string;
 }
 
@@ -577,71 +587,17 @@ export async function attachTransferCompanyCredential(input: {
   return payload;
 }
 
-export type CustodyVpResourceType =
-  | 'CUSTODY_OFFER'
-  | 'SHIPMENT'
-  | 'CUSTODY_POSITION'
-  | 'ORDER';
+export type CustodyVpResourceType = CredentialVpResourceType;
 
-export type CustodyVpCredentialKind = 'COMPANY_ROLE' | 'INGREDIENT_BATCH';
+export type CustodyVpCredentialKind = CredentialVpKind;
 
-export type CustodyVpStatus =
-  | 'NOT_REQUESTED'
-  | 'REQUESTED'
-  | 'SUBMITTED'
-  | 'VERIFIED'
-  | 'REJECTED'
-  | 'VERIFICATION_FAILED'
-  | 'EXPIRED'
-  | 'REVOKED';
+export type CustodyVpStatus = CredentialVpStatus;
 
-export interface CredentialPanelItem {
-  id: string;
-  credentialKind: CustodyVpCredentialKind;
-  label: string;
-  holderWallet: string;
-  holderRole: 'SUPPLIER' | 'DISTRIBUTOR' | 'MANUFACTURER' | 'RETAILER';
-  mandatory: boolean;
-  attached: boolean;
-  credentialId: string | null;
-  attachmentStatus: AttachedCompanyCredentialView['status'];
-  vpRequestId?: string;
-  vpStatus: CustodyVpStatus;
-  canRequestVp?: boolean;
-  disclosedClaims?: Record<string, unknown>;
-  expiresAt?: number;
-}
-
-export interface CredentialPanelData {
-  counts: {
-    attached: number;
-    pendingVp: number;
-    verified: number;
-  };
-  items: CredentialPanelItem[];
-}
-
-export interface CustodyVpRequest {
-  requestId: string;
-  status: CustodyVpStatus;
-  resourceType: CustodyVpResourceType;
-  resourceId: string;
-  credentialKind: CustodyVpCredentialKind;
-  batchId?: string;
-  requester: string;
-  requesterRole: 'DISTRIBUTOR' | 'MANUFACTURER';
-  holderWallet: string;
-  holderRole: 'SUPPLIER' | 'DISTRIBUTOR';
-  purpose: string;
-  requestedClaims: string[];
-  expiresAt: number;
-  createdAt?: number;
-  disclosedClaims?: Record<string, unknown>;
-}
+export type CustodyVpRequest = CredentialVpRequestView;
 
 export interface CustodyVpMaterial {
   requestId: string;
-  credentialKind: CustodyVpCredentialKind;
+  credentialKind: CredentialVpKind;
   sdJwt: string;
   bindingTransaction?: PreparedTransaction;
   requestedClaims: string[];
@@ -652,10 +608,10 @@ export interface CustodyVpMaterial {
 }
 
 export interface CreateCustodyVpRequestInput {
-  resourceType: CustodyVpResourceType;
+  resourceType: CredentialVpResourceType;
   resourceId: string;
   holderWallet: string;
-  credentialKind: CustodyVpCredentialKind;
+  credentialKind: CredentialVpKind;
   batchId?: string;
   purpose: string;
   requestedClaims: string[];
@@ -663,12 +619,12 @@ export interface CreateCustodyVpRequestInput {
 }
 
 export async function listCustodyCredentialVpRequests(filter?: {
-  resourceType?: CustodyVpResourceType;
+  resourceType?: CredentialVpResourceType;
   resourceId?: string;
   batchId?: string;
-  credentialKind?: CustodyVpCredentialKind;
+  credentialKind?: CredentialVpKind;
   role?: 'requester' | 'holder' | 'all';
-}): Promise<CustodyVpRequest[]> {
+}): Promise<CredentialVpRequestView[]> {
   const params = new URLSearchParams();
   if (filter?.resourceType) params.set('resourceType', filter.resourceType);
   if (filter?.resourceId) params.set('resourceId', filter.resourceId);
@@ -676,7 +632,7 @@ export async function listCustodyCredentialVpRequests(filter?: {
   if (filter?.credentialKind) params.set('credentialKind', filter.credentialKind);
   if (filter?.role) params.set('role', filter.role);
   const query = params.toString();
-  const res = await request<{ requests: CustodyVpRequest[] }>(
+  const res = await request<{ requests: CredentialVpRequestView[] }>(
     `/credential-vp${query ? `?${query}` : ''}`,
   );
   return res.requests ?? [];

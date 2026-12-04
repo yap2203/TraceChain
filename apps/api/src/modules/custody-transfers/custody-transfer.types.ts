@@ -31,6 +31,7 @@ export interface CustodyTransferSummary {
   transferId: string;
   usable: string;
   companyCredentials?: import('../orders/company-credential-attachment.js').AttachedCompanyCredentialView[];
+  credentialPanel?: import('../orders/custody-credential-vp.js').CredentialPanel;
 }
 
 export interface CustodyEvidenceReference {

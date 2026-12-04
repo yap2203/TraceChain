@@ -106,7 +106,11 @@ import { EthersOrdersGateway } from './modules/orders/orders.gateway.js';
 import { createCompanyCredentialResolver } from './modules/orders/company-credential-attachment.js';
 import { ReadModelGateway } from './modules/orders/read-model.js';
 import { OrdersService } from './modules/orders/orders.service.js';
-import { CustodyCredentialVpService } from './modules/orders/custody-credential-vp.js';
+import {
+  buildCredentialPanel,
+  CustodyCredentialVpService,
+  resolveProductCredential,
+} from './modules/orders/custody-credential-vp.js';
 import { createOrdersRouter } from './modules/orders/orders.routes.js';
 import { ProductTraceabilityController } from './modules/product-traceability/product-traceability.controller.js';
 import { EthersProductTraceabilityGateway } from './modules/product-traceability/product-traceability.gateway.js';
@@ -476,16 +480,6 @@ export function createApp({
     () => lazyCredentialContentStore,
     applicationManifests,
   );
-  const custodyTransferController = new CustodyTransferController(
-    custodyTransferService ??
-      createDefaultCustodyTransferService(
-        resolvedAuthService,
-        stakeholderDirectory,
-        lazyCredentialContentStore,
-        () => resolveOrdersGateway(),
-      ),
-    env.AUTH_COOKIE_NAME,
-  );
   let ordersGateway: ReadModelGateway | undefined;
   const resolveOrdersGateway = () => {
     if (!ordersGateway) {
@@ -509,6 +503,50 @@ export function createApp({
     }
     return ordersGateway;
   };
+  let custodyCredentialVpService: CustodyCredentialVpService | undefined;
+  const resolveCustodyCredentialVp = () => {
+    if (!custodyCredentialVpService) {
+      const ordersGateway = resolveOrdersGateway();
+      const ordersFlowRepo = new JsonProductionFlowRepository(
+        didCommStorage.productionWorkflowStorePath,
+      );
+      const ingredientBatchRepo = new JsonIngredientBatchWorkflowRepository(
+        loadCredentialStoragePaths().ingredientWorkflowStorePath,
+      );
+      custodyCredentialVpService = new CustodyCredentialVpService({
+        authService: resolvedAuthService,
+        gateway: ordersGateway,
+        contentStore: lazyCredentialContentStore,
+        repository: ordersFlowRepo,
+        ingredientRecords: ingredientBatchRepo,
+        companyRoleRepository: lazyIssuanceRepository,
+        references: companyProofReferences(),
+        agentProvider: defaultSsi.agentProvider,
+        trustedAuthorityDid: async () => {
+          const alias = defaultSsi.authorityDidAlias;
+          const agent = await defaultSsi.agentProvider();
+          return (
+            await agent.didManagerGetByAlias({
+              alias: typeof alias === 'function' ? alias() : alias,
+            })
+          ).did;
+        },
+        ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
+      });
+    }
+    return custodyCredentialVpService;
+  };
+  const custodyTransferController = new CustodyTransferController(
+    custodyTransferService ??
+      createDefaultCustodyTransferService(
+        resolvedAuthService,
+        stakeholderDirectory,
+        lazyCredentialContentStore,
+        () => resolveOrdersGateway(),
+        () => resolveCustodyCredentialVp(),
+      ),
+    env.AUTH_COOKIE_NAME,
+  );
   let productCredentialGateway: ProductCredentialGateway | undefined;
   const productGrants = new JsonProductAccessRepository(dataFile('issuance/access-grants.json'));
   const batchRuntime = new BatchRuntime({
@@ -572,26 +610,7 @@ export function createApp({
       const ingredientBatchRepo = new JsonIngredientBatchWorkflowRepository(
         loadCredentialStoragePaths().ingredientWorkflowStorePath,
       );
-      const custodyCredentialVp = new CustodyCredentialVpService({
-        authService: resolvedAuthService,
-        gateway: ordersGateway,
-        contentStore: lazyCredentialContentStore,
-        repository: ordersFlowRepo,
-        ingredientRecords: ingredientBatchRepo,
-        companyRoleRepository: lazyIssuanceRepository,
-        references: companyProofReferences(),
-        agentProvider: defaultSsi.agentProvider,
-        trustedAuthorityDid: async () => {
-          const alias = defaultSsi.authorityDidAlias;
-          const agent = await defaultSsi.agentProvider();
-          return (
-            await agent.didManagerGetByAlias({
-              alias: typeof alias === 'function' ? alias() : alias,
-            })
-          ).did;
-        },
-        ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
-      });
+      const custodyCredentialVp = resolveCustodyCredentialVp();
       ordersService = new OrdersService(
         resolvedAuthService,
         ordersGateway,
@@ -1002,6 +1021,7 @@ function createDefaultCustodyTransferService(
   stakeholderDirectory: StakeholderDirectory,
   contentStore: CredentialContentStore,
   resolveOrdersGateway?: () => ReadModelGateway,
+  resolveCustodyCredentialVp?: () => CustodyCredentialVpService,
 ) {
   let blockchainEnvironment: ReturnType<typeof loadBlockchainEnvironment> | undefined;
   let gateway: CustodyTransferGateway | undefined;
@@ -1181,6 +1201,34 @@ function createDefaultCustodyTransferService(
               return true;
             }
           },
+          ...(resolveCustodyCredentialVp
+            ? {
+                buildCredentialPanel: async ({
+                  transferId,
+                  productBatchId,
+                  sender,
+                  actorWallet,
+                  actorRole,
+                  companyCredentials,
+                }) => {
+                  const vpService = resolveCustodyCredentialVp();
+                  const [vpRequests, productCredential] = await Promise.all([
+                    actorWallet ? vpService.listForActor(actorWallet) : Promise.resolve([]),
+                    resolveProductCredential(resolveOrdersGateway(), contentStore, productBatchId),
+                  ]);
+                  return buildCredentialPanel({
+                    resourceType: 'CUSTODY_TRANSFER',
+                    resourceId: transferId,
+                    batchId: productBatchId,
+                    manufacturerWallet: sender,
+                    actorRole,
+                    ...(productCredential ? { productCredential } : {}),
+                    companyCredentials,
+                    vpRequests,
+                  });
+                },
+              }
+            : {}),
         }
       : {}),
   });

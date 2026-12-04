@@ -1,5 +1,11 @@
 # Project Progress
 
+## 2026-12-05 - Manufacturer -> Distributor -> Retailer Product Batch Workflow, Shared Interfaces & UI Consistency
+
+- **Shared Cross-Package Interfaces (`@tracechain/shared`):** Added `packages/shared/src/credential-workflow.ts` (`CredentialVpResourceType`, `CredentialVpKind`, `CredentialVpStatus`, `CredentialActorRole`, `AttachedCredentialStatus`, `AttachedCompanyCredentialView`, `CredentialPanelItem`, `CredentialPanelData`, `CredentialVpRequestView`, `CredentialPanelProvider`) shared by both `@tracechain/api` and `@tracechain/web`. Recorded standing workflow rules in `.claude/session-rules.md`.
+- **Manufacturer -> Distributor -> Retailer (`PRODUCT_BATCH` + `CUSTODY_TRANSFER`) & Permissions:** Extended `CustodyCredentialVpService` (`apps/api/src/modules/orders/custody-credential-vp.ts`) with `resolveProductCredential`, `PRODUCT_BATCH` selective disclosure (`presentBatchSdJwt` / `verifyBatchDisclosure`), `CUSTODY_TRANSFER` / `PRODUCT_POSITION` / product `SHIPMENT` / product `ORDER` support, and bidirectional `COMPANY_ROLE` VP permissions (`SUPPLIER`/`DISTRIBUTOR -> MANUFACTURER`, `DISTRIBUTOR`/`RETAILER -> MANUFACTURER`, `RETAILER -> DISTRIBUTOR`, `MANUFACTURER`/`DISTRIBUTOR -> RETAILER`). Enriched `CustodyOffers` (`kind === 2`), `productPositions`, product `shipments`, product `orders`, and `CustodyTransferService.safeSummary` (`credentialPanel`).
+- **Combined Approve+Release & UI Redesign:** Restored combined Supplier custody order approve + release delivery (`OrdersPage.tsx` & `orders.service.ts`). Created `apps/web/src/features/orders/credential-ui.css` using TraceChain `--c-*` tokens and `shared/ui` primitives across `OptionalCompanyVcSection.tsx`, `CredentialPanelWithModal.tsx`, and `CredentialDocumentModal.tsx` (with `PRODUCT_BATCH` document layout), and wired `ProductDeliveryPanel.tsx`, `ShipmentsWorkspace.tsx`, `CustodyInventoryPage.tsx`, `CatalogueBrowser.tsx`, `InformationRequestsWorkspace.tsx`, and `ReceiveProductDetail.tsx`.
+
 ## 2026-12-04 - Supplier -> Distributor -> Manufacturer Credential Workflow
 
 - **Zero Contract Changes:** Reused `IngredientRegistry` (`Batch.credentialId`), `CredentialRegistry`, `SupplyChainOrders.attachCompanyCredential`, and `CompanyProofRegistry` (`request`/`respond`/`review`/`reject`/`registerBinding`).

@@ -1,4 +1,4 @@
-import { decodeBytes32String } from 'ethers';
+import { decodeBytes32String, solidityPackedKeccak256 } from 'ethers';
 import { encodeShipmentQr } from '@tracechain/shared';
 import type { OrdersGateway, ChainRecord } from './orders.gateway.js';
 import { readProductInventorySnapshot } from './product-inventory.js';
@@ -338,6 +338,10 @@ export async function readLogistics(
   const productPositions: ChainRecord[] = positionStocks
     .filter((entry) => BigInt(entry.available as string | bigint) > 0n)
     .map((entry) => ({
+      positionId: solidityPackedKeccak256(
+        ['bytes32', 'address', 'bytes32'],
+        [entry.batchId, entry.distributor, entry.location],
+      ),
       batchId: entry.batchId,
       distributor: entry.distributor,
       location: entry.location,

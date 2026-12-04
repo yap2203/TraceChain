@@ -608,6 +608,7 @@ function CustodyInventoryDetail({
           resourceId={entry.positionId}
           batchId={entry.batchId}
           actor={data.actor}
+          actorRole={role.toUpperCase()}
           panel={entry.credentialPanel}
           fallbackCredentials={entry.companyCredentials}
         />

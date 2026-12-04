@@ -6,6 +6,8 @@ import {
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import {
+  BATCH_DISPLAY_FIELDS,
+  BATCH_EVIDENCE_CLAIMS,
   COMPANY_ALWAYS_CLAIMS,
   COMPANY_REQUIRED_CLAIMS,
   INGREDIENT_ALWAYS_CLAIMS,
@@ -1195,7 +1197,11 @@ function vpStatusVariant(status: CustodyVpRequest['status']) {
 }
 
 function vpClaimLabel(credentialKind: CustodyVpRequest['credentialKind'], key: string): string {
-  return credentialKind === 'INGREDIENT_BATCH' ? ingredientClaimLabel(key) : friendlyClaim(key);
+  if (credentialKind === 'INGREDIENT_BATCH') return ingredientClaimLabel(key);
+  if (credentialKind === 'PRODUCT_BATCH') {
+    return BATCH_EVIDENCE_CLAIMS.find((c) => c.id === key)?.label ?? productClaimLabel(key);
+  }
+  return friendlyClaim(key);
 }
 
 type UnifiedEvidenceItem =
@@ -1203,9 +1209,15 @@ type UnifiedEvidenceItem =
   | { kind: 'custodyVp'; requestId: string; expiresAt: number; req: CustodyVpRequest };
 
 function vpCategoryLabel(credentialKind: CustodyVpRequest['credentialKind']) {
-  return credentialKind === 'INGREDIENT_BATCH'
-    ? 'Ingredient Batch · Custody VP'
-    : 'Company Identity · Custody VP';
+  if (credentialKind === 'INGREDIENT_BATCH') return 'Ingredient Batch · Custody VP';
+  if (credentialKind === 'PRODUCT_BATCH') return 'Product Batch · Custody VP';
+  return 'Company Identity · Custody VP';
+}
+
+function vpAlwaysClaims(credentialKind: CustodyVpRequest['credentialKind']): readonly string[] {
+  if (credentialKind === 'INGREDIENT_BATCH') return INGREDIENT_ALWAYS_CLAIMS;
+  if (credentialKind === 'PRODUCT_BATCH') return BATCH_DISPLAY_FIELDS;
+  return COMPANY_ALWAYS_CLAIMS;
 }
 
 function vpStatusLabel(status: CustodyVpRequest['status']): string {
@@ -1346,10 +1358,7 @@ function CustodyVpDetailCard({
       .then((loaded) => {
         if (cancelled) return;
         setMaterial(loaded);
-        const alwaysClaims: readonly string[] =
-          req.credentialKind === 'INGREDIENT_BATCH'
-            ? INGREDIENT_ALWAYS_CLAIMS
-            : COMPANY_ALWAYS_CLAIMS;
+        const alwaysClaims = vpAlwaysClaims(req.credentialKind);
         const claimKeys = Object.keys(loaded.claims ?? {});
         const mandatoryKeys = claimKeys.filter(
           (c) => req.requestedClaims.includes(c) || alwaysClaims.includes(c),
@@ -1436,10 +1445,7 @@ function CustodyVpDetailCard({
     }
   };
 
-  const alwaysClaims: readonly string[] =
-    req.credentialKind === 'INGREDIENT_BATCH'
-      ? INGREDIENT_ALWAYS_CLAIMS
-      : COMPANY_ALWAYS_CLAIMS;
+  const alwaysClaims = vpAlwaysClaims(req.credentialKind);
   const availableKeys = material ? Object.keys(material.claims ?? {}) : [];
 
   return (

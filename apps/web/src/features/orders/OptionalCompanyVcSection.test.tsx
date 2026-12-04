@@ -117,14 +117,14 @@ describe('OptionalCompanyVcSection', () => {
     expect(screen.getByText('Nordic Farms Ltd')).toBeTruthy();
 
     const requestVpBtn = screen.getByRole('button', { name: 'Request VP disclosure' });
-    expect(requestVpBtn.parentElement?.style.justifyContent).toBe('flex-end');
+    expect(requestVpBtn.parentElement?.className).toContain('cred-card__actions');
     fireEvent.click(requestVpBtn);
     expect(onRequestVp).toHaveBeenCalledWith(SUPPLIER);
 
     const attachBtn = await screen.findByRole('button', {
       name: 'Attach my Company Role VC (optional)',
     });
-    expect(attachBtn.parentElement?.style.justifyContent).toBe('flex-end');
+    expect(attachBtn.parentElement?.className).toContain('cred-card__actions');
     fireEvent.click(attachBtn);
     expect(api.attachCompanyCredential).toHaveBeenCalledWith({
       target: 0,
@@ -223,17 +223,17 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
     expect(screen.getByText('Not disclosed')).toBeTruthy();
 
     const attachBtn = screen.getByRole('button', { name: 'Attach my Company Role VC (optional)' });
-    expect(attachBtn.parentElement?.style.justifyContent).toBe('flex-end');
+    expect(attachBtn.parentElement?.className).toContain('cred-card__actions');
     fireEvent.click(attachBtn);
     expect(onAttachCompanyRole).toHaveBeenCalledWith(items[3]);
 
     const requestVpBtn = screen.getByRole('button', { name: 'Request VP' });
-    expect(requestVpBtn.parentElement?.style.justifyContent).toBe('flex-end');
+    expect(requestVpBtn.parentElement?.className).toContain('cred-card__actions');
     fireEvent.click(requestVpBtn);
     expect(onRequestVp).toHaveBeenCalledWith(items[2]);
 
     const previewBtn = screen.getByRole('button', { name: 'Preview credential' });
-    expect(previewBtn.parentElement?.style.justifyContent).toBe('flex-end');
+    expect(previewBtn.parentElement?.className).toContain('cred-card__actions');
     fireEvent.click(previewBtn);
     expect(screen.getByText('Verified Credential Document')).toBeTruthy();
     expect(screen.getByText('Disclosed Company Identity')).toBeTruthy();
@@ -328,5 +328,81 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
     );
 
     expect(screen.queryByRole('button', { name: 'Request VP' })).toBeNull();
+  });
+
+  it('renders PRODUCT_BATCH under Batch Evidence and previews Unix timestamps, quality, and ingredientLinks without JWTs', () => {
+    const producedAtSec = 1767225600; // 2026-01-01T00:00:00Z
+    const expiresAtSec = 1798761600; // 2027-01-01T00:00:00Z
+    const expectedProduced = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(
+      new Date(producedAtSec * 1000),
+    );
+    const expectedExpires = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(
+      new Date(expiresAtSec * 1000),
+    );
+
+    const items: CredentialAttachmentItem[] = [
+      {
+        id: 'product-batch-1',
+        credentialType: 'PRODUCT_BATCH',
+        required: true,
+        roleLabel: 'Dark Chocolate Bar 70%',
+        wallet: MANUFACTURER,
+        holderName: 'Alpine Foods',
+        issuer: 'Food Safety Authority',
+        credentialId: '0x' + 'ef'.repeat(32),
+        attached: true,
+        vpStatus: 'VERIFIED',
+        verifiedDocument: {
+          status: 'ACTIVE',
+          disclosedClaims: {
+            name: 'Dark Chocolate Bar 70%',
+            batchReference: 'PROD-2026-42',
+            category: 'Confectionery',
+            productionLocationName: 'Zurich Plant A',
+            totalRegisteredQuantity: 2500,
+            unit: 'kg',
+            producedAt: producedAtSec,
+            expiresAt: expiresAtSec,
+            quality: {
+              status: 'PASSED',
+              tests: [{ name: 'Microbial', result: 'Negative', laboratoryName: 'SwissLab' }],
+            },
+            certifications: [{ name: 'ISO 22000', issuer: 'ISO Cert', reference: 'ISO-441' }],
+            ingredientLinks: [
+              {
+                ingredientName: 'Raw Cocoa',
+                batchId: 'ING-001',
+                quantity: 1200,
+                unit: 'kg',
+              },
+            ],
+            rawJwt: 'eyJhbGciOiJFUzI1NiJ9.secret.sig',
+          },
+        },
+      },
+    ];
+
+    render(<CredentialAttachmentPanel actor={DISTRIBUTOR} items={items} />);
+
+    expect(screen.getByText('Batch Evidence')).toBeTruthy();
+    expect(screen.getByText('Mandatory')).toBeTruthy();
+    expect(screen.getByText('Product Batch VC · Mandatory')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview credential' }));
+
+    expect(screen.getByText('Product Batch Credential')).toBeTruthy();
+    expect(screen.getByText('Disclosed Product Batch')).toBeTruthy();
+    expect(screen.getByText('Quality, Certifications & Ingredients')).toBeTruthy();
+    expect(screen.getByText('PROD-2026-42')).toBeTruthy();
+    expect(screen.getByText('Confectionery')).toBeTruthy();
+    expect(screen.getByText('Zurich Plant A')).toBeTruthy();
+    expect(screen.getByText('2500')).toBeTruthy();
+    expect(screen.getByText('kg')).toBeTruthy();
+    expect(screen.getByText(expectedProduced)).toBeTruthy();
+    expect(screen.getByText(expectedExpires)).toBeTruthy();
+    expect(screen.getByText('PASSED (Microbial · SwissLab · Negative)')).toBeTruthy();
+    expect(screen.getByText('ISO 22000 by ISO Cert (ISO-441)')).toBeTruthy();
+    expect(screen.getByText('Raw Cocoa · ING-001 · 1200 kg')).toBeTruthy();
+    expect(screen.queryByText(/eyJhbGci/)).toBeNull();
   });
 });

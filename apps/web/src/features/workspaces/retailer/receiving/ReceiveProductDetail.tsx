@@ -1,8 +1,11 @@
+import { useCallback, useEffect, useState } from 'react';
 import { shipmentStatusVariant } from '../../shared/shipment-status';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { Box, MapPin, PackageCheck, Truck, Warehouse } from 'lucide-react';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { useOperationalData } from '../../../blockchain/useOperationalData';
+import { CredentialPanelWithModal } from '../../../orders/CredentialPanelWithModal';
+import { getOrders, type OrdersState } from '../../../orders/orders.api';
 import {
   Alert,
   Badge,
@@ -24,6 +27,26 @@ export function ReceiveProduct({
   onViewHistory: (batch: string) => void;
 }) {
   const { data, error, loading } = useOperationalData();
+  const [ordersData, setOrdersData] = useState<OrdersState | null>(null);
+  const loadOrders = useCallback(async (refresh = false) => {
+    try {
+      const next = await getOrders('shipment-workspace', refresh ? { refresh: true } : {});
+      setOrdersData(next);
+    } catch {
+      // Gracefully skip if unavailable (e.g. minimal test mocks).
+    }
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    void getOrders('shipment-workspace')
+      .then((next) => {
+        if (!cancelled) setOrdersData(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [shipmentId]);
   const transfer = data.transfers.find((entry) => entry.transferId === shipmentId);
   if (error) return <Alert type="error" message={error} />;
   if (loading) return <LoadingIndicator page layout="detail" label="Reading CustodyTransfer…" />;
@@ -37,6 +60,9 @@ export function ReceiveProduct({
     );
 
   const received = transfer.status === 2;
+  const shipment = ordersData?.shipments?.find(
+    (entry) => entry.shipmentId.toLowerCase() === transfer.transferId.toLowerCase(),
+  );
   return (
     <section className="workspace-arrival-detail" aria-label="Retailer product receipt detail">
       <BackNavigation onClick={onBack}>Back to receipts</BackNavigation>
@@ -133,6 +159,19 @@ export function ReceiveProduct({
           />
         </section>
       </div>
+
+      {ordersData && shipment?.credentialPanel && (
+        <CredentialPanelWithModal
+          resourceType="CUSTODY_TRANSFER"
+          resourceId={transfer.transferId}
+          batchId={transfer.productBatchId}
+          actor={ordersData.actor}
+          actorRole={ordersData.role?.toUpperCase() || 'RETAILER'}
+          panel={shipment.credentialPanel}
+          fallbackCredentials={shipment.companyCredentials}
+          onChanged={() => loadOrders(true)}
+        />
+      )}
 
       <div className="workspace-arrival-detail__technical">
         <TechnicalDetails

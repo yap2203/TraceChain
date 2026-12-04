@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  BATCH_EVIDENCE_CLAIMS,
   COMPANY_EVIDENCE_CLAIMS,
   CURRENT_INGREDIENT_REQUEST_CLAIMS,
   toggleCompanyDisclosure,
@@ -11,28 +12,53 @@ import {
   CredentialAttachmentPanel,
   OptionalCompanyVcSection,
   type CredentialAttachmentItem,
-  type CredentialVpStatus,
+  type CredentialVpStatus as CredentialVpStatusType,
 } from './OptionalCompanyVcSection';
 import {
   attachCompanyCredential,
+  attachTransferCompanyCredential,
   requestCustodyCredentialVp,
   verifyCustodyCredentialVp,
   type AttachedCompanyCredentialView,
   type CredentialPanelData,
   type CredentialPanelItem,
-  type CustodyVpResourceType,
-  type CustodyVpStatus,
+  type CredentialVpKind,
+  type CredentialVpResourceType,
+  type CredentialVpStatus,
 } from './orders.api';
 
 const MAX_VP_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 
-function isAllowedVpRequester(requesterRole: string | undefined, holderRole: string): boolean {
+const ALLOWED_VP_MATRIX: Record<string, Record<string, readonly CredentialVpKind[]>> = {
+  DISTRIBUTOR: {
+    SUPPLIER: ['COMPANY_ROLE', 'INGREDIENT_BATCH'],
+    MANUFACTURER: ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+    RETAILER: ['COMPANY_ROLE'],
+  },
+  MANUFACTURER: {
+    SUPPLIER: ['COMPANY_ROLE', 'INGREDIENT_BATCH'],
+    DISTRIBUTOR: ['COMPANY_ROLE'],
+    RETAILER: ['COMPANY_ROLE'],
+  },
+  SUPPLIER: {
+    MANUFACTURER: ['COMPANY_ROLE'],
+  },
+  RETAILER: {
+    MANUFACTURER: ['COMPANY_ROLE', 'PRODUCT_BATCH'],
+    DISTRIBUTOR: ['COMPANY_ROLE'],
+  },
+};
+
+function isAllowedVpRequester(
+  requesterRole: string | undefined,
+  holderRole: string,
+  credentialKind?: CredentialVpKind,
+): boolean {
   if (!requesterRole) return true;
-  if (requesterRole === 'DISTRIBUTOR') return holderRole === 'SUPPLIER';
-  if (requesterRole === 'MANUFACTURER') {
-    return holderRole === 'SUPPLIER' || holderRole === 'DISTRIBUTOR';
-  }
-  return false;
+  const allowedKinds = ALLOWED_VP_MATRIX[requesterRole.toUpperCase()]?.[holderRole.toUpperCase()];
+  if (!allowedKinds) return false;
+  if (!credentialKind) return allowedKinds.length > 0;
+  return allowedKinds.includes(credentialKind);
 }
 
 function defaultExpiryLocal(hours = 24): string {
@@ -41,15 +67,20 @@ function defaultExpiryLocal(hours = 24): string {
   return date.toISOString().slice(0, 16);
 }
 
-function mapVpStatus(status: CustodyVpStatus): CredentialVpStatus {
+function mapVpStatus(status: CredentialVpStatus): CredentialVpStatusType {
   if (status === 'NOT_REQUESTED') return 'NOT_DISCLOSED';
   if (status === 'REQUESTED') return 'REQUEST_PENDING';
   return status;
 }
 
-function claimOptionsFor(kind: CredentialPanelItem['credentialKind']): Array<{ id: string; label: string }> {
+function claimOptionsFor(
+  kind: CredentialPanelItem['credentialKind'],
+): Array<{ id: string; label: string }> {
   if (kind === 'INGREDIENT_BATCH') {
     return CURRENT_INGREDIENT_REQUEST_CLAIMS.map(([id, label]) => ({ id, label }));
+  }
+  if (kind === 'PRODUCT_BATCH') {
+    return BATCH_EVIDENCE_CLAIMS.map((claim) => ({ id: claim.id, label: claim.label }));
   }
   return COMPANY_EVIDENCE_CLAIMS.map((claim) => ({ id: claim.id, label: claim.label }));
 }
@@ -67,7 +98,7 @@ export function CredentialVpRequestModal({
   open: boolean;
   onClose: () => void;
   item: CredentialPanelItem | null;
-  resourceType: CustodyVpResourceType;
+  resourceType: CredentialVpResourceType;
   resourceId: string;
   batchId?: string;
   actor: string;
@@ -84,13 +115,17 @@ export function CredentialVpRequestModal({
     setPurpose(
       item.credentialKind === 'INGREDIENT_BATCH'
         ? 'Verify ingredient batch provenance and compliance claims.'
-        : 'Verify company identity and role claims.',
+        : item.credentialKind === 'PRODUCT_BATCH'
+          ? 'Verify product batch provenance, quality, and compliance claims.'
+          : 'Verify company identity and role claims.',
     );
     setExpiry(defaultExpiryLocal(24));
     setSelectedClaims(
       item.credentialKind === 'INGREDIENT_BATCH'
         ? ['countryOfOrigin', 'productionDate', 'expiryDate']
-        : ['companyName', 'companyRegistrationNumber', 'registrationCountry', 'role'],
+        : item.credentialKind === 'PRODUCT_BATCH'
+          ? ['name', 'batchReference', 'producedAt', 'expiresAt', 'quality']
+          : ['companyName', 'companyRegistrationNumber', 'registrationCountry', 'role'],
     );
     setError('');
   }, [open, item]);
@@ -135,7 +170,7 @@ export function CredentialVpRequestModal({
           resourceId,
           holderWallet: item.holderWallet,
           credentialKind: item.credentialKind,
-          ...(item.credentialKind === 'INGREDIENT_BATCH' && batchId ? { batchId } : {}),
+          ...(item.credentialKind !== 'COMPANY_ROLE' && batchId ? { batchId } : {}),
           purpose: purpose.trim(),
           requestedClaims: selectedClaims,
           expiresAt,
@@ -246,7 +281,7 @@ export function CredentialPanelWithModal({
   fallbackCredentials,
   onChanged,
 }: {
-  resourceType: CustodyVpResourceType;
+  resourceType: CredentialVpResourceType;
   resourceId: string;
   batchId?: string;
   actor: string;
@@ -292,7 +327,7 @@ export function CredentialPanelWithModal({
     vpStatus: mapVpStatus(item.vpStatus),
     canRequestVp:
       item.canRequestVp !== false &&
-      isAllowedVpRequester(resolvedActorRole, item.holderRole),
+      isAllowedVpRequester(resolvedActorRole, item.holderRole, item.credentialKind),
     canAttach:
       !item.attached &&
       item.credentialKind === 'COMPANY_ROLE' &&
@@ -344,13 +379,21 @@ export function CredentialPanelWithModal({
       ) {
         throw new Error('No active Company Role VC is available for this wallet.');
       }
-      const target = resourceType === 'ORDER' ? 0 : resourceType === 'SHIPMENT' ? 1 : 2;
-      await attachCompanyCredential({
-        target,
-        resourceId,
-        credentialId: identity.registryCredentialId,
-        actor,
-      });
+      if (resourceType === 'CUSTODY_TRANSFER') {
+        await attachTransferCompanyCredential({
+          transferId: resourceId,
+          credentialId: identity.registryCredentialId,
+          actor,
+        });
+      } else {
+        const target = resourceType === 'ORDER' ? 0 : resourceType === 'SHIPMENT' ? 1 : 2;
+        await attachCompanyCredential({
+          target,
+          resourceId,
+          credentialId: identity.registryCredentialId,
+          actor,
+        });
+      }
       setNotice('Company Role VC reference attached on-chain.');
       await onChanged?.();
     } catch (cause) {

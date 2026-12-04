@@ -140,6 +140,7 @@ describe('Ingredient Credential on the order detail', () => {
     provider.current = {};
     wallet.canSendBatch.mockResolvedValue(true);
     api.prepareOrder.mockResolvedValue({ transaction, releaseTransaction: transaction });
+    api.prepareLogistics.mockResolvedValueOnce({ transaction });
     open('supplier', 0, {
       order: { custodyOrder: { arranged: false, dispatched: '0', received: '0' } },
       data: { shipmentReviewSupported: true },
@@ -148,8 +149,8 @@ describe('Ingredient Credential on the order detail', () => {
     await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(2));
     expect(api.prepareOrder.mock.calls[0][0]).not.toHaveProperty('withRelease');
     expect(wallet.sendPreparedBatch).not.toHaveBeenCalled();
-    expect(api.prepareLogistics).not.toHaveBeenCalled();
-    expect(submit).toHaveBeenCalledTimes(1);
+    expect(api.prepareLogistics).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(2);
     expect(posts).toEqual([]);
   });
 
@@ -228,7 +229,7 @@ describe('Ingredient Credential on the order detail', () => {
     expect(
       await screen.findByText('Verification passed. Evidence only; receipt is separate.'),
     ).toBeTruthy();
-    const toggle = screen.getByText('View credential details');
+    const toggle = screen.getByText('View credential');
     expect(toggle.closest('details')?.open).toBe(false);
     fireEvent.click(toggle);
     expect(screen.getByText('Cocoa mass')).toBeTruthy();

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Building2, Eye, FileCheck2, ShieldCheck } from 'lucide-react';
+import { Building2, Eye, FileCheck2, PackageCheck, ShieldCheck } from 'lucide-react';
 import { getMyCompanyIdentity, type CompanyIdentityResponse } from '../auth/auth.api';
 import { reportError } from '../../components/ui/feedback';
-import { Alert, Badge, Btn, Card } from '../workspaces/shared/ui';
+import { Alert, Badge, Btn, Card, SectionTitle } from '../workspaces/shared/ui';
 import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
 import {
   CredentialDocumentModal,
@@ -15,6 +15,7 @@ import {
   attachTransferCompanyCredential,
   type AttachedCompanyCredentialView,
 } from './orders.api';
+import './credential-ui.css';
 
 export type CredentialVpStatus =
   | 'NOT_DISCLOSED'
@@ -58,12 +59,26 @@ function formatDate(value?: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(parsed));
 }
 
-function statusVariant(status: AttachedCompanyCredentialView['status'] | string | undefined) {
-  if (status === 'ACTIVE') return 'active' as const;
-  if (status === 'REVOKED') return 'revoked' as const;
-  if (status === 'SUSPENDED') return 'suspended' as const;
-  if (status === 'EXPIRED') return 'expired' as const;
-  return 'pending' as const;
+export function lifecycleStatusBadge(
+  status: AttachedCompanyCredentialView['status'] | string | null | undefined,
+): { label: string; variant: BadgeVariant } {
+  const normalized = status?.trim().toUpperCase();
+  if (normalized === 'ACTIVE') return { label: 'Active', variant: 'verified' };
+  if (normalized === 'VERIFIED') return { label: 'Verified', variant: 'verified' };
+  if (normalized === 'SUSPENDED') return { label: 'Suspended', variant: 'pending' };
+  if (normalized === 'REVOKED') return { label: 'Revoked', variant: 'revoked' };
+  if (normalized === 'EXPIRED') return { label: 'Expired', variant: 'expired' };
+  if (normalized === 'REJECTED') return { label: 'Rejected', variant: 'rejected' };
+  if (normalized === 'INVALID' || normalized === 'VERIFICATION_FAILED') {
+    return {
+      label: friendlyCredentialStatus(status) ?? 'Invalid',
+      variant: 'invalid',
+    };
+  }
+  return {
+    label: friendlyCredentialStatus(status) ?? status ?? 'Unavailable',
+    variant: 'default',
+  };
 }
 
 const VP_STATUS_BADGE: Record<CredentialVpStatus, { label: string; variant: BadgeVariant }> = {
@@ -76,6 +91,13 @@ const VP_STATUS_BADGE: Record<CredentialVpStatus, { label: string; variant: Badg
   EXPIRED: { label: 'Expired', variant: 'expired' },
   REVOKED: { label: 'Revoked', variant: 'revoked' },
 };
+
+export function vpStatusBadge(status: CredentialVpStatus): {
+  label: string;
+  variant: BadgeVariant;
+} {
+  return VP_STATUS_BADGE[status] ?? { label: status, variant: 'default' };
+}
 
 function resolveVpStatus(item: CredentialAttachmentItem): CredentialVpStatus | null {
   if (item.vpStatus) return item.vpStatus;
@@ -108,77 +130,52 @@ function CompanyIdentityCard({
   wallet: string;
   did?: string;
 }) {
+  const badge = lifecycleStatusBadge(status);
+
   return (
-    <div
-      style={{
-        border: '1px solid var(--c-border)',
-        borderRadius: '8px',
-        background: 'var(--c-surface2)',
-        padding: '0.75rem',
-        display: 'grid',
-        gap: '0.5rem',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: '0.5rem',
-        }}
-      >
-        <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-          <Building2 size={16} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
-          {title}
+    <div className="cred-card">
+      <div className="cred-panel__header">
+        <strong className="cred-card__title-row">
+          <Building2 size={16} aria-hidden="true" className="cred-icon" />
+          <span>{title}</span>
         </strong>
-        <Badge
-          variant={statusVariant(status)}
-          label={friendlyCredentialStatus(status) ?? status}
-        />
+        <Badge variant={badge.variant} label={badge.label} />
       </div>
-      <dl
-        style={{
-          margin: 0,
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-          gap: '0.35rem 0.75rem',
-          fontSize: '0.875rem',
-        }}
-      >
+      <dl className="cred-card__dl">
         <div>
-          <dt style={{ color: 'var(--c-text2)', fontSize: 'var(--text-label, 13px)' }}>Company name</dt>
-          <dd style={{ margin: 0 }}>{companyName ?? 'Unavailable'}</dd>
+          <dt className="cred-card__dl-label">Company name</dt>
+          <dd className="cred-card__dl-value">{companyName ?? 'Unavailable'}</dd>
         </div>
         <div>
-          <dt style={{ color: 'var(--c-text2)', fontSize: 'var(--text-label, 13px)' }}>Registration no.</dt>
-          <dd style={{ margin: 0 }}>{registrationNumber ?? 'Unavailable'}</dd>
+          <dt className="cred-card__dl-label">Registration no.</dt>
+          <dd className="cred-card__dl-value">{registrationNumber ?? 'Unavailable'}</dd>
         </div>
         <div>
-          <dt style={{ color: 'var(--c-text2)', fontSize: 'var(--text-label, 13px)' }}>Company role</dt>
-          <dd style={{ margin: 0 }}>{companyRole ?? 'Unavailable'}</dd>
+          <dt className="cred-card__dl-label">Company role</dt>
+          <dd className="cred-card__dl-value">{companyRole ?? 'Unavailable'}</dd>
         </div>
         <div>
-          <dt style={{ color: 'var(--c-text2)', fontSize: 'var(--text-label, 13px)' }}>Issuer</dt>
-          <dd style={{ margin: 0 }}>{issuer ?? 'Unavailable'}</dd>
+          <dt className="cred-card__dl-label">Issuer</dt>
+          <dd className="cred-card__dl-value">{issuer ?? 'Unavailable'}</dd>
         </div>
         <div>
-          <dt style={{ color: 'var(--c-text2)', fontSize: 'var(--text-label, 13px)' }}>Issue date</dt>
-          <dd style={{ margin: 0 }}>{formatDate(issuedAt)}</dd>
+          <dt className="cred-card__dl-label">Issue date</dt>
+          <dd className="cred-card__dl-value">{formatDate(issuedAt)}</dd>
         </div>
         <div>
-          <dt style={{ color: 'var(--c-text2)', fontSize: 'var(--text-label, 13px)' }}>Expiry date</dt>
-          <dd style={{ margin: 0 }}>{formatDate(expiresAt)}</dd>
+          <dt className="cred-card__dl-label">Expiry date</dt>
+          <dd className="cred-card__dl-value">{formatDate(expiresAt)}</dd>
         </div>
         <div>
-          <dt style={{ color: 'var(--c-text2)', fontSize: 'var(--text-label, 13px)' }}>Wallet</dt>
-          <dd style={{ margin: 0 }} title={wallet}>
+          <dt className="cred-card__dl-label">Wallet</dt>
+          <dd className="cred-card__dl-value" title={wallet}>
             {shortWallet(wallet)}
           </dd>
         </div>
         {did && (
           <div>
-            <dt style={{ color: 'var(--c-text2)', fontSize: 'var(--text-label, 13px)' }}>DID</dt>
-            <dd style={{ margin: 0 }} title={did}>
+            <dt className="cred-card__dl-label">DID</dt>
+            <dd className="cred-card__dl-value" title={did}>
               {did.length > 26 ? `${did.slice(0, 18)}…${did.slice(-6)}` : did}
             </dd>
           </div>
@@ -222,17 +219,24 @@ export function CredentialAttachmentPanel({
   }).length;
   const verifiedCount = items.filter((item) => resolveVpStatus(item) === 'VERIFIED').length;
 
-  const batchItems = items.filter((item) => item.credentialType === 'INGREDIENT_BATCH');
+  const batchItems = items.filter(
+    (item) =>
+      item.credentialType === 'INGREDIENT_BATCH' || item.credentialType === 'PRODUCT_BATCH',
+  );
   const companyItems = items.filter((item) => item.credentialType === 'COMPANY_ROLE');
 
   const renderItem = (item: CredentialAttachmentItem) => {
     const isCompanyRole = item.credentialType === 'COMPANY_ROLE';
-    const TypeIcon = isCompanyRole ? Building2 : FileCheck2;
-    const typeLabel = `${isCompanyRole ? 'Company Role VC' : 'Ingredient Batch VC'} · ${
-      item.required ? 'Mandatory' : 'Optional'
-    }`;
+    const isProductBatch = item.credentialType === 'PRODUCT_BATCH';
+    const TypeIcon = isCompanyRole ? Building2 : isProductBatch ? PackageCheck : FileCheck2;
+    const kindLabel = isCompanyRole
+      ? 'Company Role VC'
+      : isProductBatch
+        ? 'Product Batch VC'
+        : 'Ingredient Batch VC';
+    const typeLabel = `${kindLabel} · ${item.required ? 'Mandatory' : 'Optional'}`;
     const vpStatus = resolveVpStatus(item);
-    const vpBadge = vpStatus ? VP_STATUS_BADGE[vpStatus] : null;
+    const vpBadge = vpStatus ? vpStatusBadge(vpStatus) : null;
     const isActorSlot = !!actor && !!item.wallet && same(item.wallet, actor);
     const canAttach =
       !item.attached &&
@@ -253,67 +257,34 @@ export function CredentialAttachmentPanel({
     return (
       <div
         key={item.id}
-        style={{
-          border: item.attached ? '1px solid var(--c-border)' : '1px dashed var(--c-border)',
-          borderRadius: '10px',
-          background: item.attached ? 'var(--c-surface2)' : 'var(--c-surface)',
-          padding: '0.75rem 0.9rem',
-          display: 'grid',
-          gap: '0.55rem',
-        }}
+        className={`cred-card${item.attached ? '' : ' cred-card--unattached'}`}
       >
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'flex-start',
-            gap: '0.6rem',
-            flexWrap: 'wrap',
-          }}
-        >
-          <div style={{ display: 'grid', gap: '0.25rem' }}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.45rem',
-                flexWrap: 'wrap',
-              }}
-            >
-              <TypeIcon size={15} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
+        <div className="cred-card__row">
+          <div className="cred-card__meta">
+            <div className="cred-card__title-row">
+              <TypeIcon size={15} aria-hidden="true" className="cred-icon" />
               <Badge
                 variant={item.required ? 'pending' : 'default'}
                 label={typeLabel}
                 size="xs"
               />
-              {item.roleLabel && (
-                <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--c-text)' }}>
-                  {item.roleLabel}
-                </span>
-              )}
+              {item.roleLabel && <span className="cred-card__role">{item.roleLabel}</span>}
             </div>
-            <div style={{ fontSize: '0.875rem', color: 'var(--c-text)' }}>
+            <div className="cred-card__holder">
               {item.holderName ? (
                 <strong>{item.holderName}</strong>
               ) : item.wallet ? (
-                <span style={{ color: 'var(--c-text2)' }}>{shortWallet(item.wallet)}</span>
+                <span className="cred-card__sub">{shortWallet(item.wallet)}</span>
               ) : (
-                <span style={{ color: 'var(--c-text2)' }}>Unassigned holder</span>
+                <span className="cred-card__sub">Unassigned holder</span>
               )}
-              {item.issuer && <span style={{ color: 'var(--c-text2)' }}> · Issuer: {item.issuer}</span>}
+              {item.issuer && <span className="cred-card__sub"> · Issuer: {item.issuer}</span>}
             </div>
           </div>
 
-          <div
-            style={{
-              display: 'flex',
-              gap: '0.4rem',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-            }}
-          >
+          <div className="cred-card__badges">
             <Badge
-              variant={item.attached ? 'active' : 'default'}
+              variant={item.attached ? 'shared' : 'default'}
               label={item.attached ? 'Attached' : 'Not attached'}
               size="xs"
             />
@@ -322,14 +293,7 @@ export function CredentialAttachmentPanel({
         </div>
 
         {(canAttach || canRequestVp || canVerifyVp || canPreview) && (
-          <div
-            style={{
-              display: 'flex',
-              gap: '0.5rem',
-              flexWrap: 'wrap',
-              justifyContent: 'flex-end',
-            }}
-          >
+          <div className="cred-card__actions">
             {canAttach && (
               <Btn
                 size="sm"
@@ -386,61 +350,52 @@ export function CredentialAttachmentPanel({
 
   return (
     <Card>
-      <div style={{ display: 'grid', gap: '0.75rem' }}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '0.75rem',
-            flexWrap: 'wrap',
-          }}
-        >
-          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-            <ShieldCheck size={16} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
-            {title}
-          </strong>
-          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <Badge variant={attachedCount > 0 ? 'active' : 'default'} label={`${attachedCount} attached`} />
-            <Badge
-              variant={pendingVpCount > 0 ? 'requested' : 'default'}
-              label={`${pendingVpCount} pending VP`}
-            />
-            <Badge
-              variant={verifiedCount > 0 ? 'verified' : 'default'}
-              label={`${verifiedCount} verified`}
-            />
-          </div>
-        </div>
-
-        <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>{description}</p>
+      <div className="cred-panel">
+        <SectionTitle
+          compact
+          icon={<ShieldCheck size={16} aria-hidden="true" />}
+          title={title}
+          sub={description}
+          action={
+            <div className="cred-panel__counts">
+              <Badge
+                variant={attachedCount > 0 ? 'shared' : 'default'}
+                label={`${attachedCount} attached`}
+              />
+              <Badge
+                variant={pendingVpCount > 0 ? 'requested' : 'default'}
+                label={`${pendingVpCount} pending VP`}
+              />
+              <Badge
+                variant={verifiedCount > 0 ? 'verified' : 'default'}
+                label={`${verifiedCount} verified`}
+              />
+            </div>
+          }
+        />
 
         {items.length === 0 ? (
-          <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>{emptyMessage}</p>
+          <p className="cred-panel__description">{emptyMessage}</p>
         ) : (
-          <div style={{ display: 'grid', gap: '0.85rem' }}>
+          <div className="cred-panel__groups">
             {batchItems.length > 0 && (
-              <div style={{ display: 'grid', gap: '0.5rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <FileCheck2 size={15} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
-                  <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--c-text)' }}>
-                    Batch Evidence
-                  </span>
+              <div className="cred-category">
+                <div className="cred-category__header">
+                  <FileCheck2 size={15} aria-hidden="true" className="cred-icon" />
+                  <span className="cred-category__title">Batch Evidence</span>
                   <Badge variant="default" label="Mandatory" size="xs" />
                 </div>
-                <div style={{ display: 'grid', gap: '0.55rem' }}>{batchItems.map(renderItem)}</div>
+                <div className="cred-category__list">{batchItems.map(renderItem)}</div>
               </div>
             )}
             {companyItems.length > 0 && (
-              <div style={{ display: 'grid', gap: '0.5rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <Building2 size={15} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
-                  <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--c-text)' }}>
-                    Company Identity
-                  </span>
+              <div className="cred-category">
+                <div className="cred-category__header">
+                  <Building2 size={15} aria-hidden="true" className="cred-icon" />
+                  <span className="cred-category__title">Company Identity</span>
                   <Badge variant="default" label="Optional" size="xs" />
                 </div>
-                <div style={{ display: 'grid', gap: '0.55rem' }}>{companyItems.map(renderItem)}</div>
+                <div className="cred-category__list">{companyItems.map(renderItem)}</div>
               </div>
             )}
           </div>
@@ -495,55 +450,27 @@ export function OptionalCompanyVcSelector({
     !/^0x0{64}$/i.test(identity.registryCredentialId);
 
   const isOn = attach && eligible;
+  const statusBadge = identity ? lifecycleStatusBadge(identity.lifecycleStatus) : null;
 
   return (
     <Card>
-      {loading && (
-        <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
-          Checking Company Role VC…
-        </p>
-      )}
-      {!loading && error && (
-        <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>{error}</p>
-      )}
-      {!loading && identity && (
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '0.75rem',
-            flexWrap: 'wrap',
-          }}
-        >
-          <div style={{ display: 'grid', gap: '0.2rem', minWidth: 0 }}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.45rem',
-                flexWrap: 'wrap',
-              }}
-            >
-              <ShieldCheck size={16} aria-hidden="true" style={{ color: 'var(--c-teal)', flexShrink: 0 }} />
+      {loading && <p className="cred-panel__description">Checking Company Role VC…</p>}
+      {!loading && error && <p className="cred-panel__description">{error}</p>}
+      {!loading && identity && statusBadge && (
+        <div className="cred-toggle">
+          <div className="cred-toggle__info">
+            <div className="cred-toggle__title">
+              <ShieldCheck size={16} aria-hidden="true" className="cred-icon" />
               <strong>Company Role VC</strong>
-              <span style={{ fontSize: '0.875rem', color: 'var(--c-text)' }}>
+              <span className="cred-card__holder">
                 {identity.companyName} ({identity.role})
               </span>
-              <Badge
-                variant={statusVariant(identity.lifecycleStatus)}
-                label={friendlyCredentialStatus(identity.lifecycleStatus) ?? identity.lifecycleStatus}
-                size="xs"
-              />
+              <Badge variant={statusBadge.variant} label={statusBadge.label} size="xs" />
             </div>
-            <p style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--c-text2)' }}>
-              Optional. Attach to share identity; skip anytime.
-            </p>
+            <p className="cred-toggle__hint">Optional. Attach to share identity; skip anytime.</p>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
-            <span style={{ fontSize: '0.84rem', fontWeight: 500, color: 'var(--c-text)' }}>
-              Attach
-            </span>
+          <div className="cred-toggle__control">
+            <span className="cred-toggle__label">Attach</span>
             <button
               type="button"
               role="switch"
@@ -551,31 +478,9 @@ export function OptionalCompanyVcSelector({
               aria-label="Attach Company Role VC"
               disabled={!eligible}
               onClick={() => onChange(!isOn, !isOn ? identity.registryCredentialId : null)}
-              style={{
-                width: '40px',
-                height: '22px',
-                borderRadius: '999px',
-                border: 'none',
-                padding: '2px',
-                background: isOn ? 'var(--c-teal)' : 'var(--c-border2)',
-                cursor: eligible ? 'pointer' : 'not-allowed',
-                opacity: eligible ? 1 : 0.5,
-                display: 'inline-flex',
-                alignItems: 'center',
-                transition: 'background-color 150ms ease',
-              }}
+              className="cred-switch"
             >
-              <span
-                aria-hidden="true"
-                style={{
-                  width: '18px',
-                  height: '18px',
-                  borderRadius: '999px',
-                  background: '#fff',
-                  transform: isOn ? 'translateX(18px)' : 'translateX(0)',
-                  transition: 'transform 150ms ease',
-                }}
-              />
+              <span aria-hidden="true" className="cred-switch__thumb" />
             </button>
           </div>
         </div>
@@ -659,40 +564,28 @@ export function OptionalCompanyVcSection({
 
   return (
     <Card>
-      <div style={{ display: 'grid', gap: '0.75rem' }}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '0.5rem',
-          }}
-        >
-          <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-            <ShieldCheck size={16} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
-            Company Role VC Attachments
-          </strong>
-          <Badge variant="default" label="Optional" />
-        </div>
-        <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
-          Optional company identity attachments; use VP requests to verify claims.
-        </p>
+      <div className="cred-panel">
+        <SectionTitle
+          compact
+          icon={<ShieldCheck size={16} aria-hidden="true" />}
+          title="Company Role VC Attachments"
+          sub="Optional company identity attachments; use VP requests to verify claims."
+          action={<Badge variant="default" label="Optional" />}
+        />
         {notice && <Alert type="success" message={notice} />}
         {error && <Alert type="warning" message={error} />}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-          <Building2 size={15} aria-hidden="true" style={{ color: 'var(--c-teal)' }} />
-          <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--c-text)' }}>
-            Company Identity
-          </span>
+        <div className="cred-category__header">
+          <Building2 size={15} aria-hidden="true" className="cred-icon" />
+          <span className="cred-category__title">Company Identity</span>
           <Badge variant="default" label="Optional" size="xs" />
         </div>
         {credentials.length === 0 ? (
-          <p style={{ margin: 0, fontSize: '0.875rem' }}>No credential attached</p>
+          <p className="cred-panel__description">No credential attached</p>
         ) : (
-          <div style={{ display: 'grid', gap: '0.6rem' }}>
+          <div className="cred-category__list">
             {credentials.map((cred) =>
               cred.attached ? (
-                <div key={`${cred.roleLabel}-${cred.wallet}`} style={{ display: 'grid', gap: '0.4rem' }}>
+                <div key={`${cred.roleLabel}-${cred.wallet}`} className="cred-category">
                   <CompanyIdentityCard
                     title={`${cred.roleLabel}${cred.companyName ? ` · ${cred.companyName}` : ''}`}
                     status={cred.status ?? 'UNAVAILABLE'}
@@ -706,7 +599,7 @@ export function OptionalCompanyVcSection({
                     did={cred.did}
                   />
                   {onRequestVp && !same(cred.wallet, actor) && (
-                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <div className="cred-card__actions">
                       <Btn variant="secondary" onClick={() => onRequestVp(cred.wallet)}>
                         Request VP disclosure
                       </Btn>
@@ -716,23 +609,11 @@ export function OptionalCompanyVcSection({
               ) : (
                 <div
                   key={`${cred.roleLabel}-${cred.wallet}`}
-                  style={{
-                    border: '1px dashed var(--c-border)',
-                    borderRadius: '8px',
-                    background: 'var(--c-surface)',
-                    padding: '0.65rem 0.75rem',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '0.5rem',
-                    flexWrap: 'wrap',
-                  }}
+                  className="cred-card cred-card--unattached cred-card--compact"
                 >
                   <div>
                     <strong>{cred.roleLabel}</strong>{' '}
-                    <span style={{ fontSize: '0.875rem', color: 'var(--c-text2)' }}>
-                      ({shortWallet(cred.wallet)})
-                    </span>
+                    <span className="cred-card__sub">({shortWallet(cred.wallet)})</span>
                   </div>
                   <Badge variant="default" label="No credential attached" />
                 </div>
@@ -741,7 +622,7 @@ export function OptionalCompanyVcSection({
           </div>
         )}
         {canAttach && eligible && identity && (
-          <div style={{ display: 'grid', gap: '0.5rem', paddingTop: '0.25rem' }}>
+          <div className="cred-category">
             <CompanyIdentityCard
               title={`Your Company Role VC · ${identity.companyName}`}
               status={identity.lifecycleStatus}
@@ -754,7 +635,7 @@ export function OptionalCompanyVcSection({
               wallet={identity.associatedWallet}
               did={identity.subjectDid}
             />
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            <div className="cred-card__actions">
               <Btn disabled={busy} onClick={() => void handleAttach()}>
                 {busy ? 'Attaching…' : 'Attach my Company Role VC (optional)'}
               </Btn>

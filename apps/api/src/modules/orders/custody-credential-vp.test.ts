@@ -10,14 +10,25 @@ import {
 } from '@tracechain/shared';
 import {
   createOrGetAuthorityDid,
+  createOrGetManufacturerIssuerDid,
   createOrGetSupplierIssuerDid,
   createTraceChainAgent,
+  issueBatchSdJwt,
   issueCompanyRoleCredential,
   issueIngredientSdJwt,
   walletAddressToDid,
   type TraceChainAgent,
 } from '@tracechain/ssi';
-import { Wallet, ZeroAddress, ZeroHash, computeAddress, getAddress, id, isAddress } from 'ethers';
+import {
+  Wallet,
+  ZeroAddress,
+  ZeroHash,
+  computeAddress,
+  encodeBytes32String,
+  getAddress,
+  id,
+  isAddress,
+} from 'ethers';
 import express from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -27,6 +38,7 @@ import {
   CUSTODY_CREDENTIAL_VP_KIND,
   CustodyCredentialVpError,
   CustodyCredentialVpService,
+  resolveProductCredential,
 } from './custody-credential-vp.js';
 import { createOrdersRouter } from './orders.routes.js';
 import type { OrdersService } from './orders.service.js';
@@ -40,20 +52,28 @@ let tempDir: string;
 const supplierWallet = Wallet.createRandom();
 const distributorWallet = Wallet.createRandom();
 const manufacturerWallet = Wallet.createRandom();
+const retailerWallet = Wallet.createRandom();
 const outsiderWallet = Wallet.createRandom();
 
 const REGISTRY_ADDRESS = '0x9999999999999999999999999999999999999999';
 const CREDENTIAL_REGISTRY = '0x8888888888888888888888888888888888888888';
 const BATCH_REGISTRY = '0x7777777777777777777777777777777777777777';
+const PRODUCT_REGISTRY = '0x6666666666666666666666666666666666666666';
 const CHAIN_ID = 11155111;
 
 const OFFER_ID = id('custody-offer-1');
 const SHIPMENT_ID = id('shipment-1');
 const POSITION_ID = id('position-1');
 const ORDER_ID = id('order-1');
+const PRODUCT_ORDER_ID = id('product-order-1');
+const RETAILER_ORDER_ID = id('retailer-order-1');
+const PRODUCT_TRANSFER_ID = id('product-transfer-1');
 const BATCH_REF = 'BATCH-REF-001';
 const BATCH_ID = id(BATCH_REF);
+const PRODUCT_BATCH_REF = 'PROD-BATCH-001';
+const PRODUCT_BATCH_ID = id(PRODUCT_BATCH_REF);
 const INGREDIENT_CRED_ID = id('ingredient-cred-1');
+const PRODUCT_CRED_ID = id('product-cred-1');
 
 beforeAll(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'tracechain-custody-vp-'));
@@ -189,6 +209,57 @@ async function createFixture() {
       expirationDate: new Date((now + 86_400 * 30) * 1000),
     });
 
+  const { credential: manufacturerCompanyVc, credentialHash: manufacturerCredHash } =
+    await issueCompanyRoleCredential(agent, {
+      issuerDid: authorityDid,
+      issuerOperatorChainId: CHAIN_ID,
+      issuerOperatorWallet: manufacturerWallet.address,
+      applicationReference: id('app-mfg'),
+      companyId: 'comp-mfg',
+      companyName: 'Arctic Bakery Oy',
+      companyRegistrationNumber: 'FI-998877',
+      registrationCountry: 'FI',
+      businessAddress: 'Mill Road 3, Tampere',
+      role: CompanyRole.MANUFACTURER,
+      subjectDid: walletAddressToDid(manufacturerWallet.address),
+      walletAddress: manufacturerWallet.address,
+      ecosystemId: 'tracechain-test',
+      issuanceDate: new Date((now - 60) * 1000),
+      expirationDate: new Date((now + 86_400 * 30) * 1000),
+    });
+
+  const manufacturerDid = await createOrGetManufacturerIssuerDid(
+    agent,
+    manufacturerWallet.address,
+  );
+  const productProducedAt = now - 120;
+  const productExpiresAt = now + 86_400 * 30;
+  const productIngredientLinks = [{ batchId: BATCH_ID, quantity: '50' }];
+  const productSdJwt = await issueBatchSdJwt(agent, {
+    issuerDid: manufacturerDid,
+    issuedAt: now - 60,
+    claims: {
+      credentialId: PRODUCT_CRED_ID,
+      credentialModel: 'batch-v1',
+      ecosystemId: 'tracechain-test',
+      chainId: CHAIN_ID,
+      credentialRegistry: CREDENTIAL_REGISTRY,
+      batchRegistry: PRODUCT_REGISTRY,
+      batchKind: 'product',
+      batchId: PRODUCT_BATCH_ID,
+      issuerWallet: manufacturerWallet.address,
+      batchReference: PRODUCT_BATCH_REF,
+      name: 'Nordic Oat Loaf',
+      totalRegisteredQuantity: '200',
+      unit: 'box',
+      producedAt: productProducedAt,
+      expiresAt: productExpiresAt,
+      category: 'Bakery',
+      productionLocationName: 'Tampere Secret Mill',
+      ingredientLinks: productIngredientLinks,
+    },
+  });
+
   const cids = new Map<string, string>();
   let cidSeq = 1;
   const contentStore = {
@@ -204,6 +275,29 @@ async function createFixture() {
       return val;
     }),
   };
+
+  const productCredCid = (
+    await contentStore.encryptAndStore(
+      JSON.stringify({ version: 1, model: 'batch-v1', sdJwt: productSdJwt }),
+    )
+  ).cid;
+  const productMetadataJson = JSON.stringify({
+    batchReference: PRODUCT_BATCH_REF,
+    productName: 'Nordic Oat Loaf',
+    unit: 'box',
+    category: 'Bakery',
+    productionLocationName: 'Tampere Secret Mill',
+    ingredientLinks: productIngredientLinks,
+    batchCredential: {
+      model: 'batch-v1',
+      credentialId: PRODUCT_CRED_ID,
+      credentialHash: sha256(productSdJwt),
+      encryptedCredentialCid: productCredCid,
+      credentialRegistry: CREDENTIAL_REGISTRY,
+    },
+  });
+  const productMetadataHash = sha256(productMetadataJson);
+  const productPublicCid = (await contentStore.encryptAndStore(productMetadataJson)).cid;
 
   const refsMap = new Map<string, CompanyProofReference>();
   const bindingsMap = new Map<string, { sourceHash: string; contentHash: string; cid: string }>();
@@ -282,6 +376,11 @@ async function createFixture() {
     manufacturer: {
       address: manufacturerWallet.address,
       role: CompanyRole.MANUFACTURER,
+      credentialHash: manufacturerCredHash,
+    },
+    retailer: {
+      address: retailerWallet.address,
+      role: CompanyRole.RETAILER,
     },
     outsider: {
       address: outsiderWallet.address,
@@ -316,6 +415,7 @@ async function createFixture() {
         if (wallet.toLowerCase() === supplierWallet.address.toLowerCase()) return roleNum === 2;
         if (wallet.toLowerCase() === distributorWallet.address.toLowerCase()) return roleNum === 4;
         if (wallet.toLowerCase() === manufacturerWallet.address.toLowerCase()) return roleNum === 3;
+        if (wallet.toLowerCase() === retailerWallet.address.toLowerCase()) return roleNum === 5;
         return false;
       }
       if (contract === 'stakeholders' && method === 'credentialHashOf') {
@@ -323,6 +423,8 @@ async function createFixture() {
         if (wallet.toLowerCase() === supplierWallet.address.toLowerCase()) return supplierCredHash;
         if (wallet.toLowerCase() === distributorWallet.address.toLowerCase())
           return distributorCredHash;
+        if (wallet.toLowerCase() === manufacturerWallet.address.toLowerCase())
+          return manufacturerCredHash;
         return ZeroHash;
       }
       if (contract === 'delivery' && method === 'getRoadShipment') {
@@ -358,13 +460,76 @@ async function createFixture() {
             proposedBatch: BATCH_ID,
           };
         }
+        if (args[0] === PRODUCT_ORDER_ID) {
+          return {
+            buyer: distributorWallet.address,
+            seller: manufacturerWallet.address,
+            proposedBatch: PRODUCT_BATCH_ID,
+          };
+        }
+        if (args[0] === RETAILER_ORDER_ID) {
+          return {
+            buyer: retailerWallet.address,
+            seller: distributorWallet.address,
+            proposedBatch: PRODUCT_BATCH_ID,
+          };
+        }
         return { buyer: ZeroAddress, seller: ZeroAddress };
+      }
+      if (contract === 'orders' && method === 'requestedBatch') {
+        if (args[0] === PRODUCT_ORDER_ID || args[0] === RETAILER_ORDER_ID) return PRODUCT_BATCH_ID;
+        if (args[0] === ORDER_ID) return BATCH_ID;
+        return ZeroHash;
+      }
+      if (contract === 'orders' && method === 'products') {
+        return PRODUCT_REGISTRY;
       }
       if (contract === 'delivery' && method === 'get') {
         if (args[0] === ORDER_ID) {
           return { distributor: distributorWallet.address };
         }
         return { distributor: ZeroAddress };
+      }
+      if (contract === 'productDelivery' && method === 'get') {
+        if (args[0] === RETAILER_ORDER_ID) {
+          return { mode: 1, distributor: distributorWallet.address };
+        }
+        return { mode: 0, distributor: ZeroAddress };
+      }
+      if (contract === 'delivery' && method === 'custodyOrders') {
+        return { positionId: ZeroHash };
+      }
+      if (contract === 'custody' && method === 'getTransfer') {
+        if (args[0] === PRODUCT_TRANSFER_ID) {
+          return {
+            productBatchId: PRODUCT_BATCH_ID,
+            sender: manufacturerWallet.address,
+            recipient: distributorWallet.address,
+          };
+        }
+        return { productBatchId: ZeroHash, sender: ZeroAddress, recipient: ZeroAddress };
+      }
+      if (contract === 'products' && method === 'getProduct') {
+        if (args[0] === PRODUCT_BATCH_ID) {
+          return {
+            manufacturer: manufacturerWallet.address,
+            metadataHash: productMetadataHash,
+            publicCid: productPublicCid,
+            totalQuantity: 200n,
+            unit: encodeBytes32String('box'),
+            producedAt: BigInt(productProducedAt),
+            expiresAt: BigInt(productExpiresAt),
+            status: 1,
+          };
+        }
+        return { manufacturer: ZeroAddress };
+      }
+      if (contract === 'products' && method === 'isTransferable') {
+        return args[0] === PRODUCT_BATCH_ID;
+      }
+      if (contract === 'products' && method === 'getIngredientLinks') {
+        if (args[0] === PRODUCT_BATCH_ID) return productIngredientLinks;
+        return [];
       }
       if (contract === 'ingredients' && method === 'getBatch') {
         if (args[0] === BATCH_ID) {
@@ -379,10 +544,12 @@ async function createFixture() {
         const [hash] = args as [string];
         if (hash.toLowerCase() === supplierCredHash.toLowerCase()) return id('sup-cred');
         if (hash.toLowerCase() === distributorCredHash.toLowerCase()) return id('dist-cred');
+        if (hash.toLowerCase() === manufacturerCredHash.toLowerCase()) return id('mfg-cred');
         return ZeroHash;
       }
       if (contract === 'credentials' && method === 'isCredentialValid') {
         if (args[0] === INGREDIENT_CRED_ID) return ingredientCredValid;
+        if (args[0] === PRODUCT_CRED_ID) return true;
         return companyCredValid;
       }
       if (contract === 'credentials' && method === 'getCredential') {
@@ -436,6 +603,12 @@ async function createFixture() {
         credentialHash: distributorCredHash,
         encryptedPayload: { ciphertext: JSON.stringify(distributorCompanyVc) },
       } as any,
+      {
+        applicationId: id('app-mfg'),
+        applicantWallet: manufacturerWallet.address,
+        credentialHash: manufacturerCredHash,
+        encryptedPayload: { ciphertext: JSON.stringify(manufacturerCompanyVc) },
+      } as any,
     ]),
   };
 
@@ -469,6 +642,7 @@ async function createFixture() {
     refsMap,
     gateway,
     ingredientRecords,
+    contentStore,
   };
 }
 
@@ -1131,5 +1305,170 @@ describe('CustodyCredentialVpService', () => {
     await expect(
       f.service.respond('supplier', created.requestId, backdatedVp),
     ).rejects.toMatchObject({ code: 'PRESENTATION_INVALID', status: 400 });
+  });
+
+  it('allows SUPPLIER -> MANUFACTURER and DISTRIBUTOR -> MANUFACTURER COMPANY_ROLE VP requests on ORDER', async () => {
+    const f = await createFixture();
+
+    const supToMfg = await f.service.createRequest('supplier', {
+      resourceType: 'ORDER',
+      resourceId: ORDER_ID,
+      holderWallet: manufacturerWallet.address,
+      credentialKind: 'COMPANY_ROLE',
+      purpose: 'Verify buying Manufacturer identity',
+      requestedClaims: ['companyName', 'role'],
+    });
+    f.applyTx(supplierWallet.address, supToMfg.transaction);
+
+    const supMaterial = await f.service.getMaterial('manufacturer', supToMfg.requestId);
+    if (supMaterial.bindingTransaction) {
+      f.applyTx(manufacturerWallet.address, supMaterial.bindingTransaction);
+    }
+    const supVp = await signWalletPresentation(
+      manufacturerWallet,
+      supMaterial.sdJwt,
+      supMaterial.walletContext,
+    );
+    const supResp = await f.service.respond('manufacturer', supToMfg.requestId, supVp);
+    f.applyTx(manufacturerWallet.address, supResp.transaction);
+    const supVerified = await f.service.verify('supplier', supToMfg.requestId);
+    expect(supVerified.status).toBe('VERIFIED');
+    expect(supVerified.disclosedClaims?.companyName).toBe('Arctic Bakery Oy');
+
+    const distToMfg = await f.service.createRequest('distributor', {
+      resourceType: 'ORDER',
+      resourceId: PRODUCT_ORDER_ID,
+      holderWallet: manufacturerWallet.address,
+      credentialKind: 'COMPANY_ROLE',
+      purpose: 'Verify selling Manufacturer identity',
+      requestedClaims: ['companyName', 'role'],
+    });
+    f.applyTx(distributorWallet.address, distToMfg.transaction);
+
+    const distMaterial = await f.service.getMaterial('manufacturer', distToMfg.requestId);
+    const distVp = await signWalletPresentation(
+      manufacturerWallet,
+      distMaterial.sdJwt,
+      distMaterial.walletContext,
+    );
+    const distResp = await f.service.respond('manufacturer', distToMfg.requestId, distVp);
+    f.applyTx(manufacturerWallet.address, distResp.transaction);
+    const distVerified = await f.service.verify('distributor', distToMfg.requestId);
+    expect(distVerified.status).toBe('VERIFIED');
+    expect(distVerified.disclosedClaims?.companyName).toBe('Arctic Bakery Oy');
+  });
+
+  it('completes DISTRIBUTOR -> MANUFACTURER and RETAILER -> MANUFACTURER PRODUCT_BATCH selective disclosure and verification', async () => {
+    const f = await createFixture();
+
+    const distReq = await f.service.createRequest('distributor', {
+      resourceType: 'CUSTODY_TRANSFER',
+      resourceId: PRODUCT_TRANSFER_ID,
+      holderWallet: manufacturerWallet.address,
+      credentialKind: 'PRODUCT_BATCH',
+      batchId: PRODUCT_BATCH_ID,
+      purpose: 'Verify product batch quality for transfer',
+      requestedClaims: ['name', 'category'],
+    });
+    f.applyTx(distributorWallet.address, distReq.transaction);
+
+    const distMaterial = await f.service.getMaterial('manufacturer', distReq.requestId);
+    expect(distMaterial.credentialKind).toBe('PRODUCT_BATCH');
+    expect(distMaterial.claims).toMatchObject({ name: 'Nordic Oat Loaf', category: 'Bakery' });
+    expect(distMaterial.claims).not.toHaveProperty('productionLocationName');
+
+    const distVp = await signWalletPresentation(
+      manufacturerWallet,
+      distMaterial.sdJwt,
+      distMaterial.walletContext,
+    );
+    const distResp = await f.service.respond('manufacturer', distReq.requestId, distVp);
+    f.applyTx(manufacturerWallet.address, distResp.transaction);
+    const distVerified = await f.service.verify('distributor', distReq.requestId);
+    expect(distVerified.status).toBe('VERIFIED');
+    expect(distVerified.disclosedClaims).toMatchObject({
+      name: 'Nordic Oat Loaf',
+      category: 'Bakery',
+    });
+    expect(distVerified.disclosedClaims).not.toHaveProperty('productionLocationName');
+
+    const retReq = await f.service.createRequest('retailer', {
+      resourceType: 'ORDER',
+      resourceId: RETAILER_ORDER_ID,
+      holderWallet: manufacturerWallet.address,
+      credentialKind: 'PRODUCT_BATCH',
+      batchId: PRODUCT_BATCH_ID,
+      purpose: 'Retailer provenance check',
+      requestedClaims: ['name', 'batchReference'],
+    });
+    f.applyTx(retailerWallet.address, retReq.transaction);
+
+    const retMaterial = await f.service.getMaterial('manufacturer', retReq.requestId);
+    const retVp = await signWalletPresentation(
+      manufacturerWallet,
+      retMaterial.sdJwt,
+      retMaterial.walletContext,
+    );
+    const retResp = await f.service.respond('manufacturer', retReq.requestId, retVp);
+    f.applyTx(manufacturerWallet.address, retResp.transaction);
+    const retVerified = await f.service.verify('retailer', retReq.requestId);
+    expect(retVerified.status).toBe('VERIFIED');
+    expect(retVerified.disclosedClaims).toMatchObject({
+      name: 'Nordic Oat Loaf',
+      batchReference: PRODUCT_BATCH_REF,
+    });
+    expect(retVerified.disclosedClaims).not.toHaveProperty('productionLocationName');
+
+    const productCred = await resolveProductCredential(
+      f.gateway,
+      f.contentStore,
+      PRODUCT_BATCH_ID,
+      f.getNow(),
+    );
+    expect(productCred?.attached).toBe(true);
+    expect(productCred?.status).toBe('ACTIVE');
+    const panel = f.service.buildPanel({
+      resourceType: 'ORDER',
+      resourceId: RETAILER_ORDER_ID,
+      batchId: PRODUCT_BATCH_ID,
+      manufacturerWallet: manufacturerWallet.address,
+      actorRole: CompanyRole.RETAILER,
+      productCredential: productCred,
+    });
+    expect(panel.items[0]).toMatchObject({
+      credentialKind: 'PRODUCT_BATCH',
+      holderRole: 'MANUFACTURER',
+      canRequestVp: true,
+      attached: true,
+    });
+  });
+
+  it('allows RETAILER -> DISTRIBUTOR COMPANY_ROLE VP request on ORDER', async () => {
+    const f = await createFixture();
+
+    const created = await f.service.createRequest('retailer', {
+      resourceType: 'ORDER',
+      resourceId: RETAILER_ORDER_ID,
+      holderWallet: distributorWallet.address,
+      credentialKind: 'COMPANY_ROLE',
+      purpose: 'Verify fulfilling Distributor identity',
+      requestedClaims: ['companyName', 'role'],
+    });
+    f.applyTx(retailerWallet.address, created.transaction);
+
+    const material = await f.service.getMaterial('distributor', created.requestId);
+    if (material.bindingTransaction) {
+      f.applyTx(distributorWallet.address, material.bindingTransaction);
+    }
+    const vp = await signWalletPresentation(
+      distributorWallet,
+      material.sdJwt,
+      material.walletContext,
+    );
+    const resp = await f.service.respond('distributor', created.requestId, vp);
+    f.applyTx(distributorWallet.address, resp.transaction);
+    const verified = await f.service.verify('retailer', created.requestId);
+    expect(verified.status).toBe('VERIFIED');
+    expect(verified.disclosedClaims?.companyName).toBe('Baltic Logistics Oy');
   });
 });

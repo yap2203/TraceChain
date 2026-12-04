@@ -25,6 +25,7 @@ import { workspacePath } from '../workspaces/workspace-paths';
 import { PickupPlanPanel } from './PickupPlanPanel';
 import { DeliveryIdentityPanel } from './DeliveryIdentityPanel';
 import { SharedProductDetails } from './ProductAccessGrant';
+import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const localTime = (offset = 0) => {
   const d = new Date(Date.now() + offset);
@@ -667,6 +668,16 @@ export function ProductDeliveryPanel({
             : 'Cancel product delivery arrangement'}
         </Btn>
       )}
+      <CredentialPanelWithModal
+        resourceType="ORDER"
+        resourceId={order.orderId}
+        actor={data.actor}
+        actorRole={data.role}
+        batchId={order.requestedBatch ?? order.proposedBatch ?? item?.batches?.[0]}
+        panel={order.credentialPanel}
+        fallbackCredentials={order.companyCredentials}
+        onChanged={onChanged}
+      />
       <WorkflowHelp title="When does stock become available?">
         Approval and evidence verification do not credit stock. Retailer usable stock changes only
         after the intended Retailer confirms physical receipt.
