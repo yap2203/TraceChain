@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link, useInRouterContext } from 'react-router-dom';
 import { Building2, Eye, FileCheck2, PackageCheck, ShieldCheck } from 'lucide-react';
 import { getMyCompanyIdentity, type CompanyIdentityResponse } from '../auth/auth.api';
 import { reportError } from '../../components/ui/feedback';
@@ -41,6 +42,8 @@ export interface CredentialAttachmentItem {
   vpStatus?: CredentialVpStatus | null;
   canAttach?: boolean;
   canRequestVp?: boolean;
+  vpRequestId?: string;
+  respondVpHref?: string;
   verifiedDocument?: Omit<CredentialPreviewDocument, 'credentialType'> & {
     credentialType?: CredentialDocumentType;
   };
@@ -185,6 +188,44 @@ function CompanyIdentityCard({
   );
 }
 
+function CredentialAttachSwitch({
+  checked,
+  disabled,
+  label = 'Attach (optional)',
+  ariaLabel = 'Attach my Company Role VC (optional)',
+  hint,
+  onToggle,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  label?: string;
+  ariaLabel?: string;
+  hint?: string;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="cred-toggle__control">
+      {hint && (
+        <span className="cred-toggle__hint" style={{ marginRight: '0.35rem' }}>
+          {hint}
+        </span>
+      )}
+      <span className="cred-toggle__label">{label}</span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={ariaLabel}
+        disabled={disabled}
+        onClick={onToggle}
+        className="cred-switch"
+      >
+        <span aria-hidden="true" className="cred-switch__thumb" />
+      </button>
+    </div>
+  );
+}
+
 export function CredentialAttachmentPanel({
   title = 'Credential Attachments',
   description = 'Verify attached credentials via holder-approved VP.',
@@ -210,6 +251,7 @@ export function CredentialAttachmentPanel({
   verifyingItemId?: string | null;
   emptyMessage?: string;
 }) {
+  const inRouter = useInRouterContext();
   const [previewDoc, setPreviewDoc] = useState<CredentialPreviewDocument | null>(null);
 
   const attachedCount = items.filter((item) => item.attached).length;
@@ -234,7 +276,7 @@ export function CredentialAttachmentPanel({
       : isProductBatch
         ? 'Product Batch VC'
         : 'Ingredient Batch VC';
-    const typeLabel = `${kindLabel} · ${item.required ? 'Mandatory' : 'Optional'}`;
+    const typeLabel = kindLabel;
     const vpStatus = resolveVpStatus(item);
     const vpBadge = vpStatus ? vpStatusBadge(vpStatus) : null;
     const isActorSlot = !!actor && !!item.wallet && same(item.wallet, actor);
@@ -252,6 +294,7 @@ export function CredentialAttachmentPanel({
       vpStatus !== 'REQUEST_PENDING' &&
       vpStatus !== 'SUBMITTED';
     const canVerifyVp = !!onVerifyVp && !isActorSlot && vpStatus === 'SUBMITTED';
+    const canRespondVp = isActorSlot && vpStatus === 'REQUEST_PENDING' && !!item.respondVpHref;
     const canPreview = vpStatus === 'VERIFIED';
 
     return (
@@ -263,26 +306,29 @@ export function CredentialAttachmentPanel({
           <div className="cred-card__meta">
             <div className="cred-card__title-row">
               <TypeIcon size={15} aria-hidden="true" className="cred-icon" />
-              <Badge
-                variant={item.required ? 'pending' : 'default'}
-                label={typeLabel}
-                size="xs"
-              />
-              {item.roleLabel && <span className="cred-card__role">{item.roleLabel}</span>}
+              <span className="cred-card__role">{item.roleLabel ?? item.holderName ?? kindLabel}</span>
             </div>
             <div className="cred-card__holder">
               {item.holderName ? (
                 <strong>{item.holderName}</strong>
-              ) : item.wallet ? (
-                <span className="cred-card__sub">{shortWallet(item.wallet)}</span>
-              ) : (
+              ) : null}
+              {item.wallet ? (
+                <span className="cred-card__sub">
+                  {item.holderName ? ' · ' : ''}Wallet address: {shortWallet(item.wallet)}
+                </span>
+              ) : !item.holderName ? (
                 <span className="cred-card__sub">Unassigned holder</span>
-              )}
+              ) : null}
               {item.issuer && <span className="cred-card__sub"> · Issuer: {item.issuer}</span>}
             </div>
           </div>
 
           <div className="cred-card__badges">
+            <Badge
+              variant={item.required ? 'pending' : 'default'}
+              label={typeLabel}
+              size="xs"
+            />
             <Badge
               variant={item.attached ? 'shared' : 'default'}
               label={item.attached ? 'Attached' : 'Not attached'}
@@ -292,16 +338,34 @@ export function CredentialAttachmentPanel({
           </div>
         </div>
 
-        {(canAttach || canRequestVp || canVerifyVp || canPreview) && (
+        {(canAttach || canRequestVp || canVerifyVp || canRespondVp || canPreview) && (
           <div className="cred-card__actions">
+            {canRespondVp &&
+              item.respondVpHref &&
+              (inRouter ? (
+                <Link
+                  to={item.respondVpHref}
+                  className="workspace-button inline-flex flex-row flex-nowrap items-center justify-center gap-[6px] font-semibold font-ui min-w-0 max-w-full border border-solid transition-all duration-150 ease-[ease] bg-ws-teal text-ws-on-accent border-ws-teal min-h-[32px] px-[14px] py-[6px] text-[length:var(--text-label,13px)] rounded-[7px] no-underline"
+                >
+                  Review &amp; respond in Evidence Exchange
+                </Link>
+              ) : (
+                <a
+                  href={item.respondVpHref}
+                  className="workspace-button inline-flex flex-row flex-nowrap items-center justify-center gap-[6px] font-semibold font-ui min-w-0 max-w-full border border-solid transition-all duration-150 ease-[ease] bg-ws-teal text-ws-on-accent border-ws-teal min-h-[32px] px-[14px] py-[6px] text-[length:var(--text-label,13px)] rounded-[7px] no-underline"
+                >
+                  Review &amp; respond in Evidence Exchange
+                </a>
+              ))}
             {canAttach && (
-              <Btn
-                size="sm"
-                loading={attachingItemId === item.id}
-                onClick={() => void onAttachCompanyRole?.(item)}
-              >
-                Attach my Company Role VC (optional)
-              </Btn>
+              <CredentialAttachSwitch
+                checked={attachingItemId === item.id}
+                disabled={attachingItemId === item.id}
+                label={attachingItemId === item.id ? 'Attaching…' : 'Attach (optional)'}
+                hint="Optional — not required to continue"
+                ariaLabel="Attach my Company Role VC (optional)"
+                onToggle={() => void onAttachCompanyRole?.(item)}
+              />
             )}
             {canRequestVp && (
               <Btn
@@ -469,20 +533,13 @@ export function OptionalCompanyVcSelector({
             </div>
             <p className="cred-toggle__hint">Optional. Attach to share identity; skip anytime.</p>
           </div>
-          <div className="cred-toggle__control">
-            <span className="cred-toggle__label">Attach</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={isOn}
-              aria-label="Attach Company Role VC"
-              disabled={!eligible}
-              onClick={() => onChange(!isOn, !isOn ? identity.registryCredentialId : null)}
-              className="cred-switch"
-            >
-              <span aria-hidden="true" className="cred-switch__thumb" />
-            </button>
-          </div>
+          <CredentialAttachSwitch
+            checked={isOn}
+            disabled={!eligible}
+            label="Attach (optional)"
+            ariaLabel="Attach Company Role VC"
+            onToggle={() => onChange(!isOn, !isOn ? identity.registryCredentialId : null)}
+          />
         </div>
       )}
     </Card>
@@ -636,9 +693,14 @@ export function OptionalCompanyVcSection({
               did={identity.subjectDid}
             />
             <div className="cred-card__actions">
-              <Btn disabled={busy} onClick={() => void handleAttach()}>
-                {busy ? 'Attaching…' : 'Attach my Company Role VC (optional)'}
-              </Btn>
+              <CredentialAttachSwitch
+                checked={busy}
+                disabled={busy}
+                label={busy ? 'Attaching…' : 'Attach (optional)'}
+                hint="Optional — not required to continue"
+                ariaLabel="Attach my Company Role VC (optional)"
+                onToggle={() => void handleAttach()}
+              />
             </div>
           </div>
         )}

@@ -23,6 +23,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } f
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { BadgeCheck, Inbox, Layers, RefreshCw, Search } from 'lucide-react';
 import { ListPageHeader, ListToolbar, ListResultCount } from '../workspaces/shared/ui/ListPage';
+import { ClaimRow } from '../workspaces/shared/ui/ClaimRow';
 import { ReadModelStatus } from './ReadModelStatus';
 import { createWalletPresentation } from '../production-flow/wallet-presentation';
 import {
@@ -345,6 +346,7 @@ export function InformationRequestsWorkspace({
           <CustodyVpDetailCard
             key={vpReq.requestId}
             req={vpReq}
+            role={role}
             actor={data.actor}
             companies={data.companies}
             onChanged={load}
@@ -623,6 +625,7 @@ export function InformationRequestsWorkspace({
                     {direction === 'received' ? 'Requested by' : 'Requested from'}
                   </th>
                   <th scope="col">Request for</th>
+                  <th scope="col">Source</th>
                   <th scope="col">Fields</th>
                   <th scope="col">Deadline</th>
                   <th scope="col">Status</th>
@@ -653,6 +656,7 @@ export function InformationRequestsWorkspace({
                     <CustodyVpRequestRow
                       key={item.requestId}
                       req={item.req}
+                      role={role}
                       direction={direction}
                       actionable={vpRequestGroup(item.req, direction) === 'action'}
                       companies={data?.companies}
@@ -718,10 +722,16 @@ function EvidenceRequestRow({
       <td>
         <span className="evidence-table__stack">
           <strong>{contextLabel(row.context)}</strong>
-          <small title={row.purpose}>
+          <small title={row.purpose}>{row.purpose}</small>
+        </span>
+      </td>
+      <td>
+        <span className="evidence-table__stack">
+          <strong>
             {row.subject ??
-              (row.productBatchId ? `Batch ${shortWallet(row.productBatchId)}` : row.purpose)}
-          </small>
+              (row.productBatchId ? `Batch ${shortWallet(row.productBatchId)}` : shortWallet(row.referenceId))}
+          </strong>
+          <small>Ref: {shortWallet(row.referenceId)}</small>
         </span>
       </td>
       <td>
@@ -1261,20 +1271,69 @@ function resolveVpCounterparty(
   return { wallet, roleLabel, name, meta, logoPath: company?.logoPath };
 }
 
+function vpResourceLink(role: WorkspaceRole, req: CustodyVpRequest): { label: string; to?: string } {
+  const label = RESOURCE_TYPE_LABELS[req.resourceType] ?? formatRole(req.resourceType);
+  if (role === 'admin') return { label };
+  switch (req.resourceType) {
+    case 'CUSTODY_OFFER':
+      return {
+        label,
+        to: `${workspacePath(role, role === 'distributor' ? 'intake' : 'transfers')}?offerId=${encodeURIComponent(req.resourceId)}`,
+      };
+    case 'SHIPMENT':
+      return {
+        label,
+        to: `${workspacePath(
+          role,
+          role === 'distributor'
+            ? 'arrivals'
+            : role === 'retailer'
+              ? 'receive'
+              : req.credentialKind === 'PRODUCT_BATCH'
+                ? 'product-shipments'
+                : 'shipments',
+        )}?shipmentId=${encodeURIComponent(req.resourceId)}`,
+      };
+    case 'ORDER':
+      return {
+        label,
+        to: `${workspacePath(role, role === 'supplier' ? 'requests' : 'orders')}?orderId=${encodeURIComponent(req.resourceId)}`,
+      };
+    case 'CUSTODY_POSITION':
+      return {
+        label,
+        to: workspacePath(role, role === 'distributor' ? 'inventory' : 'transfers'),
+      };
+    case 'CUSTODY_TRANSFER':
+      return {
+        label,
+        to: workspacePath(
+          role,
+          role === 'distributor' ? 'arrivals' : role === 'retailer' ? 'receive' : 'product-shipments',
+        ),
+      };
+    default:
+      return { label };
+  }
+}
+
 function CustodyVpRequestRow({
   req,
+  role,
   direction,
   actionable,
   companies,
   onOpen,
 }: {
   req: CustodyVpRequest;
+  role: WorkspaceRole;
   direction: 'received' | 'sent';
   actionable: boolean;
   companies?: OrdersState['companies'];
   onOpen: () => void;
 }) {
   const counterparty = resolveVpCounterparty(req, direction, companies);
+  const source = vpResourceLink(role, req);
   const verb = actionable ? 'Review' : 'Open';
   return (
     <tr className={actionable ? 'is-actionable' : undefined} onClick={onOpen}>
@@ -1295,11 +1354,29 @@ function CustodyVpRequestRow({
       </td>
       <td>
         <span className="evidence-table__stack">
+          <strong>{source.label}</strong>
+          {source.to ? (
+            <small>
+              <Link
+                to={source.to}
+                onClick={(event) => event.stopPropagation()}
+                style={{ color: 'var(--c-teal)', textDecoration: 'none' }}
+              >
+                Open {source.label.toLowerCase()} →
+              </Link>
+            </small>
+          ) : (
+            <small>{shortWallet(req.resourceId)}</small>
+          )}
+        </span>
+      </td>
+      <td>
+        <span className="evidence-table__stack">
           <strong>
             {req.requestedClaims.length}{' '}
             {req.requestedClaims.length === 1 ? 'claim' : 'claims'}
           </strong>
-          <small>{RESOURCE_TYPE_LABELS[req.resourceType] ?? formatRole(req.resourceType)}</small>
+          <small>{shortWallet(req.resourceId)}</small>
         </span>
       </td>
       <DeadlineCell dueAt={req.expiresAt} closed={isVpClosed(req)} />
@@ -1325,11 +1402,13 @@ function CustodyVpRequestRow({
 
 function CustodyVpDetailCard({
   req,
+  role,
   actor,
   companies,
   onChanged,
 }: {
   req: CustodyVpRequest;
+  role: WorkspaceRole;
   actor: string;
   companies?: OrdersState['companies'];
   onChanged: () => Promise<unknown> | void;
@@ -1358,18 +1437,17 @@ function CustodyVpDetailCard({
       .then((loaded) => {
         if (cancelled) return;
         setMaterial(loaded);
-        const alwaysClaims = vpAlwaysClaims(req.credentialKind);
+        const alwaysSet = new Set(vpAlwaysClaims(req.credentialKind));
         const claimKeys = Object.keys(loaded.claims ?? {});
-        const mandatoryKeys = claimKeys.filter(
-          (c) => req.requestedClaims.includes(c) || alwaysClaims.includes(c),
+        const mandatoryKeys = claimKeys.filter((c) => alwaysSet.has(c));
+        const requestedKeys = claimKeys.filter(
+          (c) =>
+            !alwaysSet.has(c) &&
+            (req.requestedClaims.length === 0 ||
+              req.requestedClaims.includes(c) ||
+              (req.requestedClaims.includes('certifications') && c.startsWith('certification_'))),
         );
-        const initial = Array.from(
-          new Set([
-            ...mandatoryKeys,
-            ...(req.requestedClaims.length ? [] : claimKeys),
-          ]),
-        );
-        setSelectedClaims(initial.length ? initial : claimKeys);
+        setSelectedClaims(Array.from(new Set([...mandatoryKeys, ...requestedKeys])));
       })
       .catch((cause) => {
         if (cancelled) return;
@@ -1389,9 +1467,16 @@ function CustodyVpDetailCard({
     setError('');
     setNotice('');
     try {
+      const alwaysSet = new Set(alwaysClaims);
+      const finalClaims = Array.from(
+        new Set([
+          ...Object.keys(material.claims ?? {}).filter((c) => alwaysSet.has(c)),
+          ...selectedClaims,
+        ]),
+      );
       const presentation = await createWalletPresentation(
         material.sdJwt,
-        selectedClaims,
+        finalClaims,
         material.walletContext,
       );
       await respondCustodyCredentialVp(
@@ -1446,7 +1531,16 @@ function CustodyVpDetailCard({
   };
 
   const alwaysClaims = vpAlwaysClaims(req.credentialKind);
-  const availableKeys = material ? Object.keys(material.claims ?? {}) : [];
+  const alwaysSet = new Set(alwaysClaims);
+  const selectableKeys = material
+    ? Object.keys(material.claims ?? {}).filter(
+        (key) =>
+          !alwaysSet.has(key) &&
+          (req.requestedClaims.length === 0 ||
+            req.requestedClaims.includes(key) ||
+            (req.requestedClaims.includes('certifications') && key.startsWith('certification_'))),
+      )
+    : [];
 
   return (
     <Card>
@@ -1466,6 +1560,14 @@ function CustodyVpDetailCard({
               <span style={{ fontSize: '0.84rem', color: 'var(--c-text2)' }}>
                 {RESOURCE_TYPE_LABELS[req.resourceType] ?? formatRole(req.resourceType)}
               </span>
+              {vpResourceLink(role, req).to && (
+                <Link
+                  to={vpResourceLink(role, req).to!}
+                  style={{ fontSize: '0.84rem', color: 'var(--c-teal)', fontWeight: 600 }}
+                >
+                  Open {vpResourceLink(role, req).label.toLowerCase()} →
+                </Link>
+              )}
             </div>
             <h2 style={{ margin: 0, fontSize: '1.125rem' }}>
               {isHolder ? `Requested by ${counterparty.name}` : `Requested from ${counterparty.name}`}
@@ -1515,29 +1617,24 @@ function CustodyVpDetailCard({
                   }}
                 >
                   <strong style={{ fontSize: '0.875rem' }}>Select claims to disclose</strong>
-                  <div style={{ display: 'grid', gap: '0.4rem' }}>
-                    {availableKeys.map((key) => {
-                      const required =
-                        req.requestedClaims.includes(key) || alwaysClaims.includes(key);
-                      const checked = required || selectedClaims.includes(key);
-                      const formattedValue =
-                        formatStructuredClaimValue(key, material.claims[key]) ?? '';
-                      return (
-                        <label
-                          key={key}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '0.45rem',
-                            fontSize: '0.875rem',
-                            cursor: required ? 'default' : 'pointer',
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={required}
-                            onChange={() =>
+                  <div style={{ display: 'grid', gap: '0.5rem' }}>
+                    {selectableKeys.length === 0 ? (
+                      <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
+                        No optional requested claims to toggle; mandatory credential binding claims are included automatically.
+                      </p>
+                    ) : (
+                      selectableKeys.map((key) => {
+                        const formattedValue =
+                          formatStructuredClaimValue(key, material.claims[key]) ?? '';
+                        return (
+                          <ClaimRow
+                            key={key}
+                            label={vpClaimLabel(req.credentialKind, key)}
+                            value={formattedValue || 'Undisclosed'}
+                            requirement="required"
+                            requirementLabel="Requested"
+                            included={selectedClaims.includes(key)}
+                            onToggle={() =>
                               setSelectedClaims((prev) =>
                                 prev.includes(key)
                                   ? prev.filter((item) => item !== key)
@@ -1545,13 +1642,9 @@ function CustodyVpDetailCard({
                               )
                             }
                           />
-                          <span>
-                            {vpClaimLabel(req.credentialKind, key)}: {formattedValue}
-                            {required ? ' (required)' : ''}
-                          </span>
-                        </label>
-                      );
-                    })}
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               )

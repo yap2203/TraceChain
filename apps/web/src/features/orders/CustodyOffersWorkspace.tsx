@@ -363,41 +363,39 @@ function CustodyRequestDetail({
               </span>
               <p>{nextAction}</p>
             </div>
-            <section className="workspace-pickup-plan" aria-label="Company evidence">
-              <h4>
-                <ShieldCheck size={18} />
-                Company evidence
-                {gate && (
-                  <Badge
-                    label={gate.expired ? 'Expired' : proofStatusLabel(gate.status)}
-                    variant={gate.expired ? 'rejected' : proofStatusVariant(gate.status)}
+            {(proofError || (gate && requested)) && (
+              <section className="workspace-pickup-plan" aria-label="Company evidence">
+                <h4>
+                  <ShieldCheck size={18} />
+                  Company evidence
+                  {gate && (
+                    <Badge
+                      label={gate.expired ? 'Expired' : proofStatusLabel(gate.status)}
+                      variant={gate.expired ? 'rejected' : proofStatusVariant(gate.status)}
+                    />
+                  )}
+                </h4>
+                {proofError ? (
+                  <Alert type="error" message={proofError} />
+                ) : gate?.expired ? (
+                  <Alert
+                    type="warning"
+                    message={
+                      receiver
+                        ? 'The company identity request has expired. Request it again, or accept or reject without it.'
+                        : 'The company identity request has expired.'
+                    }
                   />
-                )}
-              </h4>
-              {proofError ? (
-                <Alert type="error" message={proofError} />
-              ) : !gate ? (
-                <LoadingIndicator size="small" label="Checking company evidence…" />
-              ) : gate.expired ? (
-                <Alert
-                  type="warning"
-                  message={
-                    receiver
-                      ? 'The company identity request has expired. Request it again, or accept or reject without it.'
-                      : 'The company identity request has expired.'
-                  }
-                />
-              ) : null}
-              {gate && (requested || deciding) && (
-                <Link className="workspace-custody-detail__evidence-link" to={evidenceHref}>
-                  {!requested
-                    ? 'Request sender company evidence'
-                    : deciding && gate.expired
+                ) : null}
+                {gate && requested && (
+                  <Link className="workspace-custody-detail__evidence-link" to={evidenceHref}>
+                    {deciding && gate.expired
                       ? 'Request company evidence again'
                       : 'View in Evidence Exchange'}
-                </Link>
-              )}
-            </section>
+                  </Link>
+                )}
+              </section>
+            )}
             {(deciding || rearranging) && (
               <section className="workspace-pickup-plan" aria-label="Pickup arrangement">
                 <h4>
@@ -498,7 +496,7 @@ function CustodyRequestDetail({
               </section>
             )}
             {done && (
-              <div className="action-row">
+              <div className="action-row" style={{ marginTop: '1rem' }}>
                 <Btn
                   icon={<Truck size={16} />}
                   onClick={() => navigate(custodyShipmentPath(role, offer))}
@@ -737,13 +735,29 @@ export function CustodyOffersWorkspace({
   const warehouseOptions: EntityOption[] = warehouses.map((site) => {
     const address =
       site.address ?? data?.locations.find((entry) => same(entry.location, site.location))?.address;
+    const shortWallet = site.distributor
+      ? `${site.distributor.slice(0, 6)}...${site.distributor.slice(-4)}`
+      : '';
+    const companyLabel = site.distributorName ?? 'Authorized Distributor';
+    const subtitle = address
+      ? companyLabel !== site.name
+        ? `${companyLabel} · ${address}`
+        : address
+      : companyLabel !== site.name
+        ? companyLabel
+        : shortWallet
+          ? `${companyLabel} (${shortWallet})`
+          : companyLabel;
+    const facts: Array<{ label: string; value: string }> = [];
+    if (address) facts.push({ label: 'Address', value: address });
+    if (shortWallet) facts.push({ label: 'Wallet', value: shortWallet });
     return {
       id: site.location,
       title: site.name,
-      subtitle: site.distributorName ?? 'Authorized Distributor',
+      subtitle,
       group: site.distributorName,
       keywords: `${site.distributor} ${address ?? ''}`,
-      facts: address ? [{ label: 'Address', value: address }] : [],
+      facts,
     };
   });
   const label = (location: string) =>
@@ -993,7 +1007,7 @@ export function CustodyOffersWorkspace({
                   }}
                 />
               </div>
-              <div className="action-row">
+              <div className="action-row" style={{ marginTop: '1rem' }}>
                 <Btn
                   icon={<Send size={16} />}
                   loading={busy === 'create'}

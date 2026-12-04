@@ -191,13 +191,10 @@ it('explains a pickup time that has already passed instead of silently disabling
       .disabled,
   ).toBe(true);
 });
-it('links the company evidence request to Evidence Exchange instead of a modal', async () => {
+it('omits the legacy Request sender company evidence box when no legacy request exists', async () => {
   show();
-  const link = await screen.findByRole('link', { name: 'Request sender company evidence' });
-  expect(link.getAttribute('href')).toBe(
-    '/distributor/information-requests/sent?context=custody&referenceId=' + offerId,
-  );
-
+  await screen.findByRole('button', { name: 'Accept with pickup arrangement' });
+  expect(screen.queryByRole('link', { name: 'Request sender company evidence' })).toBeNull();
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 it('disables accept and reject until requested company evidence is verified', async () => {
@@ -747,20 +744,20 @@ it('pairs registrationCountry with companyRegistrationNumber and enforces 7-day 
   fireEvent.click(await screen.findByRole('button', { name: 'Request VP' }));
   expect(await screen.findByText(/Request VP · Supplier Company Role/i)).toBeTruthy();
 
-  const regNoCheckbox = screen.getByLabelText('Company registration number') as HTMLInputElement;
-  const regCountryCheckbox = screen.getByLabelText('Registration country') as HTMLInputElement;
-  expect(regNoCheckbox.checked).toBe(true);
-  expect(regCountryCheckbox.checked).toBe(true);
+  const regNoSwitch = screen.getByRole('switch', { name: 'Company registration number' });
+  const regCountrySwitch = screen.getByRole('switch', { name: 'Registration country' });
+  expect(regNoSwitch.getAttribute('aria-checked')).toBe('true');
+  expect(regCountrySwitch.getAttribute('aria-checked')).toBe('true');
 
   // Unchecking companyRegistrationNumber also unchecks registrationCountry
-  fireEvent.click(regNoCheckbox);
-  expect(regNoCheckbox.checked).toBe(false);
-  expect(regCountryCheckbox.checked).toBe(false);
+  fireEvent.click(regNoSwitch);
+  expect(regNoSwitch.getAttribute('aria-checked')).toBe('false');
+  expect(regCountrySwitch.getAttribute('aria-checked')).toBe('false');
 
   // Re-checking registrationCountry also re-checks companyRegistrationNumber
-  fireEvent.click(regCountryCheckbox);
-  expect(regNoCheckbox.checked).toBe(true);
-  expect(regCountryCheckbox.checked).toBe(true);
+  fireEvent.click(regCountrySwitch);
+  expect(regNoSwitch.getAttribute('aria-checked')).toBe('true');
+  expect(regCountrySwitch.getAttribute('aria-checked')).toBe('true');
 
   // Setting expiry > 7 days ahead shows validation error and disables Send
   const tooFar = new Date(Date.now() + 8 * 24 * 60 * 60 * 1000);

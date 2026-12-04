@@ -6,6 +6,7 @@ import {
   toggleCompanyDisclosure,
 } from '@tracechain/shared';
 import { getMyCompanyIdentity } from '../auth/auth.api';
+import { workspacePath } from '../workspaces/workspace-paths';
 import { reportError } from '../../components/ui/feedback';
 import { Alert, Btn, Input, Modal } from '../workspaces/shared/ui';
 import {
@@ -190,7 +191,7 @@ export function CredentialVpRequestModal({
     <Modal
       title={`Request VP · ${item.label}`}
       onClose={onClose}
-      width={560}
+      width={720}
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', width: '100%' }}>
           <Btn variant="outline" onClick={onClose} disabled={busy}>
@@ -234,36 +235,48 @@ export function CredentialVpRequestModal({
             gap: '0.5rem',
           }}
         >
-          <legend style={{ padding: '0 0.35rem', fontSize: '0.8125rem', fontWeight: 600, color: 'var(--c-text)' }}>
-            Requested claims (selective disclosure)
+          <legend
+            style={{
+              padding: '0 0.35rem',
+              fontSize: '0.875rem',
+              fontWeight: 600,
+              color: 'var(--c-text)',
+            }}
+          >
+            Requested claims (selective disclosure) · {selectedClaims.length} selected
           </legend>
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-              gap: '0.45rem 0.75rem',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+              gap: '0.6rem',
             }}
           >
-            {claims.map((claim) => (
-              <label
-                key={claim.id}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.45rem',
-                  fontSize: '0.84rem',
-                  color: 'var(--c-text)',
-                  cursor: 'pointer',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedClaims.includes(claim.id)}
-                  onChange={() => toggleClaim(claim.id)}
-                />
-                <span>{claim.label}</span>
-              </label>
-            ))}
+            {claims.map((claim) => {
+              const checked = selectedClaims.includes(claim.id);
+              return (
+                <div
+                  key={claim.id}
+                  className={`cred-claim-toggle${checked ? ' is-selected' : ''}`}
+                  onClick={() => toggleClaim(claim.id)}
+                >
+                  <span className="cred-claim-toggle__label">{claim.label}</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={checked}
+                    aria-label={claim.label}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      toggleClaim(claim.id);
+                    }}
+                    className="cred-switch"
+                  >
+                    <span aria-hidden="true" className="cred-switch__thumb" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </fieldset>
       </div>
@@ -315,6 +328,14 @@ export function CredentialPanelWithModal({
     panel.items.find((entry) => entry.holderWallet.toLowerCase() === actor.toLowerCase())?.holderRole
   )?.toUpperCase();
 
+  const workspaceRole =
+    resolvedActorRole === 'SUPPLIER' ||
+    resolvedActorRole === 'DISTRIBUTOR' ||
+    resolvedActorRole === 'MANUFACTURER' ||
+    resolvedActorRole === 'RETAILER'
+      ? (resolvedActorRole.toLowerCase() as 'supplier' | 'distributor' | 'manufacturer' | 'retailer')
+      : undefined;
+
   const items: CredentialAttachmentItem[] = panel.items.map((item) => ({
     id: item.id,
     credentialType: item.credentialKind,
@@ -325,6 +346,14 @@ export function CredentialPanelWithModal({
     attached: item.attached,
     credentialStatus: item.attachmentStatus,
     vpStatus: mapVpStatus(item.vpStatus),
+    vpRequestId: item.vpRequestId,
+    respondVpHref:
+      workspaceRole &&
+      item.vpRequestId &&
+      item.vpStatus === 'REQUESTED' &&
+      item.holderWallet.toLowerCase() === actor.toLowerCase()
+        ? `${workspacePath(workspaceRole, 'requests')}?context=custody-vp&referenceId=${encodeURIComponent(item.vpRequestId)}&direction=received`
+        : undefined,
     canRequestVp:
       item.canRequestVp !== false &&
       isAllowedVpRequester(resolvedActorRole, item.holderRole, item.credentialKind),

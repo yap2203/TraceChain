@@ -121,10 +121,10 @@ describe('OptionalCompanyVcSection', () => {
     fireEvent.click(requestVpBtn);
     expect(onRequestVp).toHaveBeenCalledWith(SUPPLIER);
 
-    const attachBtn = await screen.findByRole('button', {
+    const attachBtn = await screen.findByRole('switch', {
       name: 'Attach my Company Role VC (optional)',
     });
-    expect(attachBtn.parentElement?.className).toContain('cred-card__actions');
+    expect(attachBtn.closest('.cred-card__actions')).toBeTruthy();
     fireEvent.click(attachBtn);
     expect(api.attachCompanyCredential).toHaveBeenCalledWith({
       target: 0,
@@ -216,14 +216,14 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
     expect(screen.getByText('Company Identity')).toBeTruthy();
     expect(screen.getByText('Optional')).toBeTruthy();
 
-    expect(screen.getAllByText('Company Role VC · Optional')).toHaveLength(3);
-    expect(screen.getByText('Ingredient Batch VC · Mandatory')).toBeTruthy();
+    expect(screen.getAllByText('Company Role VC')).toHaveLength(3);
+    expect(screen.getByText('Ingredient Batch VC')).toBeTruthy();
     expect(screen.getByText('Verified')).toBeTruthy();
     expect(screen.getByText('Request pending')).toBeTruthy();
     expect(screen.getByText('Not disclosed')).toBeTruthy();
 
-    const attachBtn = screen.getByRole('button', { name: 'Attach my Company Role VC (optional)' });
-    expect(attachBtn.parentElement?.className).toContain('cred-card__actions');
+    const attachBtn = screen.getByRole('switch', { name: 'Attach my Company Role VC (optional)' });
+    expect(attachBtn.closest('.cred-card__actions')).toBeTruthy();
     fireEvent.click(attachBtn);
     expect(onAttachCompanyRole).toHaveBeenCalledWith(items[3]);
 
@@ -386,7 +386,7 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
 
     expect(screen.getByText('Batch Evidence')).toBeTruthy();
     expect(screen.getByText('Mandatory')).toBeTruthy();
-    expect(screen.getByText('Product Batch VC · Mandatory')).toBeTruthy();
+    expect(screen.getByText('Product Batch VC')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview credential' }));
 

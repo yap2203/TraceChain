@@ -545,15 +545,17 @@ it('lets a Supplier review, selectively disclose, and approve or reject Custody 
   expect(await screen.findByText('Select claims to disclose')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Back to evidence requests' })).toBeTruthy();
 
-  // Toggle optional claim (allergenDeclaration) on before approving
-  const optionalCheckbox = screen.getByLabelText(/Allergen declaration/i);
-  fireEvent.click(optionalCheckbox);
+  // Toggle requested claim (countryOfOrigin) off and back on using ClaimRow switch
+  const originSwitch = screen.getByRole('switch', { name: /Share Country of origin/i });
+  expect(originSwitch.getAttribute('aria-checked')).toBe('true');
+  // Unrequested / internal claims are excluded from the selectable list
+  expect(screen.queryByRole('switch', { name: /Share Allergen declaration/i })).toBeNull();
 
   fireEvent.click(screen.getByRole('button', { name: /Approve & disclose/i }));
   expect(await screen.findByText('Verifiable presentation signed and submitted.')).toBeTruthy();
   expect(api.signVp).toHaveBeenCalledWith(
     'sd-jwt-token',
-    ['countryOfOrigin', 'allergenDeclaration'],
+    ['countryOfOrigin'],
     expect.objectContaining({ holder: supplier }),
   );
   expect(api.vpRespond).toHaveBeenCalledWith(
@@ -597,7 +599,7 @@ it('surfaces Custody VP list errors and formats structured claims, friendly labe
       holderWallet: supplier,
       holderRole: 'SUPPLIER',
       purpose: 'Inspect batch allergens and certs',
-      requestedClaims: ['countryOfOrigin'],
+      requestedClaims: ['countryOfOrigin', 'allergenDeclaration', 'certifications'],
       expiresAt: Math.floor(Date.now() / 1000) + 3600,
     },
     {
@@ -619,7 +621,7 @@ it('surfaces Custody VP list errors and formats structured claims, friendly labe
     requestId,
     credentialKind: 'INGREDIENT_BATCH',
     sdJwt: 'sd-jwt-token',
-    requestedClaims: ['countryOfOrigin'],
+    requestedClaims: ['countryOfOrigin', 'allergenDeclaration', 'certifications'],
     claims: {
       ingredientName: 'Cocoa Beans',
       countryOfOrigin: 'Ghana',
@@ -654,10 +656,9 @@ it('surfaces Custody VP list errors and formats structured claims, friendly labe
   fireEvent.click(screen.getByRole('button', { name: /Review custody VP request/ }));
   expect(await screen.findByText('Select claims to disclose')).toBeTruthy();
 
-  // Non-_sd mandatory claim (ingredientName) is locked checked & disabled
-  const ingredientCheckbox = screen.getByLabelText(/Ingredient name: Cocoa Beans/i) as HTMLInputElement;
-  expect(ingredientCheckbox.checked).toBe(true);
-  expect(ingredientCheckbox.disabled).toBe(true);
+  // Mandatory always-claims (ingredientName) are excluded from the selectable toggle list
+  expect(screen.queryByRole('switch', { name: /Share Ingredient name/i })).toBeNull();
+  expect(screen.getByRole('switch', { name: /Share Country of origin/i }).getAttribute('aria-checked')).toBe('true');
 
   // Structured claims are formatted cleanly without [object Object]
   expect(screen.getByText(/No allergens declared \(Nut-free facility\)/)).toBeTruthy();
