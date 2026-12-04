@@ -6,6 +6,7 @@ import {
 } from '../workspaces/action-counts';
 import { apiErrorMessage } from '../../components/ui/feedback';
 import { authRequestScope } from '../auth/auth-request-scope';
+import type { WalletProofContext } from '@tracechain/shared';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 export type OrderRecord = Record<string, any>;
@@ -294,6 +295,8 @@ export interface CustodyOffer {
   /** Shipment ID the handoff will record; lets the label be printed before pickup. */
   plannedShipmentId?: string;
   createdAt?: string;
+  credentialPanel?: CredentialPanelData;
+  companyCredentials?: AttachedCompanyCredentialView[];
 }
 export const getCustodyOffers = () => request<{ offers: CustodyOffer[] }>('/custody-offers');
 export const getCustodyOffer = (offerId: string) =>
@@ -307,6 +310,7 @@ export const actCustodyOffer = (
     pickupAt?: number;
     vehicle?: string;
     expectedAt?: number;
+    distributorCredentialId?: string;
   },
 ) =>
   request<{ offer: CustodyOffer }>(`/custody-offers/${encodeURIComponent(offerId)}/action`, input);
@@ -571,4 +575,170 @@ export async function attachTransferCompanyCredential(input: {
   await submitProductionTransaction(payload.transaction as PreparedTransaction, input.actor);
   invalidateOrderCaches();
   return payload;
+}
+
+export type CustodyVpResourceType =
+  | 'CUSTODY_OFFER'
+  | 'SHIPMENT'
+  | 'CUSTODY_POSITION'
+  | 'ORDER';
+
+export type CustodyVpCredentialKind = 'COMPANY_ROLE' | 'INGREDIENT_BATCH';
+
+export type CustodyVpStatus =
+  | 'NOT_REQUESTED'
+  | 'REQUESTED'
+  | 'SUBMITTED'
+  | 'VERIFIED'
+  | 'REJECTED'
+  | 'VERIFICATION_FAILED'
+  | 'EXPIRED'
+  | 'REVOKED';
+
+export interface CredentialPanelItem {
+  id: string;
+  credentialKind: CustodyVpCredentialKind;
+  label: string;
+  holderWallet: string;
+  holderRole: 'SUPPLIER' | 'DISTRIBUTOR' | 'MANUFACTURER' | 'RETAILER';
+  mandatory: boolean;
+  attached: boolean;
+  credentialId: string | null;
+  attachmentStatus: AttachedCompanyCredentialView['status'];
+  vpRequestId?: string;
+  vpStatus: CustodyVpStatus;
+  canRequestVp?: boolean;
+  disclosedClaims?: Record<string, unknown>;
+  expiresAt?: number;
+}
+
+export interface CredentialPanelData {
+  counts: {
+    attached: number;
+    pendingVp: number;
+    verified: number;
+  };
+  items: CredentialPanelItem[];
+}
+
+export interface CustodyVpRequest {
+  requestId: string;
+  status: CustodyVpStatus;
+  resourceType: CustodyVpResourceType;
+  resourceId: string;
+  credentialKind: CustodyVpCredentialKind;
+  batchId?: string;
+  requester: string;
+  requesterRole: 'DISTRIBUTOR' | 'MANUFACTURER';
+  holderWallet: string;
+  holderRole: 'SUPPLIER' | 'DISTRIBUTOR';
+  purpose: string;
+  requestedClaims: string[];
+  expiresAt: number;
+  createdAt?: number;
+  disclosedClaims?: Record<string, unknown>;
+}
+
+export interface CustodyVpMaterial {
+  requestId: string;
+  credentialKind: CustodyVpCredentialKind;
+  sdJwt: string;
+  bindingTransaction?: PreparedTransaction;
+  requestedClaims: string[];
+  claims: Record<string, unknown>;
+  walletContext: WalletProofContext;
+  walletDomain?: unknown;
+  rawClaimsCount?: number;
+}
+
+export interface CreateCustodyVpRequestInput {
+  resourceType: CustodyVpResourceType;
+  resourceId: string;
+  holderWallet: string;
+  credentialKind: CustodyVpCredentialKind;
+  batchId?: string;
+  purpose: string;
+  requestedClaims: string[];
+  expiresAt?: number;
+}
+
+export async function listCustodyCredentialVpRequests(filter?: {
+  resourceType?: CustodyVpResourceType;
+  resourceId?: string;
+  batchId?: string;
+  credentialKind?: CustodyVpCredentialKind;
+  role?: 'requester' | 'holder' | 'all';
+}): Promise<CustodyVpRequest[]> {
+  const params = new URLSearchParams();
+  if (filter?.resourceType) params.set('resourceType', filter.resourceType);
+  if (filter?.resourceId) params.set('resourceId', filter.resourceId);
+  if (filter?.batchId) params.set('batchId', filter.batchId);
+  if (filter?.credentialKind) params.set('credentialKind', filter.credentialKind);
+  if (filter?.role) params.set('role', filter.role);
+  const query = params.toString();
+  const res = await request<{ requests: CustodyVpRequest[] }>(
+    `/credential-vp${query ? `?${query}` : ''}`,
+  );
+  return res.requests ?? [];
+}
+
+export async function requestCustodyCredentialVp(
+  input: CreateCustodyVpRequestInput,
+  actor: string,
+) {
+  const res = await request<{
+    requestId: string;
+    expiresAt: number;
+    transaction: PreparedTransaction;
+  }>('/credential-vp/request', input);
+  await submitProductionTransaction(res.transaction, actor);
+  invalidateOrderCaches();
+  return { requestId: res.requestId, expiresAt: res.expiresAt };
+}
+
+export const getCustodyCredentialVpMaterial = (requestId: string) =>
+  request<CustodyVpMaterial>(`/credential-vp/${encodeURIComponent(requestId)}/material`);
+
+export async function respondCustodyCredentialVp(
+  requestId: string,
+  presentation: string,
+  actor: string,
+  bindingTransaction?: PreparedTransaction,
+) {
+  if (bindingTransaction) {
+    await submitProductionTransaction(bindingTransaction, actor);
+  }
+  const res = await request<{ requestId: string; transaction: PreparedTransaction }>(
+    `/credential-vp/${encodeURIComponent(requestId)}/respond`,
+    { presentation },
+  );
+  await submitProductionTransaction(res.transaction, actor);
+  invalidateOrderCaches();
+  return { requestId: res.requestId };
+}
+
+export async function verifyCustodyCredentialVp(requestId: string, actor: string) {
+  const res = await request<{
+    requestId: string;
+    status: CustodyVpStatus;
+    disclosedClaims?: Record<string, unknown>;
+    reason?: string;
+    transaction?: PreparedTransaction;
+  }>(`/credential-vp/${encodeURIComponent(requestId)}/verify`, {}, 'POST');
+  if (res.transaction) {
+    await submitProductionTransaction(res.transaction, actor);
+  }
+  invalidateOrderCaches();
+  return res;
+}
+
+export async function rejectCustodyCredentialVp(requestId: string, actor: string) {
+  const res = await request<{ requestId: string; transaction: PreparedTransaction }>(
+    `/credential-vp/${encodeURIComponent(requestId)}/reject`,
+    {},
+    'POST',
+  );
+  await submitProductionTransaction(res.transaction, actor);
+  invalidateOrderCaches();
+  return { requestId: res.requestId };
 }

@@ -4,6 +4,7 @@ import {
   PRODUCT_PROOF_KIND,
   type ProductProofRequest,
 } from '../product-credentials/product-presentation.request.js';
+import { CUSTODY_CREDENTIAL_VP_KIND } from '../orders/custody-credential-vp.js';
 import { decodeCertificationFile } from '../ingredient-batches/certification-documents.js';
 import { missingLegacyIngredientClaims } from './legacy-ingredient-claims.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -159,6 +160,13 @@ class SharedProductRequest extends ProductionFlowApiError {
     readonly reference: CompanyProofReference,
     readonly content: unknown,
   ) {
+    super('REQUEST_NOT_FOUND', 'This is not a company proof request.', 404);
+  }
+}
+
+/** Company endpoints never serve custody credential VP requests; orders/credential-vp handles them. */
+class SharedCustodyVpRequest extends ProductionFlowApiError {
+  constructor() {
     super('REQUEST_NOT_FOUND', 'This is not a company proof request.', 404);
   }
 }
@@ -540,6 +548,7 @@ export class ProductionFlowService {
         // A chain outage is not an unreadable request: let the whole list report it.
         if (error instanceof ProductionFlowApiError && error.code === 'BLOCKCHAIN_UNAVAILABLE')
           throw error;
+        if (error instanceof SharedCustodyVpRequest) return () => undefined;
         let failure = error;
         if (error instanceof SharedProductRequest)
           try {
@@ -3392,6 +3401,7 @@ export class ProductionFlowService {
         throw this.recordMismatch('Company request hash mismatch.');
       const value = JSON.parse(serialized);
       if (value.kind === PRODUCT_PROOF_KIND) throw new SharedProductRequest(reference, value);
+      if (value.kind === CUSTODY_CREDENTIAL_VP_KIND) throw new SharedCustodyVpRequest();
       const refs = this.sharedCompanyReferences()!;
       if (
         value.version !== 1 ||

@@ -19,12 +19,15 @@ import type { TraceChainAgent } from '../agent/tracechain-agent.js';
 import {
   hasher,
   holderPublicJwk,
+  selectivePresentationFrame,
   signSdJwt,
+  verifierInstance,
   verifySdJwt,
   type SdJwtIssuanceInput,
 } from './sd-jwt-core.js';
 
-export { issuerInstance, verifierInstance, selectivePresentationFrame } from './sd-jwt-core.js';
+export { selectivePresentationFrame, verifierInstance };
+export { issuerInstance } from './sd-jwt-core.js';
 
 export const INGREDIENT_SD_JWT_VCT_V3 = 'urn:tracechain:credential:ingredient:sd-jwt:v3';
 export const INGREDIENT_BATCH_VCT = 'urn:tracechain:credential:ingredient-batch:sd-jwt:v2';
@@ -489,6 +492,13 @@ function validateBatchBindings(p: Record<string, unknown>) {
   for (const field of ['credentialRegistry', 'batchRegistry'])
     if (getAddress(String(p[field])) === '0x0000000000000000000000000000000000000000')
       throw new Error('Invalid registry binding.');
+}
+
+export function presentIngredientSdJwt(sdJwt: string, disclosedClaims: string[]) {
+  return verifierInstance(undefined as unknown as TraceChainAgent).present(
+    sdJwt,
+    selectivePresentationFrame(disclosedClaims),
+  );
 }
 
 export async function readIngredientSdJwtClaims(presentation: string) {

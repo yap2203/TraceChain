@@ -11,7 +11,7 @@ import { reportError } from '../../components/ui/feedback';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { getOrders, type OrderRecord, type OrdersState } from './orders.api';
 import { ReadModelStatus } from './ReadModelStatus';
-import { OptionalCompanyVcSection } from './OptionalCompanyVcSection';
+import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import { formatOperationalQuantity } from '../workspaces/shared/operational-format';
 import {
   Alert,
@@ -602,12 +602,14 @@ function CustodyInventoryDetail({
         )}
       </section>
       {entry.positionId && (
-        <OptionalCompanyVcSection
+        <CredentialPanelWithModal
           key={`attach-custody-${entry.positionId}`}
           resourceType="CUSTODY_POSITION"
           resourceId={entry.positionId}
+          batchId={entry.batchId}
           actor={data.actor}
-          credentials={entry.companyCredentials}
+          panel={entry.credentialPanel}
+          fallbackCredentials={entry.companyCredentials}
         />
       )}
       <TechnicalDetails

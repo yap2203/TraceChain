@@ -11,6 +11,12 @@ const api = vi.hoisted(() => ({
   details: vi.fn(),
   send: vi.fn(),
   offer: vi.fn(),
+  vpList: vi.fn().mockResolvedValue([]),
+  vpMaterial: vi.fn(),
+  vpRespond: vi.fn(),
+  vpReject: vi.fn(),
+  vpVerify: vi.fn(),
+  signVp: vi.fn(),
 }));
 vi.mock('../production-flow/production-flow.api', () => ({
   getCompanyIdentityProofStatus: api.proofStatus,
@@ -23,6 +29,14 @@ vi.mock('./orders.api', () => ({
   getInformationRequests: api.requests,
   getOrders: api.orders,
   getCustodyOffer: api.offer,
+  listCustodyCredentialVpRequests: api.vpList,
+  getCustodyCredentialVpMaterial: api.vpMaterial,
+  respondCustodyCredentialVp: api.vpRespond,
+  rejectCustodyCredentialVp: api.vpReject,
+  verifyCustodyCredentialVp: api.vpVerify,
+}));
+vi.mock('../production-flow/wallet-presentation', () => ({
+  createWalletPresentation: api.signVp,
 }));
 vi.mock('./DeliveryIdentityPanel', () => ({
   DeliveryIdentityPanel: ({
@@ -99,6 +113,7 @@ const supplier = '0x1000000000000000000000000000000000000001',
   distributor = '0x2000000000000000000000000000000000000002',
   shipment = '0x' + 'a'.repeat(64);
 beforeEach(() => {
+  api.vpList.mockResolvedValue([]);
   api.requests.mockResolvedValue({
     requests: [
       {
@@ -462,3 +477,184 @@ it.each(['sent', 'received'] as const)(
     expect(api.proofStatus).not.toHaveBeenCalled();
   },
 );
+
+it('lets a Supplier review, selectively disclose, and approve or reject Custody VP requests', async () => {
+  cleanup();
+  const supplier = '0x1111111111111111111111111111111111111111';
+  const distributor = '0x2222222222222222222222222222222222222222';
+  const requestId = '0x' + 'ab'.repeat(32);
+
+  api.requests.mockResolvedValue({ actor: supplier, requests: [] });
+  api.vpList.mockResolvedValue([
+    {
+      requestId,
+      status: 'REQUESTED',
+      resourceType: 'CUSTODY_OFFER',
+      resourceId: '0x' + 'cd'.repeat(32),
+      credentialKind: 'INGREDIENT_BATCH',
+      batchId: '0x' + 'ef'.repeat(32),
+      requester: distributor,
+      requesterRole: 'DISTRIBUTOR',
+      holderWallet: supplier,
+      holderRole: 'SUPPLIER',
+      purpose: 'Verify origin before custody intake',
+      requestedClaims: ['countryOfOrigin'],
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    },
+  ]);
+  api.vpMaterial.mockResolvedValue({
+    requestId,
+    credentialKind: 'INGREDIENT_BATCH',
+    sdJwt: 'sd-jwt-token',
+    requestedClaims: ['countryOfOrigin'],
+    claims: {
+      countryOfOrigin: 'Ghana',
+      allergenDeclaration: 'None',
+    },
+    walletContext: {
+      chainId: 31337,
+      verifyingContract: '0x3333333333333333333333333333333333333333',
+      holder: supplier,
+      verifier: distributor,
+      challenge: 'challenge-1',
+      requestId,
+      purpose: 'Verify origin before custody intake',
+      batchId: '0x' + 'ef'.repeat(32),
+      issuedAt: 1000,
+      expiresAt: 2000,
+    },
+  });
+  api.signVp.mockResolvedValue('signed-wallet-vp');
+  api.vpRespond.mockResolvedValue({ requestId });
+  api.vpReject.mockResolvedValue({ requestId });
+
+  render(
+    <MemoryRouter>
+      <InformationRequestsWorkspace role="supplier" initialDirection="received" />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText(/Custody & Ingredient VP Requests/i)).toBeTruthy();
+  expect(screen.getByText('Verify origin before custody intake')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Review & respond' }));
+  expect(await screen.findByText('Select claims to disclose')).toBeTruthy();
+
+  // Toggle optional claim (allergenDeclaration) on before approving
+  const optionalCheckbox = screen.getByLabelText(/Allergen declaration/i);
+  fireEvent.click(optionalCheckbox);
+
+  fireEvent.click(screen.getByRole('button', { name: /Approve & disclose/i }));
+  expect(await screen.findByText('Verifiable presentation signed and submitted.')).toBeTruthy();
+  expect(api.signVp).toHaveBeenCalledWith(
+    'sd-jwt-token',
+    ['countryOfOrigin', 'allergenDeclaration'],
+    expect.objectContaining({ holder: supplier }),
+  );
+  expect(api.vpRespond).toHaveBeenCalledWith(
+    requestId,
+    'signed-wallet-vp',
+    supplier,
+    undefined,
+  );
+
+  // Now verify Reject flow
+  fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+  expect(await screen.findByText('Credential presentation request rejected.')).toBeTruthy();
+  expect(api.vpReject).toHaveBeenCalledWith(requestId, supplier);
+});
+
+it('surfaces Custody VP list errors and formats structured claims, friendly labels, and locked mandatory claims', async () => {
+  cleanup();
+  const requestId = '0x' + 'cd'.repeat(32);
+
+  api.requests.mockResolvedValue({ actor: supplier, requests: [] });
+  api.vpList.mockRejectedValueOnce(new Error('VP index unavailable'));
+
+  render(
+    <MemoryRouter>
+      <InformationRequestsWorkspace role="supplier" initialDirection="received" />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText('VP index unavailable')).toBeTruthy();
+
+  cleanup();
+  api.vpList.mockResolvedValue([
+    {
+      requestId,
+      status: 'REQUESTED',
+      resourceType: 'CUSTODY_OFFER',
+      resourceId: '0x' + 'ee'.repeat(32),
+      credentialKind: 'INGREDIENT_BATCH',
+      requester: distributor,
+      requesterRole: 'DISTRIBUTOR',
+      holderWallet: supplier,
+      holderRole: 'SUPPLIER',
+      purpose: 'Inspect batch allergens and certs',
+      requestedClaims: ['countryOfOrigin'],
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    },
+    {
+      requestId: '0x' + 'ef'.repeat(32),
+      status: 'EXPIRED',
+      resourceType: 'ORDER',
+      resourceId: '0x' + '11'.repeat(32),
+      credentialKind: 'COMPANY_ROLE',
+      requester: distributor,
+      requesterRole: 'DISTRIBUTOR',
+      holderWallet: supplier,
+      holderRole: 'SUPPLIER',
+      purpose: 'Expired check',
+      requestedClaims: [],
+      expiresAt: Math.floor(Date.now() / 1000) - 60,
+    },
+  ]);
+  api.vpMaterial.mockResolvedValue({
+    requestId,
+    credentialKind: 'INGREDIENT_BATCH',
+    sdJwt: 'sd-jwt-token',
+    requestedClaims: ['countryOfOrigin'],
+    claims: {
+      ingredientName: 'Cocoa Beans',
+      countryOfOrigin: 'Ghana',
+      allergenDeclaration: { kind: 'declaresNone', details: 'Nut-free facility' },
+      certification_a1b2: { name: 'Fair Trade', issuer: 'FT Cert', reference: 'FT-1' },
+    },
+    walletContext: {
+      chainId: 31337,
+      verifyingContract: '0x3333333333333333333333333333333333333333',
+      holder: supplier,
+      verifier: distributor,
+      challenge: 'challenge-2',
+      requestId,
+      purpose: 'Inspect batch allergens and certs',
+      issuedAt: 1000,
+      expiresAt: 2000,
+    },
+  });
+
+  render(
+    <MemoryRouter>
+      <InformationRequestsWorkspace role="supplier" initialDirection="received" />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText(/Ingredient Batch VC · Custody offer/)).toBeTruthy();
+  expect(screen.getAllByText(/Requested by Distributor/)).toHaveLength(2);
+  expect(screen.getByText('Requested')).toBeTruthy();
+  expect(screen.getByText('Expired')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Review & respond' }));
+  expect(await screen.findByText('Select claims to disclose')).toBeTruthy();
+
+  // Non-_sd mandatory claim (ingredientName) is locked checked & disabled
+  const ingredientCheckbox = screen.getByLabelText(/Ingredient name: Cocoa Beans/i) as HTMLInputElement;
+  expect(ingredientCheckbox.checked).toBe(true);
+  expect(ingredientCheckbox.disabled).toBe(true);
+
+  // Structured claims are formatted cleanly without [object Object]
+  expect(screen.getByText(/No allergens declared \(Nut-free facility\)/)).toBeTruthy();
+  expect(screen.getByText(/Fair Trade by FT Cert \(FT-1\)/)).toBeTruthy();
+  expect(screen.queryByText(/\[object Object\]/)).toBeNull();
+});

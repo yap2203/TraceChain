@@ -13,6 +13,11 @@ import { DidCommError } from '../didcomm/didcomm.service.js';
 import { evidenceRequestSchema } from '../production-flow/production-flow.schema.js';
 import { logisticsActionSchema } from './logistics.schema.js';
 import { CustodyOfferError } from './custody-offers.js';
+import {
+  CustodyCredentialVpError,
+  createCustodyVpRequestSchema,
+  respondCustodyVpSchema,
+} from './custody-credential-vp.js';
 import { timeOrderRead } from '../blockchain/read-timing.js';
 import { BlockchainTimeWaitError, COMPANY_EVIDENCE_CLAIM_IDS } from '@tracechain/shared';
 import { IssuanceJournalError } from '../ssi/issuance.repository.js';
@@ -52,6 +57,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
           error instanceof ProductionFlowApiError ||
           error instanceof DidCommError ||
           error instanceof CustodyOfferError ||
+          error instanceof CustodyCredentialVpError ||
           error instanceof BlockchainTimeWaitError
         )
           return response
@@ -251,6 +257,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
             toLocation: hash,
             distributor: wallet,
             expiresAt: z.number().int().positive(),
+            supplierCredentialId: hash.optional(),
           })
           .strict()
           .parse(request.body),
@@ -269,6 +276,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
             pickupAt: z.number().int().positive().optional(),
             vehicle: vehicleRegistration.optional(),
             expectedAt: z.number().int().positive().optional(),
+            distributorCredentialId: hash.optional(),
           })
           .strict()
           .parse(request.body),
@@ -439,6 +447,57 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     '/logistics/prepare',
     action((service, session, request) =>
       service.prepareLogistics(session, logisticsActionSchema.parse(request.body)),
+    ),
+  );
+  const vpFilterSchema = z
+    .object({
+      resourceType: z
+        .enum(['CUSTODY_OFFER', 'SHIPMENT', 'CUSTODY_POSITION', 'ORDER'])
+        .optional(),
+      resourceId: hash.optional(),
+      batchId: hash.optional(),
+      credentialKind: z.enum(['COMPANY_ROLE', 'INGREDIENT_BATCH']).optional(),
+      role: z.enum(['requester', 'holder', 'all']).optional(),
+    })
+    .optional();
+  router.get(
+    '/credential-vp',
+    action((service, session, request) =>
+      service.listCustodyCredentialVp(session, vpFilterSchema.parse(request.query)),
+    ),
+  );
+  router.post(
+    '/credential-vp/request',
+    action((service, session, request) =>
+      service.requestCustodyCredentialVp(session, createCustodyVpRequestSchema.parse(request.body)),
+    ),
+  );
+  router.get(
+    '/credential-vp/:requestId/material',
+    action((service, session, request) =>
+      service.getCustodyCredentialVpMaterial(session, hash.parse(request.params.requestId)),
+    ),
+  );
+  router.post(
+    '/credential-vp/:requestId/respond',
+    action((service, session, request) =>
+      service.respondCustodyCredentialVp(
+        session,
+        hash.parse(request.params.requestId),
+        respondCustodyVpSchema.parse(request.body).presentation,
+      ),
+    ),
+  );
+  router.post(
+    '/credential-vp/:requestId/verify',
+    action((service, session, request) =>
+      service.verifyCustodyCredentialVp(session, hash.parse(request.params.requestId)),
+    ),
+  );
+  router.post(
+    '/credential-vp/:requestId/reject',
+    action((service, session, request) =>
+      service.rejectCustodyCredentialVp(session, hash.parse(request.params.requestId)),
     ),
   );
   const claim = z.enum(COMPANY_EVIDENCE_CLAIM_IDS);

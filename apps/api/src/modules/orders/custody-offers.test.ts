@@ -1,6 +1,6 @@
 import { BlockchainTimeWaitError, CompanyRole } from '@tracechain/shared';
 import { createHash } from 'node:crypto';
-import { encodeBytes32String, id } from 'ethers';
+import { ZeroHash, encodeBytes32String, id } from 'ethers';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
@@ -62,6 +62,9 @@ function fixture(
     locationStock?: string;
     locationTracked?: boolean;
     totalQuantity?: string;
+    credentialId?: string;
+    credentialValid?: boolean;
+    companyCredentialValid?: boolean;
   } = {},
 ) {
   let actor = source,
@@ -112,7 +115,11 @@ function fixture(
           status: 1,
           totalQuantity: options.totalQuantity ?? '123',
           unit: encodeBytes32String('kg'),
+          credentialId:
+            'credentialId' in options ? options.credentialId : id('ingredient-credential'),
         };
+      if (method === 'isCredentialValid') return options.credentialValid ?? true;
+      if (method === 'isValidCompanyRoleCredential') return options.companyCredentialValid ?? true;
       if (method === 'isAuthorized') return active;
       if (method === 'warehouses') return { distributor: carrier };
       if (method === 'locationOwner')
@@ -1094,5 +1101,126 @@ it('sends changed delivery proof values even when an older unconfirmed copy is s
   expect(startOrderIdentity.mock.calls[0]![1]).toMatchObject({
     purpose: 'Changed',
     expiresAt: offer.expiresAt - 60,
+  });
+});
+
+describe('Track A1 credential validation on custody offers', () => {
+  it('rejects kind 1 offer creation when the ingredient batch credentialId is missing or zero', async () => {
+    const missing = fixture({ credentialId: undefined });
+    await expect(missing.offers.create('s', input)).rejects.toMatchObject({
+      code: 'INGREDIENT_CREDENTIAL_INVALID',
+    });
+
+    const zero = fixture({ credentialId: ZeroHash });
+    await expect(
+      zero.offers.create('s', { ...input, operationId: '00000000-0000-4000-8000-000000000010' }),
+    ).rejects.toMatchObject({
+      code: 'INGREDIENT_CREDENTIAL_INVALID',
+    });
+  });
+
+  it('rejects kind 1 offer creation when the ingredient batch credential is invalid on-chain', async () => {
+    const f = fixture({ credentialValid: false });
+    await expect(f.offers.create('s', input)).rejects.toMatchObject({
+      code: 'INGREDIENT_CREDENTIAL_INVALID',
+    });
+  });
+
+  it('gracefully skips credential registry checks when mock gateway throws CALL_EXCEPTION or BAD_DATA with 0x', async () => {
+    const f = fixture();
+    const baseRead = f.gateway.read;
+    f.gateway.read = vi.fn(async (contract: string, method: string, args?: any[]) => {
+      if (contract === 'credentials') {
+        throw Object.assign(new Error('not deployed'), { code: 'CALL_EXCEPTION', data: '0x' });
+      }
+      return baseRead(contract, method, args);
+    });
+    const supplierCredentialId = id('supplier-cred');
+    const { offer } = await f.offers.create('s', { ...input, supplierCredentialId });
+    expect(offer.supplierCredentialId).toBeUndefined();
+
+    f.actor(carrier, CompanyRole.DISTRIBUTOR);
+    const distributorCredentialId = id('distributor-cred');
+    const acted = await f.offers.act('s', offer.offerId, {
+      action: 'accept',
+      pickupAt: Math.floor(Date.now() / 1000) + 600,
+      vehicle: 'VAB 1234',
+      expectedAt: Math.floor(Date.now() / 1000) + 3600,
+      distributorCredentialId,
+    });
+    expect(acted.offer.distributorCredentialId).toBeUndefined();
+  });
+
+  it('validates and stores optional supplierCredentialId and distributorCredentialId', async () => {
+    const f = fixture();
+    const supplierCredentialId = id('supplier-company-vc');
+    const distributorCredentialId = id('distributor-company-vc');
+    const { offer } = await f.offers.create('s', { ...input, supplierCredentialId });
+    expect(offer.supplierCredentialId).toBe(supplierCredentialId);
+
+    f.actor(carrier, CompanyRole.DISTRIBUTOR);
+    const acted = await f.offers.act('s', offer.offerId, {
+      action: 'accept',
+      pickupAt: Math.floor(Date.now() / 1000) + 600,
+      vehicle: 'VAB 1234',
+      expectedAt: Math.floor(Date.now() / 1000) + 3600,
+      distributorCredentialId,
+    });
+    expect(acted.offer.distributorCredentialId).toBe(distributorCredentialId);
+  });
+
+  it('rejects invalid supplierCredentialId on create and invalid distributorCredentialId on act', async () => {
+    const f = fixture({ companyCredentialValid: false });
+    await expect(
+      f.offers.create('s', { ...input, supplierCredentialId: id('bad-supplier-vc') }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_COMPANY_CREDENTIAL',
+      status: 400,
+    });
+
+    const validSupplier = fixture({ companyCredentialValid: true });
+    const { offer } = await validSupplier.offers.create('s', input);
+    validSupplier.actor(carrier, CompanyRole.DISTRIBUTOR);
+    const baseRead = validSupplier.gateway.read;
+    validSupplier.gateway.read = vi.fn(async (contract: string, method: string, args?: any[]) => {
+      if (method === 'isValidCompanyRoleCredential') return false;
+      return baseRead(contract, method, args);
+    });
+    await expect(
+      validSupplier.offers.act('s', offer.offerId, {
+        action: 'accept',
+        pickupAt: Math.floor(Date.now() / 1000) + 600,
+        vehicle: 'VAB 1234',
+        expectedAt: Math.floor(Date.now() / 1000) + 3600,
+        distributorCredentialId: id('bad-distributor-vc'),
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_COMPANY_CREDENTIAL',
+      status: 400,
+    });
+  });
+
+  it('accepts supplierCredentialId and distributorCredentialId through HTTP routes', async () => {
+    const f = fixture();
+    const supplierCredentialId = id('supplier-http-vc');
+    const distributorCredentialId = id('distributor-http-vc');
+    const created = await request(f.app)
+      .post('/api/orders/custody-offers')
+      .send({ ...input, supplierCredentialId })
+      .expect(200);
+    expect(created.body.offer.supplierCredentialId).toBe(supplierCredentialId);
+
+    f.actor(carrier, CompanyRole.DISTRIBUTOR);
+    const accepted = await request(f.app)
+      .post(`/api/orders/custody-offers/${created.body.offer.offerId}/action`)
+      .send({
+        action: 'accept',
+        pickupAt: Math.floor(Date.now() / 1000) + 600,
+        vehicle: 'VAB 1234',
+        expectedAt: Math.floor(Date.now() / 1000) + 3600,
+        distributorCredentialId,
+      })
+      .expect(200);
+    expect(accepted.body.offer.distributorCredentialId).toBe(distributorCredentialId);
   });
 });

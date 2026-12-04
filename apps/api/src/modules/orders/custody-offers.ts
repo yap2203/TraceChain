@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { decodeBytes32String, id } from 'ethers';
+import { ZeroHash, decodeBytes32String, id } from 'ethers';
 import { CompanyRole } from '@tracechain/shared';
 import type { ProductionFlowRepository } from '../production-flow/production-flow.repository.js';
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
@@ -50,6 +50,8 @@ export interface CustodyOffer {
   reviewedAt?: string;
   reviewedBy?: string;
   pickupArrangedAt?: string;
+  supplierCredentialId?: string;
+  distributorCredentialId?: string;
 }
 interface Dependencies {
   batchReady?: (kind: 1 | 2, batchId: string, owner: string) => Promise<void>;
@@ -262,6 +264,19 @@ export class CustodyOffers {
       );
     return offer;
   }
+  private async optionalCredentialRead(method: string, args: unknown[]) {
+    try {
+      return await this.dependencies.gateway.read('credentials', method, args);
+    } catch (cause) {
+      const failure = cause as { code?: string; data?: string; value?: string };
+      if (
+        (failure.code === 'CALL_EXCEPTION' && failure.data === '0x') ||
+        (failure.code === 'BAD_DATA' && failure.value === '0x')
+      )
+        return undefined;
+      throw cause;
+    }
+  }
   async create(
     sessionId: string | undefined,
     input: {
@@ -273,6 +288,7 @@ export class CustodyOffers {
       toLocation: string;
       distributor: string;
       expiresAt: number;
+      supplierCredentialId?: string;
     },
   ) {
     const session = await this.dependencies.session(sessionId),
@@ -308,6 +324,34 @@ export class CustodyOffers {
           'SOURCE_UNAVAILABLE',
           'The source batch is not active and unexpired.',
         );
+      if (input.kind === 1) {
+        const credentialId = typeof batch.credentialId === 'string' ? batch.credentialId : undefined;
+        if (!credentialId || same(credentialId, ZeroHash))
+          throw new CustodyOfferError(
+            'INGREDIENT_CREDENTIAL_INVALID',
+            'This ingredient batch does not have a valid credential.',
+          );
+        const valid = await this.optionalCredentialRead('isCredentialValid', [credentialId]);
+        if (valid === false)
+          throw new CustodyOfferError(
+            'INGREDIENT_CREDENTIAL_INVALID',
+            'This ingredient batch credential is invalid, expired, or revoked.',
+          );
+      }
+      let supplierCredentialId: string | undefined;
+      if (input.supplierCredentialId && !same(input.supplierCredentialId, ZeroHash)) {
+        const valid = await this.optionalCredentialRead('isValidCompanyRoleCredential', [
+          input.supplierCredentialId,
+          session.address,
+        ]);
+        if (valid === false)
+          throw new CustodyOfferError(
+            'INVALID_COMPANY_CREDENTIAL',
+            'Only a valid Company Role credential issued to your wallet can be attached.',
+            400,
+          );
+        if (valid !== undefined) supplierCredentialId = input.supplierCredentialId;
+      }
       await this.dependencies.batchReady?.(input.kind, input.batchId, session.address);
       if (
         !(await gateway.read('stakeholders', 'isAuthorized', [input.distributor, 4])) ||
@@ -366,8 +410,9 @@ export class CustodyOffers {
           'The source registration could not be checked. Refresh before creating the offer.',
           503,
         );
+      const { supplierCredentialId: _ignoredCredentialId, ...offerInput } = input;
       const offer: CustodyOffer = {
-        ...input,
+        ...offerInput,
         offerId,
         chainId: gateway.chainId,
         ordersAddress: gateway.address,
@@ -377,6 +422,7 @@ export class CustodyOffers {
         unit,
         createdAt: new Date().toISOString(),
         status: 'REQUESTED',
+        ...(supplierCredentialId ? { supplierCredentialId } : {}),
       };
       await this.save(offer);
       return { offer };
@@ -390,6 +436,7 @@ export class CustodyOffers {
       pickupAt?: number;
       vehicle?: string;
       expectedAt?: number;
+      distributorCredentialId?: string;
     },
   ) {
     return this.exclusive(offerId, async () => {
@@ -456,6 +503,19 @@ export class CustodyOffers {
             'Choose an expected warehouse arrival after the pickup time.',
             400,
           );
+        if (input.distributorCredentialId && !same(input.distributorCredentialId, ZeroHash)) {
+          const valid = await this.optionalCredentialRead('isValidCompanyRoleCredential', [
+            input.distributorCredentialId,
+            session.address,
+          ]);
+          if (valid === false)
+            throw new CustodyOfferError(
+              'INVALID_COMPANY_CREDENTIAL',
+              'Only a valid Company Role credential issued to your wallet can be attached.',
+              400,
+            );
+          if (valid !== undefined) offer.distributorCredentialId = input.distributorCredentialId;
+        }
         offer.vehicle = input.vehicle;
         offer.expectedAt = input.expectedAt;
         if (input.action === 'accept') {

@@ -53,6 +53,7 @@ export { verifyIngredientEvidencePresentation } from './presentations/ingredient
 export {
   INGREDIENT_SD_JWT_VCT,
   issueIngredientSdJwt,
+  presentIngredientSdJwt,
   readIngredientSdJwtClaims,
   verifyIngredientSdJwtPresentation,
   verifyIssuedIngredientSdJwt,

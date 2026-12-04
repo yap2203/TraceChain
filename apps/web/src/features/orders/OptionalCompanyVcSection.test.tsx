@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { OptionalCompanyVcSection, OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
+import { CredentialDocumentModal } from './CredentialDocumentModal';
+import {
+  CredentialAttachmentPanel,
+  OptionalCompanyVcSection,
+  OptionalCompanyVcSelector,
+  type CredentialAttachmentItem,
+} from './OptionalCompanyVcSection';
 
 const api = vi.hoisted(() => ({
   getMyCompanyIdentity: vi.fn(),
@@ -24,6 +30,7 @@ afterEach(() => {
 
 const SUPPLIER = '0x1111111111111111111111111111111111111111';
 const MANUFACTURER = '0x2222222222222222222222222222222222222222';
+const DISTRIBUTOR = '0x3333333333333333333333333333333333333333';
 const CRED_ID = '0x' + 'ab'.repeat(32);
 
 describe('OptionalCompanyVcSection', () => {
@@ -118,5 +125,190 @@ describe('OptionalCompanyVcSection', () => {
       credentialId: CRED_ID,
       actor: MANUFACTURER,
     });
+  });
+});
+
+describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
+  it('renders summary counts, VP status badges, action buttons, and opens document-style preview with only disclosed claims', () => {
+    const onAttachCompanyRole = vi.fn();
+    const onRequestVp = vi.fn();
+
+    const items: CredentialAttachmentItem[] = [
+      {
+        id: 'company-supplier',
+        credentialType: 'COMPANY_ROLE',
+        required: false,
+        roleLabel: 'Supplier',
+        wallet: SUPPLIER,
+        holderName: 'Nordic Farms Ltd',
+        issuer: 'TraceChain Authority',
+        credentialId: CRED_ID,
+        attached: true,
+        vpStatus: 'VERIFIED',
+        verifiedDocument: {
+          title: 'Nordic Farms Ltd',
+          companyName: 'Nordic Farms Ltd',
+          companyRole: 'SUPPLIER',
+          issuer: 'TraceChain Authority',
+          status: 'ACTIVE',
+          verifiedAt: '2026-04-01T10:00:00.000Z',
+          // Simulate raw JWT accidentally present in disclosedClaims — must never be shown
+          disclosedClaims: {
+            rawJwt: 'eyJhbGciOiJFUzI1NiJ9.payload.sig',
+          },
+        },
+      },
+      {
+        id: 'batch-1',
+        credentialType: 'INGREDIENT_BATCH',
+        required: true,
+        roleLabel: 'Raw Cocoa Batch',
+        wallet: SUPPLIER,
+        holderName: 'Nordic Farms Ltd',
+        issuer: 'Origin Certifier',
+        credentialId: '0x' + 'cd'.repeat(32),
+        attached: true,
+        vpStatus: 'REQUEST_PENDING',
+      },
+      {
+        id: 'company-distributor',
+        credentialType: 'COMPANY_ROLE',
+        required: false,
+        roleLabel: 'Distributor',
+        wallet: DISTRIBUTOR,
+        holderName: 'EuroLogistics',
+        issuer: 'TraceChain Authority',
+        attached: true,
+        vpStatus: 'NOT_DISCLOSED',
+      },
+      {
+        id: 'company-manufacturer',
+        credentialType: 'COMPANY_ROLE',
+        required: false,
+        roleLabel: 'Manufacturer',
+        wallet: MANUFACTURER,
+        attached: false,
+      },
+    ];
+
+    render(
+      <CredentialAttachmentPanel
+        actor={MANUFACTURER}
+        items={items}
+        onAttachCompanyRole={onAttachCompanyRole}
+        onRequestVp={onRequestVp}
+      />,
+    );
+
+    expect(screen.getByText('3 attached')).toBeTruthy();
+    expect(screen.getByText('1 pending VP')).toBeTruthy();
+    expect(screen.getByText('1 verified')).toBeTruthy();
+
+    expect(screen.getAllByText('Company Role VC · Optional')).toHaveLength(3);
+    expect(screen.getByText('Ingredient Batch VC · Mandatory')).toBeTruthy();
+    expect(screen.getByText('Verified')).toBeTruthy();
+    expect(screen.getByText('Request pending')).toBeTruthy();
+    expect(screen.getByText('Not disclosed')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Attach my Company Role VC (optional)' }));
+    expect(onAttachCompanyRole).toHaveBeenCalledWith(items[3]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Request VP' }));
+    expect(onRequestVp).toHaveBeenCalledWith(items[2]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview credential' }));
+    expect(screen.getByText('Verified Credential Document')).toBeTruthy();
+    expect(screen.getByText('Disclosed Company Identity')).toBeTruthy();
+    expect(screen.queryByText('Registration no.')).toBeNull();
+    expect(screen.queryByText(/eyJhbGci/)).toBeNull();
+  });
+
+  it('renders INGREDIENT_BATCH document layout with only disclosed ingredient claims', () => {
+    render(
+      <CredentialDocumentModal
+        open
+        onClose={vi.fn()}
+        document={{
+          credentialType: 'INGREDIENT_BATCH',
+          batchId: 'BATCH-2026-09',
+          ingredientName: 'Organic Oat Flour',
+          countryOfOrigin: 'Finland',
+          allergenDeclaration: 'Contains gluten',
+          certificationDetails: 'EU Organic #FI-882',
+          issuer: 'Nordic Lab Cert',
+          issuedAt: '2026-02-15T00:00:00.000Z',
+        }}
+      />,
+    );
+
+    expect(screen.getByText('Ingredient Batch Credential')).toBeTruthy();
+    expect(screen.getByText('BATCH-2026-09')).toBeTruthy();
+    expect(screen.getByText('Organic Oat Flour')).toBeTruthy();
+    expect(screen.getByText('Finland')).toBeTruthy();
+    expect(screen.getByText('Contains gluten')).toBeTruthy();
+    expect(screen.getByText('EU Organic #FI-882')).toBeTruthy();
+    expect(screen.queryByText('Quality test summary')).toBeNull();
+    expect(screen.queryByText('Origin region')).toBeNull();
+  });
+
+  it('formats structured v2 allergenDeclaration and certification_<hex> claims while rejecting raw VC envelopes', () => {
+    render(
+      <CredentialDocumentModal
+        open
+        onClose={vi.fn()}
+        document={{
+          credentialType: 'INGREDIENT_BATCH',
+          status: 'ACTIVE',
+          disclosedClaims: {
+            batchId: 'BATCH-V2-01',
+            ingredientName: 'Raw Cocoa',
+            allergenDeclaration: { kind: 'contains', details: 'Tree nuts' },
+            certification_a1b2c3d4: {
+              name: 'Rainforest Alliance',
+              issuer: 'RA Global',
+              reference: 'RA-900',
+              scope: 'This batch',
+            },
+            rawEnvelope: {
+              '@context': ['https://www.w3.org/2018/credentials/v1'],
+              credentialSubject: { secret: 'should-not-appear' },
+            },
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getAllByText('Active').length).toBeGreaterThan(0);
+    expect(screen.queryByText('ACTIVE')).toBeNull();
+    expect(screen.getByText('Contains: Tree nuts')).toBeTruthy();
+    expect(screen.getByText('Rainforest Alliance by RA Global (RA-900) [This batch]')).toBeTruthy();
+    expect(screen.queryByText(/should-not-appear/)).toBeNull();
+    expect(screen.queryByText(/\[object Object\]/)).toBeNull();
+  });
+
+  it('hides Request VP button when canRequestVp is false', () => {
+    const items: CredentialAttachmentItem[] = [
+      {
+        id: 'company-supplier',
+        credentialType: 'COMPANY_ROLE',
+        required: false,
+        roleLabel: 'Supplier',
+        wallet: SUPPLIER,
+        holderName: 'Nordic Farms Ltd',
+        attached: true,
+        vpStatus: 'NOT_DISCLOSED',
+        canRequestVp: false,
+      },
+    ];
+
+    render(
+      <CredentialAttachmentPanel
+        actor={DISTRIBUTOR}
+        items={items}
+        onRequestVp={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: 'Request VP' })).toBeNull();
   });
 });

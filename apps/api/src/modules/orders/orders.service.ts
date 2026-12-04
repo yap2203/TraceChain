@@ -3,6 +3,14 @@ import {
   createCompanyCredentialResolver,
   type AttachedCompanyCredentialView,
 } from './company-credential-attachment.js';
+import {
+  buildCredentialPanel,
+  CustodyCredentialVpError,
+  resolveIngredientCredential,
+  type CustodyCredentialVpService,
+  type CustodyVpRequestSummary,
+  type IngredientCredentialView,
+} from './custody-credential-vp.js';
 import { createHash } from 'node:crypto';
 import { productRequestStatus } from '../product-credentials/product-presentation.request.js';
 import {
@@ -269,11 +277,28 @@ export class OrdersService {
     );
     return this.discoverBatch(offer.kind, offer.batchId, batch);
   }
-  private async offerView(offer: CustodyOffer) {
-    const [summary, resolved, events] = await Promise.all([
+  private async offerView(
+    offer: CustodyOffer,
+    shared?: {
+      companyCredentialResolver?: ReturnType<typeof createCompanyCredentialResolver>;
+      vpRequests?: CustodyVpRequestSummary[];
+      actorRole?: CompanyRole;
+    },
+  ) {
+    const companyCredentialResolver =
+      shared?.companyCredentialResolver ??
+      createCompanyCredentialResolver(this.gateway, this.store);
+    const [summary, resolved, events, ingredientCredential, companyCredentials] = await Promise.all([
       this.offerBatchSummary(offer),
       this.directory?.resolveMany([offer.sender, offer.distributor]),
       this.gateway.events('orders', 'LocationRegistered'),
+      offer.kind === 1
+        ? resolveIngredientCredential(this.gateway, offer.batchId)
+        : Promise.resolve(undefined),
+      Promise.all([
+        companyCredentialResolver(offer.sender, 'Supplier', offer.supplierCredentialId),
+        companyCredentialResolver(offer.distributor, 'Distributor', offer.distributorCredentialId),
+      ]),
     ]);
     const identities = resolved ?? [];
     const name = (wallet: string) =>
@@ -315,6 +340,16 @@ export class OrdersService {
           )?.detailsHash,
         ),
       ]);
+    const credentialPanel = buildCredentialPanel({
+      resourceType: 'CUSTODY_OFFER',
+      resourceId: offer.offerId,
+      batchId: offer.kind === 1 ? offer.batchId : undefined,
+      supplierWallet: offer.sender,
+      actorRole: shared?.actorRole,
+      ingredientCredential,
+      companyCredentials,
+      vpRequests: shared?.vpRequests ?? [],
+    });
     return {
       ...offer,
       itemName: summary.name ?? 'Registered batch',
@@ -325,21 +360,56 @@ export class OrdersService {
       fromLocationAddress,
       toLocationName,
       toLocationAddress,
+      ...(ingredientCredential ? { ingredientCredential } : {}),
+      credentialPanel,
     };
   }
+  private async listCustodyVpForSession(sessionId?: string): Promise<CustodyVpRequestSummary[]> {
+    if (!this.custodyCredentialVp) return [];
+    return this.custodyCredentialVp
+      .listRequests(sessionId)
+      .then((res) => res.requests)
+      .catch(() => []);
+  }
   async listCustodyOffers(sessionId?: string) {
-    const result = await this.offers().list(sessionId);
-    return { offers: await Promise.all(result.offers.map((offer) => this.offerView(offer))) };
+    const [result, vpRequests, session] = await Promise.all([
+      this.offers().list(sessionId),
+      this.listCustodyVpForSession(sessionId),
+      this.session(sessionId).catch(() => undefined),
+    ]);
+    const companyCredentialResolver = createCompanyCredentialResolver(this.gateway, this.store);
+    return {
+      offers: await Promise.all(
+        result.offers.map((offer) =>
+          this.offerView(offer, {
+            companyCredentialResolver,
+            vpRequests,
+            actorRole: session?.role,
+          }),
+        ),
+      ),
+    };
   }
   async getCustodyOffer(sessionId: string | undefined, offerId: string) {
-    return { offer: await this.offerView(await this.offers().get(sessionId, offerId)) };
+    const [offer, vpRequests, session] = await Promise.all([
+      this.offers().get(sessionId, offerId),
+      this.listCustodyVpForSession(sessionId),
+      this.session(sessionId).catch(() => undefined),
+    ]);
+    return { offer: await this.offerView(offer, { vpRequests, actorRole: session?.role }) };
   }
   async createCustodyOffer(
     sessionId: string | undefined,
     input: Parameters<CustodyOffers['create']>[1],
   ) {
     const result = await this.offers().create(sessionId, input);
-    return { offer: await this.offerView(result.offer) };
+    const [vpRequests, session] = await Promise.all([
+      this.listCustodyVpForSession(sessionId),
+      this.session(sessionId).catch(() => undefined),
+    ]);
+    return {
+      offer: await this.offerView(result.offer, { vpRequests, actorRole: session?.role }),
+    };
   }
   async actCustodyOffer(
     sessionId: string | undefined,
@@ -347,7 +417,13 @@ export class OrdersService {
     input: Parameters<CustodyOffers['act']>[2],
   ) {
     const result = await this.offers().act(sessionId, offerId, input);
-    return { offer: await this.offerView(result.offer) };
+    const [vpRequests, session] = await Promise.all([
+      this.listCustodyVpForSession(sessionId),
+      this.session(sessionId).catch(() => undefined),
+    ]);
+    return {
+      offer: await this.offerView(result.offer, { vpRequests, actorRole: session?.role }),
+    };
   }
   async prepareCustodyOffer(sessionId: string | undefined, offerId: string, signal?: AbortSignal) {
     return this.offers().prepare(sessionId, offerId, signal);
@@ -1377,7 +1453,46 @@ export class OrdersService {
     private applicationLogos?: ApplicationLogoSource,
     private productCredentials?: ProductCredentialReader,
     private ingredientCredentials?: ProductCredentialReader,
+    private custodyCredentialVp?: CustodyCredentialVpService,
   ) {}
+  private requireCustodyCredentialVp() {
+    if (!this.custodyCredentialVp) {
+      throw new CustodyCredentialVpError(
+        'COMPANY_PROOF_REGISTRY_REQUIRED',
+        'Custody credential presentation service is not configured.',
+        503,
+      );
+    }
+    return this.custodyCredentialVp;
+  }
+  async listCustodyCredentialVp(
+    sessionId: string | undefined,
+    filter?: Parameters<CustodyCredentialVpService['listRequests']>[1],
+  ) {
+    return this.requireCustodyCredentialVp().listRequests(sessionId, filter);
+  }
+  async requestCustodyCredentialVp(
+    sessionId: string | undefined,
+    input: Parameters<CustodyCredentialVpService['createRequest']>[1],
+  ) {
+    return this.requireCustodyCredentialVp().createRequest(sessionId, input);
+  }
+  async getCustodyCredentialVpMaterial(sessionId: string | undefined, requestId: string) {
+    return this.requireCustodyCredentialVp().getMaterial(sessionId, requestId);
+  }
+  async respondCustodyCredentialVp(
+    sessionId: string | undefined,
+    requestId: string,
+    presentation: string,
+  ) {
+    return this.requireCustodyCredentialVp().respond(sessionId, requestId, presentation);
+  }
+  async verifyCustodyCredentialVp(sessionId: string | undefined, requestId: string) {
+    return this.requireCustodyCredentialVp().verify(sessionId, requestId);
+  }
+  async rejectCustodyCredentialVp(sessionId: string | undefined, requestId: string) {
+    return this.requireCustodyCredentialVp().reject(sessionId, requestId);
+  }
   /** Allows older deployments, where the reader reports ALLOWED. */
   private async requireIngredientCredential(
     orderId: string,
@@ -3872,6 +3987,23 @@ export class OrdersService {
       }),
     );
     const companyCredentialResolver = createCompanyCredentialResolver(this.gateway, this.store);
+    const vpRequests = this.custodyCredentialVp
+      ? await this.custodyCredentialVp.listForActor(actor)
+      : [];
+    const ingredientCredentialCache = new Map<
+      string,
+      Promise<IngredientCredentialView | undefined>
+    >();
+    const resolveBatchIngredientCredential = (batchId?: string) => {
+      if (!batchId || same(batchId, ZeroHash)) return Promise.resolve(undefined);
+      const key = batchId.toLowerCase();
+      let pending = ingredientCredentialCache.get(key);
+      if (!pending) {
+        pending = resolveIngredientCredential(this.gateway, batchId);
+        ingredientCredentialCache.set(key, pending);
+      }
+      return pending;
+    };
     return {
       actor,
       listingBatches,
@@ -3926,19 +4058,36 @@ export class OrdersService {
                 distributorName: name(position.distributor),
               })),
             positions: await Promise.all(
-              logistics.positions.filter(ownsInventory).map(async (position) => ({
-                ...position,
-                distributorName: name(position.distributor),
-                supplierName: name(position.supplier),
-                companyCredentials: await this.attachedCompanyCredentials(
-                  position.positionId,
-                  [
-                    { wallet: position.supplier, roleLabel: 'Supplier' },
-                    { wallet: position.distributor, roleLabel: 'Distributor' },
-                  ],
-                  companyCredentialResolver,
-                ),
-              })),
+              logistics.positions.filter(ownsInventory).map(async (position) => {
+                const [companyCredentials, ingredientCredential] = await Promise.all([
+                  this.attachedCompanyCredentials(
+                    position.positionId,
+                    [
+                      { wallet: position.supplier, roleLabel: 'Supplier' },
+                      { wallet: position.distributor, roleLabel: 'Distributor' },
+                    ],
+                    companyCredentialResolver,
+                  ),
+                  resolveBatchIngredientCredential(position.batchId),
+                ]);
+                return {
+                  ...position,
+                  distributorName: name(position.distributor),
+                  supplierName: name(position.supplier),
+                  companyCredentials,
+                  ...(ingredientCredential ? { ingredientCredential } : {}),
+                  credentialPanel: buildCredentialPanel({
+                    resourceType: 'CUSTODY_POSITION',
+                    resourceId: position.positionId,
+                    batchId: position.batchId,
+                    supplierWallet: position.supplier,
+                    actorRole: session.role,
+                    ingredientCredential,
+                    companyCredentials,
+                    vpRequests,
+                  }),
+                };
+              }),
             ),
             shipments: await Promise.all(
               logistics.shipments.map(async (shipment) => ({
@@ -4053,35 +4202,71 @@ export class OrdersService {
             : undefined,
         })),
       orders: await Promise.all(
-        orders.map(async (order) => ({
-          ...order,
-          buyerName: name(order.buyer),
-          buyerLogoPath: logoWallets.has(order.buyer.toLowerCase())
-            ? `/branding/${getAddress(order.buyer)}/logo`
-            : undefined,
-          sellerName: name(order.seller),
-          sellerLogoPath: logoWallets.has(order.seller.toLowerCase())
-            ? `/branding/${getAddress(order.seller)}/logo`
-            : undefined,
-          delivery: order.delivery
-            ? {
-                ...order.delivery,
-                distributorName: name(order.delivery.distributor),
-                distributorLogoPath: logoWallets.has(order.delivery.distributor.toLowerCase())
-                  ? `/branding/${getAddress(order.delivery.distributor)}/logo`
-                  : undefined,
-              }
-            : undefined,
-          deliveryQr: order.delivery ? this.deliveryQr(order.orderId) : undefined,
-          companyCredentials: await this.attachedCompanyCredentials(
-            order.orderId,
-            [
-              { wallet: order.seller, roleLabel: Number(order.item?.kind) === 2 ? 'Manufacturer' : 'Supplier' },
-              { wallet: order.buyer, roleLabel: Number(order.item?.kind) === 2 ? 'Retailer' : 'Manufacturer' },
-            ],
-            companyCredentialResolver,
-          ),
-        })),
+        orders.map(async (order) => {
+          const itemKind = Number(order.item?.kind);
+          const isIngredientOrder = itemKind !== 2;
+          const batchId =
+            order.requestedBatch && !same(order.requestedBatch, ZeroHash)
+              ? order.requestedBatch
+              : order.proposedBatch;
+          const [companyCredentials, ingredientCredential] = await Promise.all([
+            this.attachedCompanyCredentials(
+              order.orderId,
+              [
+                {
+                  wallet: order.seller,
+                  roleLabel: itemKind === 2 ? 'Manufacturer' : 'Supplier',
+                },
+                {
+                  wallet: order.buyer,
+                  roleLabel: itemKind === 2 ? 'Retailer' : 'Manufacturer',
+                },
+                ...(order.delivery?.distributor
+                  ? [{ wallet: order.delivery.distributor, roleLabel: 'Distributor' }]
+                  : order.custodyOrder?.distributor
+                    ? [{ wallet: order.custodyOrder.distributor, roleLabel: 'Distributor' }]
+                    : []),
+              ],
+              companyCredentialResolver,
+            ),
+            isIngredientOrder
+              ? resolveBatchIngredientCredential(batchId)
+              : Promise.resolve(undefined),
+          ]);
+          return {
+            ...order,
+            buyerName: name(order.buyer),
+            buyerLogoPath: logoWallets.has(order.buyer.toLowerCase())
+              ? `/branding/${getAddress(order.buyer)}/logo`
+              : undefined,
+            sellerName: name(order.seller),
+            sellerLogoPath: logoWallets.has(order.seller.toLowerCase())
+              ? `/branding/${getAddress(order.seller)}/logo`
+              : undefined,
+            delivery: order.delivery
+              ? {
+                  ...order.delivery,
+                  distributorName: name(order.delivery.distributor),
+                  distributorLogoPath: logoWallets.has(order.delivery.distributor.toLowerCase())
+                    ? `/branding/${getAddress(order.delivery.distributor)}/logo`
+                    : undefined,
+                }
+              : undefined,
+            deliveryQr: order.delivery ? this.deliveryQr(order.orderId) : undefined,
+            companyCredentials,
+            ...(ingredientCredential ? { ingredientCredential } : {}),
+            credentialPanel: buildCredentialPanel({
+              resourceType: 'ORDER',
+              resourceId: order.orderId,
+              batchId: isIngredientOrder ? batchId : undefined,
+              supplierWallet: order.seller,
+              actorRole: session.role,
+              ingredientCredential,
+              companyCredentials,
+              vpRequests,
+            }),
+          };
+        }),
       ),
       shipments: await Promise.all(
         shipments.map(async (shipment): Promise<ChainRecord> => ({

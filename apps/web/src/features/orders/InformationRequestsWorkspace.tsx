@@ -5,7 +5,12 @@ import {
 } from '../workspaces/action-counts';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
-import { COMPANY_REQUIRED_CLAIMS } from '@tracechain/shared';
+import {
+  COMPANY_ALWAYS_CLAIMS,
+  COMPANY_REQUIRED_CLAIMS,
+  INGREDIENT_ALWAYS_CLAIMS,
+  ingredientClaimLabel,
+} from '@tracechain/shared';
 import {
   CompanyRequestFields,
   normalizeCompanyRequestFields,
@@ -17,11 +22,19 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { BadgeCheck, Inbox, Layers, RefreshCw, Search } from 'lucide-react';
 import { ListPageHeader, ListToolbar, ListResultCount } from '../workspaces/shared/ui/ListPage';
 import { ReadModelStatus } from './ReadModelStatus';
+import { createWalletPresentation } from '../production-flow/wallet-presentation';
 import {
   getInformationRequests,
   getOrders,
   getCustodyOffer,
+  getCustodyCredentialVpMaterial,
+  listCustodyCredentialVpRequests,
+  rejectCustodyCredentialVp,
+  respondCustodyCredentialVp,
+  verifyCustodyCredentialVp,
   type CustodyOffer,
+  type CustodyVpMaterial,
+  type CustodyVpRequest,
   type CompanyProofRequestRow,
   type OrdersState,
 } from './orders.api';
@@ -55,12 +68,17 @@ import {
   Alert,
   Badge,
   Btn,
+  Card,
   EmptyState,
   Input,
   StatusTabs,
   TechnicalDetails,
 } from '../workspaces/shared/ui';
 import { CompanyAvatar } from './CatalogueMedia';
+import {
+  formatStructuredClaimValue,
+  friendlyCredentialStatus,
+} from './CredentialDocumentModal';
 import {
   EvidenceDecision,
   EvidenceVerificationSummary,
@@ -91,6 +109,8 @@ export function InformationRequestsWorkspace({
   const location = useLocation();
   const navigate = useNavigate();
   const [rows, setRows] = useState<CompanyProofRequestRow[]>([]),
+    [custodyVpRequests, setCustodyVpRequests] = useState<CustodyVpRequest[]>([]),
+    [custodyVpError, setCustodyVpError] = useState(''),
     [data, setData] = useState<OrdersState>(),
     [error, setError] = useState(''),
     [unreadable, setUnreadable] = useState(0),
@@ -114,9 +134,21 @@ export function InformationRequestsWorkspace({
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
+    setCustodyVpError('');
     try {
-      const requests = await getInformationRequests();
+      const [requests, vpList] = await Promise.all([
+        getInformationRequests(),
+        typeof listCustodyCredentialVpRequests === 'function'
+          ? Promise.resolve(listCustodyCredentialVpRequests()).catch((cause) => {
+              setCustodyVpError(
+                reportError(cause, 'Could not load Custody & Ingredient VP requests.'),
+              );
+              return [];
+            })
+          : Promise.resolve([]),
+      ]);
       setRows(requests.requests);
+      setCustodyVpRequests(Array.isArray(vpList) ? vpList : []);
       setUnreadable(requests.unavailableCount ?? 0);
       setRetryable(requests.retryableCount ?? 0);
       if (
@@ -222,6 +254,15 @@ export function InformationRequestsWorkspace({
     direction,
     'company-evidence-pagination',
   );
+
+  const visibleVpRequests = useMemo(() => {
+    if (!data?.actor) return [];
+    return custodyVpRequests.filter((req) =>
+      direction === 'received'
+        ? same(req.holderWallet, data.actor)
+        : same(req.requester, data.actor),
+    );
+  }, [custodyVpRequests, data?.actor, direction]);
 
   const actionCount = directionRows.filter(
     (row) => requestGroup(row, direction) === 'action',
@@ -548,6 +589,15 @@ export function InformationRequestsWorkspace({
         />
       )}
       {!showEvidence && data && <PaginationBar pagination={pagination} label="Evidence pages" />}
+      {!showEvidence && !loading && data && (visibleVpRequests.length > 0 || !!custodyVpError) && (
+        <CustodyVpRequestsSection
+          requests={visibleVpRequests}
+          actor={data.actor}
+          direction={direction}
+          loadError={custodyVpError}
+          onChanged={load}
+        />
+      )}
     </div>
   );
 }
@@ -1041,4 +1091,336 @@ function companyOutcome(status: string, company: string, verifiedAt?: string) {
     title: 'Awaiting response',
     message: `Waiting for ${company} to respond.`,
   };
+}
+
+const RESOURCE_TYPE_LABELS: Record<string, string> = {
+  CUSTODY_OFFER: 'Custody offer',
+  ORDER: 'Order',
+  SHIPMENT: 'Shipment',
+  CUSTODY_POSITION: 'Custody position',
+  CUSTODY_TRANSFER: 'Custody transfer',
+};
+
+function vpStatusVariant(status: CustodyVpRequest['status']) {
+  if (status === 'VERIFIED') return 'verified' as const;
+  if (status === 'EXPIRED') return 'expired' as const;
+  if (status === 'REVOKED') return 'revoked' as const;
+  if (status === 'REJECTED' || status === 'VERIFICATION_FAILED') return 'rejected' as const;
+  if (status === 'REQUESTED') return 'requested' as const;
+  return 'pending' as const;
+}
+
+function vpClaimLabel(credentialKind: CustodyVpRequest['credentialKind'], key: string): string {
+  return credentialKind === 'INGREDIENT_BATCH' ? ingredientClaimLabel(key) : friendlyClaim(key);
+}
+
+function CustodyVpRequestsSection({
+  requests,
+  actor,
+  direction,
+  loadError,
+  onChanged,
+}: {
+  requests: CustodyVpRequest[];
+  actor: string;
+  direction: 'received' | 'sent';
+  loadError?: string;
+  onChanged: () => Promise<unknown> | void;
+}) {
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [material, setMaterial] = useState<CustodyVpMaterial | null>(null);
+  const [selectedClaims, setSelectedClaims] = useState<string[]>([]);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const openReview = async (req: CustodyVpRequest) => {
+    setBusyId(req.requestId);
+    setError('');
+    setNotice('');
+    try {
+      const loaded = await getCustodyCredentialVpMaterial(req.requestId);
+      setActiveId(req.requestId);
+      setMaterial(loaded);
+      const alwaysClaims: readonly string[] =
+        req.credentialKind === 'INGREDIENT_BATCH'
+          ? INGREDIENT_ALWAYS_CLAIMS
+          : COMPANY_ALWAYS_CLAIMS;
+      const claimKeys = Object.keys(loaded.claims ?? {});
+      const mandatoryKeys = claimKeys.filter(
+        (c) => req.requestedClaims.includes(c) || alwaysClaims.includes(c),
+      );
+      const initial = Array.from(
+        new Set([
+          ...mandatoryKeys,
+          ...(req.requestedClaims.length ? [] : claimKeys),
+        ]),
+      );
+      setSelectedClaims(initial.length ? initial : claimKeys);
+    } catch (cause) {
+      setError(reportError(cause, 'Could not load credential material for this VP request.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleApprove = async (req: CustodyVpRequest) => {
+    if (!material || activeId !== req.requestId) return;
+    setBusyId(req.requestId);
+    setError('');
+    setNotice('');
+    try {
+      const presentation = await createWalletPresentation(
+        material.sdJwt,
+        selectedClaims,
+        material.walletContext,
+      );
+      await respondCustodyCredentialVp(
+        req.requestId,
+        presentation,
+        actor,
+        material.bindingTransaction,
+      );
+      setActiveId(null);
+      setMaterial(null);
+      setNotice('Verifiable presentation signed and submitted.');
+      await onChanged();
+    } catch (cause) {
+      setError(reportError(cause, 'Could not submit verifiable presentation.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReject = async (req: CustodyVpRequest) => {
+    setBusyId(req.requestId);
+    setError('');
+    setNotice('');
+    try {
+      await rejectCustodyCredentialVp(req.requestId, actor);
+      if (activeId === req.requestId) {
+        setActiveId(null);
+        setMaterial(null);
+      }
+      setNotice('Credential presentation request rejected.');
+      await onChanged();
+    } catch (cause) {
+      setError(reportError(cause, 'Could not reject presentation request.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleVerify = async (req: CustodyVpRequest) => {
+    setBusyId(req.requestId);
+    setError('');
+    setNotice('');
+    try {
+      const res = await verifyCustodyCredentialVp(req.requestId, actor);
+      if (res.status === 'VERIFIED') {
+        setNotice('Verifiable presentation verified.');
+      } else {
+        setError(res.reason ?? `Verification status: ${res.status}`);
+      }
+      await onChanged();
+    } catch (cause) {
+      setError(reportError(cause, 'Could not verify presentation.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <Card>
+      <div style={{ display: 'grid', gap: '0.85rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+          <h3 style={{ margin: 0, fontSize: '1rem' }}>
+            Custody &amp; Ingredient VP Requests ({direction === 'received' ? 'Received' : 'Sent'})
+          </h3>
+          <Badge variant="default" label={`${requests.length}`} />
+        </div>
+        {loadError && <Alert type="warning" message={loadError} />}
+        {notice && <Alert type="success" message={notice} />}
+        {error && <Alert type="error" message={error} />}
+        <div style={{ display: 'grid', gap: '0.75rem' }}>
+          {requests.map((req) => {
+            const isHolder = same(req.holderWallet, actor);
+            const isRequester = same(req.requester, actor);
+            const reviewing = activeId === req.requestId && material !== null;
+            const availableKeys = reviewing ? Object.keys(material.claims ?? {}) : [];
+            const alwaysClaims: readonly string[] =
+              req.credentialKind === 'INGREDIENT_BATCH'
+                ? INGREDIENT_ALWAYS_CLAIMS
+                : COMPANY_ALWAYS_CLAIMS;
+
+            return (
+              <div
+                key={req.requestId}
+                style={{
+                  border: '1px solid var(--c-border)',
+                  borderRadius: '10px',
+                  background: 'var(--c-surface2)',
+                  padding: '0.85rem 1rem',
+                  display: 'grid',
+                  gap: '0.6rem',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'flex-start',
+                    gap: '0.5rem',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ display: 'grid', gap: '0.2rem' }}>
+                    <strong>
+                      {req.credentialKind === 'INGREDIENT_BATCH'
+                        ? 'Ingredient Batch VC'
+                        : 'Company Role VC'}{' '}
+                      · {RESOURCE_TYPE_LABELS[req.resourceType] ?? formatRole(req.resourceType)}
+                    </strong>
+                    <span style={{ fontSize: '0.84rem', color: 'var(--c-text2)' }}>
+                      {isHolder
+                        ? `Requested by ${formatRole(req.requesterRole)} (${req.requester.slice(0, 8)}…${req.requester.slice(-6)})`
+                        : `Holder: ${formatRole(req.holderRole)} (${req.holderWallet.slice(0, 8)}…${req.holderWallet.slice(-6)})`}
+                    </span>
+                  </div>
+                  <Badge
+                    variant={vpStatusVariant(req.status)}
+                    label={friendlyCredentialStatus(req.status) ?? req.status}
+                  />
+                </div>
+                <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text)' }}>{req.purpose}</p>
+                {req.requestedClaims.length > 0 && (
+                  <p style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--c-text2)' }}>
+                    Requested claims:{' '}
+                    {req.requestedClaims.map((c) => vpClaimLabel(req.credentialKind, c)).join(', ')}
+                  </p>
+                )}
+
+                {reviewing && (
+                  <div
+                    style={{
+                      border: '1px solid var(--c-border)',
+                      borderRadius: '8px',
+                      background: 'var(--c-surface)',
+                      padding: '0.75rem',
+                      display: 'grid',
+                      gap: '0.6rem',
+                    }}
+                  >
+                    <strong style={{ fontSize: '0.875rem' }}>Select claims to disclose</strong>
+                    <div style={{ display: 'grid', gap: '0.35rem' }}>
+                      {availableKeys.map((key) => {
+                        const required =
+                          req.requestedClaims.includes(key) || alwaysClaims.includes(key);
+                        const checked = required || selectedClaims.includes(key);
+                        const formattedValue =
+                          formatStructuredClaimValue(key, material.claims[key]) ?? '';
+                        return (
+                          <label
+                            key={key}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '0.45rem',
+                              fontSize: '0.84rem',
+                              cursor: required ? 'default' : 'pointer',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={required}
+                              onChange={() =>
+                                setSelectedClaims((prev) =>
+                                  prev.includes(key)
+                                    ? prev.filter((item) => item !== key)
+                                    : [...prev, key],
+                                )
+                              }
+                            />
+                            <span>
+                              {vpClaimLabel(req.credentialKind, key)}: {formattedValue}
+                              {required ? ' (required)' : ''}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <Btn
+                        size="sm"
+                        loading={busyId === req.requestId}
+                        disabled={busyId !== null}
+                        onClick={() => void handleApprove(req)}
+                      >
+                        Approve &amp; disclose
+                      </Btn>
+                      <Btn
+                        size="sm"
+                        variant="danger"
+                        disabled={busyId !== null}
+                        onClick={() => void handleReject(req)}
+                      >
+                        Reject
+                      </Btn>
+                      <Btn
+                        size="sm"
+                        variant="outline"
+                        disabled={busyId !== null}
+                        onClick={() => {
+                          setActiveId(null);
+                          setMaterial(null);
+                        }}
+                      >
+                        Cancel
+                      </Btn>
+                    </div>
+                  </div>
+                )}
+
+                {!reviewing && (
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    {isHolder && req.status === 'REQUESTED' && (
+                      <>
+                        <Btn
+                          size="sm"
+                          loading={busyId === req.requestId}
+                          disabled={busyId !== null}
+                          onClick={() => void openReview(req)}
+                        >
+                          Review &amp; respond
+                        </Btn>
+                        <Btn
+                          size="sm"
+                          variant="danger"
+                          disabled={busyId !== null}
+                          onClick={() => void handleReject(req)}
+                        >
+                          Reject
+                        </Btn>
+                      </>
+                    )}
+                    {isRequester && req.status === 'SUBMITTED' && (
+                      <Btn
+                        size="sm"
+                        loading={busyId === req.requestId}
+                        disabled={busyId !== null}
+                        onClick={() => void handleVerify(req)}
+                      >
+                        Verify VP
+                      </Btn>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </Card>
+  );
 }

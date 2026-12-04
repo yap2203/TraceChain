@@ -56,6 +56,8 @@ import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { proofStatusLabel, proofStatusVariant } from './DeliveryIdentityPanel';
 import { custodyRows } from './custody-rows';
+import { OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
+import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const local = (offset = 0) => {
   const date = new Date(Date.now() + offset);
@@ -132,6 +134,7 @@ function CustodyRequestDetail({
   run,
   setNotice,
   locationLabel,
+  onChanged,
 }: {
   offer: CustodyOffer;
   role: WorkspaceRole;
@@ -143,8 +146,11 @@ function CustodyRequestDetail({
   run: (key: string, action: () => Promise<void>) => Promise<void>;
   setNotice: (value: string) => void;
   locationLabel: (location: string) => string;
+  onChanged?: () => Promise<unknown> | void;
 }) {
   const navigate = useNavigate();
+  const [attachCompanyVc, setAttachCompanyVc] = useState(false);
+  const [distributorCredentialId, setDistributorCredentialId] = useState<string | null>(null);
   const [proof, setProof] = useState<{ status: string; expiresAt?: number }>(),
     [proofError, setProofError] = useState('');
   const loadProof = useCallback(async () => {
@@ -174,6 +180,12 @@ function CustodyRequestDetail({
   const atLocal = (seconds?: number) => (seconds ? local(seconds * 1000 - Date.now()) : '');
   const [vehicle, setVehicle] = useState(offer.vehicle ?? ''),
     [eta, setEta] = useState(atLocal(offer.expectedAt));
+  useEffect(() => {
+    setAttachCompanyVc(false);
+    setDistributorCredentialId(null);
+    setVehicle(offer.vehicle ?? '');
+    setEta(atLocal(offer.expectedAt));
+  }, [offer.offerId]);
   useEffect(() => {
     if (offer.pickupAt) setPickup(atLocal(offer.pickupAt));
   }, [offer.offerId, offer.pickupAt]);
@@ -427,6 +439,15 @@ function CustodyRequestDetail({
                   error={etaError}
                   hint="Shared with the sender. The handoff time is recorded when the sender confirms it."
                 />
+                {offer.status === 'REQUESTED' && (
+                  <OptionalCompanyVcSelector
+                    attach={attachCompanyVc}
+                    onChange={(attach, credentialId) => {
+                      setAttachCompanyVc(attach);
+                      setDistributorCredentialId(attach ? credentialId : null);
+                    }}
+                  />
+                )}
                 <div className="workspace-decision-actions">
                   {offer.status === 'REQUESTED' && (
                     <Btn
@@ -453,6 +474,9 @@ function CustodyRequestDetail({
                           pickupAt: Math.floor(Date.parse(pickup) / 1000),
                           vehicle: vehicle.trim(),
                           expectedAt: Math.floor(Date.parse(eta) / 1000),
+                          ...(offer.status === 'REQUESTED' && distributorCredentialId
+                            ? { distributorCredentialId }
+                            : {}),
                         });
                         setNotice(
                           rearranging
@@ -485,6 +509,15 @@ function CustodyRequestDetail({
             )}
           </section>
         </div>
+        <CredentialPanelWithModal
+          resourceType="CUSTODY_OFFER"
+          resourceId={offer.offerId}
+          batchId={offer.batchId}
+          actor={actor}
+          actorRole={role.toUpperCase()}
+          panel={offer.credentialPanel}
+          onChanged={onChanged}
+        />
         <div className="workspace-custody-detail__technical">
           <TechnicalDetails
             fields={[
@@ -527,6 +560,8 @@ export function CustodyOffersWorkspace({
     [quantity, setQuantity] = useState(''),
     [deadline, setDeadline] = useState(''),
     [pickup, setPickup] = useState('');
+  const [attachCompanyVc, setAttachCompanyVc] = useState(false);
+  const [supplierCredentialId, setSupplierCredentialId] = useState<string | null>(null);
   const requestedBatchId = params.get('batchId') ?? '';
   const preselectedBatch = useRef('');
   useEffect(() => {
@@ -802,6 +837,7 @@ export function CustodyOffersWorkspace({
           run={run}
           setNotice={setNotice}
           locationLabel={label}
+          onChanged={load}
         />
       ) : (
         <>
@@ -943,6 +979,20 @@ export function CustodyOffersWorkspace({
                   }
                 />
               </div>
+              <div style={{ display: 'grid', gap: '0.65rem', marginTop: '0.75rem' }}>
+                {kind === 1 && (
+                  <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
+                    The selected batch&apos;s Ingredient Batch VC reference is mandatory and included automatically.
+                  </p>
+                )}
+                <OptionalCompanyVcSelector
+                  attach={attachCompanyVc}
+                  onChange={(attach, credentialId) => {
+                    setAttachCompanyVc(attach);
+                    setSupplierCredentialId(attach ? credentialId : null);
+                  }}
+                />
+              </div>
               <div className="action-row">
                 <Btn
                   icon={<Send size={16} />}
@@ -967,6 +1017,7 @@ export function CustodyOffersWorkspace({
                         toLocation: warehouse,
                         distributor: chosenWarehouse!.distributor,
                         expiresAt: Math.floor(Date.parse(deadline) / 1000),
+                        ...(supplierCredentialId ? { supplierCredentialId } : {}),
                       });
                       setParams({ offerId: result.offer.offerId });
                       setNotice('Offer sent. No stock moves until physical handoff is confirmed.');

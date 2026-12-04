@@ -71,6 +71,7 @@ import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
 import { IngredientCredentialPanel, ProductCredentialPanel } from './ProductCredentialPanel';
 import { OptionalCompanyVcSection } from './OptionalCompanyVcSection';
+import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import { attachCompanyCredential } from './orders.api';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { ManufacturerIngredientOrderDetail } from './ManufacturerIngredientOrderDetail';
@@ -1039,17 +1040,32 @@ export function OrdersPage({
                   </OrderDetailRegion>
                 )}
                 <OrderDetailRegion area="credential">
-                  <OptionalCompanyVcSection
-                    key={`attach-order-${order.orderId}`}
-                    resourceType="ORDER"
-                    resourceId={order.orderId}
-                    actor={data.actor}
-                    credentials={order.companyCredentials}
-                    onAttached={async () => {
-                      await load();
-                    }}
-                    onRequestVp={() => setCompanyRequestOpen(true)}
-                  />
+                  {order.credentialPanel ? (
+                    <CredentialPanelWithModal
+                      key={`attach-order-${order.orderId}`}
+                      resourceType="ORDER"
+                      resourceId={order.orderId}
+                      batchId={order.requestedBatch ?? order.proposedBatch ?? item?.batches?.[0]}
+                      actor={data.actor}
+                      actorRole={role.toUpperCase()}
+                      panel={order.credentialPanel}
+                      onChanged={async () => {
+                        await load();
+                      }}
+                    />
+                  ) : (
+                    <OptionalCompanyVcSection
+                      key={`attach-order-${order.orderId}`}
+                      resourceType="ORDER"
+                      resourceId={order.orderId}
+                      actor={data.actor}
+                      credentials={order.companyCredentials}
+                      onAttached={async () => {
+                        await load();
+                      }}
+                      onRequestVp={() => setCompanyRequestOpen(true)}
+                    />
+                  )}
                 </OrderDetailRegion>
                 {order.custodyOrder && !manufacturerIngredientDetail && (
                   <OrderDetailRegion area="action">

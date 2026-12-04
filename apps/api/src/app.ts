@@ -106,6 +106,7 @@ import { EthersOrdersGateway } from './modules/orders/orders.gateway.js';
 import { createCompanyCredentialResolver } from './modules/orders/company-credential-attachment.js';
 import { ReadModelGateway } from './modules/orders/read-model.js';
 import { OrdersService } from './modules/orders/orders.service.js';
+import { CustodyCredentialVpService } from './modules/orders/custody-credential-vp.js';
 import { createOrdersRouter } from './modules/orders/orders.routes.js';
 import { ProductTraceabilityController } from './modules/product-traceability/product-traceability.controller.js';
 import { EthersProductTraceabilityGateway } from './modules/product-traceability/product-traceability.gateway.js';
@@ -564,17 +565,42 @@ export function createApp({
   ingredientCredentialService.configureBatchRuntime(batchRuntime);
   resolveOrders = () => {
     if (!ordersService) {
+      const ordersGateway = resolveOrdersGateway();
+      const ordersFlowRepo = new JsonProductionFlowRepository(
+        didCommStorage.productionWorkflowStorePath,
+      );
+      const ingredientBatchRepo = new JsonIngredientBatchWorkflowRepository(
+        loadCredentialStoragePaths().ingredientWorkflowStorePath,
+      );
+      const custodyCredentialVp = new CustodyCredentialVpService({
+        authService: resolvedAuthService,
+        gateway: ordersGateway,
+        contentStore: lazyCredentialContentStore,
+        repository: ordersFlowRepo,
+        ingredientRecords: ingredientBatchRepo,
+        companyRoleRepository: lazyIssuanceRepository,
+        references: companyProofReferences(),
+        agentProvider: defaultSsi.agentProvider,
+        trustedAuthorityDid: async () => {
+          const alias = defaultSsi.authorityDidAlias;
+          const agent = await defaultSsi.agentProvider();
+          return (
+            await agent.didManagerGetByAlias({
+              alias: typeof alias === 'function' ? alias() : alias,
+            })
+          ).did;
+        },
+        ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
+      });
       ordersService = new OrdersService(
         resolvedAuthService,
-        resolveOrdersGateway(),
+        ordersGateway,
         lazyCredentialContentStore,
-        new JsonProductionFlowRepository(didCommStorage.productionWorkflowStorePath),
+        ordersFlowRepo,
         resolvedProductionFlowService,
         didCommService,
         stakeholderDirectory,
-        new JsonIngredientBatchWorkflowRepository(
-          loadCredentialStoragePaths().ingredientWorkflowStorePath,
-        ),
+        ingredientBatchRepo,
         companyApplicationMetadata,
         {
           read: async (applicationId, applicantWallet) => {
@@ -603,6 +629,7 @@ export function createApp({
         },
         productCredentialService,
         ingredientCredentialService,
+        custodyCredentialVp,
       );
     }
     return ordersService;

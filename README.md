@@ -347,6 +347,12 @@ Participating companies can optionally attach their registered Company Role VC (
 | -------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------- |
 | `POST /api/orders/prepare` (`attach-company-credential`) | Participating company     | Prepare `SupplyChainOrders.attachCompanyCredential` for Order, Shipment, or Pos  |
 | `POST /api/custody-transfers/transactions/attach-credential` | Transfer participant  | Prepare `CustodyTransfer.attachTransferCredential` for Sender or Recipient       |
+| `GET /api/orders/credential-vp`                          | Participant               | List Custody/Order VP requests and disclosed-only verified claims                |
+| `POST /api/orders/credential-vp/request`                 | Authorized requester      | Prepare `CompanyProofRegistry.request` for Company Role or Ingredient Batch VP   |
+| `GET /api/orders/credential-vp/:requestId/material`      | Credential holder         | Fetch SD-JWT presentation material for selective disclosure                      |
+| `POST /api/orders/credential-vp/:requestId/respond`      | Credential holder         | Verify holder `TRACECHAIN_EIP712_VP_V1` + SD-JWT and prepare `respond` tx        |
+| `POST /api/orders/credential-vp/:requestId/verify`       | Requester                 | Verify submitted VP against `CredentialRegistry` & prepare `review` acceptance   |
+| `POST /api/orders/credential-vp/:requestId/reject`       | Credential holder         | Prepare `CompanyProofRegistry.review(requestId, true)` decline tx                |
 
 ## Smart contracts
 
@@ -354,9 +360,9 @@ Sepolia uses ten contracts: `StakeholderRegistry`, `CredentialRegistry`, `Compan
 `EvidenceRegistry`, `IngredientRegistry`, `ProductRegistry`, `CustodyTransfer` and
 `SupplyChainOrders`, plus `IngredientDelivery` and `ProductDelivery`, which are created automatically.
 Changing a contract requires a new deployment. Product credential support changed `CredentialRegistry`
-and the `StakeholderRegistry` defaults, and universal credential attachments extended
-`CompanyProofRegistry` (`attachCredential`, `removeAttachment`, `getAttachment`), so suites deployed
-from earlier code must be redeployed to use them.
+and the `StakeholderRegistry` defaults, and optional Company Role VC attachment extended
+`SupplyChainOrders`, `IngredientDelivery`, `CustodyTransfer`, `CredentialRegistry`, and `StakeholderRegistry`,
+so suites deployed from earlier code must be redeployed to use them.
 See the [contract reference](packages/contracts/README.md).
 
 ## Repository structure

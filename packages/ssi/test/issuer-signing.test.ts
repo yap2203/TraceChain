@@ -14,6 +14,8 @@ import {
   issueIngredientOrderSdJwt,
   issueIngredientSdJwt,
   issueProductSdJwt,
+  presentIngredientSdJwt,
+  readIngredientSdJwtClaims,
   verifyBatchSdJwt,
   verifyIssuedCompanyWalletAttestation,
   verifyIssuedIngredientOrderSdJwt,
@@ -347,4 +349,14 @@ it('rejects a company wallet attestation from another issuer', async () => {
   await expect(
     verifyIssuedCompanyWalletAttestation(agent, credentials['company identity'], otherDid, now + 1),
   ).rejects.toThrow('Untrusted company identity credential issuer.');
+});
+
+it('presents only the requested selective claims from an ingredient SD-JWT', async () => {
+  const presentation = await presentIngredientSdJwt(credentials['ingredient batch'], [
+    'countryOfOrigin',
+  ]);
+  const claims = await readIngredientSdJwtClaims(presentation);
+  expect(claims.countryOfOrigin).toBe('Ghana');
+  expect(claims.batchId).toBeTypeOf('string');
+  expect(claims.exactSourceFacility).toBeUndefined();
 });

@@ -10,6 +10,9 @@ const api = vi.hoisted(() => ({
   prepare: vi.fn(),
   sign: vi.fn(),
   identity: vi.fn(),
+  requestVp: vi.fn(),
+  verifyVp: vi.fn(),
+  companyIdentity: vi.fn(),
 }));
 vi.mock('./orders.api', () => ({
   getCustodyOffers: api.list,
@@ -18,6 +21,12 @@ vi.mock('./orders.api', () => ({
   actCustodyOffer: api.act,
   prepareCustodyOffer: api.prepare,
   deliveryIdentity: api.identity,
+  requestCustodyCredentialVp: api.requestVp,
+  verifyCustodyCredentialVp: api.verifyVp,
+  attachCompanyCredential: vi.fn(),
+}));
+vi.mock('../auth/auth.api', () => ({
+  getMyCompanyIdentity: api.companyIdentity,
 }));
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: api.sign,
@@ -78,6 +87,7 @@ beforeEach(() => {
     return { offer };
   });
   api.prepare.mockResolvedValue({ transaction: { to: 'registry' }, resultId: 'shipment' });
+  api.companyIdentity.mockRejectedValue(new Error('No active Company Role VC'));
   api.sign.mockResolvedValue({});
   api.identity.mockResolvedValue({ status: 'NOT_REQUESTED' });
 });
@@ -466,4 +476,322 @@ it('pre-selects the batch from ?batchId= when navigating from My ingredients', a
 
   expect(await screen.findByText(/Organic Cocoa/)).toBeTruthy();
   expect(screen.getByText(/New custody offer/)).toBeTruthy();
+});
+
+it('allows Supplier to create a custody offer with or without attaching Company Role VC', async () => {
+  cleanup();
+  const batchId = '0x' + 'aa'.repeat(32);
+  const fromLoc = '0x' + 'bb'.repeat(32);
+  const warehouseLoc = '0x' + 'cc'.repeat(32);
+  const supplierWallet = '0x1111111111111111111111111111111111111111';
+  const credId = '0x' + 'dd'.repeat(32);
+
+  api.companyIdentity.mockResolvedValue({
+    identity: {
+      companyName: 'Cocoa Co',
+      role: 'SUPPLIER',
+      companyRegistrationNumber: 'REG-1',
+      issuerName: 'Trace Authority',
+      issuerDid: 'did:ethr:authority',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+      expiresAt: '2027-01-01T00:00:00.000Z',
+      associatedWallet: supplierWallet,
+      subjectDid: 'did:ethr:supplier',
+      lifecycleStatus: 'ACTIVE',
+      registryCredentialId: credId,
+    },
+  });
+  api.list.mockResolvedValue({ offers: [] });
+  api.orders.mockResolvedValue({
+    actor: supplierWallet,
+    role: 'SUPPLIER',
+    catalogue: [
+      {
+        itemId: 'item-1',
+        kind: 1,
+        active: true,
+        seller: supplierWallet,
+        name: 'Organic Cocoa',
+        unit: 'kg',
+        batches: [batchId],
+        batchDetails: [{ batchId, status: 1, supplierAvailable: '120', expiresAt: 2_000_000_000 }],
+      },
+    ],
+    locations: [{ company: supplierWallet, location: fromLoc, label: 'Farm A', address: '1 Road' }],
+    orders: [],
+    logistics: {
+      warehouses: [{ location: warehouseLoc, name: 'Hub 1', distributor, distributorName: 'Dist Co' }],
+      positions: [],
+      productStock: [],
+      shipments: [],
+    },
+  });
+  api.create.mockResolvedValue({
+    offer: {
+      offerId,
+      kind: 1,
+      batchId,
+      quantity: '10',
+      unit: 'kg',
+      sender: supplierWallet,
+      distributor,
+      senderName: 'Cocoa Co',
+      distributorName: 'Dist Co',
+      itemName: 'Organic Cocoa',
+      fromLocation: fromLoc,
+      toLocation: warehouseLoc,
+      expiresAt: Math.floor(Date.now() / 1000) + 86400,
+      status: 'REQUESTED',
+    },
+  });
+
+  render(
+    <MemoryRouter initialEntries={[`/supplier/transfers?batchId=${batchId}`]}>
+      <CustodyOffersWorkspace role="supplier" />
+    </MemoryRouter>,
+  );
+
+  expect(
+    await screen.findByText(/Ingredient Batch VC reference is mandatory and included automatically/i),
+  ).toBeTruthy();
+  const attachRadio = await screen.findByLabelText('Attach Company Role VC');
+
+  // Fill required fields
+  fireEvent.click(screen.getByRole('button', { name: /Choose pickup location/i }));
+  fireEvent.click(await screen.findByText('Farm A'));
+  fireEvent.click(screen.getByRole('button', { name: /Use this location/i }));
+
+  fireEvent.click(screen.getByRole('button', { name: /Choose warehouse/i }));
+  fireEvent.click(await screen.findByText('Hub 1'));
+  fireEvent.click(screen.getByRole('button', { name: /Use this warehouse/i }));
+
+  fireEvent.change(screen.getByLabelText(/Quantity/i), { target: { value: '10' } });
+  const futureDate = new Date(Date.now() + 3600_000);
+  futureDate.setMinutes(futureDate.getMinutes() - futureDate.getTimezoneOffset());
+  fireEvent.change(screen.getByLabelText(/Offer expiry/i), {
+    target: { value: futureDate.toISOString().slice(0, 16) },
+  });
+
+  // Attach Company Role VC and submit
+  fireEvent.click(attachRadio);
+  fireEvent.click(screen.getByRole('button', { name: /Send custody offer/i }));
+
+  await waitFor(() =>
+    expect(api.create).toHaveBeenCalledWith(
+      expect.objectContaining({ supplierCredentialId: credId }),
+    ),
+  );
+});
+
+it('supports Distributor accept with Company Role VC, VP request, VP verify, and disclosed-only preview modal', async () => {
+  cleanup();
+  const distCredId = '0x' + 'ee'.repeat(32);
+  const vpReqId = '0x' + 'ff'.repeat(32);
+  api.companyIdentity.mockResolvedValue({
+    identity: {
+      companyName: 'Dist Co',
+      role: 'DISTRIBUTOR',
+      companyRegistrationNumber: 'REG-2',
+      issuerName: 'Trace Authority',
+      issuerDid: 'did:ethr:authority',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+      expiresAt: '2027-01-01T00:00:00.000Z',
+      associatedWallet: distributor,
+      subjectDid: 'did:ethr:distributor',
+      lifecycleStatus: 'ACTIVE',
+      registryCredentialId: distCredId,
+    },
+  });
+  api.identity.mockResolvedValue({ status: 'NOT_REQUESTED', expiresAt: 0 });
+  api.requestVp.mockResolvedValue({ requestId: vpReqId, expiresAt: Math.floor(Date.now() / 1000) + 3600 });
+  api.verifyVp.mockResolvedValue({ requestId: vpReqId, status: 'VERIFIED', disclosedClaims: { countryOfOrigin: 'Ghana' } });
+
+  offer.credentialPanel = {
+    counts: { attached: 1, pendingVp: 0, verified: 0 },
+    items: [
+      {
+        id: 'ingredient:actual-batch',
+        credentialKind: 'INGREDIENT_BATCH',
+        label: 'Ingredient Batch Credential',
+        holderWallet: sender,
+        holderRole: 'SUPPLIER',
+        mandatory: true,
+        attached: true,
+        credentialId: '0x' + '11'.repeat(32),
+        attachmentStatus: 'ACTIVE',
+        vpStatus: 'NOT_REQUESTED',
+      },
+      {
+        id: `company:supplier:${sender}`,
+        credentialKind: 'COMPANY_ROLE',
+        label: 'Supplier Company Role',
+        holderWallet: sender,
+        holderRole: 'SUPPLIER',
+        mandatory: false,
+        attached: true,
+        credentialId: '0x' + '22'.repeat(32),
+        attachmentStatus: 'ACTIVE',
+        vpRequestId: vpReqId,
+        vpStatus: 'SUBMITTED',
+      },
+      {
+        id: `company:distributor:${distributor}`,
+        credentialKind: 'COMPANY_ROLE',
+        label: 'Distributor Company Role',
+        holderWallet: distributor,
+        holderRole: 'DISTRIBUTOR',
+        mandatory: false,
+        attached: true,
+        credentialId: distCredId,
+        attachmentStatus: 'ACTIVE',
+        vpStatus: 'VERIFIED',
+        disclosedClaims: { companyName: 'Disclosed Dist Co' },
+      },
+    ],
+  };
+
+  render(
+    <MemoryRouter initialEntries={[`/distributor/intake?offerId=${offerId}`]}>
+      <CustodyOffersWorkspace role="distributor" receiver />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText('Credential Attachments')).toBeTruthy();
+
+  // 1. Request VP on Ingredient Batch
+  fireEvent.click(screen.getByRole('button', { name: 'Request VP' }));
+  expect(await screen.findByText(/Request VP · Ingredient Batch Credential/i)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Send VP request' }));
+  await waitFor(() =>
+    expect(api.requestVp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resourceType: 'CUSTODY_OFFER',
+        resourceId: offerId,
+        credentialKind: 'INGREDIENT_BATCH',
+      }),
+      distributor,
+    ),
+  );
+
+  // 2. Verify VP on SUBMITTED Supplier Company Role
+  fireEvent.click(screen.getByRole('button', { name: 'Verify VP' }));
+  await waitFor(() => expect(api.verifyVp).toHaveBeenCalledWith(vpReqId, distributor));
+
+  // 3. Preview credential opens modal with ONLY disclosedClaims
+  fireEvent.click(screen.getByRole('button', { name: 'Preview credential' }));
+  expect(await screen.findByText('Verified Credential Document')).toBeTruthy();
+  expect(screen.getByText('Disclosed Dist Co')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+  // 4. Accept offer with optional Company Role VC
+  fireEvent.click(await screen.findByLabelText('Attach Company Role VC'));
+  const futurePickup = new Date(Date.now() + 3600_000);
+  futurePickup.setMinutes(futurePickup.getMinutes() - futurePickup.getTimezoneOffset());
+  const futureEta = new Date(Date.now() + 7200_000);
+  futureEta.setMinutes(futureEta.getMinutes() - futureEta.getTimezoneOffset());
+
+  fireEvent.change(screen.getByLabelText(/Planned custody pickup/i), {
+    target: { value: futurePickup.toISOString().slice(0, 16) },
+  });
+  fireEvent.change(screen.getByLabelText(/Pickup vehicle registration/i), {
+    target: { value: 'TRUCK-01' },
+  });
+  fireEvent.change(screen.getByLabelText(/Expected warehouse arrival/i), {
+    target: { value: futureEta.toISOString().slice(0, 16) },
+  });
+  fireEvent.click(screen.getByRole('button', { name: /Accept with pickup arrangement/i }));
+
+  await waitFor(() =>
+    expect(api.act).toHaveBeenCalledWith(
+      offerId,
+      expect.objectContaining({
+        action: 'accept',
+        distributorCredentialId: distCredId,
+      }),
+    ),
+  );
+});
+
+it('pairs registrationCountry with companyRegistrationNumber and enforces 7-day max VP expiry', async () => {
+  cleanup();
+  api.identity.mockResolvedValue({ status: 'NOT_REQUESTED', expiresAt: 0 });
+  api.requestVp.mockResolvedValue({
+    requestId: '0x' + 'aa'.repeat(32),
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  });
+
+  offer.credentialPanel = {
+    counts: { attached: 1, pendingVp: 0, verified: 0 },
+    items: [
+      {
+        id: `company:supplier:${sender}`,
+        credentialKind: 'COMPANY_ROLE',
+        label: 'Supplier Company Role',
+        holderWallet: sender,
+        holderRole: 'SUPPLIER',
+        mandatory: false,
+        attached: true,
+        credentialId: '0x' + '22'.repeat(32),
+        attachmentStatus: 'ACTIVE',
+        vpStatus: 'NOT_REQUESTED',
+      },
+    ],
+  };
+
+  render(
+    <MemoryRouter initialEntries={[`/distributor/intake?offerId=${offerId}`]}>
+      <CustodyOffersWorkspace role="distributor" receiver />
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Request VP' }));
+  expect(await screen.findByText(/Request VP · Supplier Company Role/i)).toBeTruthy();
+
+  const regNoCheckbox = screen.getByLabelText('Company registration number') as HTMLInputElement;
+  const regCountryCheckbox = screen.getByLabelText('Registration country') as HTMLInputElement;
+  expect(regNoCheckbox.checked).toBe(true);
+  expect(regCountryCheckbox.checked).toBe(true);
+
+  // Unchecking companyRegistrationNumber also unchecks registrationCountry
+  fireEvent.click(regNoCheckbox);
+  expect(regNoCheckbox.checked).toBe(false);
+  expect(regCountryCheckbox.checked).toBe(false);
+
+  // Re-checking registrationCountry also re-checks companyRegistrationNumber
+  fireEvent.click(regCountryCheckbox);
+  expect(regNoCheckbox.checked).toBe(true);
+  expect(regCountryCheckbox.checked).toBe(true);
+
+  // Setting expiry > 7 days ahead shows validation error and disables Send
+  const tooFar = new Date(Date.now() + 8 * 24 * 60 * 60 * 1000);
+  tooFar.setMinutes(tooFar.getMinutes() - tooFar.getTimezoneOffset());
+  fireEvent.change(screen.getByLabelText(/Request expiry/i), {
+    target: { value: tooFar.toISOString().slice(0, 16) },
+  });
+  expect(await screen.findByText('Request expiry can be at most 7 days ahead.')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Send VP request' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('omits the Ingredient Batch VC notice for Manufacturer product custody offers', async () => {
+  cleanup();
+  api.list.mockResolvedValue({ offers: [] });
+  api.orders.mockResolvedValue({
+    actor: sender,
+    role: 'MANUFACTURER',
+    orders: [],
+    catalogue: [],
+    locations: [],
+    logistics: { warehouses: [] },
+  });
+
+  render(
+    <MemoryRouter>
+      <CustodyOffersWorkspace role="manufacturer" />
+    </MemoryRouter>,
+  );
+
+  await screen.findByText('New custody offer');
+  expect(
+    screen.queryByText(/Ingredient Batch VC reference is mandatory and included automatically/i),
+  ).toBeNull();
 });

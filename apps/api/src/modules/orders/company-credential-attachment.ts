@@ -1,4 +1,3 @@
-import { companyRoleCredentialSchema } from '@tracechain/ssi';
 import { getAddress, ZeroHash } from 'ethers';
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
 import type { OrdersGateway } from './orders.gateway.js';
@@ -16,13 +15,9 @@ export interface AttachedCompanyCredentialView {
   credentialId: string | null;
   attached: boolean;
   status: AttachedCredentialStatus | null;
-  companyName?: string;
-  registrationNumber?: string;
-  companyRole?: string;
   issuer?: string;
   issuedAt?: string;
   expiresAt?: string;
-  did?: string;
 }
 
 const ZERO_BYTES32 = ZeroHash.toLowerCase();
@@ -42,7 +37,7 @@ function mapOnChainStatus(
 
 export function createCompanyCredentialResolver(
   gateway: Pick<OrdersGateway, 'read'>,
-  store?: Pick<CredentialContentStore, 'retrieveAndDecrypt'>,
+  _store?: Pick<CredentialContentStore, 'retrieveAndDecrypt'>,
 ) {
   const cache = new Map<string, Promise<AttachedCompanyCredentialView>>();
 
@@ -89,36 +84,9 @@ export function createCompanyCredentialResolver(
           nowSeconds,
         );
 
-        let companyName: string | undefined;
-        let registrationNumber: string | undefined;
-        let companyRole: string | undefined;
-        let issuer = typeof record.issuer === 'string' ? record.issuer : undefined;
-        let issuedAt = issuedAtNum > 0 ? new Date(issuedAtNum * 1000).toISOString() : undefined;
-        let expiresAt = expiresAtNum > 0 ? new Date(expiresAtNum * 1000).toISOString() : undefined;
-        let did: string | undefined;
-
-        const cid = typeof record.encryptedCid === 'string' ? record.encryptedCid.trim() : '';
-        if (cid && store?.retrieveAndDecrypt) {
-          try {
-            const decrypted = await store.retrieveAndDecrypt(cid);
-            const parsed = companyRoleCredentialSchema.safeParse(JSON.parse(decrypted));
-            if (parsed.success) {
-              const vc = parsed.data;
-              companyName = vc.credentialSubject.companyName;
-              registrationNumber = vc.credentialSubject.companyRegistrationNumber;
-              companyRole = vc.credentialSubject.role;
-              did = vc.credentialSubject.id;
-              issuer =
-                typeof vc.issuer === 'string'
-                  ? vc.issuer
-                  : `${vc.issuer.name} (${vc.issuer.id})`;
-              issuedAt = vc.issuanceDate;
-              expiresAt = vc.expirationDate;
-            }
-          } catch {
-            // Keep on-chain metadata when encrypted VC payload cannot be decrypted.
-          }
-        }
+        const issuer = typeof record.issuer === 'string' ? record.issuer : undefined;
+        const issuedAt = issuedAtNum > 0 ? new Date(issuedAtNum * 1000).toISOString() : undefined;
+        const expiresAt = expiresAtNum > 0 ? new Date(expiresAtNum * 1000).toISOString() : undefined;
 
         return {
           wallet: normalizedWallet,
@@ -126,13 +94,9 @@ export function createCompanyCredentialResolver(
           credentialId,
           attached: true,
           status,
-          ...(companyName ? { companyName } : {}),
-          ...(registrationNumber ? { registrationNumber } : {}),
-          ...(companyRole ? { companyRole } : {}),
           ...(issuer ? { issuer } : {}),
           ...(issuedAt ? { issuedAt } : {}),
           ...(expiresAt ? { expiresAt } : {}),
-          ...(did ? { did } : {}),
         };
       } catch {
         return {

@@ -26,7 +26,7 @@ describe('Optional Company Role VC attachment', () => {
     expect(gateway.read).not.toHaveBeenCalled();
   });
 
-  it('resolves on-chain status and decrypted Company Role VC fields when attached', async () => {
+  it('resolves public on-chain metadata without decrypting or leaking off-chain VC fields', async () => {
     const now = Math.floor(Date.now() / 1000);
     const vcPayload = {
       '@context': [
@@ -88,17 +88,21 @@ describe('Optional Company Role VC attachment', () => {
     const resolve = createCompanyCredentialResolver(gateway, store);
     const result = await resolve(SUPPLIER, 'Supplier', CRED_ID);
 
-    expect(result).toMatchObject({
+    expect(store.retrieveAndDecrypt).not.toHaveBeenCalled();
+    expect(result).toEqual({
       wallet: SUPPLIER,
       roleLabel: 'Supplier',
       credentialId: CRED_ID,
       attached: true,
       status: 'ACTIVE',
-      companyName: 'Nordic Farms Ltd',
-      registrationNumber: 'REG-9988',
-      companyRole: 'SUPPLIER',
-      did: `did:ethr:sepolia:${SUPPLIER}`,
+      issuer: OUTSIDER,
+      issuedAt: new Date((now - 100) * 1000).toISOString(),
+      expiresAt: new Date((now + 3600) * 1000).toISOString(),
     });
+    expect((result as unknown as Record<string, unknown>).registrationNumber).toBeUndefined();
+    expect((result as unknown as Record<string, unknown>).did).toBeUndefined();
+    expect((result as unknown as Record<string, unknown>).companyRole).toBeUndefined();
+    expect((result as unknown as Record<string, unknown>).companyName).toBeUndefined();
   });
 
   it('reflects REVOKED status from CredentialRegistry while preserving attachment reference', async () => {
