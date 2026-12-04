@@ -1,4 +1,4 @@
-import { CompanyRole } from '@tracechain/shared';
+import { CompanyRole, CredentialStatusCode, CredentialTypeCode } from '@tracechain/shared';
 import { getAddress } from 'ethers';
 
 import type { OnChainAuthorizationSummary } from '../auth/auth.types.js';
@@ -37,8 +37,8 @@ export class GatewayLoginAuthorizationResolver implements LoginAuthorizationReso
           if (!/^0x0{64}$/i.test(credentialState.credentialId)) {
             const credential = await this.gateway.getCredential(credentialState.credentialId);
             if (
-              credentialState.status === 1 &&
-              credential.credentialType === 1 &&
+              credentialState.status === CredentialStatusCode.ACTIVE &&
+              credential.credentialType === CredentialTypeCode.COMPANY_ROLE &&
               getAddress(credential.issuer) === administrator &&
               getAddress(credential.subject) === address &&
               credential.credentialHash.toLowerCase() ===
@@ -77,11 +77,17 @@ export class GatewayLoginAuthorizationResolver implements LoginAuthorizationReso
         return { checkedAt, role, status: 'ACTIVATION_PENDING' };
 
       const credentialState = await this.gateway.getCredentialState(stakeholder.credentialHash);
-      if (/^0x0{64}$/i.test(credentialState.credentialId) || credentialState.status === 0)
+      if (
+        /^0x0{64}$/i.test(credentialState.credentialId) ||
+        credentialState.status === CredentialStatusCode.NONE
+      )
         return { checkedAt, role, status: 'ACTIVATION_PENDING' };
-      if (credentialState.status === 2) return { checkedAt, role, status: 'SUSPENDED' };
-      if (credentialState.status === 3) return { checkedAt, role, status: 'REVOKED' };
-      if (credentialState.status !== 1) return { checkedAt, role, status: 'UNAUTHORIZED' };
+      if (credentialState.status === CredentialStatusCode.SUSPENDED)
+        return { checkedAt, role, status: 'SUSPENDED' };
+      if (credentialState.status === CredentialStatusCode.REVOKED)
+        return { checkedAt, role, status: 'REVOKED' };
+      if (credentialState.status !== CredentialStatusCode.ACTIVE)
+        return { checkedAt, role, status: 'UNAUTHORIZED' };
 
       const [credential, effectiveRole] = await Promise.all([
         this.gateway.getCredential(credentialState.credentialId),
@@ -90,7 +96,7 @@ export class GatewayLoginAuthorizationResolver implements LoginAuthorizationReso
       if (credential.expiresAt * 1_000 <= checkedAt.getTime())
         return { checkedAt, role, status: 'EXPIRED' };
       if (
-        credential.credentialType !== 1 ||
+        credential.credentialType !== CredentialTypeCode.COMPANY_ROLE ||
         getAddress(credential.subject) !== address ||
         credential.credentialHash.toLowerCase() !== stakeholder.credentialHash.toLowerCase() ||
         credential.encryptedCid !== stakeholder.credentialCid ||

@@ -1,5 +1,5 @@
 import { blockchainProvider } from './rpc-provider.js';
-import { CompanyRole } from '@tracechain/shared';
+import { CompanyRole, CredentialStatusCode } from '@tracechain/shared';
 import { Contract, getAddress, JsonRpcProvider } from 'ethers';
 
 const stakeholderRegistryAbi = [
@@ -92,7 +92,10 @@ export class EthersBlockchainAuthorizationService implements BlockchainAuthoriza
         /^0x0{64}$/i.test(credentialId)
       )
         return false;
-      return Number(await this.credentialRegistry.effectiveStatus(credentialId)) === 1;
+      return (
+        Number(await this.credentialRegistry.effectiveStatus(credentialId)) ===
+        CredentialStatusCode.ACTIVE
+      );
     } catch (error) {
       if (error instanceof BlockchainAuthorizationUnavailableError) throw error;
       throw new BlockchainAuthorizationUnavailableError(

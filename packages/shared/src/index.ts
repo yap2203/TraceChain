@@ -47,3 +47,4 @@ export { requestStatus } from './order-status.js';
 export * from './blockchain-time.js';
 export * from './operational-permissions.js';
 export * from './navigation-actions.js';
+export * from './credential-lifecycle.js';

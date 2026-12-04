@@ -1,4 +1,11 @@
-import { CompanyRole, ProductQrError, decodeProductQrPayload } from '@tracechain/shared';
+import {
+  CompanyRole,
+  ProductQrError,
+  decodeProductQrPayload,
+  CredentialTypeCode,
+  credentialLifecycle,
+  isActiveCredential,
+} from '@tracechain/shared';
 import { getAddress } from 'ethers';
 
 import type { AuthService } from '../auth/auth.service.js';
@@ -135,21 +142,17 @@ export class ProductTraceabilityService {
       const now = Math.floor(this.clock().getTime() / 1_000);
       const ingredients = validIngredients.map(({ batchId, batch, credential, reference }) => {
         const supplier = names.get(batch.supplier.toLowerCase());
-        const credentialActive = Boolean(
-          credential &&
-          credential.status === 1 &&
-          credential.expiresAt > now &&
-          credential.credentialType === 2 &&
+        const credentialActive =
+          isActiveCredential(credential, CredentialTypeCode.INGREDIENT, now) &&
           sameAddress(credential.subject, batch.supplier) &&
-          sameAddress(credential.issuer, batch.supplier),
-        );
+          sameAddress(credential.issuer, batch.supplier);
         const verified =
           batch.status === 1 &&
           batch.expiresAt > now &&
           credentialActive &&
           supplier?.role === CompanyRole.SUPPLIER;
         return {
-          credentialStatus: credentialStatus(credential?.status, credential?.expiresAt, now),
+          credentialStatus: credentialLifecycle(credential, now),
           reference: reference ?? `Ingredient ${shortIdentifier(batchId)}`,
           status: recordStatus(batch.status, batch.expiresAt, now),
           supplierName: supplier?.companyName ?? 'Verified Supplier record unavailable',
@@ -332,14 +335,6 @@ function recordStatus(status: number, expiresAt: number, now: number) {
   if (status === 2) return 'SUSPENDED';
   if (status === 3) return 'RECALLED';
   if (expiresAt <= now) return 'EXPIRED';
-  return status === 1 ? 'ACTIVE' : 'UNKNOWN';
-}
-
-function credentialStatus(status: number | undefined, expiresAt: number | undefined, now: number) {
-  if (!status) return 'MISSING';
-  if (status === 2) return 'SUSPENDED';
-  if (status === 3) return 'REVOKED';
-  if ((expiresAt ?? 0) <= now) return 'EXPIRED';
   return status === 1 ? 'ACTIVE' : 'UNKNOWN';
 }
 

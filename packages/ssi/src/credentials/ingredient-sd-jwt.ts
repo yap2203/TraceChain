@@ -11,16 +11,20 @@ import {
   ingredientAllergenSchema,
   certificationDocumentSchema,
 } from './ingredient-details.js';
-import { createHash, createPublicKey, randomBytes, verify as verifySignature } from 'node:crypto';
-
-import { SDJwtInstance, type PresentationFrame } from '@sd-jwt/core';
-import { Resolver } from 'did-resolver';
-import { bytesToBase64url, decodeJWT, extractPublicKeyBytes, verifyJWS } from 'did-jwt';
+import { SDJwtInstance } from '@sd-jwt/core';
 import { id, getAddress } from 'ethers';
-import { getResolver } from 'key-did-resolver';
 import { z } from 'zod';
 
 import type { TraceChainAgent } from '../agent/tracechain-agent.js';
+import {
+  hasher,
+  holderPublicJwk,
+  signSdJwt,
+  verifySdJwt,
+  type SdJwtIssuanceInput,
+} from './sd-jwt-core.js';
+
+export { issuerInstance, verifierInstance, selectivePresentationFrame } from './sd-jwt-core.js';
 
 export const INGREDIENT_SD_JWT_VCT_V3 = 'urn:tracechain:credential:ingredient:sd-jwt:v3';
 export const INGREDIENT_BATCH_VCT = 'urn:tracechain:credential:ingredient-batch:sd-jwt:v2';
@@ -227,13 +231,8 @@ export interface IngredientSdJwtClaims {
   supplierWallet: string;
 }
 
-export interface IssueIngredientSdJwtInput {
-  claims: IngredientSdJwtClaims;
-  expiresAt: number;
+export interface IssueIngredientSdJwtInput extends SdJwtIssuanceInput<IngredientSdJwtClaims> {
   holderDid?: string;
-  holderWallet?: string;
-  issuerDid: string;
-  issuedAt: number;
 }
 
 const selectiveClaims = [
@@ -275,10 +274,6 @@ export async function issueIngredientSdJwt(
     getAddress(input.holderWallet) !== getAddress(input.claims.supplierWallet)
   )
     throw new Error('Issuer holder wallet must match the Supplier.');
-  const issuer = await agent.didManagerGet({ did: input.issuerDid });
-  const issuerKey = issuer.keys[0];
-  if (!issuerKey) throw new Error('The Supplier issuer DID has no managed signing key.');
-  const instance = issuerInstance(agent, issuerKey.kid);
   validateCertificationDisclosure(input.claims, []);
   const payload = {
     cnf: binding,
@@ -303,10 +298,12 @@ export async function issueIngredientSdJwt(
         claim,
       ),
   );
-  return instance.issue<Record<string, unknown>>(
+  return signSdJwt(
+    agent,
+    input.issuerDid,
+    'The Supplier issuer DID has no managed signing key.',
     payload as Record<string, unknown>,
-    { _sd: disclosed } as never,
-    { header: { kid: issuerKey.kid, typ: 'dc+sd-jwt' } },
+    disclosed,
   );
 }
 
@@ -316,6 +313,8 @@ export async function verifyIngredientSdJwtPresentation(
   input: {
     audience: string;
     batchId: string;
+    /** The issuer DID the caller trusts, looked up independently of the presentation. */
+    issuerDid: string;
     nonce: string;
     now: number;
     requiredClaims: string[];
@@ -324,45 +323,50 @@ export async function verifyIngredientSdJwtPresentation(
     walletDomain?: { chainId: number; verifyingContract: string };
   },
 ) {
-  const instance = verifierInstance(agent);
   const wallet = parseWalletPresentation(presentation);
-  const result = await instance.verify(presentationSdJwt(presentation), {
-    allowedIssuerAlgorithms: ['ES256K', 'ES256K-R'],
-    ...(!wallet
-      ? {
-          allowedKeyBindingAlgorithms: ['EdDSA'],
-          expectedKeyBindingAudience: input.audience,
-          // Bound by the request deadline (and its single-use nonce), not a fixed 5 minutes.
-          ...(input.context ? {} : { keyBindingMaxAgeSeconds: 300 }),
-          keyBindingNonce: input.nonce,
-        }
-      : {}),
-    currentDate: input.now,
-    expectedVct: [
-      INGREDIENT_SD_JWT_VCT,
-      INGREDIENT_SD_JWT_VCT_V2,
-      INGREDIENT_SD_JWT_VCT_V3,
-      INGREDIENT_BATCH_VCT,
-    ],
-    requiredClaimKeys: [
-      'iss',
-      'vct',
-      'cnf',
-      'credentialId',
-      'ingredientName',
-      'batchId',
-      'supplierWallet',
-      ...input.requiredClaims.filter(
-        (claim) =>
-          ![
-            'certifications',
-            'certificationDocuments',
-            'qualityTests',
-            'qualityDocuments',
-          ].includes(claim),
-      ),
-    ],
-  });
+  const result = await verifySdJwt(
+    agent,
+    presentationSdJwt(presentation),
+    input.issuerDid,
+    'Untrusted ingredient credential issuer.',
+    {
+      allowedIssuerAlgorithms: ['ES256K', 'ES256K-R'],
+      ...(!wallet
+        ? {
+            allowedKeyBindingAlgorithms: ['EdDSA'],
+            expectedKeyBindingAudience: input.audience,
+            // Bound by the request deadline (and its single-use nonce), not a fixed 5 minutes.
+            ...(input.context ? {} : { keyBindingMaxAgeSeconds: 300 }),
+            keyBindingNonce: input.nonce,
+          }
+        : {}),
+      currentDate: input.now,
+      expectedVct: [
+        INGREDIENT_SD_JWT_VCT,
+        INGREDIENT_SD_JWT_VCT_V2,
+        INGREDIENT_SD_JWT_VCT_V3,
+        INGREDIENT_BATCH_VCT,
+      ],
+      requiredClaimKeys: [
+        'iss',
+        'vct',
+        'cnf',
+        'credentialId',
+        'ingredientName',
+        'batchId',
+        'supplierWallet',
+        ...input.requiredClaims.filter(
+          (claim) =>
+            ![
+              'certifications',
+              'certificationDocuments',
+              'qualityTests',
+              'qualityDocuments',
+            ].includes(claim),
+        ),
+      ],
+    },
+  );
   validateBatchBindings(result.payload);
   const binding = result.payload.cnf as { wallet?: string; proof?: string };
   if (wallet) {
@@ -425,29 +429,40 @@ export async function verifyIngredientSdJwtPresentation(
 export async function verifyIssuedIngredientSdJwt(
   agent: TraceChainAgent,
   credential: string,
-  input: { now: number; supplierWallet: string; propagateResolutionErrors?: boolean },
+  /** issuerDid: the issuer the caller trusts, looked up independently of the credential. */
+  input: {
+    issuerDid: string;
+    now: number;
+    supplierWallet: string;
+    propagateResolutionErrors?: boolean;
+  },
 ) {
-  const result = await verifierInstance(agent, {
-    propagateResolutionErrors: input.propagateResolutionErrors,
-  }).verify(credential, {
-    allowedIssuerAlgorithms: ['ES256K', 'ES256K-R'],
-    currentDate: input.now,
-    expectedVct: [
-      INGREDIENT_SD_JWT_VCT,
-      INGREDIENT_SD_JWT_VCT_V2,
-      INGREDIENT_SD_JWT_VCT_V3,
-      INGREDIENT_BATCH_VCT,
-    ],
-    requiredClaimKeys: [
-      'iss',
-      'vct',
-      'cnf',
-      'credentialId',
-      'ingredientName',
-      'batchId',
-      'supplierWallet',
-    ],
-  });
+  const result = await verifySdJwt(
+    agent,
+    credential,
+    input.issuerDid,
+    'Untrusted ingredient credential issuer.',
+    {
+      allowedIssuerAlgorithms: ['ES256K', 'ES256K-R'],
+      currentDate: input.now,
+      expectedVct: [
+        INGREDIENT_SD_JWT_VCT,
+        INGREDIENT_SD_JWT_VCT_V2,
+        INGREDIENT_SD_JWT_VCT_V3,
+        INGREDIENT_BATCH_VCT,
+      ],
+      requiredClaimKeys: [
+        'iss',
+        'vct',
+        'cnf',
+        'credentialId',
+        'ingredientName',
+        'batchId',
+        'supplierWallet',
+      ],
+    },
+    { propagateResolutionErrors: input.propagateResolutionErrors },
+  );
   if (String(result.payload.supplierWallet).toLowerCase() !== input.supplierWallet.toLowerCase())
     throw new Error('The SD-JWT credential belongs to a different Supplier.');
   validateBatchBindings(result.payload);
@@ -476,127 +491,10 @@ function validateBatchBindings(p: Record<string, unknown>) {
       throw new Error('Invalid registry binding.');
 }
 
-export function selectivePresentationFrame(claims: string[]) {
-  return Object.fromEntries(claims.map((claim) => [claim, true])) as PresentationFrame<
-    Record<string, unknown>
-  >;
-}
-
 export async function readIngredientSdJwtClaims(presentation: string) {
   return new SDJwtInstance<Record<string, unknown>>({ hashAlg: 'sha-256', hasher }).getClaims(
     presentationSdJwt(presentation),
   );
-}
-
-export function issuerInstance(agent: TraceChainAgent, keyRef: string) {
-  return new SDJwtInstance<Record<string, unknown>>({
-    hashAlg: 'sha-256',
-    hasher,
-    saltGenerator: (length) => randomBytes(Math.max(length, 16)).toString('base64url'),
-    signAlg: 'ES256K',
-    signer: (data) =>
-      agent.keyManagerSign({
-        algorithm: 'ES256K',
-        data,
-        encoding: 'utf-8',
-        keyRef,
-      }),
-  });
-}
-
-export function verifierInstance(
-  agent: TraceChainAgent,
-  options: { propagateResolutionErrors?: boolean } = {},
-) {
-  return new SDJwtInstance<Record<string, unknown>>({
-    hashAlg: 'sha-256',
-    hasher,
-    kbVerifier: async (data, signature, payload) => {
-      const jwk = payload.cnf?.jwk;
-      if (!jwk || jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519') return false;
-      try {
-        return verifySignature(
-          null,
-          Buffer.from(data),
-          createPublicKey({ format: 'jwk', key: jwk as JsonWebKey }),
-          Buffer.from(signature, 'base64url'),
-        );
-      } catch {
-        return false;
-      }
-    },
-    verifier: async (data, signature) => {
-      try {
-        const decoded = decodeJWT(`${data}.${signature}`);
-        const issuer = String(decoded.payload.iss ?? '');
-        const keyId = String(decoded.header.kid ?? '');
-        let methods: Array<{
-          controller: string;
-          id: string;
-          publicKeyHex: string;
-          type: string;
-        }> = [];
-        try {
-          const managed = await agent.didManagerGet({ did: issuer });
-          methods = managed.keys
-            .filter((key) => !keyId || key.kid === keyId)
-            .map((key) => ({
-              controller: issuer,
-              id: key.kid,
-              publicKeyHex: key.publicKeyHex,
-              type: 'EcdsaSecp256k1VerificationKey2019',
-            }));
-        } catch {
-          // External issuers fall back to normal DID resolution below.
-        }
-        if (methods.length === 0) {
-          let resolved;
-          try {
-            resolved = await agent.resolveDid({ didUrl: issuer });
-            if (!resolved.didDocument) throw new Error('DID unavailable');
-          } catch {
-            if (options.propagateResolutionErrors)
-              throw Object.assign(new Error('Issuer DID resolution is unavailable.'), {
-                code: 'ISSUER_DID_UNAVAILABLE',
-              });
-            return false;
-          }
-          methods = (resolved.didDocument?.verificationMethod ?? []) as typeof methods;
-        }
-        verifyJWS(`${data}.${signature}`, methods);
-        return true;
-      } catch (error) {
-        if (
-          options.propagateResolutionErrors &&
-          (error as { code?: string }).code === 'ISSUER_DID_UNAVAILABLE'
-        )
-          throw error;
-        return false;
-      }
-    },
-  });
-}
-
-export async function holderPublicJwk(holderDid: string) {
-  if (!holderDid.startsWith('did:key:')) throw new Error('A did:key holder identity is required.');
-  const resolved = await new Resolver(getResolver()).resolve(holderDid);
-  const method = resolved.didDocument?.verificationMethod?.find(
-    (candidate) =>
-      candidate.type === 'Ed25519VerificationKey2018' ||
-      candidate.type === 'Ed25519VerificationKey2020' ||
-      candidate.type === 'Multikey',
-  );
-  if (!method) throw new Error('The holder DID has no Ed25519 verification key.');
-  const { keyBytes, keyType } = extractPublicKeyBytes(method);
-  if (keyType && keyType !== 'Ed25519')
-    throw new Error('The holder DID verification key is not Ed25519.');
-  return { crv: 'Ed25519', kty: 'OKP', x: bytesToBase64url(keyBytes) };
-}
-
-async function hasher(data: string | ArrayBuffer, algorithm: string) {
-  if (algorithm !== 'sha-256') throw new Error(`Unsupported disclosure hash: ${algorithm}`);
-  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data);
-  return new Uint8Array(createHash('sha256').update(bytes).digest());
 }
 
 function validateCertificationDisclosure(payload: Record<string, unknown>, required: string[]) {

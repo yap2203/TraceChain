@@ -99,6 +99,9 @@ async function ingredient(holderDid?: string) {
   });
 }
 const expected = {
+  get issuerDid() {
+    return issuer;
+  },
   audience: verifier.address,
   batchId: context.batchId,
   nonce: context.challenge,
@@ -166,6 +169,13 @@ describe('TraceChain EIP-712 holder proofs', () => {
       }),
     ).rejects.toThrow(/wallet mismatch/);
   });
+  it('rejects a presentation whose credential is from another issuer', async () => {
+    const presentation = await present(await ingredient());
+    const other = (await createOrGetAuthorityDid(agent, 'other-issuer')).identifier.did;
+    await expect(
+      verifyIngredientSdJwtPresentation(agent, presentation, { ...expected, issuerDid: other }),
+    ).rejects.toThrow('Untrusted ingredient credential issuer.');
+  });
   it('cannot use wallet signing to bypass an existing Ed25519 binding', async () => {
     const pair = generateKeyPairSync('ed25519');
     const jwk = pair.publicKey.export({ format: 'jwk' });
@@ -206,6 +216,7 @@ describe('TraceChain EIP-712 holder proofs', () => {
     });
     const presentation = await present(credential, []);
     const companyExpected = {
+      issuerDid: issuer,
       audience: verifier.address,
       challenge: context.challenge,
       requestId: context.requestId,
@@ -244,6 +255,10 @@ describe('TraceChain EIP-712 holder proofs', () => {
     ).rejects.toThrow();
     expect(result.payload.companyName).toBe('Verified company');
     expect(result.payload).not.toHaveProperty('companyId');
+    const other = (await createOrGetAuthorityDid(agent, 'other-issuer')).identifier.did;
+    await expect(
+      verifyCompanyIdentitySdJwt(agent, presentation, { ...companyExpected, issuerDid: other }),
+    ).rejects.toThrow('Untrusted company identity credential issuer.');
   });
   it('lets a v4 company attestation withhold every business claim', async () => {
     const credential = await issueCompanyIdentitySdJwt(agent, {
@@ -269,6 +284,7 @@ describe('TraceChain EIP-712 holder proofs', () => {
       expiresAt: now + 3600,
     });
     const companyExpected = {
+      issuerDid: issuer,
       audience: verifier.address,
       challenge: context.challenge,
       requestId: context.requestId,
@@ -367,6 +383,7 @@ describe('TraceChain EIP-712 holder proofs', () => {
       kb: { payload: { aud: verifier.address, nonce: context.challenge, iat: now } },
     });
     const input = {
+      issuerDid: issuer,
       audience: verifier.address,
       challenge: context.challenge,
       requestId: context.requestId,

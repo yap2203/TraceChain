@@ -8,6 +8,7 @@ import {
   verifyBatchDisclosure,
   PRODUCT_SELECTIVE_CLAIMS,
   readIngredientSdJwtClaims,
+  findSupplierIssuerDid,
   verifyIssuedIngredientSdJwt,
   createOrGetManufacturerIssuerDid,
   findManufacturerIssuerDid,
@@ -406,6 +407,9 @@ export class BatchRuntime {
           });
         } else {
           const result = await verifyIssuedIngredientSdJwt(agent, token, {
+            issuerDid:
+              (await findSupplierIssuerDid(agent, owner)) ??
+              String((await readIngredientSdJwtClaims(token)).iss),
             supplierWallet: owner,
             now: this.now(),
             propagateResolutionErrors: true,

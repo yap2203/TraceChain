@@ -23,3 +23,16 @@ export async function createOrGetAuthorityDid(
 
   return { created: true, identifier };
 }
+
+/** Never creates a DID. The alias is built inside the try so an invalid wallet is also undefined. */
+export async function findAuthorityDid(agent: TraceChainAgent, alias: () => string) {
+  try {
+    const identifier = await agent.didManagerGetByAlias({
+      alias: alias(),
+      provider: TRACECHAIN_ETHR_PROVIDER,
+    });
+    return identifier.did;
+  } catch {
+    return undefined;
+  }
+}

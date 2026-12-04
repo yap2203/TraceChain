@@ -54,10 +54,11 @@ export {
   INGREDIENT_SD_JWT_VCT,
   issueIngredientSdJwt,
   readIngredientSdJwtClaims,
-  selectivePresentationFrame,
   verifyIngredientSdJwtPresentation,
   verifyIssuedIngredientSdJwt,
 } from './credentials/ingredient-sd-jwt.js';
+export { selectivePresentationFrame } from './credentials/sd-jwt-core.js';
+export type { SdJwtIssuanceInput } from './credentials/sd-jwt-core.js';
 export type {
   IngredientSdJwtClaims,
   IssueIngredientSdJwtInput,

@@ -1,3 +1,4 @@
+import { CredentialTypeCode } from '@tracechain/shared';
 import { id, ZeroHash } from 'ethers';
 
 import type { ChainRecord, OrdersGateway } from '../orders/orders.gateway.js';
@@ -51,7 +52,10 @@ export abstract class OrderCredentialGateway {
   }
 
   async credential(credentialId: string): Promise<ChainOrderCredential | undefined> {
-    if (Number(await this.chain.read('credentials', 'credentialTypeOf', [credentialId])) === 0)
+    if (
+      Number(await this.chain.read('credentials', 'credentialTypeOf', [credentialId])) ===
+      CredentialTypeCode.NONE
+    )
       return undefined;
     const [record, valid] = await Promise.all([
       this.chain.read('credentials', 'getCredential', [credentialId]),
