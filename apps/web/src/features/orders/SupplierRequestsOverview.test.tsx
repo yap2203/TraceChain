@@ -178,6 +178,53 @@ describe('Supplier quantity request inbox', () => {
     );
   });
 
+  it('opens details once from the card body or the button', () => {
+    const onView = vi.fn();
+    render(
+      <RequestsOverview
+        actor={actor}
+        catalogue={catalogue}
+        orders={[request]}
+        role="supplier"
+        onView={onView}
+      />,
+    );
+    fireEvent.click(screen.getByText('Long Manufacturer Company Name Sdn. Bhd.'));
+    expect(onView.mock.calls).toEqual([[request.orderId]]);
+    onView.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'View details' }));
+    expect(onView.mock.calls).toEqual([[request.orderId]]);
+  });
+
+  it('opens details once from a Manufacturer table row or mobile card', () => {
+    const onView = vi.fn();
+    const { container } = render(
+      <RequestsOverview
+        actor={buyer}
+        catalogue={catalogue}
+        orders={[request]}
+        role="manufacturer"
+        onView={onView}
+      />,
+    );
+    const row = container.querySelector('.requests-desktop tbody tr') as HTMLElement;
+    const card = container.querySelector('.requests-mobile > .workspace-card') as HTMLElement;
+    for (const target of [
+      within(row).getByText(/^Single Origin Cocoa/),
+      within(row).getByRole('button', { name: 'View details' }),
+      within(card).getByRole('heading', { name: /^Single Origin Cocoa/ }),
+      within(card).getByRole('button', { name: 'View details' }),
+    ]) {
+      onView.mockClear();
+      fireEvent.click(target);
+      expect(onView.mock.calls).toEqual([[request.orderId]]);
+    }
+    onView.mockClear();
+    fireEvent.click(within(card).getByText('Technical details'));
+    fireEvent.click(within(card).getByText('Request ID'));
+    expect(onView).not.toHaveBeenCalled();
+  });
+
   it('handles missing submission dates and expired deadlines without changing request state', () => {
     mount([{ ...request, requestedAt: 0, expiresAt: 1 }]);
     expect(screen.getByText('Not recorded')).toBeTruthy();

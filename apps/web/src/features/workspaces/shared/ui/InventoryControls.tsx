@@ -225,9 +225,11 @@ export function InventoryFact({ label, value }: { label: string; value: ReactNod
 
 /** Card click opens details, except when the click lands on a control inside the card. */
 export function openCardOnClick(open: () => void) {
-  return (event: { target: EventTarget }) => {
+  return (event: { target: EventTarget; currentTarget: EventTarget }) => {
     const target = event.target as HTMLElement;
-    if (target.closest('button, a, input, select, textarea, label, summary')) return;
+    const hit = target.closest('button, a, input, select, textarea, label, details');
+    // Only controls inside the card count, not a section that wraps it.
+    if (hit && (event.currentTarget as Node).contains(hit)) return;
     if (window.getSelection()?.toString()) return; // selecting text is not a click
     open();
   };

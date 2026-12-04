@@ -1,4 +1,4 @@
-import { type ReactNode, type CSSProperties } from 'react';
+import type { CSSProperties, MouseEventHandler, ReactNode } from 'react';
 
 export function Card({
   children,
@@ -9,7 +9,7 @@ export function Card({
 }: {
   children: ReactNode;
   style?: CSSProperties;
-  onClick?: () => void;
+  onClick?: MouseEventHandler<HTMLDivElement>;
   padding?: string;
   className?: string;
 }) {

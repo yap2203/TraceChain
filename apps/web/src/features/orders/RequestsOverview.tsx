@@ -12,6 +12,7 @@ import {
   Card,
   EmptyState,
   Input,
+  openCardOnClick,
   SelectField,
   StatusTabs,
   Table,
@@ -293,7 +294,7 @@ export function RequestsOverview({
                 const item = catalogue.find((candidate) => candidate.itemId === entry.itemId);
                 const state = requestStatus(entry, actor, item);
                 return (
-                  <TR key={entry.orderId}>
+                  <TR key={entry.orderId} onClick={() => onView(entry.orderId)}>
                     <TD bold>
                       {item?.name ?? 'Item name unavailable'}
                       <small className="block text-ws-text2">
@@ -321,7 +322,14 @@ export function RequestsOverview({
                     </TD>
                     <TD>{nextAction(entry, actor, item)}</TD>
                     <TD>
-                      <Btn size="xs" variant="outline" onClick={() => onView(entry.orderId)}>
+                      <Btn
+                        size="xs"
+                        variant="outline"
+                        onClick={(event) => {
+                          event.stopPropagation(); // the row opens it too
+                          onView(entry.orderId);
+                        }}
+                      >
                         View details
                       </Btn>
                     </TD>
@@ -335,7 +343,7 @@ export function RequestsOverview({
               const item = catalogue.find((candidate) => candidate.itemId === entry.itemId);
               const state = requestStatus(entry, actor, item);
               return (
-                <Card key={entry.orderId}>
+                <Card key={entry.orderId} onClick={openCardOnClick(() => onView(entry.orderId))}>
                   <div className="requests-mobile__image">
                     <CatalogueImage
                       path={item?.imagePath}
@@ -399,7 +407,8 @@ function SupplierRequestCard({
   const state = requestStatus(entry, entry.seller, item);
   const manufacturer = entry.buyerName ?? 'Company name unavailable';
   return (
-    <Card padding="20px">
+    // The card click is a pointer shortcut; "View details" stays the keyboard path.
+    <Card padding="20px" onClick={openCardOnClick(() => onView(entry.orderId))}>
       <article className="supplier-request-row supplier-request-card">
         <CatalogueImage
           path={item?.imagePath}
