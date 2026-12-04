@@ -2,6 +2,8 @@ import { decodeBytes32String } from 'ethers';
 import { encodeShipmentQr } from '@tracechain/shared';
 import type { OrdersGateway, ChainRecord } from './orders.gateway.js';
 import { readProductInventorySnapshot } from './product-inventory.js';
+
+const LOGISTICS_READ_CONCURRENCY = 8;
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const unit = (value: string) => {
   try {
@@ -10,6 +12,39 @@ const unit = (value: string) => {
     return value;
   }
 };
+
+async function mapBounded<T, R>(
+  values: readonly T[],
+  limit: number,
+  mapper: (value: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (!values.length) return [];
+  const results = new Array<R>(values.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, values.length) }, async () => {
+      while (true) {
+        const index = next++;
+        if (index >= values.length) return;
+        results[index] = await mapper(values[index]!, index);
+      }
+    }),
+  );
+  return results;
+}
+
+function uniqueByKey<T>(items: readonly T[], keyOf: (item: T) => string | undefined): T[] {
+  const seen = new Set<string>();
+  const unique: T[] = [];
+  for (const item of items) {
+    const key = keyOf(item)?.toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+  return unique;
+}
+
 export async function readLogistics(
   gateway: OrdersGateway,
   actor: string,
@@ -38,14 +73,25 @@ export async function readLogistics(
         ? []
         : gateway.events('custody', 'InventoryInitialized'),
     ]);
-  const warehouses: ChainRecord[] = await Promise.all(
-    warehouseEvents.map(async (entry) => ({
+
+  const uniqueWarehouses = uniqueByKey(warehouseEvents, (e) => String(e.location ?? ''));
+  const warehouses: ChainRecord[] = await mapBounded(
+    uniqueWarehouses,
+    LOGISTICS_READ_CONCURRENCY,
+    async (entry) => ({
       ...(await gateway.read('delivery', 'warehouses', [entry.location])),
       location: entry.location,
-    })),
+    }),
   );
-  const positionRecords = await Promise.all(
-    positionEvents.map(async (entry) => {
+  const warehouseDistributors = new Set(
+    warehouses.map((w) => String(w.distributor ?? '').toLowerCase()).filter(Boolean),
+  );
+
+  const uniquePositions = uniqueByKey(positionEvents, (e) => String(e.positionId ?? ''));
+  const rawPositions = await mapBounded(
+    uniquePositions,
+    LOGISTICS_READ_CONCURRENCY,
+    async (entry) => {
       const result = await gateway.read('delivery', 'getPosition', [entry.positionId]);
       if (
         (positionsOnly || view === 'inventory') &&
@@ -54,27 +100,55 @@ export async function readLogistics(
         !same(result.position.distributor, actor)
       )
         return null;
+      return { entry, result };
+    },
+  );
+  const keptPositions = rawPositions.filter((row): row is NonNullable<typeof row> => row !== null);
+
+  const sourceChecks = new Map<string, Promise<unknown>>();
+  const distributorChecks = new Map<string, Promise<unknown>>();
+  const checkSource = (batchId: string) => {
+    const key = batchId.toLowerCase();
+    let pending = sourceChecks.get(key);
+    if (!pending) {
+      pending = gateway.read('ingredients', 'isValidTraceabilitySource', [batchId]);
+      sourceChecks.set(key, pending);
+    }
+    return pending;
+  };
+  const checkDistributor = (distributor: string) => {
+    const key = distributor.toLowerCase();
+    let pending = distributorChecks.get(key);
+    if (!pending) {
+      pending = gateway.read('stakeholders', 'isAuthorized', [distributor, 4]);
+      distributorChecks.set(key, pending);
+    }
+    return pending;
+  };
+  const positions = await mapBounded(
+    keptPositions,
+    LOGISTICS_READ_CONCURRENCY,
+    async ({ entry, result }) => {
+      const [sourceValid, distributorValid] = await Promise.all([
+        checkSource(String(result.position.batchId)),
+        checkDistributor(String(result.position.distributor)),
+      ]);
       return {
         ...result.position,
         positionId: entry.positionId,
         reserved: result.reserved,
         available: result.available,
         unit: unit(result.position.unit),
-        orderable:
-          !!(await gateway.read('ingredients', 'isValidTraceabilitySource', [
-            result.position.batchId,
-          ])) &&
-          !!(await gateway.read('stakeholders', 'isAuthorized', [result.position.distributor, 4])),
+        orderable: !!sourceValid && !!distributorValid,
         warehouseName: warehouses.find(
           (warehouse) => warehouse.location === result.position.location,
         )?.name,
       };
-    }),
+    },
   );
-  const positions = positionRecords.filter((position) => position !== null);
   if (positionsOnly)
     return { warehouses, positions, shipments: [], productStock: [], productPositions: [] };
-  const shipments: ChainRecord[] = [];
+
   const qr = (shipmentId: `0x${string}`, kind: 'ingredient' | 'product') => {
     try {
       return encodeShipmentQr({
@@ -88,26 +162,41 @@ export async function readLogistics(
       return undefined;
     }
   };
-  for (const event of shipmentEvents) {
-    const record = await gateway.read('delivery', 'getRoadShipment', [event.shipmentId]);
-    const position = positions.find((entry) => entry.positionId === record.positionId);
-    if (
-      !admin &&
-      !same(record.sender, actor) &&
-      !same(record.recipient, actor) &&
-      !same(position?.supplier, actor)
-    )
-      continue;
-    shipments.push({
+
+  const uniqueShipments = uniqueByKey(shipmentEvents, (e) => String(e.shipmentId ?? ''));
+  const rawShipments = await mapBounded(
+    uniqueShipments,
+    LOGISTICS_READ_CONCURRENCY,
+    async (event) => {
+      const record = await gateway.read('delivery', 'getRoadShipment', [event.shipmentId]);
+      const position = positions.find((entry) => entry.positionId === record.positionId);
+      if (
+        !admin &&
+        !same(record.sender, actor) &&
+        !same(record.recipient, actor) &&
+        !same(position?.supplier, actor)
+      )
+        return null;
+      return { event, record, position };
+    },
+  );
+  const authorizedShipments = rawShipments.filter(
+    (row): row is NonNullable<typeof row> => row !== null,
+  );
+  const shipments: ChainRecord[] = await mapBounded(
+    authorizedShipments,
+    LOGISTICS_READ_CONCURRENCY,
+    async ({ event, record, position }) => ({
       ...record,
       ...(reviewSupported && Number(record.leg) === 1
-        ? {
-            custodyDecision: await gateway.read('delivery', 'warehouseDecision', [
-              event.shipmentId,
-            ]),
-            delivery: await gateway.read('delivery', 'get', [event.shipmentId]),
-            expiresAt: (await gateway.read('ingredients', 'getBatch', [record.batchId])).expiresAt,
-          }
+        ? await (async () => {
+            const [custodyDecision, delivery, batch] = await Promise.all([
+              gateway.read('delivery', 'warehouseDecision', [event.shipmentId]),
+              gateway.read('delivery', 'get', [event.shipmentId]),
+              gateway.read('ingredients', 'getBatch', [record.batchId]),
+            ]);
+            return { custodyDecision, delivery, expiresAt: batch.expiresAt };
+          })()
         : {}),
       kind: 'ingredient',
       shipmentId: event.shipmentId,
@@ -115,95 +204,219 @@ export async function readLogistics(
       qrPayload: qr(event.shipmentId, 'ingredient'),
       warehouseName: position?.warehouseName,
       supplier: position?.supplier,
-    });
+    }),
+  );
+
+  // Deduplicate transfers and pre-filter in browse view when event.recipient is present and not a warehouse.
+  const uniqueTransfers = uniqueByKey(productEvents, (e) => String(e.transferId ?? '')).filter(
+    (event) => {
+      if (view !== 'browse') return true;
+      if (typeof event.recipient !== 'string' || !event.recipient) return true;
+      return warehouseDistributors.has(event.recipient.toLowerCase());
+    },
+  );
+
+  // Phase 2a: fetch getTransfer in bounded parallel.
+  const transferRecords = await mapBounded(
+    uniqueTransfers,
+    LOGISTICS_READ_CONCURRENCY,
+    async (event) => ({
+      event,
+      record: await gateway.read('custody', 'getTransfer', [event.transferId]),
+    }),
+  );
+
+  // Phase 2b: in product-inventory view, filter by owner (deduplicated per productBatchId).
+  let keptTransfers = transferRecords;
+  if (view === 'inventory' && !admin) {
+    const needingOwnerCheck = transferRecords.filter(
+      ({ record }) => !same(record.sender, actor) && !same(record.recipient, actor),
+    );
+    if (needingOwnerCheck.length) {
+      if (inventoryKind !== 'product') {
+        const excluded = new Set(needingOwnerCheck.map((t) => t.event.transferId));
+        keptTransfers = transferRecords.filter((t) => !excluded.has(t.event.transferId));
+      } else {
+        const ownerPromises = new Map<string, Promise<string>>();
+        const ownerOf = (batchId: string) => {
+          const key = batchId.toLowerCase();
+          let pending = ownerPromises.get(key);
+          if (!pending) {
+            pending = gateway
+              .read('products', 'getProduct', [batchId])
+              .then((p) => String(p.manufacturer ?? ''));
+            ownerPromises.set(key, pending);
+          }
+          return pending;
+        };
+        const ownerResults = await mapBounded(
+          needingOwnerCheck,
+          LOGISTICS_READ_CONCURRENCY,
+          async ({ event, record }) => ({
+            transferId: event.transferId,
+            owned: same(await ownerOf(String(record.productBatchId)), actor),
+          }),
+        );
+        const allowedIds = new Set(
+          ownerResults.filter((r) => r.owned).map((r) => String(r.transferId)),
+        );
+        keptTransfers = transferRecords.filter(
+          ({ event, record }) =>
+            same(record.sender, actor) ||
+            same(record.recipient, actor) ||
+            allowedIds.has(String(event.transferId)),
+        );
+      }
+    }
   }
-  const productBatches = new Set<string>();
-  const productPositions: ChainRecord[] = [];
+
+  // Phase 2c: fetch receivingLocation for received transfers (status === 2) to warehouse distributors.
+  const receivedForWarehouses = keptTransfers.filter(
+    ({ record }) =>
+      Number(record.status) === 2 &&
+      warehouseDistributors.has(String(record.recipient ?? '').toLowerCase()),
+  );
+  const receivingLocationsByTransfer = new Map<string, string>();
+  await mapBounded(receivedForWarehouses, LOGISTICS_READ_CONCURRENCY, async ({ event }) => {
+    const location = String(await gateway.read('custody', 'receivingLocation', [event.transferId]));
+    receivingLocationsByTransfer.set(String(event.transferId).toLowerCase(), location);
+  });
+
+  // Phase 2d: deduplicate locationStock keys across received warehouse transfers and fetch in bounded parallel.
+  const locationStockCache = new Map<string, Promise<unknown>>();
+  const readLocationStock = (batchId: string, distributor: string, location: string) => {
+    const key = `${batchId}:${distributor}:${location}`.toLowerCase();
+    let pending = locationStockCache.get(key);
+    if (!pending) {
+      pending = gateway.read('custody', 'locationStock', [batchId, distributor, location]);
+      locationStockCache.set(key, pending);
+    }
+    return pending;
+  };
+  const positionCandidates: Array<{
+    batchId: string;
+    distributor: string;
+    location: string;
+    warehouseName?: string;
+  }> = [];
   const seenPositions = new Set<string>();
-  const productOwners = new Map<string, string>();
-  for (const event of productEvents) {
-    const record = await gateway.read('custody', 'getTransfer', [event.transferId]);
-    if (
-      view === 'inventory' &&
-      !admin &&
-      !same(record.sender, actor) &&
-      !same(record.recipient, actor)
-    ) {
-      if (inventoryKind !== 'product') continue;
-      // The original Manufacturer may follow its stock after a warehouse-to-warehouse move.
-      let owner = productOwners.get(record.productBatchId);
-      if (!owner) {
-        owner = (await gateway.read('products', 'getProduct', [record.productBatchId]))
-          .manufacturer;
-        productOwners.set(record.productBatchId, owner!);
-      }
-      if (!same(owner, actor)) continue;
+  for (const { event, record } of receivedForWarehouses) {
+    const location = receivingLocationsByTransfer.get(String(event.transferId).toLowerCase());
+    if (!location) continue;
+    const warehouse = warehouses.find(
+      (entry) => same(entry.location, location) && same(entry.distributor, record.recipient),
+    );
+    const key = `${record.productBatchId}:${record.recipient}:${location}`.toLowerCase();
+    if (warehouse && !seenPositions.has(key)) {
+      seenPositions.add(key);
+      positionCandidates.push({
+        batchId: String(record.productBatchId),
+        distributor: String(record.recipient),
+        location,
+        warehouseName: warehouse.name,
+      });
     }
-    if (Number(record.status) === 2) {
-      const location = await gateway.read('custody', 'receivingLocation', [event.transferId]);
-      const warehouse = warehouses.find(
-        (entry) => same(entry.location, location) && same(entry.distributor, record.recipient),
-      );
-      const key = `${record.productBatchId}:${record.recipient}:${location}`.toLowerCase();
-      if (warehouse && !seenPositions.has(key)) {
-        seenPositions.add(key);
-        const available = await gateway.read('custody', 'locationStock', [
-          record.productBatchId,
-          record.recipient,
-          location,
-        ]);
-        if (BigInt(available) > 0n)
-          productPositions.push({
-            batchId: record.productBatchId,
-            distributor: record.recipient,
-            location,
-            warehouseName: warehouse.name,
-            available,
-          });
-      }
-    }
-    if (view === 'inventory' || view === 'browse') {
-      if (view === 'inventory' && (same(record.recipient, actor) || same(record.sender, actor)))
-        productBatches.add(record.productBatchId);
-      continue;
-    }
-    const carrier = productDeliverySupported
-      ? await gateway.read('custody', 'productDeliveryCarrier', [event.transferId])
-      : undefined;
-    if (
-      !admin &&
-      !same(record.sender, actor) &&
-      !same(record.recipient, actor) &&
-      !same(carrier, actor)
-    )
-      continue;
-    productBatches.add(record.productBatchId);
-    const vehicle = await gateway.read('custody', 'vehicleRegistration', [event.transferId]);
-    shipments.push({
-      ...record,
-      kind: 'product',
-      carrier,
-      shipmentId: event.transferId,
-      batchId: record.productBatchId,
-      received: record.usable,
-      fromLocation: await gateway.read('custody', 'dispatchLocation', [event.transferId]),
-      toLocation: await gateway.read('custody', 'receivingLocation', [event.transferId]),
-      vehicle,
-      confirmedBy: await gateway.read('custody', 'dispatchConfirmedBy', [event.transferId]),
-      recordedAt: record.dispatchedAt,
-      dispatchedAt: await gateway.read('custody', 'reportedDispatchAt', [event.transferId]),
-      legacy: !vehicle,
-      qrPayload: vehicle ? qr(event.transferId, 'product') : undefined,
-    });
   }
-  if (view === 'shipments' || (view === 'inventory' && inventoryKind === 'ingredient'))
+  const positionStocks = await mapBounded(
+    positionCandidates,
+    LOGISTICS_READ_CONCURRENCY,
+    async (candidate) => ({
+      ...candidate,
+      available: await readLocationStock(
+        candidate.batchId,
+        candidate.distributor,
+        candidate.location,
+      ),
+    }),
+  );
+  const productPositions: ChainRecord[] = positionStocks
+    .filter((entry) => BigInt(entry.available as string | bigint) > 0n)
+    .map((entry) => ({
+      batchId: entry.batchId,
+      distributor: entry.distributor,
+      location: entry.location,
+      warehouseName: entry.warehouseName,
+      available: entry.available,
+    }));
+
+  // Phase 2e: product shipment details only for workspace / shipments views.
+  const productBatches = new Set<string>();
+  if (view === 'inventory') {
+    for (const { record } of keptTransfers) {
+      if (same(record.recipient, actor) || same(record.sender, actor))
+        productBatches.add(String(record.productBatchId));
+    }
+  } else if (view !== 'browse') {
+    const withCarrier = await mapBounded(
+      keptTransfers,
+      LOGISTICS_READ_CONCURRENCY,
+      async ({ event, record }) => ({
+        event,
+        record,
+        carrier: productDeliverySupported
+          ? await gateway.read('custody', 'productDeliveryCarrier', [event.transferId])
+          : undefined,
+      }),
+    );
+    const visibleTransfers = withCarrier.filter(
+      ({ record, carrier }) =>
+        admin ||
+        same(record.sender, actor) ||
+        same(record.recipient, actor) ||
+        same(carrier, actor),
+    );
+    for (const { record } of visibleTransfers) productBatches.add(String(record.productBatchId));
+    const productShipments = await mapBounded(
+      visibleTransfers,
+      LOGISTICS_READ_CONCURRENCY,
+      async ({ event, record, carrier }) => {
+        const cachedTo = receivingLocationsByTransfer.get(String(event.transferId).toLowerCase());
+        const [vehicle, fromLocation, toLocation, confirmedBy, dispatchedAt] = await Promise.all([
+          gateway.read('custody', 'vehicleRegistration', [event.transferId]),
+          gateway.read('custody', 'dispatchLocation', [event.transferId]),
+          cachedTo !== undefined
+            ? Promise.resolve(cachedTo)
+            : gateway.read('custody', 'receivingLocation', [event.transferId]),
+          gateway.read('custody', 'dispatchConfirmedBy', [event.transferId]),
+          gateway.read('custody', 'reportedDispatchAt', [event.transferId]),
+        ]);
+        return {
+          ...record,
+          kind: 'product',
+          carrier,
+          shipmentId: event.transferId,
+          batchId: record.productBatchId,
+          received: record.usable,
+          fromLocation,
+          toLocation,
+          vehicle,
+          confirmedBy,
+          recordedAt: record.dispatchedAt,
+          dispatchedAt,
+          legacy: !vehicle,
+          qrPayload: vehicle ? qr(event.transferId, 'product') : undefined,
+        };
+      },
+    );
+    shipments.push(...productShipments);
+  }
+
+  if (
+    view === 'shipments' ||
+    view === 'browse' ||
+    (view === 'inventory' && inventoryKind === 'ingredient')
+  )
     return { warehouses, positions, shipments, productStock: [], productPositions };
+
   const products = view === 'inventory' ? [] : await gateway.events('products', 'ProductCreated');
   products
     .filter((entry) => same(entry.manufacturer, actor))
     .forEach((entry) => productBatches.add(entry.batchId ?? entry.productBatchId));
-  const productStock = await Promise.all(
-    [...productBatches].map(async (batchId) => {
+
+  const productStock = await mapBounded(
+    [...productBatches],
+    LOGISTICS_READ_CONCURRENCY,
+    async (batchId) => {
       const batch = await gateway.read('products', 'getProduct', [batchId]);
       const inventory = await readProductInventorySnapshot(
         gateway,
@@ -232,14 +445,12 @@ export async function readLogistics(
         reserved: inventory.inventory.reserved,
         quantity: inventory.available,
         tracked: inventory.tracked,
-        locations: await Promise.all(
-          locationIds.map(async (location) => ({
-            location,
-            available: await gateway.read('custody', 'locationStock', [batchId, actor, location]),
-          })),
-        ),
+        locations: await mapBounded(locationIds, LOGISTICS_READ_CONCURRENCY, async (loc) => ({
+          location: loc,
+          available: await readLocationStock(batchId, actor, loc),
+        })),
       };
-    }),
+    },
   );
   return { warehouses, positions, shipments, productStock, productPositions };
 }

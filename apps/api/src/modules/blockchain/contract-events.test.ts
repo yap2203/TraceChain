@@ -9,6 +9,8 @@ import {
   queryContractEvents,
   syncContractEvents,
   confirmedEventIndexBlock,
+  warmContractEventIndexes,
+  eventIndexReadiness,
 } from './contract-events.js';
 
 const abi = new Interface([
@@ -348,5 +350,50 @@ describe('Persisted contract event index', () => {
     await queryContractEvents(fixture(12_000, 31337n).contract, supplierAFilter);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(existsSync(join(directory, 'event-index'))).toBe(false);
+  });
+
+  it('warms configured contracts in one multi-address scan, coalesces concurrent reads and reports readiness', async () => {
+    const f = fixture(12_000);
+    const addr1 = '0x00000000000000000000000000000000000000aa';
+    const addr2 = '0x00000000000000000000000000000000000000bb';
+    let releaseLogs!: (value: unknown[]) => void;
+    const origGetLogs = f.provider.getLogs;
+    let calls = 0;
+    f.provider.getLogs = vi.fn(async (filter: { address?: string | string[] }) => {
+      calls++;
+      if (calls === 1) {
+        return new Promise((resolve) => {
+          releaseLogs = resolve;
+        }) as Promise<any>;
+      }
+      return origGetLogs(filter as any);
+    }) as any;
+
+    const secondContract = {
+      ...f.contract,
+      getAddress: async () => addr2,
+    } as unknown as BaseContract;
+
+    const warming = warmContractEventIndexes(f.provider as any, [addr1, addr2, addr1]);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    expect(eventIndexReadiness(f.provider as any)).toMatchObject({
+      ready: false,
+      syncing: true,
+      indexedContracts: 2,
+    });
+    const concurrentRead = queryContractEvents(secondContract, supplierAFilter);
+    releaseLogs([]);
+    const warmed = await Promise.all([warming, concurrentRead]);
+    await Promise.all(warmed[0].map((index) => index.saving));
+
+    // Both contracts warmed together in one 3-page multi-address pass (no separate second-contract scan).
+    expect((f.provider.getLogs as any).mock.calls[0][0].address).toEqual([addr1, addr2]);
+    expect(calls).toBe(3);
+    expect(eventIndexReadiness(f.provider as any)).toMatchObject({
+      ready: true,
+      syncing: false,
+      indexedContracts: 2,
+      confirmedBlock: 24_005,
+    });
   });
 });
