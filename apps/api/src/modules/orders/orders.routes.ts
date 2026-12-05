@@ -283,6 +283,22 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
       ),
     ),
   );
+  router.post(
+    '/custody-offers/:offerId/link-shipment',
+    action((service, session, request) => {
+      const body = z
+        .object({
+          shipmentId: hash.optional(),
+        })
+        .strict()
+        .parse(request.body ?? {});
+      return service.linkCustodyOfferShipment(
+        session,
+        hash.parse(request.params.offerId),
+        body.shipmentId,
+      );
+    }),
+  );
   router.post('/custody-offers/:offerId/prepare', async (request, response, next) => {
     const controller = new AbortController();
     const disconnected = () => {

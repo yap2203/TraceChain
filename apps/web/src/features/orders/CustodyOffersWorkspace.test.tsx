@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   create: vi.fn(),
   act: vi.fn(),
   prepare: vi.fn(),
+  linkShipment: vi.fn(),
   sign: vi.fn(),
   identity: vi.fn(),
   requestVp: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('./orders.api', () => ({
   createCustodyOffer: api.create,
   actCustodyOffer: api.act,
   prepareCustodyOffer: api.prepare,
+  linkCustodyOfferShipment: api.linkShipment,
   deliveryIdentity: api.identity,
   requestCustodyCredentialVp: api.requestVp,
   verifyCustodyCredentialVp: api.verifyVp,
@@ -469,6 +471,7 @@ it('signs prepared custody-offer transactions and lets the sender cancel active 
   expect(
     await screen.findByText('Custody offer cancelled. No stock moved.', {}, { timeout: 5000 }),
   ).toBeTruthy();
+  expect(api.orders).toHaveBeenCalledTimes(1);
 });
 
 it('pre-selects the batch from ?batchId= when navigating from My ingredients', async () => {

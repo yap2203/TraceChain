@@ -455,6 +455,13 @@ export class OrdersService {
   async prepareCustodyOffer(sessionId: string | undefined, offerId: string, signal?: AbortSignal) {
     return this.offers().prepare(sessionId, offerId, signal);
   }
+  async linkCustodyOfferShipment(
+    sessionId: string | undefined,
+    offerId: string,
+    shipmentId?: string,
+  ) {
+    return this.offers().prepareLinkShipment(sessionId, offerId, shipmentId);
+  }
   private requireResourceOwner(owner: string | undefined, actor: string) {
     if (!owner || !same(owner, actor))
       throw new OrdersError(

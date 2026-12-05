@@ -6,7 +6,12 @@ import { Alert, Badge, Btn, Card, TechnicalDetails } from '../workspaces/shared/
 import { ProductQrDisplay } from '../product-traceability/ProductQrDisplay';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { TransactionSyncBanner } from './TransactionSyncBanner';
-import { prepareCustodyOffer, type CustodyOffer, type OrdersState } from './orders.api';
+import {
+  linkCustodyOfferShipment,
+  prepareCustodyOffer,
+  type CustodyOffer,
+  type OrdersState,
+} from './orders.api';
 
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
@@ -56,10 +61,12 @@ export function CustodyPickupPanel({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [confirmedOffer, setConfirmedOffer] = useState<string>(),
+    [pendingLinkShipmentId, setPendingLinkShipmentId] = useState<string>(),
     [syncTimedOut, setSyncTimedOut] = useState(false);
   const [phase, setPhase] = useState<'waiting' | 'simulating' | 'submitting'>('waiting');
   useEffect(() => {
     setBusy(false);
+    setPendingLinkShipmentId(undefined);
     setSyncTimedOut(false);
     return () => {
       attempt.current?.abort();
@@ -95,6 +102,25 @@ export function CustodyPickupPanel({
       setConfirmedOffer(offer.offerId);
       setConfirmed(false);
       setSyncTimedOut(false);
+      const dispatchShipmentId = prepared.resultId ?? offer.plannedShipmentId;
+      if (dispatchShipmentId) {
+        try {
+          const link = await linkCustodyOfferShipment(offer.offerId, dispatchShipmentId);
+          if (link.transaction) {
+            setPhase('submitting');
+            await submitProductionTransaction(link.transaction, data.actor, {
+              signal: controller.signal,
+            });
+          }
+          setPendingLinkShipmentId(undefined);
+        } catch {
+          setPendingLinkShipmentId(dispatchShipmentId);
+          setError(
+            'Handoff recorded on-chain, but linking the shipment to the custody offer did not finish. Retry linking below without dispatching again.',
+          );
+          return;
+        }
+      }
       notify(
         'Handoff recorded. The Distributor scans the label at its warehouse to confirm receipt.',
         'success',
@@ -117,6 +143,27 @@ export function CustodyPickupPanel({
         attempt.current = undefined;
         setBusy(false);
       }
+    }
+  };
+  const retryLink = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const targetShipmentId = pendingLinkShipmentId ?? offer.shipmentId ?? offer.plannedShipmentId;
+      const link = await linkCustodyOfferShipment(offer.offerId, targetShipmentId);
+      if (link.transaction) {
+        setPhase('submitting');
+        await submitProductionTransaction(link.transaction, data.actor);
+      }
+      setPendingLinkShipmentId(undefined);
+      setSyncTimedOut(false);
+      notify('Shipment linked to custody offer.', 'success');
+      await onChanged();
+    } catch (cause) {
+      setError(reportError(cause, 'Could not link the shipment to the custody offer.'));
+    } finally {
+      setBusy(false);
     }
   };
   const retryLoad = async () => {
@@ -176,7 +223,13 @@ export function CustodyPickupPanel({
           </div>
         </dl>
         {error && <Alert type="error" message={error} />}
-        {offer.shipmentId || receiptConfirmed ? (
+        {pendingLinkShipmentId ? (
+          <div className="action-row">
+            <Btn loading={busy} onClick={() => void retryLink()}>
+              {busy ? 'Linking…' : 'Link shipment to offer'}
+            </Btn>
+          </div>
+        ) : offer.shipmentId || receiptConfirmed ? (
           // Prepared and signed; the offer moves to the shipment once the chain confirms it.
           syncTimedOut ? (
             <TransactionSyncBanner status="timeout" busy={busy} onRetry={() => void retryLoad()} />

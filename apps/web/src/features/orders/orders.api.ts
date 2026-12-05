@@ -309,6 +309,7 @@ export interface CustodyOffer {
   vehicle?: string;
   expectedAt?: number;
   shipmentId?: string;
+  needsShipmentLink?: boolean;
   /** Shipment ID the handoff will record; lets the label be printed before pickup. */
   plannedShipmentId?: string;
   createdAt?: string;
@@ -341,6 +342,17 @@ export const prepareCustodyOffer = (offerId: string, signal?: AbortSignal) =>
     {},
     'POST',
     signal,
+  );
+export const linkCustodyOfferShipment = (offerId: string, shipmentId?: string) =>
+  request<{
+    offerId: string;
+    shipmentId?: string;
+    linked: boolean;
+    transaction?: PreparedTransaction;
+  }>(
+    `/custody-offers/${encodeURIComponent(offerId)}/link-shipment`,
+    shipmentId ? { shipmentId } : {},
+    'POST',
   );
 export interface CompanyProofRequestRow {
   sharedReference?: boolean;

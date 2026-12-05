@@ -28,7 +28,7 @@ contract ProductDelivery {
     struct Transport { bytes32 transferId; uint64 occurredAt; uint64 expectedAt; string vehicle; bytes32 detailsHash; string cid; }
     struct Route {bytes32 batchId;address holder;address retailer;address distributor;bytes32 fromLocation;bytes32 toLocation;uint256 quantity;}
     struct Context { address manufacturer; address retailer; bytes32 batchId; uint256 quantity; uint64 expiresAt; uint8 status; }
-    error Unauthorized(); error InvalidState();
+    error Unauthorized(); error InvalidState(); error DirectDeliveryRemoved();
     IProductDeliveryCustody public immutable custody;
     IStakeholderRegistry private immutable stakeholders;
     IProductRegistry private immutable products;
@@ -53,14 +53,15 @@ contract ProductDelivery {
         if(c.status!=1||c.expiresAt<=block.timestamp||c.quantity==0||products.manufacturerOf(c.batchId)!=c.manufacturer||!products.isTransferable(c.batchId))revert InvalidState();
     }
     function select(bytes32 orderId,uint8 mode,address distributor,bytes32 fromLocation,bytes32 toLocation) external {
+        if(mode==1)revert DirectDeliveryRemoved();
         Context memory c=context(orderId);active(c);
         if(msg.sender!=c.manufacturer)revert Unauthorized();
         IProductDeliveryOrders orders=IProductDeliveryOrders(custody.supplyOrders());
         (uint8 decision,,,uint64 approvedAt)=orders.requestDecision(orderId);
         Record storage r=records[orderId];
-        if(decision!=1||(mode!=1&&mode!=2)||(r.stage!=0&&get(orderId).stage!=1))revert InvalidState();
+        if(decision!=1||mode!=2||(r.stage!=0&&get(orderId).stage!=1))revert InvalidState();
         uint64 deadline=approvedAt+48 hours;if(deadline>c.expiresAt)deadline=c.expiresAt;
-        if(deadline<=block.timestamp||orders.locationOwner(toLocation)!=c.retailer||orders.locationOwner(fromLocation)!=(mode==1?c.manufacturer:distributor))revert InvalidState();
+        if(deadline<=block.timestamp||orders.locationOwner(toLocation)!=c.retailer||orders.locationOwner(fromLocation)!=distributor)revert InvalidState();
         role(distributor,4,'RECEIVE_TRANSFER');role(distributor,4,'INITIATE_TRANSFER');
         r.manufacturer=c.manufacturer;r.retailer=c.retailer;r.distributor=distributor;r.batchId=c.batchId;
         r.fromLocation=fromLocation;r.toLocation=toLocation;r.quantity=c.quantity;r.assignmentDeadline=deadline;

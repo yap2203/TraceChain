@@ -221,6 +221,39 @@ describe('On-chain CustodyOffers & Direct Delivery removal', () => {
       await expect(offers2.list('s2')).rejects.toThrow(
         'Custody request data failed its integrity check.',
       );
+
+      // Conflicting fixed on-chain fields (e.g. quantity) are rejected even if hash matches.
+      chainOffers.set(created.offer.offerId.toLowerCase(), {
+        ...existing,
+        quantity: '999',
+      });
+      await expect(offers2.list('s2')).rejects.toThrow(
+        'Custody request data conflicts with on-chain offer terms.',
+      );
+
+      // prepareLinkShipment prepares linkShipment tx when status is Scheduled and unlinked.
+      chainOffers.set(created.offer.offerId.toLowerCase(), existing);
+      const linkPrepared = await offers2.prepareLinkShipment(
+        's2',
+        created.offer.offerId,
+        id('shipment-1'),
+      );
+      expect(linkPrepared.linked).toBe(false);
+      expect(linkPrepared.transaction).toBeTruthy();
+
+      // Once linked on-chain, prepareLinkShipment is idempotent.
+      chainOffers.set(created.offer.offerId.toLowerCase(), {
+        ...existing,
+        status: 6,
+        shipmentId: id('shipment-1'),
+      });
+      const alreadyLinked = await offers2.prepareLinkShipment(
+        's2',
+        created.offer.offerId,
+        id('shipment-1'),
+      );
+      expect(alreadyLinked.linked).toBe(true);
+      expect(alreadyLinked.transaction).toBeUndefined();
     } finally {
       await rm(dir1, { recursive: true, force: true });
       await rm(dir2, { recursive: true, force: true });

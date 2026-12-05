@@ -503,6 +503,11 @@ export function createApp({
           },
         ),
       );
+      if (!chain.CUSTODY_OFFER_REGISTRY_ADDRESS && process.env.NODE_ENV !== 'test') {
+        console.warn(
+          '[Orders] CUSTODY_OFFER_REGISTRY_ADDRESS is not set; custody offers are using ephemeral local storage and will not survive container restarts.',
+        );
+      }
     }
     return ordersGateway;
   };

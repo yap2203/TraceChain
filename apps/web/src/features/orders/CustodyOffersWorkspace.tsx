@@ -30,6 +30,7 @@ import {
   deliveryIdentity,
   getCustodyOffers,
   getOrders,
+  linkCustodyOfferShipment,
   type CustodyOffer,
   type OrderRecord,
   type OrdersState,
@@ -154,7 +155,7 @@ function CustodyRequestDetail({
   busy: string;
   pickup: string;
   setPickup: (value: string) => void;
-  run: (key: string, action: () => Promise<void>) => Promise<void>;
+  run: (key: string, action: () => Promise<void | 'skip-reload'>) => Promise<void>;
   setNotice: (value: string) => void;
   locationLabel: (location: string) => string;
   onChanged?: () => Promise<unknown> | void;
@@ -163,7 +164,7 @@ function CustodyRequestDetail({
     offerId: string,
     transaction: PreparedTransaction | undefined,
     ready: (nextOffers: CustodyOffer[]) => boolean,
-  ) => Promise<void>;
+  ) => Promise<'synced' | 'timeout' | 'skipped'>;
 }) {
   const navigate = useNavigate();
   const [attachCompanyVc, setAttachCompanyVc] = useState(false);
@@ -473,14 +474,17 @@ function CustodyRequestDetail({
                       onClick={() =>
                         void run('reject', async () => {
                           const res = await actCustodyOffer(offer.offerId, { action: 'reject' });
-                          await confirmAndReconcile(
+                          const synced = await confirmAndReconcile(
                             offer.offerId,
                             res.transaction,
                             (next) =>
                               next.find((entry) => same(entry.offerId, offer.offerId))?.status ===
                               'REJECTED',
                           );
-                          setNotice('Custody offer rejected. No stock moved.');
+                          if (synced !== 'timeout') {
+                            setNotice('Custody offer rejected. No stock moved.');
+                          }
+                          if (synced !== 'skipped') return 'skip-reload';
                         })
                       }
                     >
@@ -502,19 +506,28 @@ function CustodyRequestDetail({
                             ? { distributorCredentialId }
                             : {}),
                         });
-                        await confirmAndReconcile(offer.offerId, res.transaction, (next) => {
-                          const updated = next.find((entry) => same(entry.offerId, offer.offerId));
-                          return (
-                            !!updated &&
-                            updated.status === 'SCHEDULED' &&
-                            updated.pickupAt === expectedPickup
-                          );
-                        });
-                        setNotice(
-                          rearranging
-                            ? 'Pickup arrangement updated and shared with the sender.'
-                            : 'Pickup arranged. The custody offer is complete; handoff and receipt continue in Shipments.',
+                        const synced = await confirmAndReconcile(
+                          offer.offerId,
+                          res.transaction,
+                          (next) => {
+                            const updated = next.find((entry) =>
+                              same(entry.offerId, offer.offerId),
+                            );
+                            return (
+                              !!updated &&
+                              updated.status === 'SCHEDULED' &&
+                              updated.pickupAt === expectedPickup
+                            );
+                          },
                         );
+                        if (synced !== 'timeout') {
+                          setNotice(
+                            rearranging
+                              ? 'Pickup arrangement updated and shared with the sender.'
+                              : 'Pickup arranged. The custody offer is complete; handoff and receipt continue in Shipments.',
+                          );
+                        }
+                        if (synced !== 'skipped') return 'skip-reload';
                       })
                     }
                   >
@@ -531,12 +544,48 @@ function CustodyRequestDetail({
             )}
             {done && (
               <div className="workspace-custody-detail__action-footer">
-                <Btn
-                  icon={<Truck size={16} />}
-                  onClick={() => navigate(custodyShipmentPath(role, offer))}
-                >
-                  Open shipment
-                </Btn>
+                {offer.needsShipmentLink && offer.shipmentId && (
+                  <Alert
+                    type="warning"
+                    message="Physical handoff was recorded, but this shipment is not yet linked on the custody offer contract."
+                  />
+                )}
+                <div className="action-row">
+                  <Btn
+                    icon={<Truck size={16} />}
+                    onClick={() => navigate(custodyShipmentPath(role, offer))}
+                  >
+                    Open shipment
+                  </Btn>
+                  {offer.needsShipmentLink && offer.shipmentId && (
+                    <Btn
+                      variant="secondary"
+                      loading={busy === 'link'}
+                      disabled={!!busy || !!syncing}
+                      onClick={() =>
+                        void run('link', async () => {
+                          const res = await linkCustodyOfferShipment(
+                            offer.offerId,
+                            offer.shipmentId,
+                          );
+                          const synced = await confirmAndReconcile(
+                            offer.offerId,
+                            res.transaction,
+                            (next) =>
+                              !next.find((entry) => same(entry.offerId, offer.offerId))
+                                ?.needsShipmentLink,
+                          );
+                          if (synced !== 'timeout') {
+                            setNotice('Shipment linked to custody offer.');
+                          }
+                          if (synced !== 'skipped') return 'skip-reload';
+                        })
+                      }
+                    >
+                      {busy === 'link' ? 'Linking…' : 'Link shipment to offer'}
+                    </Btn>
+                  )}
+                </div>
               </div>
             )}
             {!receiver &&
@@ -550,14 +599,17 @@ function CustodyRequestDetail({
                     onClick={() =>
                       void run('cancel', async () => {
                         const res = await actCustodyOffer(offer.offerId, { action: 'cancel' });
-                        await confirmAndReconcile(
+                        const synced = await confirmAndReconcile(
                           offer.offerId,
                           res.transaction,
                           (next) =>
                             next.find((entry) => same(entry.offerId, offer.offerId))?.status ===
                             'CANCELLED',
                         );
-                        setNotice('Custody offer cancelled. No stock moved.');
+                        if (synced !== 'timeout') {
+                          setNotice('Custody offer cancelled. No stock moved.');
+                        }
+                        if (synced !== 'skipped') return 'skip-reload';
                       })
                     }
                   >
@@ -631,11 +683,11 @@ export function CustodyOffersWorkspace({
     offerId: string,
     transaction: PreparedTransaction | undefined,
     ready: (nextOffers: CustodyOffer[]) => boolean,
-  ) => {
-    if (!transaction || !data?.actor) return;
+  ): Promise<'synced' | 'timeout' | 'skipped'> => {
+    if (!transaction || !data?.actor) return 'skipped';
     const ownerScope = authRequestScope();
     const receipt = await submitProductionTransaction(transaction, data.actor);
-    if (ownerScope !== authRequestScope()) return;
+    if (ownerScope !== authRequestScope()) return 'skipped';
     setSyncing({ status: 'syncing', txHash: receipt?.hash, offerId });
     syncController.current?.abort();
     const controller = new AbortController();
@@ -664,10 +716,12 @@ export function CustodyOffersWorkspace({
         setOffers(updatedOffers);
         setSyncing(undefined);
       }
+      return 'synced';
     } catch {
       if (ownerScope === authRequestScope()) {
         setSyncing({ status: 'timeout', txHash: receipt?.hash, offerId });
       }
+      return 'timeout';
     }
   };
   const requestedBatchId = params.get('batchId') ?? '';
@@ -707,14 +761,14 @@ export function CustodyOffersWorkspace({
     };
   }, [load]);
   // The key names the running action, so only its button shows the spinner.
-  const run = async (key: string, action: () => Promise<void>) => {
+  const run = async (key: string, action: () => Promise<void | 'skip-reload'>) => {
     if (busy) return;
     setBusy(key);
     setError('');
     setNotice('');
     try {
-      await action();
-      await load();
+      const outcome = await action();
+      if (outcome !== 'skip-reload') await load();
     } catch (cause) {
       setError(reportError(cause, 'The custody offer could not be updated.'));
     } finally {
@@ -1160,11 +1214,18 @@ export function CustodyOffersWorkspace({
                         expiresAt: Math.floor(Date.parse(deadline) / 1000),
                         ...(supplierCredentialId ? { supplierCredentialId } : {}),
                       });
-                      await confirmAndReconcile(result.offer.offerId, result.transaction, (next) =>
-                        next.some((entry) => same(entry.offerId, result.offer.offerId)),
+                      const synced = await confirmAndReconcile(
+                        result.offer.offerId,
+                        result.transaction,
+                        (next) => next.some((entry) => same(entry.offerId, result.offer.offerId)),
                       );
                       setParams({ offerId: result.offer.offerId });
-                      setNotice('Offer sent. No stock moves until physical handoff is confirmed.');
+                      if (synced !== 'timeout') {
+                        setNotice(
+                          'Offer sent. No stock moves until physical handoff is confirmed.',
+                        );
+                      }
+                      if (synced !== 'skipped') return 'skip-reload';
                     })
                   }
                 >

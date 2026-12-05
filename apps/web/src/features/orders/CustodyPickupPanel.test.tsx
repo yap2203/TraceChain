@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-vi.mock('./orders.api', () => ({ prepareCustodyOffer: vi.fn() }));
+vi.mock('./orders.api', () => ({
+  prepareCustodyOffer: vi.fn(),
+  linkCustodyOfferShipment: vi.fn().mockResolvedValue({ linked: true }),
+}));
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: vi.fn(),
 }));
@@ -9,7 +12,7 @@ vi.mock('../product-traceability/ProductQrDisplay', () => ({
   ProductQrDisplay: () => <p>Shipment QR label</p>,
 }));
 import { CustodyPickupPanel } from './CustodyPickupPanel';
-import { prepareCustodyOffer } from './orders.api';
+import { linkCustodyOfferShipment, prepareCustodyOffer } from './orders.api';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { BlockchainTimeWaitError } from '@tracechain/shared';
 
@@ -233,4 +236,55 @@ it('shows read-only Retry loading on refresh timeout after confirmed handoff wit
   });
   expect(onChanged).toHaveBeenCalledTimes(2);
   expect(submitProductionTransaction).toHaveBeenCalledTimes(1);
+});
+
+it('links the shipment after handoff and retries linkage without re-dispatching', async () => {
+  const arranged = { ...offer, vehicle: 'VAB 1234', expectedAt: offer.pickupAt + 7200 };
+  const shipmentId = '0x' + 'bb'.repeat(32);
+  const dispatchTx = { to: offer.sender, data: '0x01', chainId: 31337, value: '0x0' };
+  const linkTx = { to: offer.sender, data: '0x02', chainId: 31337, value: '0x0' };
+  vi.mocked(prepareCustodyOffer).mockResolvedValueOnce({
+    transaction: dispatchTx,
+    resultId: shipmentId,
+    offerId: offer.offerId,
+  } as any);
+  vi.mocked(linkCustodyOfferShipment)
+    .mockResolvedValueOnce({
+      offerId: offer.offerId,
+      shipmentId,
+      linked: false,
+      transaction: linkTx,
+    })
+    .mockResolvedValueOnce({
+      offerId: offer.offerId,
+      shipmentId,
+      linked: false,
+      transaction: linkTx,
+    });
+  vi.mocked(submitProductionTransaction)
+    .mockResolvedValueOnce({ hash: '0x' + 'aa'.repeat(32) } as any)
+    .mockRejectedValueOnce(new Error('MetaMask rejected link'))
+    .mockResolvedValueOnce({ hash: '0x' + 'cc'.repeat(32) } as any);
+  const onChanged = vi.fn().mockResolvedValue(undefined);
+
+  render(<CustodyPickupPanel offer={arranged} data={state(sender)} onChanged={onChanged} />);
+  fireEvent.click(screen.getByRole('checkbox'));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm handoff with MetaMask' }));
+  });
+
+  expect(
+    screen.getByText(
+      'Handoff recorded on-chain, but linking the shipment to the custody offer did not finish. Retry linking below without dispatching again.',
+    ),
+  ).toBeTruthy();
+  expect(prepareCustodyOffer).toHaveBeenCalledTimes(1);
+  expect(submitProductionTransaction).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Link shipment to offer' }));
+  });
+  expect(prepareCustodyOffer).toHaveBeenCalledTimes(1);
+  expect(submitProductionTransaction).toHaveBeenCalledTimes(3);
+  expect(onChanged).toHaveBeenCalledTimes(1);
 });

@@ -51,6 +51,7 @@ export interface CustodyOffer {
   /** Read back from the chain; a prepared handoff time is never saved. */
   dispatchOccurredAt?: number;
   shipmentId?: string;
+  needsShipmentLink?: boolean;
   /** Shipment ID the handoff will record, known once pickup is arranged, so the label can be
    * printed and attached before the goods leave. Not authoritative until dispatch confirms. */
   plannedShipmentId?: string;
@@ -213,15 +214,26 @@ export class CustodyOffers {
       return undefined;
     };
     const offer = JSON.parse(serialized) as CustodyOffer;
+    const onChainLinked = Boolean(chainOffer?.shipmentId && !same(chainOffer.shipmentId, ZeroHash));
     if (chainOffer && chainStatus) {
       if (
         !same(offer.offerId, offerId) ||
         !same(chainOffer.sender, offer.sender) ||
         !same(chainOffer.distributor, offer.distributor) ||
+        Number(chainOffer.kind) !== offer.kind ||
+        !same(String(chainOffer.batchId), offer.batchId) ||
+        String(chainOffer.quantity) !== String(offer.quantity) ||
+        !same(String(chainOffer.fromLocation), offer.fromLocation) ||
+        !same(String(chainOffer.toLocation), offer.toLocation) ||
+        Number(chainOffer.expiresAt) !== Number(offer.expiresAt) ||
         offer.chainId !== gateway.chainId ||
         !same(offer.ordersAddress, gateway.address)
       )
-        return undefined;
+        throw new CustodyOfferError(
+          'OFFER_UNAVAILABLE',
+          'Custody request data conflicts with on-chain offer terms.',
+          503,
+        );
       offer.status = chainStatus;
       offer.expiresAt = Number(chainOffer.expiresAt);
       if (Number(chainOffer.pickupAt) > 0) offer.pickupAt = Number(chainOffer.pickupAt);
@@ -326,6 +338,8 @@ export class CustodyOffers {
     if (offer.status === 'SCHEDULED' && !offer.shipmentId)
       offer.plannedShipmentId = this.shipmentIdFor(offer.sender, opId);
     else delete offer.plannedShipmentId;
+    if (this.isOnChain() && offer.shipmentId && !onChainLinked) offer.needsShipmentLink = true;
+    else delete offer.needsShipmentLink;
     return offer;
   }
   async list(sessionId?: string) {
@@ -736,21 +750,61 @@ export class CustodyOffers {
       return { offer };
     });
   }
-  async prepareLinkShipment(sessionId: string | undefined, offerId: string, shipmentId: string) {
+  async prepareLinkShipment(sessionId: string | undefined, offerId: string, shipmentId?: string) {
     const session = await this.dependencies.session(sessionId);
-    const offer = await this.get(sessionId, offerId);
-    if (!same(offer.sender, session.address) && !same(offer.distributor, session.address))
+    if (!this.isOnChain()) {
+      return {
+        offerId,
+        ...(shipmentId ? { shipmentId } : {}),
+        linked: true,
+      };
+    }
+    const onChainOffer = await this.dependencies.gateway.read('custodyOffers', 'getOffer', [
+      offerId,
+    ]);
+    if (!onChainOffer || Number(onChainOffer.status ?? 0) === 0) {
+      throw new CustodyOfferError('OFFER_NOT_FOUND', 'This custody offer was not found.', 404);
+    }
+    if (
+      !same(onChainOffer.sender, session.address) &&
+      !same(onChainOffer.distributor, session.address)
+    )
       throw new CustodyOfferError(
         'PARTICIPANT_UNAUTHORIZED',
         'Only an offer participant can link its shipment.',
         403,
       );
-    if (offer.status !== 'SCHEDULED' || offer.shipmentId)
+    const statusCode = Number(onChainOffer.status ?? 0);
+    if (statusCode === 6 && onChainOffer.shipmentId && !same(onChainOffer.shipmentId, ZeroHash)) {
+      return {
+        offerId,
+        shipmentId: String(onChainOffer.shipmentId),
+        linked: true,
+      };
+    }
+    if (statusCode !== 3 || (onChainOffer.shipmentId && !same(onChainOffer.shipmentId, ZeroHash))) {
       throw new CustodyOfferError('OFFER_CLOSED', 'This offer is not awaiting shipment linkage.');
-    return this.dependencies.gateway.prepare(session.address, 'custodyOffers', 'linkShipment', [
+    }
+    const targetShipmentId = shipmentId ?? (await this.get(sessionId, offerId)).shipmentId;
+    if (!targetShipmentId) {
+      throw new CustodyOfferError(
+        'SHIPMENT_NOT_FOUND',
+        'Confirm physical handoff before linking the shipment to this offer.',
+        409,
+      );
+    }
+    const transaction = await this.dependencies.gateway.prepare(
+      session.address,
+      'custodyOffers',
+      'linkShipment',
+      [offerId, targetShipmentId],
+    );
+    return {
       offerId,
-      shipmentId,
-    ]);
+      shipmentId: targetShipmentId,
+      linked: false,
+      transaction,
+    };
   }
   async prepare(sessionId: string | undefined, offerId: string, signal?: AbortSignal) {
     return this.exclusive(offerId, async () => {
