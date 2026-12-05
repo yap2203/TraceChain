@@ -1,5 +1,10 @@
 # Project Progress
 
+## 2026-12-05 - Workflow file no longer loses concurrent saves
+
+- Several API services each opened `issuance/production-flow.json` with their own write queue, so a custody offer saved at the same moment as another workflow record could be overwritten. Writes now queue per file, and a failed write no longer blocks later ones.
+- Live Render API returned no custody offers for the Manufacturer. That workflow file sits on the API's local disk (`TRACECHAIN_DATA_DIR`), which Render clears on redeploy unless a persistent disk is mounted. Lost records are not restored by this change. Render disk not checked.
+
 ## 2026-12-05 - Product Distributor can attach before dispatch
 
 - On a product order the Distributor attaches its Company Role VC on the custody transfer that brought the stock into its warehouse (verified on-chain), matching the ingredient warehouse-position attach. The reference carries to the order and onward shipment. No contract change.

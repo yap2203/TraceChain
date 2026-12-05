@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 import type { EncryptedCredentialPayload } from '../ssi/encrypted-credential.store.js';
 
@@ -87,6 +87,9 @@ export class ProductionFlowPersistenceError extends Error {
   }
 }
 
+// Several repository instances share one file, so writes queue per file, not per instance.
+const writeQueues = new Map<string, Promise<void>>();
+
 export class JsonProductionFlowRepository implements ProductionFlowRepository {
   async listPrivate(kind: 'products' | 'transfers') {
     return Object.values((await this.read())[kind]);
@@ -94,8 +97,6 @@ export class JsonProductionFlowRepository implements ProductionFlowRepository {
   async listEvidence() {
     return Object.values((await this.read()).evidence);
   }
-  private writeQueue = Promise.resolve();
-
   constructor(private readonly filePath: string) {}
 
   async findEvidence(requestId: string) {
@@ -127,18 +128,23 @@ export class JsonProductionFlowRepository implements ProductionFlowRepository {
   }
 
   private async update(change: (state: WorkflowState) => void) {
-    this.writeQueue = this.writeQueue.then(async () => {
-      const state = await this.read();
-      change(state);
-      await mkdir(dirname(this.filePath), { recursive: true });
-      const temporary = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
-      await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
-        encoding: 'utf8',
-        mode: 0o600,
+    const key = resolve(this.filePath);
+    // A failed write must not block the writes queued after it.
+    const write = (writeQueues.get(key) ?? Promise.resolve())
+      .catch(() => {})
+      .then(async () => {
+        const state = await this.read();
+        change(state);
+        await mkdir(dirname(this.filePath), { recursive: true });
+        const temporary = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
+        await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
+          encoding: 'utf8',
+          mode: 0o600,
+        });
+        await rename(temporary, this.filePath);
       });
-      await rename(temporary, this.filePath);
-    });
-    await this.writeQueue;
+    writeQueues.set(key, write);
+    await write;
   }
 
   private async read(): Promise<WorkflowState> {

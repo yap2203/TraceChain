@@ -1391,6 +1391,32 @@ describe('production calldata', () => {
       await rm(directory, { force: true, recursive: true });
     }
   });
+
+  it('keeps every record when separate repository instances write one file at once', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'tracechain-flow-shared-'));
+    const filePath = join(directory, 'production-flow.json');
+    const record = (id: string) => ({
+      id,
+      owner: MANUFACTURER,
+      recordType: 'custody-offer' as const,
+      participants: [MANUFACTURER],
+      contentHash: id,
+      cid: 'bafy-shared',
+      payload: PAYLOAD,
+    });
+    try {
+      const ids = Array.from({ length: 12 }, (_, index) => `0x${String(index).padStart(64, '0')}`);
+      await Promise.all(
+        ids.map((id) =>
+          new JsonProductionFlowRepository(filePath).savePrivate('transfers', record(id)),
+        ),
+      );
+      const saved = await new JsonProductionFlowRepository(filePath).listPrivate('transfers');
+      expect(saved.map((entry) => entry.id).sort()).toEqual(ids);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
 });
 
 function createService(
