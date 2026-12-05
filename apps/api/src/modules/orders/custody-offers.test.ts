@@ -1223,4 +1223,50 @@ describe('Track A1 credential validation on custody offers', () => {
       .expect(200);
     expect(accepted.body.offer.distributorCredentialId).toBe(distributorCredentialId);
   });
+
+  it('still links a scheduled custody offer to its on-chain shipment when ordersAddress casing changes', async () => {
+    const f = fixture();
+    const checksummedOrders = '0x652a452F9b33A6c5261Eb6d221afcb842Cf4bDfd';
+    f.gateway.address = checksummedOrders;
+    const { offer } = await f.offers.create('s', input);
+    f.actor(carrier, CompanyRole.DISTRIBUTOR);
+    const now = Math.floor(Date.now() / 1000);
+    await f.offers.act('s', offer.offerId, {
+      action: 'accept',
+      pickupAt: now + 600,
+      vehicle: 'VAB 1234',
+      expectedAt: now + 3600,
+    });
+    const recordedShipmentId = id(
+      `logistics:31337:${checksummedOrders}:${source.toLowerCase()}:${input.operationId}`,
+    );
+    const baseRead = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (contract, method, args) => {
+      if (method === 'getRoadShipment') {
+        if (args?.[0] === recordedShipmentId) {
+          return {
+            sender: source,
+            recipient: carrier,
+            batchId,
+            quantity: input.quantity,
+            fromLocation: from,
+            toLocation: to,
+            dispatchedAt: now,
+            status: 1,
+          };
+        }
+        return { status: 0 };
+      }
+      return baseRead(contract, method, args);
+    });
+
+    // Simulate gateway ordersAddress switching from checksummed to lowercase across deploys.
+    f.gateway.address = checksummedOrders.toLowerCase();
+    f.actor(source, CompanyRole.SUPPLIER);
+    const listed = await f.offers.list('s');
+    expect(listed.offers).toHaveLength(1);
+    expect(listed.offers[0].offerId).toBe(offer.offerId);
+    expect(listed.offers[0].shipmentId).toBe(recordedShipmentId);
+    expect(listed.offers[0].status).toBe('DISPATCHED');
+  });
 });

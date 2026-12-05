@@ -297,8 +297,6 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
         />
       );
     }
-    if (tab === 'scan')
-      return <QRVerification initialBatch={activeId || undefined} onBack={() => nav('overview')} />;
     if (tab === 'history') {
       if (subView === 'history-detail')
         return <QRVerification initialBatch={activeId} onBack={backToList} />;

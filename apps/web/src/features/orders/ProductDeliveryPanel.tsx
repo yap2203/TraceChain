@@ -358,35 +358,37 @@ export function ProductDeliveryPanel({
       )}
       {manufacturer && credentialReady && stage === 1 && !selectionConfirmed && (
         <div className="delivery-action-section grid gap-[12px] sm:grid-cols-2">
-          <h4 className="col-span-full">Arrange delivery</h4>
-          <SelectField
-            label="Delivery Distributor"
-            disabled={!!order.details?.custodySource}
-            value={distributor}
-            onChange={(v) => {
-              setDistributor(v);
-              setFrom('');
-            }}
-            options={[
-              { value: '', label: 'Select an authorized Distributor' },
-              ...(data.companies ?? [])
-                .filter((p) => p.role === 'DISTRIBUTOR')
-                .map((p) => ({ value: p.wallet, label: p.companyName })),
-            ]}
-          />
-          <SelectField
-            label="Received product custody location"
-            value={from}
-            disabled={!!order.details?.custodySource}
-            onChange={setFrom}
-            options={[
-              { value: '', label: 'Select dispatch location' },
-              ...locations.map((p) => ({
-                value: p.location,
-                label: formatLocationLabel(p, p.location),
-              })),
-            ]}
-          />
+          {!order.details?.custodySource && (
+            <>
+              <h4 className="col-span-full">Arrange delivery</h4>
+              <SelectField
+                label="Delivery Distributor"
+                value={distributor}
+                onChange={(v) => {
+                  setDistributor(v);
+                  setFrom('');
+                }}
+                options={[
+                  { value: '', label: 'Select an authorized Distributor' },
+                  ...(data.companies ?? [])
+                    .filter((p) => p.role === 'DISTRIBUTOR')
+                    .map((p) => ({ value: p.wallet, label: p.companyName })),
+                ]}
+              />
+              <SelectField
+                label="Received product custody location"
+                value={from}
+                onChange={setFrom}
+                options={[
+                  { value: '', label: 'Select dispatch location' },
+                  ...locations.map((p) => ({
+                    value: p.location,
+                    label: formatLocationLabel(p, p.location),
+                  })),
+                ]}
+              />
+            </>
+          )}
           <p>
             Retailer destination:{' '}
             {formatLocationLabel(

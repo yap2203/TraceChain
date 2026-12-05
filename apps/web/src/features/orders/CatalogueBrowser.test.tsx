@@ -416,3 +416,56 @@ describe('Manufacturer custody-only ingredient browsing', () => {
     expect(screen.getByRole('dialog', { name: /Request quantity — Held cocoa/ })).toBeTruthy();
   });
 });
+
+describe('CatalogueBrowser list/grid view and clickable cards', () => {
+  it('supports list and grid views, opens details on card click, and shows custody stock on product cards', () => {
+    window.localStorage.removeItem('tracechain:catalogue-view');
+    const item = {
+      itemId: 'product-custody-item',
+      batches: ['product-batch'],
+      name: 'Custody Chocolate Bar',
+      kind: 2,
+      seller: 'manufacturer',
+      sellerName: 'Acme Foods',
+      active: true,
+      unit: 'each',
+      batchDetails: [{ batchId: 'product-batch', manufacturerAvailable: '0' }],
+      storageLocations: [
+        {
+          batchId: 'product-batch',
+          distributor: 'carrier',
+          location: 'warehouse',
+          warehouseName: 'Warehouse A',
+          available: '20',
+        },
+      ],
+    };
+    const { container } = render(
+      <MemoryRouter>
+        <CatalogueBrowser
+          actor="retailer"
+          role="retailer"
+          items={[item]}
+          busy={false}
+          onQuantityRequest={vi.fn()}
+          onEvidenceRequest={vi.fn()}
+          onOpenEvidence={vi.fn()}
+          locations={[{ location: 'shop', label: 'My shop' }]}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(container.querySelector('.ingredient-grid--list')).toBeTruthy();
+    expect(screen.getByText('20 each in custody')).toBeTruthy();
+
+    const toggle = screen.getByRole('group', { name: 'Catalogue view' });
+    fireEvent.click(within(toggle).getByRole('button', { name: 'Grid view' }));
+    expect(container.querySelector('.ingredient-grid--grid')).toBeTruthy();
+    expect(window.localStorage.getItem('tracechain:catalogue-view')).toBe('grid');
+
+    const card = container.querySelector('.ingredient-card.is-clickable');
+    expect(card).toBeTruthy();
+    fireEvent.click(card!);
+    expect(screen.getByRole('button', { name: /Back to catalogue/ })).toBeTruthy();
+  });
+});
