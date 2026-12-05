@@ -5048,6 +5048,27 @@
     border-color: var(--c-teal);
     color: var(--c-teal);
   }
+  .workspace-custody-detail__panel--action {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .workspace-custody-detail__next-copy--card {
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--c-border);
+    background: var(--c-surface);
+    align-items: center;
+  }
+  .workspace-custody-detail__action-footer {
+    margin-top: auto;
+    padding-top: 12px;
+    border-top: 1px solid var(--c-border);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
   .workspace-custody-detail__panel--action .workspace-pickup-plan {
     @apply p-[12px];
   }

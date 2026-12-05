@@ -671,7 +671,7 @@ it('supports Distributor accept with Company Role VC, VP request, VP verify, and
   );
 
   // 2. Verify VP on SUBMITTED Supplier Company Role
-  fireEvent.click(screen.getByRole('button', { name: 'Verify VP' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Verify & approve' }));
   await waitFor(() => expect(api.verifyVp).toHaveBeenCalledWith(vpReqId, distributor));
 
   // 3. Preview credential opens modal with ONLY disclosedClaims

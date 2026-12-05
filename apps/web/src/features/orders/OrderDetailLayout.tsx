@@ -187,10 +187,15 @@ export function OrderDetailLayout({
         <div
           className={`grid min-w-0 gap-4 lg:items-stretch ${
             sections.credential.length > 0
-              ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]'
+              ? 'lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]'
               : ''
           }`}
         >
+          {sections.credential.length > 0 && (
+            <div className="grid h-full min-w-0 gap-4 [&>*]:h-full" key="primary-credential">
+              {sections.credential[0]}
+            </div>
+          )}
           <section
             key="next-action"
             aria-label="Next action"
@@ -217,11 +222,6 @@ export function OrderDetailLayout({
               </div>
             )}
           </section>
-          {sections.credential.length > 0 && (
-            <div className="grid h-full min-w-0 gap-4 [&>*]:h-full" key="primary-credential">
-              {sections.credential[0]}
-            </div>
-          )}
         </div>
         {sections.credential.length > 1 && (
           <div className="grid min-w-0 gap-4" key="extra-credentials">

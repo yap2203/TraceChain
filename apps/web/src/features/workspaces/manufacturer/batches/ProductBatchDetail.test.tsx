@@ -110,7 +110,7 @@ it('resumes a deferred image attachment on the existing product without recreati
     target: { files: [new File(['photo'], 'product.png', { type: 'image/png' })] },
   });
   expect(uploadProductCatalogueImage).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Attach image' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Upload image' }));
   await waitFor(() =>
     expect(uploadProductCatalogueImage).toHaveBeenCalledExactlyOnceWith(
       batchId,

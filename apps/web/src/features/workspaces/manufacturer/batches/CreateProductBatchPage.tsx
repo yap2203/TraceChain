@@ -1007,15 +1007,7 @@ export function CreateProductBatch({
                 return (
                   <div
                     key={ingredient.batchId}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)',
-                      alignItems: 'center',
-                      gap: 12,
-                      border: `1px solid ${T.border}`,
-                      borderRadius: 9,
-                      padding: 12,
-                    }}
+                    className="grid grid-cols-1 md:grid-cols-2 items-center gap-3 rounded-[9px] border border-ws-border p-3"
                   >
                     <div>
                       <label className="flex items-start gap-[8px]">

@@ -1,4 +1,4 @@
-﻿import { useState, type ComponentProps } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { workspacePath } from './workspace-paths';
 import { notify } from '../../components/ui/feedback';
@@ -231,7 +231,9 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
           <ProductBatchDetail
             batchId={activeId}
             onBack={backToList}
-            onTransfer={() => nav('transfers')}
+            onTransfer={() =>
+              navigate(workspacePath(role, 'transfers') + '?batchId=' + encodeURIComponent(activeId))
+            }
             onIngredientDetail={(batchId) =>
               navigate(
                 workspacePath(role, 'ingredients') + '?batchId=' + encodeURIComponent(batchId),

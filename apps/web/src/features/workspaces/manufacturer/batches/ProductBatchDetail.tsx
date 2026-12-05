@@ -1,7 +1,7 @@
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRightLeft, ImagePlus, Pencil, Upload } from 'lucide-react';
+import { ArrowRightLeft, FileText, ImagePlus, Pencil, Upload } from 'lucide-react';
 import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
 import {
   getOrders,
@@ -77,6 +77,7 @@ export function ProductBatchDetail({
     price: string;
     currency: string;
   }>();
+  const [signedOpen, setSignedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState('');
   const [photo, setPhoto] = useState<File>();
@@ -219,33 +220,20 @@ export function ProductBatchDetail({
               </p>
             </div>
             <div className="ingredient-detail__actions">
-              <Btn
-                size="sm"
-                icon={<ArrowRightLeft size={15} aria-hidden="true" />}
+              <button
+                type="button"
+                className="ingredient-detail__link"
+                onClick={() => setSignedOpen(true)}
+              >
+                <FileText size={15} aria-hidden="true" /> Signed details
+              </button>
+              <button
+                type="button"
+                className="ingredient-detail__link"
                 onClick={onTransfer}
               >
-                Transfer Product
-              </Btn>
-              {data.actorWallet?.toLowerCase() === p.manufacturer.toLowerCase() &&
-                !listingLoading &&
-                !listingError && (
-                  <Btn
-                    size="sm"
-                    variant="outline"
-                    icon={<Pencil size={15} aria-hidden="true" />}
-                    onClick={() =>
-                      setEditing({
-                        expectedHash: catalogueItem?.presentationHash ?? `0x${'00'.repeat(32)}`,
-                        description: catalogueItem?.description ?? '',
-                        category: catalogueItem?.category ?? '',
-                        price: String(catalogueItem?.price ?? ''),
-                        currency: catalogueItem?.currency ?? 'MYR',
-                      })
-                    }
-                  >
-                    Edit presentation
-                  </Btn>
-                )}
+                <ArrowRightLeft size={15} aria-hidden="true" /> Transfer product
+              </button>
             </div>
           </div>
         </div>
@@ -341,7 +329,7 @@ export function ProductBatchDetail({
                 disabled={photoBusy}
                 onClick={() => photoInputRef.current?.click()}
               >
-                {photo ? 'Choose another' : catalogueItem?.imagePath ? 'Replace image' : 'Choose image'}
+                {photo ? 'Choose another' : 'Choose image'}
               </Btn>
               <Btn
                 size="sm"
@@ -349,54 +337,116 @@ export function ProductBatchDetail({
                 disabled={photoBusy || !photo}
                 onClick={() => void handleUploadPhoto()}
               >
-                Attach image
+                {catalogueItem?.imagePath ? 'Change image' : 'Upload image'}
               </Btn>
             </div>
           </section>
         )}
         {photoError && <Alert type="error" message={photoError} />}
 
+        {data.actorWallet?.toLowerCase() === p.manufacturer.toLowerCase() &&
+          !listingLoading &&
+          !listingError && (
+            <div className="ingredient-modal-actions">
+              <Btn
+                variant="outline"
+                icon={<Pencil size={14} />}
+                onClick={() =>
+                  setEditing({
+                    expectedHash: catalogueItem?.presentationHash ?? `0x${'00'.repeat(32)}`,
+                    description: catalogueItem?.description ?? '',
+                    category: catalogueItem?.category ?? '',
+                    price: String(catalogueItem?.price ?? ''),
+                    currency: catalogueItem?.currency ?? 'MYR',
+                  })
+                }
+              >
+                Edit presentation
+              </Btn>
+            </div>
+          )}
+
         {p.ingredients.length > 0 && (
           <section className="ingredient-detail__custody" aria-label="Linked ingredients">
             <h4>Linked ingredients</h4>
-            <Table paginate={false} headers={['Ingredient', 'Supplier', 'Quantity', '']}>
-              {p.ingredients.map((i) => (
-                <TR key={i.batchId}>
-                  <TD>
-                    {ingredients.find((item) => item.batches?.includes(i.batchId))?.name ??
-                      shortChainId(i.batchId)}
-                  </TD>
-                  <TD>
-                    <span className="workspace-company-cell">
-                      <CompanyAvatar
-                        name={
-                          ingredients.find((item) => item.batches?.includes(i.batchId))
-                            ?.sellerName ?? 'Unavailable'
-                        }
-                        logoPath={
-                          ingredients.find((item) => item.batches?.includes(i.batchId))
-                            ?.sellerLogoPath
-                        }
-                        size="sm"
-                      />
-                      {ingredients.find((item) => item.batches?.includes(i.batchId))?.sellerName ??
-                        'Unavailable'}
+            <div className="hidden md:block w-full overflow-x-auto">
+              <Table paginate={false} headers={['Ingredient', 'Supplier', 'Quantity', 'Action']}>
+                {p.ingredients.map((i) => (
+                  <TR key={i.batchId} onClick={() => onIngredientDetail(i.batchId)}>
+                    <TD>
+                      {ingredients.find((item) => item.batches?.includes(i.batchId))?.name ??
+                        shortChainId(i.batchId)}
+                    </TD>
+                    <TD>
+                      <span className="workspace-company-cell">
+                        <CompanyAvatar
+                          name={
+                            ingredients.find((item) => item.batches?.includes(i.batchId))
+                              ?.sellerName ?? 'Unavailable'
+                          }
+                          logoPath={
+                            ingredients.find((item) => item.batches?.includes(i.batchId))
+                              ?.sellerLogoPath
+                          }
+                          size="sm"
+                        />
+                        {ingredients.find((item) => item.batches?.includes(i.batchId))?.sellerName ??
+                          'Unavailable'}
+                      </span>
+                    </TD>
+                    <TD>
+                      {formatOperationalQuantity(
+                        i.quantity,
+                        ingredients.find((item) => item.batches?.includes(i.batchId))?.unit,
+                      )}
+                    </TD>
+                    <TD>
+                      <div className="flex justify-end">
+                        <Btn
+                          size="sm"
+                          variant="outline"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onIngredientDetail(i.batchId);
+                          }}
+                        >
+                          View ingredient &amp; request
+                        </Btn>
+                      </div>
+                    </TD>
+                  </TR>
+                ))}
+              </Table>
+            </div>
+            <ul className="md:hidden">
+              {p.ingredients.map((i) => {
+                const ing = ingredients.find((item) => item.batches?.includes(i.batchId));
+                return (
+                  <li
+                    key={i.batchId}
+                    role="button"
+                    tabIndex={0}
+                    className="cursor-pointer flex-wrap items-center"
+                    onClick={() => onIngredientDetail(i.batchId)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        onIngredientDetail(i.batchId);
+                      }
+                    }}
+                  >
+                    <span>
+                      <strong>{ing?.name ?? shortChainId(i.batchId)}</strong>
+                      <small>{ing?.sellerName ?? 'Unavailable'}</small>
                     </span>
-                  </TD>
-                  <TD>
-                    {formatOperationalQuantity(
-                      i.quantity,
-                      ingredients.find((item) => item.batches?.includes(i.batchId))?.unit,
-                    )}
-                  </TD>
-                  <TD>
-                    <Btn size="sm" variant="outline" onClick={() => onIngredientDetail(i.batchId)}>
-                      View ingredient &amp; request
-                    </Btn>
-                  </TD>
-                </TR>
-              ))}
-            </Table>
+                    <span>
+                      {formatOperationalQuantity(i.quantity, ing?.unit)}
+                      <small style={{ color: 'var(--c-teal)' }}>View ingredient →</small>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
           </section>
         )}
 
@@ -413,6 +463,54 @@ export function ProductBatchDetail({
           ]}
         />
       </div>
+
+      {signedOpen && (
+        <Modal title="Signed product details" onClose={() => setSignedOpen(false)}>
+          <dl className="workspace-record-facts">
+            <div>
+              <dt>Product name</dt>
+              <dd>{productName}</dd>
+            </div>
+            <div>
+              <dt>Batch reference</dt>
+              <dd>{batchReference}</dd>
+            </div>
+            <div>
+              <dt>Manufacturer</dt>
+              <dd>{p.manufacturerName ?? 'Verified Manufacturer'}</dd>
+            </div>
+            <div>
+              <dt>Quantity produced</dt>
+              <dd>{formatOperationalQuantity(p.totalQuantity, p.unit)}</dd>
+            </div>
+            <div>
+              <dt>Produced</dt>
+              <dd>{chainDate(p.producedAt)}</dd>
+            </div>
+            <div>
+              <dt>Expires</dt>
+              <dd>{chainDate(p.expiresAt)}</dd>
+            </div>
+            <div>
+              <dt>Production location</dt>
+              <dd>{productionLocation}</dd>
+            </div>
+          </dl>
+          <TechnicalDetails
+            fields={[
+              { label: 'Product batch ID', value: p.batchId },
+              { label: 'Manufacturer wallet', value: p.manufacturer },
+              { label: 'Metadata hash', value: p.metadataHash },
+              { label: 'Public CID', value: p.publicCid },
+            ]}
+          />
+          <div className="action-row">
+            <Btn variant="outline" onClick={() => setSignedOpen(false)}>
+              Close
+            </Btn>
+          </div>
+        </Modal>
+      )}
 
       {editing && (
         <Modal

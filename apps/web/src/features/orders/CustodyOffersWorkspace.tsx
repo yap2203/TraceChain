@@ -359,9 +359,9 @@ function CustodyRequestDetail({
             aria-labelledby="custody-next-action-title"
           >
             <h3 id="custody-next-action-title">Next action</h3>
-            <div className="workspace-custody-detail__next-copy">
+            <div className="workspace-custody-detail__next-copy workspace-custody-detail__next-copy--card">
               <span aria-hidden="true">
-                <NextIcon size={22} />
+                <NextIcon size={20} />
               </span>
               <p>{nextAction}</p>
             </div>
@@ -498,7 +498,7 @@ function CustodyRequestDetail({
               </section>
             )}
             {done && (
-              <div className="action-row" style={{ marginTop: '1rem' }}>
+              <div className="workspace-custody-detail__action-footer">
                 <Btn
                   icon={<Truck size={16} />}
                   onClick={() => navigate(custodyShipmentPath(role, offer))}
