@@ -1,4 +1,4 @@
-﻿import {
+import {
   LayoutDashboard,
   ClipboardList,
   BadgeCheck,
@@ -10,7 +10,6 @@
   ArrowRightLeft,
   Truck,
   Warehouse,
-  ScanQrCode,
   History,
   MapPin,
   Route,
@@ -84,8 +83,7 @@ export const workspaceNavigation = {
     ['orders', 'Product requests to Manufacturers', ClipboardList],
     ['shipments', 'Products arriving', Truck],
     ['history', 'Received products', History],
-    ['traceability', 'Trace a product', Route],
-    ['scan', 'Scan product QR', ScanQrCode],
+    ['traceability', 'Traceability', Route],
     ['requests', 'Evidence Exchange', Inbox],
     ['sent-requests', 'Evidence Exchange', Send],
     ['mycredential', 'Company identity', BadgeCheck],
@@ -171,13 +169,6 @@ const workspaceSections: Partial<Record<WorkspaceRole, readonly WorkspaceSection
         ['history', 'Products received'],
       ],
     },
-    {
-      label: 'Trace a product',
-      pages: [
-        ['traceability', 'Search'],
-        ['scan', 'Scan QR'],
-      ],
-    },
   ],
 };
 export function workspaceSection(role: WorkspaceRole, page: string) {
@@ -221,7 +212,7 @@ export function workspaceNavigationGroups(role: WorkspaceRole) {
               'transfers',
             ],
           ],
-          ['Evidence & tracing', ['requests', 'traceability', 'scan']],
+          ['Evidence & tracing', ['requests', 'traceability']],
           ['Company', ['mycredential', 'profile', 'audit']],
         ];
   return definitions

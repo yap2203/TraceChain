@@ -312,3 +312,47 @@ it('keeps confirm action disabled after mining even when stage has not advanced 
   fireEvent.click(accept);
   expect(m.sign).toHaveBeenCalledTimes(1);
 });
+
+it('hides Arrange delivery dropdowns for custody-source orders and only offers Release delivery to Distributor', async () => {
+  render(
+    <ProductDeliveryPanel
+      embedded
+      data={base}
+      order={{
+        ...order,
+        details: {
+          ...order.details,
+          custodySource: { distributor, location: 'warehouse' },
+        },
+      }}
+      item={{
+        kind: 2,
+        name: 'Actual product',
+        unit: 'each',
+        batches: ['product'],
+        storageLocations: [
+          { batchId: 'product', distributor, location: 'warehouse', available: '1000' },
+        ],
+      }}
+      onChanged={vi.fn().mockResolvedValue(undefined)}
+    />,
+  );
+  expect(screen.queryByRole('heading', { name: 'Arrange delivery' })).toBeNull();
+  expect(screen.queryByLabelText('Delivery Distributor')).toBeNull();
+  expect(screen.queryByLabelText('Received product custody location')).toBeNull();
+  const release = screen.getByRole('button', { name: 'Release delivery to Distributor' });
+  expect(release).toBeTruthy();
+  fireEvent.click(release);
+  await waitFor(() =>
+    expect(m.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'product-order-select',
+        mode: 2,
+        orderId,
+        distributor,
+        fromLocation: 'warehouse',
+        toLocation: 'shop',
+      }),
+    ),
+  );
+});

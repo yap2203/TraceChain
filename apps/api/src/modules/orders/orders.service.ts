@@ -1542,7 +1542,7 @@ export class OrdersService {
       true,
     )) as unknown as {
       orders?: PanelRecord[];
-      catalogue?: Array<{ custodyPositions?: PanelRecord[] }>;
+      catalogue?: Array<{ custodyPositions?: PanelRecord[]; storageLocations?: PanelRecord[] }>;
       logistics?: Partial<Record<'positions' | 'productPositions' | 'shipments', PanelRecord[]>>;
     };
     const [key, records] = shipment
@@ -1554,7 +1554,10 @@ export class OrdersService {
             [
               ...(state.logistics?.positions ?? []),
               ...(state.logistics?.productPositions ?? []),
-              ...(state.catalogue ?? []).flatMap((item) => item.custodyPositions ?? []),
+              ...(state.catalogue ?? []).flatMap((item) => [
+                ...(item.custodyPositions ?? []),
+                ...(item.storageLocations ?? []),
+              ]),
             ],
           ] as const);
     return records.find(
@@ -4644,10 +4647,81 @@ export class OrdersService {
                 : undefined,
             storageLocations:
               Number(item.kind) === 2
-                ? logistics?.productPositions.filter(
-                    (position) =>
-                      item.batches.some((batch: string) => same(batch, position.batchId)) &&
-                      (session.role !== CompanyRole.DISTRIBUTOR || same(position.distributor, actor)),
+                ? await Promise.all(
+                    (logistics?.productPositions ?? [])
+                      .filter(
+                        (position) =>
+                          item.batches.some((batch: string) => same(batch, position.batchId)) &&
+                          (session.role !== CompanyRole.DISTRIBUTOR ||
+                            same(position.distributor, actor)),
+                      )
+                      .map(async (position) => {
+                        const positionId =
+                          typeof position.positionId === 'string' && position.positionId
+                            ? position.positionId
+                            : id(
+                                `product-position:${String(position.batchId).toLowerCase()}:${String(position.distributor).toLowerCase()}:${String(position.location).toLowerCase()}`,
+                              );
+                        const base = { ...position, positionId };
+                        if (
+                          !this.custodyCredentialVp ||
+                          session.role !== CompanyRole.RETAILER
+                        ) {
+                          return base;
+                        }
+                        const inbound = await inboundTransferFor({
+                          batchId: position.batchId,
+                          distributor: position.distributor,
+                          location: position.location,
+                        });
+                        const [companyCredentials, productCredential] = await Promise.all([
+                          this.attachedCompanyCredentials(
+                            positionId,
+                            [
+                              { wallet: item.seller, roleLabel: 'Manufacturer' },
+                              {
+                                wallet: position.distributor,
+                                roleLabel: 'Distributor',
+                                ...(inbound ? { ownCredentialId: inbound.credentialId } : {}),
+                              },
+                            ],
+                            companyCredentialResolver,
+                            positionFallbackCredentials({
+                              ...position,
+                              supplier: item.seller,
+                            }),
+                          ),
+                          resolveBatchProductCredential(position.batchId),
+                        ]);
+                        const fullPanel = buildCredentialPanel({
+                          resourceType: 'CUSTODY_POSITION',
+                          resourceId: positionId,
+                          batchId: position.batchId,
+                          manufacturerWallet: item.seller,
+                          actorRole: session.role,
+                          ...(productCredential ? { productCredential } : {}),
+                          companyCredentials,
+                          vpRequests,
+                        });
+                        const items = fullPanel.items.filter(
+                          (entry) => entry.credentialKind === 'PRODUCT_BATCH' || entry.attached,
+                        );
+                        return {
+                          ...base,
+                          credentialPanel: {
+                            counts: {
+                              attached: items.filter((entry) => entry.attached).length,
+                              pendingVp: items.filter(
+                                (entry) =>
+                                  entry.vpStatus === 'REQUESTED' || entry.vpStatus === 'SUBMITTED',
+                              ).length,
+                              verified: items.filter((entry) => entry.vpStatus === 'VERIFIED')
+                                .length,
+                            },
+                            items,
+                          },
+                        };
+                      }),
                   )
                 : undefined,
             sellerName: name(item.seller),
@@ -4659,12 +4733,23 @@ export class OrdersService {
       ),
       orders: await Promise.all(
         orders.map(async (order) => {
-          const itemKind = Number(order.item?.kind);
-          const isIngredientOrder = itemKind !== 2;
           const batchId =
             order.requestedBatch && !same(order.requestedBatch, ZeroHash)
               ? order.requestedBatch
               : order.proposedBatch;
+          const catalogueItem = catalogue.find(
+            (entry) =>
+              same(entry.itemId, order.itemId) ||
+              (batchId && entry.batches?.some((b: string) => same(b, batchId))),
+          );
+          const resolvedKind =
+            order.item?.kind ??
+            catalogueItem?.kind ??
+            (order.productDelivery
+              ? 2
+              : (await this.optionalRead('orders', 'getItem', [order.itemId]))?.kind);
+          const itemKind = Number(resolvedKind);
+          const isIngredientOrder = itemKind !== 2;
           const ownOrder = { resourceType: 'ORDER' as const, resourceId: order.orderId };
           const distributor = [
             order.delivery?.distributor,

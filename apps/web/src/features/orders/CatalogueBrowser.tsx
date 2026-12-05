@@ -2,6 +2,7 @@ import { useListState, useRecordId } from '../../components/ui/ListNavigation';
 import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
 import { ListToolbar } from '../workspaces/shared/ui/ListPage';
 import { InventorySkeleton } from '../workspaces/shared/ui/InventoryControls';
+import '../workspaces/supplier/batches/ingredients.css';
 import { CustodyIngredientList } from './CustodyIngredientList';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import { OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
@@ -23,10 +24,13 @@ import {
   Btn,
   EmptyState,
   Input,
+  InventoryFact,
+  InventoryViewToggle,
   Modal,
   SelectField,
   StatusTabs,
   TechnicalDetails,
+  openCardOnClick,
 } from '../workspaces/shared/ui';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { hasPresentationValue } from '../workspaces/shared/operational-format';
@@ -62,6 +66,18 @@ export interface CataloguePresentation {
    * custody holding them, and request only from that custody.
    */
   custodyOnly?: boolean;
+}
+
+type CatalogueView = 'list' | 'grid';
+const CATALOGUE_VIEW_STORAGE_KEY = 'tracechain:catalogue-view';
+
+function readCatalogueView(): CatalogueView {
+  if (typeof window === 'undefined') return 'list';
+  try {
+    return window.localStorage.getItem(CATALOGUE_VIEW_STORAGE_KEY) === 'grid' ? 'grid' : 'list';
+  } catch {
+    return 'list';
+  }
 }
 
 export function CatalogueBrowser({
@@ -128,6 +144,7 @@ export function CatalogueBrowser({
     }
   }, [initialBatchId, eligible]);
   const [mode, setMode] = useState<'details' | 'quantity' | 'evidence'>('details');
+  const [view, setView] = useListState<CatalogueView>('CatalogueBrowser.view', readCatalogueView);
   const [search, setSearch] = useListState('CatalogueBrowser.search', '');
   const [kind, setKind] = useListState('CatalogueBrowser.kind', 'all');
   const [category, setCategory] = useListState('CatalogueBrowser.category', 'all');
@@ -165,6 +182,10 @@ export function CatalogueBrowser({
                 BigInt(batch?.manufacturerAvailable ?? '0') > 0n ||
                 (entry.custodyPositions ?? []).some(
                   (position: OrderRecord) => position.orderable && BigInt(position.available) > 0n,
+                ) ||
+                (entry.storageLocations ?? []).some(
+                  (position: OrderRecord) =>
+                    isStockQuantity(position.available) && BigInt(position.available) > 0n,
                 )))) &&
           (credential === 'all' ||
             (credential === 'active'
@@ -199,6 +220,14 @@ export function CatalogueBrowser({
     setAvailableOnly(false);
     setCredential('all');
     setSort('name');
+  };
+  const changeView = (next: CatalogueView) => {
+    setView(next);
+    try {
+      window.localStorage.setItem(CATALOGUE_VIEW_STORAGE_KEY, next);
+    } catch {
+      // Storage can be unavailable; the in-memory choice still works.
+    }
   };
   const open = (item: OrderRecord, nextMode: typeof mode) => {
     setSelected(item);
@@ -349,8 +378,11 @@ export function CatalogueBrowser({
         clear={filtersChanged}
         onClear={clear}
       />
-      <div className="catalogue-results-heading">
-        <strong aria-live="polite">{resultLabel}</strong>
+      <div className="ingredient-results-heading">
+        <div className="ingredient-results-copy">
+          <strong aria-live="polite">{resultLabel}</strong>
+        </div>
+        <InventoryViewToggle value={view} onChange={changeView} label="Catalogue view" />
       </div>
       {!eligible.length ? (
         <EmptyState
@@ -365,11 +397,12 @@ export function CatalogueBrowser({
           sub="Clear or adjust the catalogue filters to see more items."
         />
       ) : (
-        <div className="catalogue-grid">
+        <div className={`catalogue-grid ingredient-grid ingredient-grid--${view}`}>
           {shown.slice(pagination.start, pagination.end).map((item) => (
             <CatalogueCard
               key={item.itemId}
               item={item}
+              view={view}
               onDetails={() => open(item, 'details')}
               onRequest={() => open(item, 'quantity')}
               presentation={presentation}
@@ -384,11 +417,13 @@ export function CatalogueBrowser({
 
 function CatalogueCard({
   item,
+  view,
   onDetails,
   onRequest,
   presentation,
 }: {
   item: OrderRecord;
+  view: CatalogueView;
   onDetails: () => void;
   onRequest: () => void;
   presentation?: CataloguePresentation;
@@ -399,85 +434,157 @@ function CatalogueCard({
   const stock = ingredientStock(item, batch);
   const distributorUnavailable =
     presentation?.distributorStockRequired && stock.distributor === 'No stock';
-  return (
-    <article className="catalogue-card">
-      <CatalogueImage
-        path={item.imagePath}
-        category={item.category}
-        alt={`Supplier-provided image of ${item.name}`}
-      />
-      <div className="catalogue-card__body">
-        <div className="catalogue-card__badges">
-          <Badge label={Number(item.kind) === 1 ? 'Ingredient' : 'Product'} variant="default" />
-          <Badge label={state.label} variant={state.variant} />
-        </div>
-        <h4 title={item.name}>{item.name}</h4>
-        <div className="catalogue-company">
-          <CompanyAvatar name={company} logoPath={item.sellerLogoPath} size="sm" />
-          <span title={company}>{company}</span>
-        </div>
-        <dl className="catalogue-card__facts">
-          <div>
-            <dt>Origin</dt>
-            <dd>{item.countryOfOrigin || 'Not provided by Manufacturer'}</dd>
-          </div>
-          {Number(item.kind) === 1 && presentation?.custodyOnly ? (
-            <div>
-              <dt>In custody</dt>
-              <dd>
-                {custodyStock(item).map((position) => (
-                  <span className="catalogue-custody-line" key={position.positionId}>
-                    {custodyName(position)} · {stockValue(position.available, item.unit)}
-                  </span>
-                ))}
-              </dd>
-            </div>
-          ) : Number(item.kind) === 1 && presentation?.ingredientStockLabels ? (
-            <>
-              <div>
-                <dt>{presentation.ingredientStockLabels.supplier}</dt>
-                <dd>{stock.supplier}</dd>
-              </div>
-              <div>
-                <dt>{presentation.ingredientStockLabels.distributor}</dt>
-                <dd>{stock.distributor}</dd>
-              </div>
-            </>
-          ) : (
-            <div>
-              <dt>Available</dt>
-              <dd>{availability(item, batch)}</dd>
-            </div>
-          )}
-          {hasPresentationValue(item.price) && (
-            <div>
-              <dt>Indicative price</dt>
-              <dd>{price(item)}</dd>
-            </div>
-          )}
-          <div>
-            <dt>Credential</dt>
-            <dd>
-              {item.credentialLabel ??
-                (Number(item.credentialStatus) === 1 ? 'Active' : 'Not currently valid')}
-            </dd>
-          </div>
-        </dl>
-        {expiryWarning(batch?.expiresAt) && (
-          <p className="catalogue-warning">{expiryWarning(batch.expiresAt)}</p>
-        )}
-        {distributorUnavailable && (
-          <p className="catalogue-card__request-status">Not yet available to request</p>
-        )}
-        <div className="catalogue-card__actions action-row">
-          <Btn variant="outline" size="sm" onClick={onDetails}>
-            View details
-          </Btn>
-          <Btn size="sm" disabled={!item.active} onClick={onRequest}>
-            Request quantity
-          </Btn>
-        </div>
+  const kindLabel = Number(item.kind) === 1 ? 'Ingredient' : 'Product';
+  const originValue = item.countryOfOrigin || 'Not provided by Manufacturer';
+  const credentialValue =
+    item.credentialLabel ??
+    (Number(item.credentialStatus) === 1 ? 'Active' : 'Not currently valid');
+  const actions = (
+    <div className="ingredient-card__primary-actions">
+      <Btn variant="outline" size="sm" onClick={onDetails}>
+        View details
+      </Btn>
+      <Btn size="sm" disabled={!item.active} onClick={onRequest}>
+        Request quantity
+      </Btn>
+    </div>
+  );
+  const identity = (
+    <div className="ingredient-card__identity">
+      <h4 title={item.name}>{item.name}</h4>
+      <div className="catalogue-company">
+        <CompanyAvatar name={company} logoPath={item.sellerLogoPath} size="sm" />
+        <span title={company}>{company}</span>
       </div>
+    </div>
+  );
+  return (
+    <article
+      className={`catalogue-card ingredient-card ingredient-card--${view} is-clickable`}
+      onClick={openCardOnClick(onDetails)}
+    >
+      <div className="ingredient-card__media">
+        <CatalogueImage
+          path={item.imagePath}
+          category={item.category}
+          alt={`Supplier-provided image of ${item.name}`}
+        />
+        {view === 'grid' && (
+          <div className="ingredient-card__status">
+            <Badge label={state.label} variant={state.variant} />
+          </div>
+        )}
+      </div>
+      {view === 'grid' ? (
+        <div className="ingredient-card__body">
+          <div className="catalogue-card__badges">
+            <Badge label={kindLabel} variant="default" />
+            <Badge label={state.label} variant={state.variant} />
+          </div>
+          {identity}
+          <dl className="catalogue-card__facts">
+            <div>
+              <dt>Origin</dt>
+              <dd>{originValue}</dd>
+            </div>
+            {Number(item.kind) === 1 && presentation?.custodyOnly ? (
+              <div>
+                <dt>In custody</dt>
+                <dd>
+                  {custodyStock(item).map((position) => (
+                    <span className="catalogue-custody-line" key={position.positionId}>
+                      {custodyName(position)} · {stockValue(position.available, item.unit)}
+                    </span>
+                  ))}
+                </dd>
+              </div>
+            ) : Number(item.kind) === 1 && presentation?.ingredientStockLabels ? (
+              <>
+                <div>
+                  <dt>{presentation.ingredientStockLabels.supplier}</dt>
+                  <dd>{stock.supplier}</dd>
+                </div>
+                <div>
+                  <dt>{presentation.ingredientStockLabels.distributor}</dt>
+                  <dd>{stock.distributor}</dd>
+                </div>
+              </>
+            ) : (
+              <div>
+                <dt>Available</dt>
+                <dd>{availability(item, batch)}</dd>
+              </div>
+            )}
+            {hasPresentationValue(item.price) && (
+              <div>
+                <dt>Indicative price</dt>
+                <dd>{price(item)}</dd>
+              </div>
+            )}
+            <div>
+              <dt>Credential</dt>
+              <dd>{credentialValue}</dd>
+            </div>
+          </dl>
+          {expiryWarning(batch?.expiresAt) && (
+            <p className="catalogue-warning">{expiryWarning(batch.expiresAt)}</p>
+          )}
+          {distributorUnavailable && (
+            <p className="catalogue-card__request-status">Not yet available to request</p>
+          )}
+          <div className="catalogue-card__actions">{actions}</div>
+        </div>
+      ) : (
+        <>
+          <div className="ingredient-card__list-content">
+            <div className="ingredient-card__list-heading">
+              {identity}
+              <div className="ingredient-card__list-status" aria-label="Item status">
+                <Badge label={kindLabel} variant="default" />
+                <Badge label={state.label} variant={state.variant} />
+              </div>
+            </div>
+            <dl className="ingredient-card__list-metrics">
+              <InventoryFact label="Origin" value={originValue} />
+              {Number(item.kind) === 1 && presentation?.custodyOnly ? (
+                <InventoryFact
+                  label="In custody"
+                  value={custodyStock(item)
+                    .map(
+                      (position) =>
+                        `${custodyName(position)} · ${stockValue(position.available, item.unit)}`,
+                    )
+                    .join(', ')}
+                />
+              ) : Number(item.kind) === 1 && presentation?.ingredientStockLabels ? (
+                <>
+                  <InventoryFact
+                    label={presentation.ingredientStockLabels.supplier}
+                    value={stock.supplier}
+                  />
+                  <InventoryFact
+                    label={presentation.ingredientStockLabels.distributor}
+                    value={stock.distributor}
+                  />
+                </>
+              ) : (
+                <InventoryFact label="Available" value={availability(item, batch)} />
+              )}
+              {hasPresentationValue(item.price) && (
+                <InventoryFact label="Indicative price" value={price(item)} />
+              )}
+              <InventoryFact label="Credential" value={credentialValue} />
+            </dl>
+            {expiryWarning(batch?.expiresAt) && (
+              <p className="catalogue-warning">{expiryWarning(batch.expiresAt)}</p>
+            )}
+            {distributorUnavailable && (
+              <p className="catalogue-card__request-status">Not yet available to request</p>
+            )}
+          </div>
+          {actions}
+        </>
+      )}
     </article>
   );
 }
@@ -1037,10 +1144,20 @@ function stockValue(value: unknown, unit: string) {
 }
 
 function availability(item: OrderRecord, batch: OrderRecord | undefined) {
-  if (Number(item.kind) !== 1)
+  if (Number(item.kind) !== 1) {
+    const custodyTotal = (item.storageLocations ?? [])
+      .filter((entry: OrderRecord) => isStockQuantity(entry.available))
+      .reduce((sum: bigint, entry: OrderRecord) => sum + BigInt(entry.available), 0n);
+    const hasManufacturerStock =
+      isStockQuantity(batch?.manufacturerAvailable) &&
+      BigInt(batch!.manufacturerAvailable) > 0n;
+    if (!hasManufacturerStock && custodyTotal > 0n) {
+      return `${custodyTotal} ${item.unit} in custody`;
+    }
     return isStockQuantity(batch?.manufacturerAvailable)
       ? stockValue(batch?.manufacturerAvailable, item.unit)
       : 'Availability not recorded';
+  }
   const custody = (item.custodyPositions ?? [])
     .filter((entry: OrderRecord) => entry.orderable)
     .reduce((sum: bigint, entry: OrderRecord) => sum + BigInt(entry.available), 0n);

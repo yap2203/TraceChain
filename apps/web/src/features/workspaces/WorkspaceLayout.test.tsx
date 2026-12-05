@@ -178,7 +178,6 @@ describe('workspace navigation and guidance', () => {
     ['distributor', 'product-shipments', 'Deliveries'],
     ['distributor', 'product-inventory', 'Warehouse stock'],
     ['retailer', 'history', 'Deliveries'],
-    ['retailer', 'scan', 'Trace a product'],
     ['supplier', 'sent-requests', 'Evidence Exchange'],
     ['manufacturer', 'sent-requests', 'Evidence Exchange'],
     ['distributor', 'sent-requests', 'Evidence Exchange'],

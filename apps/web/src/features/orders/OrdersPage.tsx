@@ -1005,7 +1005,9 @@ export function OrdersPage({
                 {!buyerOrderDetail && (
                   <p>Private note: {order.details?.note || 'No note recorded'}</p>
                 )}
-                <OrderDetailRegion area="credential">{ingredientCredential}</OrderDetailRegion>
+                {ingredientCredential && (
+                  <OrderDetailRegion area="credential">{ingredientCredential}</OrderDetailRegion>
+                )}
                 {Number(item?.kind) === 2 &&
                   [0, 1].includes(Number(order.decision?.status)) &&
                   (seller || buyer) &&
