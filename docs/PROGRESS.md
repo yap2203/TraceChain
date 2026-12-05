@@ -1,11 +1,27 @@
 # Project Progress
 
+## 2026-12-05 - Product Distributor can attach before dispatch
+
+- On a product order the Distributor attaches its Company Role VC on the custody transfer that brought the stock into its warehouse (verified on-chain), matching the ingredient warehouse-position attach. The reference carries to the order and onward shipment. No contract change.
+- Limit: only stock received through a custody offer has such a transfer to offer. Not checked in a browser.
+
+## 2026-12-05 - Direct delivery no longer offered
+
+- Product orders are arranged only from received Distributor stock; ingredient orders only from warehouse stock. Existing direct records stay viewable and can be completed.
+- Web screens only: the API and contracts still accept direct delivery. An older ingredient request with no receiving location now has no delivery path. Not checked in a browser.
+
+## 2026-12-05 - Distributor product delivery review screen
+
+- A Distributor carrying a product order now gets the same review screen layout as for ingredients (progress, summary, route, next action, credentials). Accept, evidence and dispatch controls are unchanged.
+- Not changed: the company-evidence request (`CompanyProofRegistry`, which gates dispatch) still sits beside the Company Role VP panel in both flows. Not checked in a browser.
+
+
 ## 2026-12-05 - Product screens aligned with ingredient screens
 
 - A Manufacturer now sees, and can request VPs on, the shipment of its own product order delivered from Distributor stock. Product shipment records carry their order ID.
 - Product order detail shows one credential section; a Retailer gets the same delivery facts and "View shipment & receipt" button as a Manufacturer ingredient order; product pickup QR controls match ingredient controls.
 - Product shipment pages show the credential section to every party; a viewer who is neither sender nor recipient sees who must confirm receipt.
-- Not changed: Distributor review screen for product orders, Distributor attach on a product order (likely needs a contract change). No contract change or redeploy. Not checked in a browser.
+- Distributor review screen added later the same day. No contract change or redeploy. Not checked in a browser.
 
 ## 2026-12-05 - Ingredient flow completed; Product flow aligned (credential attachment, VP, carry-forward)
 

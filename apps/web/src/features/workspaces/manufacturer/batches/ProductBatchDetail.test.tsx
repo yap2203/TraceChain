@@ -146,7 +146,7 @@ it('lets the owner edit description and price without changing immutable fields 
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-describe('Manufacturer product detail QR resilience', () => {
+describe('Manufacturer product detail layout & resilience', () => {
   it('does not open another Manufacturer product through a direct detail reference', () => {
     render(
       <ProductBatchDetail
@@ -161,21 +161,15 @@ describe('Manufacturer product detail QR resilience', () => {
     expect(mocks.resolve).not.toHaveBeenCalled();
     expect(mocks.payload).not.toHaveBeenCalled();
   });
-  it('keeps on-chain details usable when QR configuration throws synchronously', async () => {
-    const error = new Error('VITE_PUBLIC_APP_URL is not configured for product QR generation.');
+  it('keeps on-chain details usable when traceability metadata throws synchronously', async () => {
+    const error = new Error('Traceability metadata unavailable.');
     mocks.payload.mockImplementation(() => {
       throw error;
     });
-    mocks.model.mockImplementation(() => {
-      throw error;
-    });
     mount();
-    expect(await screen.findByRole('alert')).toHaveProperty(
-      'textContent',
-      expect.stringContaining('VITE_PUBLIC_APP_URL'),
-    );
     expect(screen.getByText('123 each')).toBeTruthy();
-    expect(screen.getByText('Linked ingredients')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Product Traceability QR' })).toBeNull();
+    expect(screen.queryByText('Register product credential')).toBeNull();
     await waitFor(() => expect(mocks.payload).toHaveBeenCalledWith(batchId));
     expect(mocks.resolve).not.toHaveBeenCalled();
   });
@@ -184,9 +178,9 @@ describe('Manufacturer product detail QR resilience', () => {
     mount();
     await waitFor(() => expect(mocks.resolve).toHaveBeenCalled());
     expect(screen.getByText('123 each')).toBeTruthy();
-    expect(await screen.findByRole('region', { name: 'Product Traceability QR' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Product Traceability QR' })).toBeNull();
   });
-  it('shows the resolved product and QR when configuration is valid', async () => {
+  it('shows the resolved product without QR or separate credential registration box', async () => {
     mount();
     expect(await screen.findByRole('heading', { name: 'Recorded product', level: 2 })).toBeTruthy();
     expect(screen.getByText('123 each')).toBeTruthy();
@@ -194,7 +188,8 @@ describe('Manufacturer product detail QR resilience', () => {
     expect(screen.getByText('Finished cocoa product presentation.')).toBeTruthy();
     expect(screen.getByText('Shah Alam Chocolate Plant')).toBeTruthy();
     expect(screen.getByText('Raw on-chain unit')).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Product Traceability QR' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Product Traceability QR' })).toBeNull();
+    expect(screen.queryByText('Register product credential')).toBeNull();
   });
 });
 

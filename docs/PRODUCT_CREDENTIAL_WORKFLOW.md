@@ -22,7 +22,7 @@ Attaching is optional, stores only a reference and discloses nothing. A VP can b
 
 - Order: buyer and seller attach on the order. The order contract rejects other wallets, so a Distributor attaches on the custody position it delivers from and that reference shows on the order.
 - Shipment: order, position and custody-offer references carry in; nothing is copied or attached again.
-- Limits: without a custody position (product orders, or direct Distributor assignment) the Distributor can attach only through a custody offer or, as sender or recipient, on the shipment. A Manufacturer follows the shipment of its own order sent from Distributor stock (read and VP requests only; no dispatch or receipt actions). Later resales of the batch stay hidden from it.
+- A product order has no custody position, so its Distributor attaches on the received custody-offer transfer that stocked the warehouse (or on the offer, or later on the shipment). A Manufacturer follows the shipment of its own order sent from Distributor stock (read and VP requests only; no dispatch or receipt actions). Later resales of the batch stay hidden from it.
 
 ## Enforcement and limitations
 

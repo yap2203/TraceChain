@@ -18,7 +18,7 @@ import { DeliveryIdentityPanel } from './DeliveryIdentityPanel';
 
 const labels = [
   'Not scheduled',
-  'Awaiting Distributor request',
+  'Awaiting delivery arrangement',
   'Distributor requested',
   'Distributor accepted',
   'In transit to Manufacturer',
@@ -92,13 +92,6 @@ export function IngredientDeliveryPanel({
     const own = data.locations.filter((entry) => same(entry.company, data.actor));
     if (own.length === 1) setLocation((current: string) => current || own[0]!.location);
   };
-  const printableLabel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (supplier && stage === 1 && order.deliveryQr) {
-      printableLabel.current?.focus({ preventScroll: true });
-      printableLabel.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-    }
-  }, [supplier, stage, order.deliveryQr]);
   useEffect(() => {
     const timer = setInterval(() => setClock(Date.now()), 1000);
     return () => {
@@ -266,9 +259,8 @@ export function IngredientDeliveryPanel({
         />
       ) : stage === 1 ? (
         <p className="m-0">
-          Request a Distributor by <strong>{date(delivery.assignmentDeadline)}</strong> (48 hours
-          after approval, capped by request expiry). A Distributor decline does not restart this
-          deadline.
+          Arrange delivery by <strong>{date(delivery.assignmentDeadline)}</strong> (48 hours after
+          approval, capped by request expiry).
         </p>
       ) : embedded ? null : stage === 2 ? (
         <p>Waiting for the assigned Distributor to accept or decline this delivery.</p>
@@ -288,9 +280,9 @@ export function IngredientDeliveryPanel({
       {supplier && credentialReady && stage === 1 && (
         <section
           className="grid gap-[12px] rounded-lg border border-[var(--c-border)] p-[16px]"
-          aria-label="Choose delivery mode"
+          aria-label="Arrange delivery"
         >
-          <h4>Option 1 · Use warehouse stock</h4>
+          <h4>Use warehouse stock</h4>
           <p>Deliver from a Distributor with enough received, unreserved stock.</p>
           <SelectField
             label="Custody stock for this order"
@@ -306,14 +298,14 @@ export function IngredientDeliveryPanel({
           />
           {!custodyOptions.length && (
             <p>
-              No warehouse has enough unreserved stock for this exact batch. You can request direct
-              delivery below.
+              No warehouse has enough unreserved stock for this exact batch. Send stock to a
+              Distributor warehouse first.
             </p>
           )}
           {!receivingLocation && (
             <p>
-              A receiving location is unavailable for this older request. Use the direct delivery
-              flow.
+              A receiving location is unavailable for this older request, so it cannot be delivered.
+              Ask the Manufacturer to submit a new request.
             </p>
           )}
           {!data.fulfilmentSupported && (
@@ -340,35 +332,8 @@ export function IngredientDeliveryPanel({
           </div>
         </section>
       )}
-      {supplier && stage === 1 && (
-        <div className="delivery-action-section grid gap-[12px] sm:grid-cols-2">
-          <h4 className="col-span-full">Option 2 · Arrange pickup from Supplier</h4>
-          <SelectField
-            label="Choose Distributor"
-            value={selected}
-            onChange={setSelected}
-            options={[
-              { value: '', label: 'Select an authorized delivery company' },
-              ...(data.distributors ?? []).map((company) => ({
-                value: company.wallet,
-                label: company.companyName,
-              })),
-            ]}
-          />
-          <Btn
-            disabled={busy || !selected}
-            icon={<Truck size={16} />}
-            onClick={() => void run({ action: 'delivery-assign', distributor: selected })}
-          >
-            Request Distributor
-          </Btn>
-          {!data.distributors?.length && (
-            <p>No authorized Distributors are available. Register an active Distributor first.</p>
-          )}
-        </div>
-      )}
-      {supplier && stage !== 6 && order.deliveryQr && (
-        <div ref={printableLabel} tabIndex={-1}>
+      {supplier && stage >= 2 && stage !== 6 && order.deliveryQr && (
+        <div>
           <Alert
             type="info"
             message="Print this label and attach it to the ingredient package. The Distributor and Manufacturer must scan the same label at handoff."
@@ -383,7 +348,7 @@ export function IngredientDeliveryPanel({
           />
         </div>
       )}
-      {supplier && !order.deliveryQr && stage !== 6 && (
+      {supplier && !order.deliveryQr && stage >= 2 && stage !== 6 && (
         <Alert
           type="warning"
           message="Set VITE_PUBLIC_APP_URL in the root environment and restart the API/web servers to print this delivery label."

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import {
   CalendarClock,
@@ -24,6 +25,7 @@ export function DistributorIngredientDeliveryReview({
   evidenceHref,
   onBack,
   onRefresh,
+  onChanged,
   onRecordDispatch,
 }: {
   data: OrdersState;
@@ -35,6 +37,7 @@ export function DistributorIngredientDeliveryReview({
   evidenceHref: string;
   onBack: () => void;
   onRefresh: () => void;
+  onChanged: () => Promise<unknown>;
   onRecordDispatch: () => void;
 }) {
   const supplierName =
@@ -238,7 +241,7 @@ export function DistributorIngredientDeliveryReview({
           actor={data.actor}
           actorRole="DISTRIBUTOR"
           panel={order.credentialPanel}
-          onChanged={async () => onRefresh()}
+          onChanged={onChanged}
         />
       )}
 
@@ -252,6 +255,207 @@ export function DistributorIngredientDeliveryReview({
             { label: 'Manufacturer wallet', value: order.buyer },
             { label: 'Warehouse location ID', value: order.custodyOrder.location },
             { label: 'Destination location ID', value: order.custodyOrder.receivingLocation },
+          ]}
+        />
+      </div>
+    </section>
+  );
+}
+
+/** Same review screen as ingredients, for the Distributor carrying a product order. */
+export function DistributorProductDeliveryReview({
+  data,
+  order,
+  item,
+  originName,
+  destinationName,
+  nextAction,
+  busy,
+  onBack,
+  onRefresh,
+  onChanged,
+  children,
+}: {
+  data: OrdersState;
+  order: OrderRecord;
+  item?: OrderRecord;
+  originName: string;
+  destinationName: string;
+  nextAction: string;
+  busy: boolean;
+  onBack: () => void;
+  onRefresh: () => void;
+  onChanged: () => Promise<unknown>;
+  children: ReactNode;
+}) {
+  const delivery = order.productDelivery;
+  const stage = Number(delivery.stage);
+  const manufacturerName =
+    order.sellerName ?? companyName(data, order.seller, 'Registered Manufacturer');
+  const retailerName = order.buyerName ?? companyName(data, order.buyer, 'Registered Retailer');
+  // Contract stages: 2 asked, 3 accepted, 4 in transit, 5 received, 6 cancelled.
+  const at = (current: boolean, complete: boolean) =>
+    complete ? ('complete' as const) : current ? ('current' as const) : ('pending' as const);
+  const status =
+    {
+      2: 'Awaiting your acceptance',
+      3: 'Awaiting dispatch',
+      4: 'In transit',
+      5: 'Received by Retailer',
+      6: 'Cancelled',
+    }[stage] ?? 'Delivery arrangement';
+
+  return (
+    <section className="distributor-delivery-review" aria-label="Product delivery review">
+      <BackNavigation onClick={onBack}>Back to shipments</BackNavigation>
+      <header className="workspace-arrival-detail__header">
+        <span className="workspace-arrival-detail__header-icon" aria-hidden="true">
+          <Truck size={30} />
+        </span>
+        <div>
+          <h2>Product delivery review</h2>
+          <p>Review the stock, companies and route before recording dispatch.</p>
+        </div>
+        <Btn variant="outline" icon={<RefreshCw size={16} />} disabled={busy} onClick={onRefresh}>
+          Refresh
+        </Btn>
+      </header>
+
+      <StatusTimeline
+        label="Product delivery progress"
+        variant="arrival"
+        steps={[
+          {
+            actor: manufacturerName,
+            icon: <ClipboardCheck size={24} />,
+            label: 'Delivery requested',
+            state: at(false, stage >= 2 && stage <= 5),
+          },
+          {
+            actor: delivery.distributorName ?? 'Your Distributor company',
+            icon: <PackageCheck size={24} />,
+            label: 'Distributor dispatches',
+            state: at(stage === 2 || stage === 3, stage === 4 || stage === 5),
+          },
+          {
+            actor: 'Road delivery',
+            icon: <Truck size={24} />,
+            label: 'In transit',
+            state: at(stage === 4, stage === 5),
+          },
+          {
+            actor: retailerName,
+            icon: <Warehouse size={24} />,
+            label: 'Retailer receives',
+            state: at(false, stage === 5),
+          },
+        ]}
+      />
+
+      <Card>
+        <div className="workspace-arrival-summary__heading">
+          <h3>Delivery summary</h3>
+          <Badge
+            label={status}
+            variant={
+              stage === 4
+                ? 'moving'
+                : stage === 5
+                  ? 'verified'
+                  : stage === 6
+                    ? 'rejected'
+                    : 'pending'
+            }
+          />
+        </div>
+        <div className="workspace-arrival-summary">
+          <div className="workspace-arrival-summary__identity">
+            <div className="workspace-arrival-summary__image">
+              <CatalogueImage
+                path={item?.imagePath}
+                alt={item?.name ?? 'Registered product'}
+                category={item?.category ?? 'Product'}
+              />
+            </div>
+            <div>
+              <strong>{item?.name ?? 'Registered product'}</strong>
+              <span>{item?.batchReference ?? 'Batch reference unavailable'}</span>
+            </div>
+          </div>
+          <dl className="workspace-arrival-summary__facts distributor-delivery-review__facts">
+            <div>
+              <dt>
+                <PackageCheck size={15} /> Quantity
+              </dt>
+              <dd>
+                {order.requested} {item?.unit}
+              </dd>
+            </div>
+            <div>
+              <dt>
+                <Warehouse size={15} /> Origin
+              </dt>
+              <dd>{originName}</dd>
+            </div>
+            <div>
+              <dt>
+                <Truck size={15} /> Destination
+              </dt>
+              <dd>{destinationName}</dd>
+            </div>
+          </dl>
+        </div>
+      </Card>
+
+      <div className="workspace-arrival-detail__columns">
+        <section className="workspace-arrival-panel" aria-labelledby="delivery-parties-title">
+          <h3 id="delivery-parties-title">
+            <Truck size={20} aria-hidden="true" /> Delivery information
+          </h3>
+          <div className="distributor-delivery-review__companies">
+            <CompanyRow
+              label="Manufacturer"
+              name={manufacturerName}
+              logoPath={order.sellerLogoPath}
+            />
+            <CompanyRow label="Retailer" name={retailerName} logoPath={order.buyerLogoPath} />
+          </div>
+          <div className="distributor-delivery-review__route">
+            <strong>Complete route</strong>
+            <p>
+              {manufacturerName} → {originName} → {retailerName}
+            </p>
+            <small>Destination: {destinationName}</small>
+          </div>
+        </section>
+
+        <section className="workspace-arrival-panel" aria-labelledby="delivery-action-title">
+          <h3 id="delivery-action-title">
+            <PackageCheck size={20} aria-hidden="true" /> Next action
+          </h3>
+          <p className="distributor-delivery-review__next">{nextAction}</p>
+          {children}
+        </section>
+      </div>
+
+      <CredentialPanelWithModal
+        resourceType="ORDER"
+        resourceId={order.orderId}
+        batchId={order.requestedBatch ?? order.proposedBatch ?? item?.batches?.[0]}
+        actor={data.actor}
+        actorRole="DISTRIBUTOR"
+        panel={order.credentialPanel}
+        fallbackCredentials={order.companyCredentials}
+        onChanged={onChanged}
+      />
+
+      <div className="workspace-arrival-detail__technical">
+        <TechnicalDetails
+          fields={[
+            { label: 'Order ID', value: order.orderId },
+            { label: 'Manufacturer wallet', value: order.seller },
+            { label: 'Distributor wallet', value: delivery.distributor },
+            { label: 'Retailer wallet', value: order.buyer },
           ]}
         />
       </div>

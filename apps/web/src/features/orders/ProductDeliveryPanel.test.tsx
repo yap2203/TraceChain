@@ -86,47 +86,47 @@ describe('Manufacturer Distributor Retailer product delivery', () => {
       />,
     );
     expect(screen.queryByRole('list', { name: /progress/i })).toBeNull();
-    expect(screen.getByLabelText('Product delivery mode')).toBeTruthy();
+    expect(screen.getByLabelText('Received product custody location')).toBeTruthy();
+    expect(screen.queryByLabelText('Product delivery mode')).toBeNull();
     expect(m.prepare).not.toHaveBeenCalled();
     expect(m.sign).not.toHaveBeenCalled();
   });
-  it('requires explicit Manufacturer selection and blocks custody without sufficient stock', async () => {
-    render(
-      <ProductDeliveryPanel
-        data={base}
-        order={order}
-        item={{ kind: 2, name: 'Actual product', unit: 'each', storageLocations: [] }}
-        onChanged={vi.fn().mockResolvedValue(undefined)}
-      />,
+  it('arranges only from received Distributor stock', async () => {
+    const props = { data: base, order, onChanged: vi.fn().mockResolvedValue(undefined) };
+    const item = { kind: 2, name: 'Actual product', unit: 'each', batches: ['product'] };
+    const view = render(
+      <ProductDeliveryPanel {...props} item={{ ...item, storageLocations: [] }} />,
     );
     fireEvent.change(screen.getByLabelText('Delivery Distributor'), {
       target: { value: distributor },
     });
-    fireEvent.change(screen.getByLabelText('Manufacturer pickup location'), {
-      target: { value: 'factory' },
-    });
-    expect(m.prepare).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText('Product delivery mode'), { target: { value: '2' } });
-    expect(
-      (
-        screen.getByRole('button', {
-          name: 'Arrange delivery',
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
     expect(screen.getByText(/No selected Distributor warehouse has enough/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Product delivery mode'), { target: { value: '1' } });
-    fireEvent.change(screen.getByLabelText('Manufacturer pickup location'), {
-      target: { value: 'factory' },
+    expect(
+      (screen.getByRole('button', { name: 'Arrange delivery' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    view.rerender(
+      <ProductDeliveryPanel
+        {...props}
+        item={{
+          ...item,
+          storageLocations: [
+            { batchId: 'product', distributor, location: 'warehouse', available: '1000' },
+          ],
+        }}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('Received product custody location'), {
+      target: { value: 'warehouse' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Arrange delivery' }));
     await waitFor(() =>
       expect(m.prepare).toHaveBeenCalledWith(
         expect.objectContaining({
           action: 'product-order-select',
-          mode: 1,
+          mode: 2,
           orderId,
           distributor,
+          fromLocation: 'warehouse',
           toLocation: 'shop',
         }),
       ),
@@ -134,7 +134,6 @@ describe('Manufacturer Distributor Retailer product delivery', () => {
     await waitFor(() =>
       expect(screen.getByRole('status').textContent).toBe('Delivery arrangement confirmed'),
     );
-    expect(screen.queryByLabelText('Product delivery mode')).toBeNull();
   });
   it('gives only the assigned carrier accept/decline actions and no Manufacturer controls', async () => {
     const r = { ...order, productDelivery: { stage: 2, mode: 1, distributor } };

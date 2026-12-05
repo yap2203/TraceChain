@@ -704,7 +704,8 @@ it('lets a requester filter, open, and verify a submitted Custody VP request fro
   expect(screen.getByText('Verify supplier license before intake')).toBeTruthy();
 
   fireEvent.click(screen.getByRole('button', { name: /Review custody VP request/ }));
-  const verifyBtn = await screen.findByRole('button', { name: 'Verify VP' });
+  expect(await screen.findByRole('button', { name: 'Reject' })).toBeTruthy();
+  const verifyBtn = await screen.findByRole('button', { name: 'Verify & approve' });
   fireEvent.click(verifyBtn);
   expect(await screen.findByText('Verifiable presentation verified.')).toBeTruthy();
   expect(api.vpVerify).toHaveBeenCalledWith(requestId, distributor);

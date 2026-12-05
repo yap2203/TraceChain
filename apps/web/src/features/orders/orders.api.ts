@@ -695,10 +695,14 @@ export async function verifyCustodyCredentialVp(requestId: string, actor: string
   return res;
 }
 
-export async function rejectCustodyCredentialVp(requestId: string, actor: string) {
+export async function rejectCustodyCredentialVp(
+  requestId: string,
+  actor: string,
+  reason?: string,
+) {
   const res = await request<{ requestId: string; transaction: PreparedTransaction }>(
     `/credential-vp/${encodeURIComponent(requestId)}/reject`,
-    {},
+    reason?.trim() ? { reason: reason.trim() } : {},
     'POST',
   );
   await submitProductionTransaction(res.transaction, actor);

@@ -58,6 +58,7 @@ import { workspacePath } from '../workspaces/workspace-paths';
 import { ShipmentWorkflowDetail } from './ShipmentWorkflowDetail';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import { DistributorIngredientDeliveries } from './DistributorIngredientDeliveries';
+import { DistributorProductDeliveryReview } from './DistributorIngredientDeliveryReview';
 import { DistributorIngredientDeliveryReview } from './DistributorIngredientDeliveryReview';
 import { DistributorIngredientDispatchForm } from './DistributorIngredientDispatchForm';
 import { ShipmentList, ShipmentListLoading } from './ShipmentList';
@@ -1431,35 +1432,21 @@ export function ShipmentsWorkspace({
           )}
         </div>
       )}
-      {view === 'shipments' && !selected && !pickupOffer && productDeliveryOrder && (
-        <OrderDetailLayout
-          enabled
-          data={data}
-          order={productDeliveryOrder}
-          item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
-          role={role}
-          actionMessage={orderNextAction(
-            productDeliveryOrder,
-            data.actor,
-            data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId)),
-          )}
-          onBack={() => navigateShipment('')}
-          onOpenShipment={
-            confirmedOrderShipment(productDeliveryOrder, shipments)
-              ? () =>
-                  navigateShipment(
-                    confirmedOrderShipment(productDeliveryOrder, shipments)!.shipmentId,
-                  )
-              : undefined
-          }
-          backLabel="Back to shipments"
-          onRefresh={() => void load()}
-          busy={busy}
-        >
-          <OrderDetailRegion area="action">
-            {productDeliveryOrder.productDelivery ? (
+      {view === 'shipments' &&
+        !selected &&
+        !pickupOffer &&
+        productDeliveryOrder &&
+        (() => {
+          const catalogueItem = data.catalogue.find((item) =>
+            same(item.itemId, productDeliveryOrder.itemId),
+          );
+          const recorded = confirmedOrderShipment(productDeliveryOrder, shipments);
+          const productPanel = productDeliveryOrder.productDelivery && (
               <ProductDeliveryPanel
                 embedded
+                hideCredentialPanel={
+                  same(productDeliveryOrder.productDelivery?.distributor, data.actor)
+                }
                 data={data}
                 order={productDeliveryOrder}
                 item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
@@ -1498,6 +1485,55 @@ export function ShipmentsWorkspace({
                 }}
                 initialQr={same(productDeliveryOrder.orderId, initialOrderId) ? initialQr : ''}
               />
+          );
+          if (same(productDeliveryOrder.productDelivery?.distributor, data.actor))
+            return (
+              <DistributorProductDeliveryReview
+                data={data}
+                order={productDeliveryOrder}
+                item={catalogueItem}
+                originName={label(productDeliveryOrder.productDelivery.fromLocation)}
+                destinationName={label(
+                  productDeliveryOrder.productDelivery.toLocation ??
+                    productDeliveryOrder.deliveryReceivingLocation,
+                )}
+                nextAction={orderNextAction(productDeliveryOrder, data.actor, catalogueItem)}
+                busy={busy}
+                onBack={() => navigateShipment('')}
+                onRefresh={() => void load(true)}
+                onChanged={() => load(true)}
+              >
+                {productPanel}
+              </DistributorProductDeliveryReview>
+            );
+          return (
+        <OrderDetailLayout
+          enabled
+          data={data}
+          order={productDeliveryOrder}
+          item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
+          role={role}
+          actionMessage={orderNextAction(
+            productDeliveryOrder,
+            data.actor,
+            data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId)),
+          )}
+          onBack={() => navigateShipment('')}
+          onOpenShipment={
+            confirmedOrderShipment(productDeliveryOrder, shipments)
+              ? () =>
+                  navigateShipment(
+                    confirmedOrderShipment(productDeliveryOrder, shipments)!.shipmentId,
+                  )
+              : undefined
+          }
+          backLabel="Back to shipments"
+          onRefresh={() => void load()}
+          busy={busy}
+        >
+          <OrderDetailRegion area="action">
+            {productDeliveryOrder.productDelivery ? (
+              productPanel
             ) : (
               <IngredientDeliveryPanel
                 embedded
@@ -1511,7 +1547,8 @@ export function ShipmentsWorkspace({
             )}
           </OrderDetailRegion>
         </OrderDetailLayout>
-      )}
+          );
+        })()}
       {view === 'shipments' &&
         !selected &&
         !pickupOffer &&
@@ -1534,6 +1571,7 @@ export function ShipmentsWorkspace({
             }
             onBack={() => setReviewDeliveryOrderId('')}
             onRefresh={() => void run(load)}
+            onChanged={() => load(true)}
             onRecordDispatch={() => compose('ingredient', reviewDeliveryOrder.orderId)}
           />
         )}

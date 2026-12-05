@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   orders: vi.fn(),
   prepare: vi.fn(),
   complete: vi.fn(),
+  submitTx: vi.fn(),
   imagePayload: vi.fn(),
   uploadImage: vi.fn(),
   back: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('../../../production-flow/production-flow.transaction', async (importOri
     typeof import('../../../production-flow/production-flow.transaction')
   >()),
   completePreparedWorkflow: mocks.complete,
+  submitProductionTransaction: mocks.submitTx,
 }));
 vi.mock('../../../orders/orders.api', () => ({
   getOrders: mocks.orders,
@@ -251,6 +253,29 @@ describe('multi-ingredient production', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back to products' }));
     expect(mocks.back).toHaveBeenCalledOnce();
     expect(mocks.view).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers the Product Batch VC automatically alongside product creation', async () => {
+    const actorWallet = '0x1000000000000000000000000000000000000001';
+    const vcTx = { chainId: 11155111, to: '0x2000000000000000000000000000000000000002', data: '0xdeadbeef', value: '0x0' };
+    mocks.prepare.mockResolvedValueOnce({ batchId: 'product', state: 'COMPLETE', actorWallet });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ state: 'REGISTRATION_REQUIRED', transaction: vcTx }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    mocks.submitTx.mockResolvedValue({ hash: '0xabc' });
+    await setup();
+    fireEvent.click(screen.getByRole('button', { name: /Review and create/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create product batch' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringMatching(/\/api\/product-batch-credentials\/product\/prepare$/),
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+    await waitFor(() => expect(mocks.submitTx).toHaveBeenCalledWith(vcTx, actorWallet));
+    expect(await screen.findByText(/Your product batch and Product Batch VC are registered/i)).toBeTruthy();
   });
   it('reopens and focuses an invalid earlier field on final validation without signing', async () => {
     await setup();

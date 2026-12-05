@@ -1454,6 +1454,7 @@ it('renders a single Refresh button on product delivery order detail views', asy
       />
     </MemoryRouter>,
   );
-  await screen.findByRole('heading', { name: 'Product order' });
+  await screen.findByRole('heading', { name: 'Product delivery review' });
+  expect(screen.getByLabelText('Product delivery progress')).toBeTruthy();
   expect(screen.getAllByRole('button', { name: 'Refresh' })).toHaveLength(1);
 });

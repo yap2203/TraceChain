@@ -387,7 +387,7 @@ export function CredentialAttachmentPanel({
                 loading={verifyingItemId === item.id}
                 onClick={() => void onVerifyVp?.(item)}
               >
-                Verify VP
+                Verify &amp; approve
               </Btn>
             )}
             {canPreview && (

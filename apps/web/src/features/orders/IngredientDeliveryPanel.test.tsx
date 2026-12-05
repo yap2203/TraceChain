@@ -177,28 +177,19 @@ describe('Ingredient delivery handoff', () => {
       ),
     );
   });
-  it('keeps direct delivery available when no custody warehouse can cover the order', () => {
+  it('offers only warehouse stock, with no direct delivery request', () => {
     mount();
     expect(
       (screen.getByRole('button', { name: 'Confirm delivery from custody' }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
     expect(screen.getByText(/No warehouse has enough unreserved stock/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Request Distributor' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Request Distributor' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Ingredient Delivery QR' })).toBeNull();
   });
-  it('prompts printing after approval and requests the selected authorized carrier explicitly', async () => {
-    mount();
+  it('keeps the printable label for an existing direct delivery', () => {
+    mount(undefined, 2);
     expect(screen.getByRole('region', { name: 'Ingredient Delivery QR' })).toBeTruthy();
-    expect(
-      screen.getByRole('list', { name: 'Supplier to Distributor to Manufacturer' }),
-    ).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Choose Distributor'), { target: { value: carrier } });
-    fireEvent.click(screen.getByRole('button', { name: 'Request Distributor' }));
-    await waitFor(() =>
-      expect(mocks.prepare).toHaveBeenCalledWith(
-        expect.objectContaining({ action: 'delivery-assign', orderId, distributor: carrier }),
-      ),
-    );
   });
   it('lets only the assigned Distributor respond without showing receipt controls', async () => {
     mount(carrier, 2);
@@ -263,7 +254,7 @@ describe('Ingredient delivery handoff', () => {
       ),
     );
   });
-  it('hides assignment and print actions when the assignment deadline is missed', () => {
+  it('hides print actions when the assignment deadline is missed', () => {
     render(
       <MemoryRouter>
         <IngredientDeliveryPanel
@@ -274,7 +265,6 @@ describe('Ingredient delivery handoff', () => {
       </MemoryRouter>,
     );
     expect(screen.getByText('Cancelled')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Request Distributor' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Ingredient Delivery QR' })).toBeNull();
   });
 });

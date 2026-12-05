@@ -1574,8 +1574,12 @@ export class OrdersService {
   async verifyCustodyCredentialVp(sessionId: string | undefined, requestId: string) {
     return this.requireCustodyCredentialVp().verify(sessionId, requestId);
   }
-  async rejectCustodyCredentialVp(sessionId: string | undefined, requestId: string) {
-    return this.requireCustodyCredentialVp().reject(sessionId, requestId);
+  async rejectCustodyCredentialVp(
+    sessionId: string | undefined,
+    requestId: string,
+    reason?: string,
+  ) {
+    return this.requireCustodyCredentialVp().reject(sessionId, requestId, reason);
   }
   /** Allows older deployments, where the reader reports ALLOWED. */
   private async requireIngredientCredential(
@@ -4107,6 +4111,31 @@ export class OrdersService {
       id(
         `logistics:${this.gateway.chainId}:${this.gateway.address}:${offer.sender.toLowerCase()}:${offer.dispatchOperationId ?? offer.operationId}`,
       );
+    const inboundTransferCache = new Map<string, Promise<ChainRecord | undefined>>();
+    const inboundTransferFor = (ref: {
+      batchId: unknown;
+      distributor: unknown;
+      location: unknown;
+    }) =>
+      typeof ref.distributor !== 'string'
+        ? Promise.resolve(undefined)
+        : this.inboundProductTransfer(
+            storedOffers
+              .filter(
+                (offer) =>
+                  offer.kind === 2 &&
+                  // Never handed off, so no transfer exists on-chain to read.
+                  !['REQUESTED', 'REJECTED', 'EXPIRED'].includes(offer.status) &&
+                  same(offer.batchId, String(ref.batchId)) &&
+                  same(offer.distributor, String(ref.distributor)) &&
+                  same(offer.toLocation ?? '', String(ref.location)),
+              )
+              .map(derivedOfferShipmentId)
+              .reverse(),
+            ref.distributor,
+            ref.batchId,
+            inboundTransferCache,
+          );
     const shipmentFallbackCredentials = (shipment: ChainRecord) => {
       const fallbacks = new Map<string, string>();
       const offer = storedOffers.find(
@@ -4400,18 +4429,24 @@ export class OrdersService {
                   }));
                 // The Distributor's reference may exist only on the custody offer that put the
                 // stock in its warehouse, so it carries into the onward shipment too.
-                const withCarriedOfferReferences = (fallbacks: Map<string, string>) => {
+                const withCarriedOfferReferences = async (fallbacks: Map<string, string>) => {
                   const distributor = isProductShipment
                     ? shipment.carrier
                     : isFinalLeg
                       ? shipment.sender
                       : undefined;
                   if (typeof distributor !== 'string') return fallbacks;
-                  const held = positionFallbackCredentials({
+                  const ref = {
                     batchId: shipmentBatchId,
                     distributor,
                     location: shipment.fromLocation,
-                  }).get(distributor.toLowerCase());
+                  };
+                  // The on-chain reference wins over the one saved with the custody offer.
+                  const held =
+                    (isProductShipment
+                      ? (await inboundTransferFor(ref))?.credentialId
+                      : undefined) ??
+                    positionFallbackCredentials(ref).get(distributor.toLowerCase());
                   if (held && !fallbacks.has(distributor.toLowerCase()))
                     fallbacks.set(distributor.toLowerCase(), held);
                   return fallbacks;
@@ -4640,6 +4675,10 @@ export class OrdersService {
               order.custodyOrder?.location ??
               order.productDelivery?.fromLocation,
           };
+          const inbound =
+            order.productDelivery && !positionId && distributor
+              ? await inboundTransferFor(positionRef)
+              : undefined;
           const [companyCredentials, ingredientCredential, productCredential] = await Promise.all([
             this.attachedCompanyCredentials(
               order.orderId,
@@ -4667,7 +4706,15 @@ export class OrdersService {
                               },
                               carryFrom: [positionId],
                             }
-                          : {}),
+                          : inbound
+                            ? {
+                                attachTo: {
+                                  resourceType: 'CUSTODY_TRANSFER' as const,
+                                  resourceId: inbound.transferId,
+                                },
+                                ownCredentialId: inbound.credentialId,
+                              }
+                            : {}),
                       },
                     ]
                   : []),
@@ -4778,6 +4825,37 @@ export class OrdersService {
       }
     }
     return offers.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  }
+  /**
+   * Product stock has no custody position, so a Distributor attaches on the received transfer
+   * that stocked its warehouse. Only transfers verified on-chain are offered.
+   */
+  private async inboundProductTransfer(
+    candidateIds: string[],
+    distributor: string,
+    batchId: unknown,
+    cache: Map<string, Promise<ChainRecord | undefined>>,
+  ): Promise<{ transferId: string; credentialId?: string } | undefined> {
+    for (const transferId of candidateIds) {
+      let pending = cache.get(transferId);
+      if (!pending) {
+        pending = Promise.resolve(
+          this.optionalRead('custody', 'getTransfer', [transferId]),
+        ).catch(() => undefined) as Promise<ChainRecord | undefined>;
+        cache.set(transferId, pending);
+      }
+      const transfer = await pending;
+      if (!transfer || !same(transfer.recipient, distributor) || !same(transfer.productBatchId, String(batchId)))
+        continue;
+      const credentialId = transfer.recipientCredentialId;
+      return {
+        transferId,
+        ...(typeof credentialId === 'string' && !same(credentialId, ZeroHash)
+          ? { credentialId }
+          : {}),
+      };
+    }
+    return undefined;
   }
   private async attachedCompanyCredentials(
     resourceId: string,

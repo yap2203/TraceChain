@@ -1745,7 +1745,20 @@ function CustodyVpDetailCard({
       {notice && <Alert type="success" message={notice} />}
       {error && <Alert type="error" message={error} />}
 
-      {issuer?.did && <IssuerCard issuer={issuer} />}
+      {issuer?.did && (
+        <IssuerCard
+          issuer={issuer}
+          mark={
+            typeof req.disclosedClaims?.ecosystemName === 'string'
+              ? req.disclosedClaims.ecosystemName
+              : typeof req.disclosedClaims?.ecosystemId === 'string'
+                ? req.disclosedClaims.ecosystemId
+                : issuer.name
+                  ? 'Verified issuer'
+                  : undefined
+          }
+        />
+      )}
 
       {disclosedEntries.length > 0 && (
         <EvidenceCard
@@ -1850,14 +1863,30 @@ function CustodyVpDetailCard({
       )}
 
       {isRequester && req.status === 'SUBMITTED' && (
-        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: '0.5rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <Btn
+            size="sm"
+            variant="danger"
+            loading={busy === 'reject'}
+            disabled={busy !== null}
+            onClick={() => void handleReject()}
+          >
+            Reject
+          </Btn>
           <Btn
             size="sm"
             loading={busy === 'verify'}
             disabled={busy !== null}
             onClick={() => void handleVerify()}
           >
-            Verify VP
+            Verify &amp; approve
           </Btn>
         </div>
       )}

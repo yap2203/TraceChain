@@ -1,5 +1,4 @@
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
-import { ProductBatchCredential } from '../../../orders/ProductBatchCredential';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { AsyncFieldStatus } from '../../../../components/ui/AsyncFieldStatus';
 import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
@@ -7,6 +6,8 @@ import { formatLocationLabel } from '../../../orders/location-format';
 import { RequiredMarker } from '../../../../components/ui/RequiredLabel';
 import { reportError } from '../../../../components/ui/feedback';
 import { useEffect, useRef, useState } from 'react';
+import { apiBase, failRequest } from '../../../orders/order-credential.api';
+import type { PreparedTransaction } from '../../../blockchain/blockchain.api';
 
 import {
   listProductionIngredients,
@@ -15,9 +16,9 @@ import {
 } from '../../../production-flow/production-flow.api';
 import {
   completePreparedWorkflow,
+  submitProductionTransaction,
   WorkflowRefreshPendingError,
 } from '../../../production-flow/production-flow.transaction';
-import { ProductQrDisplay } from '../../../product-traceability';
 import {
   Alert,
   Badge,
@@ -122,9 +123,11 @@ export function CreateProductBatch({
   const [expiresAt, setExpiresAt] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [credentialWarning, setCredentialWarning] = useState('');
   const [presentationWarning, setPresentationWarning] = useState('');
   const [refreshPending, setRefreshPending] = useState<SubmittedProduct>();
   const [createdProduct, setCreatedProduct] = useState<{
+    actorWallet?: string;
     production?: { location: string; recordedAt: number };
     producedAt?: string;
     batchId: string;
@@ -323,21 +326,66 @@ export function CreateProductBatch({
       );
     }
   };
+  const registerProductCredential = async (batchId: string, actorWallet?: string) => {
+    if (!actorWallet) return;
+    const response = await fetch(
+      `${apiBase}/api/product-batch-credentials/${encodeURIComponent(batchId)}/prepare`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      },
+    );
+    if (!response.ok) {
+      await failRequest(response, 'Product credential registration could not be prepared.');
+    }
+    const prepared = (await response.json()) as {
+      state: string;
+      transaction?: PreparedTransaction;
+    };
+    if (prepared.state === 'REGISTRATION_REQUIRED' && prepared.transaction) {
+      await submitProductionTransaction(prepared.transaction, actorWallet);
+    }
+  };
   const showCreatedProduct = async (
-    result: { batchId?: string; production?: { location: string; recordedAt: number } },
+    result: {
+      actorWallet?: string;
+      batchId?: string;
+      production?: { location: string; recordedAt: number };
+    },
     submitted: SubmittedProduct,
     outer?: ReturnType<typeof beginWorkflowProgress>,
   ) => {
     if (!result.batchId)
       throw new Error('The confirmed product did not include its on-chain batch ID.');
     onCreated?.(result.batchId);
-    const flow = submitted.imageFile
-      ? (outer ?? beginWorkflowProgress(['Create product', 'Attach image'], 1, 'Preparing image'))
-      : undefined;
-    // The caller's dialog was opened for product creation; move it on to the image step.
-    if (outer) outer.advance('Preparing image');
+    const steps = [
+      'Create product',
+      'Register product credential',
+      ...(submitted.imageFile ? ['Attach image'] : []),
+    ];
+    const flow = outer ?? beginWorkflowProgress(steps, 1, 'Registering product credential');
+    if (outer) outer.advance('Registering product credential');
     try {
+      if (result.actorWallet) {
+        try {
+          await registerProductCredential(result.batchId, result.actorWallet);
+          setCredentialWarning('');
+        } catch (cause) {
+          setCredentialWarning(
+            (cause as { code?: string }).code === 'REJECTED'
+              ? 'Product created. Complete Product Batch VC registration below.'
+              : 'Product created. ' +
+                  reportError(
+                    cause,
+                    'Product credential registration did not complete. Retry only this step.',
+                  ),
+          );
+        }
+      }
       if (submitted.imageFile) {
+        flow.advance('Preparing image');
         try {
           await uploadProductCatalogueImage(
             result.batchId,
@@ -356,8 +404,9 @@ export function CreateProductBatch({
           );
         }
       }
-      flow?.finish();
+      flow.finish();
       setCreatedProduct({
+        ...(result.actorWallet ? { actorWallet: result.actorWallet } : {}),
         production: result.production,
         producedAt: submitted.producedAt,
         batchId: result.batchId,
@@ -372,7 +421,7 @@ export function CreateProductBatch({
       setRefreshPending(undefined);
       await refreshStock(submitted.request.productionLocation ?? '');
     } finally {
-      flow?.finish();
+      flow.finish();
     }
   };
   const submit = async () => {
@@ -424,9 +473,15 @@ export function CreateProductBatch({
     submissionLock.current = true;
     setBusy(true);
     setError('');
-    const progress = submitted.imageFile
-      ? beginWorkflowProgress(['Create product', 'Attach image'], 0, 'Preparing product')
-      : undefined;
+    const progress = beginWorkflowProgress(
+      [
+        'Create product',
+        'Register product credential',
+        ...(submitted.imageFile ? ['Attach image'] : []),
+      ],
+      0,
+      'Preparing product',
+    );
     try {
       const result = await completePreparedWorkflow(() => prepareProduct(request));
       await showCreatedProduct(result, submitted, progress);
@@ -469,25 +524,54 @@ export function CreateProductBatch({
     return (
       <Card>
         <h2>Product batch recovery</h2>
-        <ProductBatchCredential batchId={recoveredBatchId} />
         <p>
           Check the confirmed batch records before continuing. Do not submit product creation again.
         </p>
-        <Btn onClick={() => onViewProduct(recoveredBatchId)}>View product</Btn>
-        <Btn variant="outline" onClick={onBack}>
-          Back to products
-        </Btn>
+        <div className="action-row">
+          <Btn onClick={() => onViewProduct(recoveredBatchId)}>View product</Btn>
+          <Btn variant="outline" onClick={onBack}>
+            Back to products
+          </Btn>
+        </div>
       </Card>
     );
   if (createdProduct) {
     return (
       <div className="workspace-editor product-success">
         <h2>Product batch created</h2>
-        <ProductBatchCredential batchId={createdProduct.batchId} />
         <Alert
           type="success"
-          message="Confirmed on-chain. The permanent product traceability QR is ready."
+          message="Confirmed on-chain. Your product batch and Product Batch VC are registered."
         />
+        {credentialWarning && (
+          <div className="action-row">
+            <Alert type="warning" message={credentialWarning} />
+            <Btn
+              disabled={busy}
+              onClick={() => {
+                if (submissionLock.current) return;
+                submissionLock.current = true;
+                setBusy(true);
+                void registerProductCredential(createdProduct.batchId, createdProduct.actorWallet)
+                  .then(() => setCredentialWarning(''))
+                  .catch((cause) =>
+                    setCredentialWarning(
+                      reportError(
+                        cause,
+                        'Product credential registration did not complete. Retry only this step.',
+                      ),
+                    ),
+                  )
+                  .finally(() => {
+                    submissionLock.current = false;
+                    setBusy(false);
+                  });
+              }}
+            >
+              Retry product credential
+            </Btn>
+          </div>
+        )}
         {presentationWarning && (
           <div className="action-row">
             <Alert type="warning" message={presentationWarning} />
@@ -599,13 +683,6 @@ export function CreateProductBatch({
               ]}
             />
           </Card>
-          <aside className="product-success__qr">
-            <ProductQrDisplay
-              batchId={createdProduct.batchId}
-              batchReference={createdProduct.batchReference}
-              productName={createdProduct.productName}
-            />
-          </aside>
         </div>
         <div className="product-success__actions action-row">
           <Btn

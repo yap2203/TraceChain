@@ -628,6 +628,7 @@ export function buildCredentialPanel(input: {
 export class CustodyCredentialVpService
   implements CredentialPanelProvider<Parameters<typeof buildCredentialPanel>[0]>
 {
+  private readonly rejectionReasons = new Map<string, string>();
   constructor(private readonly dependencies: CustodyCredentialVpDependencies) {}
 
   buildPanel(input: Parameters<typeof buildCredentialPanel>[0]): CredentialPanelData {
@@ -816,12 +817,43 @@ export class CustodyCredentialVpService
             }
           }
 
-          const issuer =
-            request.credentialKind === 'COMPANY_ROLE' && authorityDid
-              ? { did: authorityDid, name: 'TraceChain Demo Authority' }
-              : typeof disclosedClaims?.iss === 'string'
-                ? { did: disclosedClaims.iss }
+          let issuer: { did: string; name?: string } | undefined;
+          if (request.credentialKind === 'COMPANY_ROLE') {
+            const issDid =
+              typeof disclosedClaims?.iss === 'string' ? disclosedClaims.iss : authorityDid;
+            let issName =
+              typeof disclosedClaims?.issuerName === 'string'
+                ? disclosedClaims.issuerName
                 : undefined;
+            if (!issName && this.dependencies.companyRoleRepository) {
+              const issuanceRecords = await this.dependencies.companyRoleRepository
+                .list()
+                .catch(() => []);
+              const match = issuanceRecords.find((r) =>
+                same(r.applicantWallet, request.holderWallet),
+              );
+              if (match?.encryptedPayload) {
+                try {
+                  const decrypted = JSON.parse(
+                    await this.dependencies.contentStore.decrypt(match.encryptedPayload),
+                  ) as { issuer?: { name?: unknown } };
+                  if (typeof decrypted?.issuer?.name === 'string') {
+                    issName = decrypted.issuer.name;
+                  }
+                } catch {
+                  // Ignore decryption error for optional display label.
+                }
+              }
+            }
+            if (issDid) {
+              issuer = { did: issDid, ...(issName ? { name: issName } : {}) };
+            }
+          } else if (typeof disclosedClaims?.iss === 'string') {
+            issuer = { did: disclosedClaims.iss };
+          }
+
+          const reason =
+            status === 'REJECTED' ? this.rejectionReasons.get(requestId.toLowerCase()) : undefined;
 
           return {
             requestId: request.requestId,
@@ -839,6 +871,7 @@ export class CustodyCredentialVpService
             expiresAt: request.expiresAt,
             ...(request.createdAt ? { createdAt: request.createdAt } : {}),
             ...(issuer ? { issuer } : {}),
+            ...(reason ? { reason } : {}),
             ...((status === 'VERIFIED' || status === 'SUBMITTED') && disclosedClaims
               ? { disclosedClaims }
               : {}),
@@ -1000,11 +1033,15 @@ export class CustodyCredentialVpService
       requestedClaims: expandedRequestedClaims,
       claims,
       issuer: {
-        did: issuerDid,
-        name:
-          typeof (credential.issuer as { name?: unknown } | undefined)?.name === 'string'
-            ? ((credential.issuer as { name: string }).name)
-            : 'TraceChain Demo Authority',
+        did:
+          typeof (credential.issuer as { id?: unknown } | string | undefined) === 'string'
+            ? (credential.issuer as string)
+            : typeof (credential.issuer as { id?: unknown } | undefined)?.id === 'string'
+              ? ((credential.issuer as { id: string }).id)
+              : issuerDid,
+        ...(typeof (credential.issuer as { name?: unknown } | undefined)?.name === 'string'
+          ? { name: (credential.issuer as { name: string }).name }
+          : {}),
       },
       walletContext: {
         ...domain,
@@ -1133,19 +1170,41 @@ export class CustodyCredentialVpService
     };
   }
 
-  async reject(sessionId: string | undefined, requestId: string) {
-    const { reference } = await this.loadRequest(sessionId, requestId, 'holder');
-    if (reference.status !== 1) {
-      throw new CustodyCredentialVpError(
-        'PRESENTATION_REQUEST_ANSWERED',
-        'This request is not in a pending state that can be rejected.',
-        409,
-      );
+  async reject(sessionId: string | undefined, requestId: string, reason?: string) {
+    const { request, reference, actor } = await this.loadRequest(sessionId, requestId);
+    if (reference.status === 1) {
+      if (!same(actor, request.holderWallet)) {
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'Only the requested holder can decline a pending presentation request.',
+          403,
+        );
+      }
+      return {
+        requestId,
+        transaction: this.references().prepare('review', [requestId, true]),
+      };
     }
-    return {
-      requestId,
-      transaction: this.references().prepare('review', [requestId, true]),
-    };
+    if (reference.status === 2) {
+      if (!same(actor, request.requester)) {
+        throw new CustodyCredentialVpError(
+          'PERMISSION_DENIED',
+          'Only the requester can reject a submitted presentation.',
+          403,
+        );
+      }
+      const trimmedReason = reason?.trim() || 'Rejected by requester';
+      this.rejectionReasons.set(requestId.toLowerCase(), trimmedReason);
+      return {
+        requestId,
+        transaction: this.references().prepare('reject', [requestId, id(trimmedReason)]),
+      };
+    }
+    throw new CustodyCredentialVpError(
+      'PRESENTATION_REQUEST_ANSWERED',
+      'This request is not in a state that can be rejected.',
+      409,
+    );
   }
 
   private async enforcePermissionMatrix(input: {

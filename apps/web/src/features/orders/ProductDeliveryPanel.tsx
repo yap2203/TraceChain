@@ -70,8 +70,7 @@ export function ProductDeliveryPanel({
           ? 1
           : 0),
   );
-  const [mode, setMode] = useState(order.details?.custodySource ? '2' : '1'),
-    [distributor, setDistributor] = useState(order.details?.custodySource?.distributor ?? ''),
+  const [distributor, setDistributor] = useState(order.details?.custodySource?.distributor ?? ''),
     [from, setFrom] = useState(order.details?.custodySource?.location ?? '');
   const [vehicle, setVehicle] = useState(''),
     [actual, setActual] = useState(localTime()),
@@ -210,13 +209,10 @@ export function ProductDeliveryPanel({
       same(p.distributor, distributor) &&
       BigInt(p.available) >= BigInt(order.requested),
   );
-  const locations: OrderRecord[] =
-    mode === '1'
-      ? data.locations.filter((p) => same(p.company, data.actor))
-      : received.map((p: OrderRecord) => ({
-          location: p.location,
-          label: p.warehouseName ?? 'Distributor warehouse',
-        }));
+  const locations: OrderRecord[] = received.map((p: OrderRecord) => ({
+    location: p.location,
+    label: p.warehouseName ?? 'Distributor warehouse',
+  }));
   const to = order.deliveryReceivingLocation ?? order.details?.receivingLocation;
   const role = manufacturer ? 'manufacturer' : retailer ? 'retailer' : 'distributor';
   const actualAt = Math.floor(Date.parse(actual) / 1000),
@@ -290,7 +286,7 @@ export function ProductDeliveryPanel({
               ? 'Delivery arrangement confirmed'
               : [
                   'Awaiting approval',
-                  'Choose delivery mode',
+                  'Arrange delivery',
                   'Distributor reviewing request',
                   'Ready for physical dispatch',
                   'In transit to Retailer',
@@ -304,7 +300,7 @@ export function ProductDeliveryPanel({
               ? Number(r.mode) === 1
                 ? 'Direct Distributor delivery'
                 : 'From received Distributor custody'
-              : 'Manufacturer selects fulfilment after approval'}
+              : 'Manufacturer arranges delivery after approval'}
           </p>
         </>
       )}
@@ -364,19 +360,6 @@ export function ProductDeliveryPanel({
         <div className="delivery-action-section grid gap-[12px] sm:grid-cols-2">
           <h4 className="col-span-full">Arrange delivery</h4>
           <SelectField
-            label="Product delivery mode"
-            disabled={!!order.details?.custodySource}
-            value={mode}
-            onChange={(v) => {
-              setMode(v);
-              setFrom('');
-            }}
-            options={[
-              { value: '1', label: 'Request direct Distributor delivery' },
-              { value: '2', label: 'Deliver from existing Distributor custody' },
-            ]}
-          />
-          <SelectField
             label="Delivery Distributor"
             disabled={!!order.details?.custodySource}
             value={distributor}
@@ -392,9 +375,7 @@ export function ProductDeliveryPanel({
             ]}
           />
           <SelectField
-            label={
-              mode === '1' ? 'Manufacturer pickup location' : 'Received product custody location'
-            }
+            label="Received product custody location"
             value={from}
             disabled={!!order.details?.custodySource}
             onChange={setFrom}
@@ -417,16 +398,14 @@ export function ProductDeliveryPanel({
                 : 'Unavailable — ask the Retailer to submit a request with its receiving location')}
             .
           </p>
-          {mode === '2' && !received.length && (
+          {distributor && !received.length && (
             <p>
               No selected Distributor warehouse has enough received, unreserved stock for this
               product batch and full quantity.
             </p>
           )}
           <p>
-            {mode === '1'
-              ? 'The Distributor accepts, scans at pickup and delivers to the Retailer.'
-              : 'Confirming this arrangement reserves the selected warehouse stock for this order.'}{' '}
+            Confirming this arrangement reserves the selected warehouse stock for this order.
             Arrange within 48 hours of approval and before request expiry.
           </p>
           <div className="action-row">
@@ -438,12 +417,12 @@ export function ProductDeliveryPanel({
                 !from ||
                 !to ||
                 !distributor ||
-                (mode === '2' && !received.some((p: OrderRecord) => same(p.location, from)))
+                !received.some((p: OrderRecord) => same(p.location, from))
               }
               onClick={() =>
                 void run({
                   action: 'product-order-select',
-                  mode: Number(mode),
+                  mode: 2,
                   distributor,
                   fromLocation: from,
                   toLocation: to,

@@ -60,6 +60,30 @@ describe('company credential attachment across process records', () => {
     expect(result.credentialId).toBe(id('new'));
   });
 
+  it('offers a product Distributor only a verified inbound transfer to attach on', async () => {
+    const transfers: Record<string, unknown> = {
+      other: { recipient: supplier, productBatchId: 'batch', recipientCredentialId: ZeroHash },
+      inbound: { recipient: distributor, productBatchId: 'batch', recipientCredentialId: id('vc') },
+    };
+    const service = {
+      optionalRead: async (_c: string, _m: string, [transferId]: string[]) =>
+        transfers[transferId!],
+    };
+    const find = (ids: string[]) =>
+      (OrdersService.prototype as any).inboundProductTransfer.call(
+        service,
+        ids,
+        distributor,
+        'batch',
+        new Map(),
+      );
+    await expect(find(['missing', 'other', 'inbound'])).resolves.toEqual({
+      transferId: 'inbound',
+      credentialId: id('vc'),
+    });
+    await expect(find(['missing', 'other'])).resolves.toBeUndefined();
+  });
+
   it('refuses a request for a credential that is not attached, and allows an attached one', async () => {
     const createRequest = vi.fn(async () => 'created');
     const request = (attached: boolean) =>

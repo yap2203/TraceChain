@@ -494,11 +494,17 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
       service.verifyCustodyCredentialVp(session, hash.parse(request.params.requestId)),
     ),
   );
+  const rejectVpBody = z.object({ reason: z.string().trim().max(500).optional() }).optional();
   router.post(
     '/credential-vp/:requestId/reject',
-    action((service, session, request) =>
-      service.rejectCustodyCredentialVp(session, hash.parse(request.params.requestId)),
-    ),
+    action((service, session, request) => {
+      const parsed = rejectVpBody.parse(request.body);
+      return service.rejectCustodyCredentialVp(
+        session,
+        hash.parse(request.params.requestId),
+        parsed?.reason,
+      );
+    }),
   );
   const claim = z.enum(COMPANY_EVIDENCE_CLAIM_IDS);
   const identityInput = z.discriminatedUnion('action', [

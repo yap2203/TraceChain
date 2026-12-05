@@ -171,6 +171,44 @@ describe('Manufacturer-selected Retailer product delivery', () => {
     ]);
     expect(f.store.encryptAndStore).not.toHaveBeenCalled();
   });
+  it('lets the product Distributor attach on the transfer that stocked its warehouse', async () => {
+    const f = product(outsider, CompanyRole.DISTRIBUTOR),
+      previous = f.gateway.read.getMockImplementation()!,
+      inbound = id('inbound-transfer');
+    f.gateway.read.mockImplementation(async (c, m, args) => {
+      if (c === 'productDelivery' && m === 'get')
+        return {
+          ...(await previous(c, m, args)),
+          mode: 2,
+          fromLocation: id('manufacturer-location'),
+        };
+      if (c === 'custody' && m === 'getTransfer')
+        return {
+          recipient: outsider,
+          productBatchId: batchId,
+          recipientCredentialId: id('distributor-vc'),
+        };
+      return previous(c, m, args);
+    });
+    vi.spyOn(f.service as any, 'loadStoredCustodyOffers').mockResolvedValue([
+      {
+        kind: 2,
+        status: 'SCHEDULED',
+        shipmentId: inbound,
+        batchId,
+        sender: seller,
+        distributor: outsider,
+        toLocation: id('manufacturer-location'),
+      },
+    ]);
+    const [order] = (await f.service.state('session')).orders;
+    expect(
+      order!.companyCredentials?.find((entry: any) => entry.roleLabel === 'Distributor'),
+    ).toMatchObject({
+      credentialId: id('distributor-vc'),
+      attachTo: { resourceType: 'CUSTODY_TRANSFER', resourceId: inbound },
+    });
+  });
   it('rejects a foreign Manufacturer and product custody shortages', async () => {
     await expect(
       product(buyer).service.prepareLogistics('session', selection),
