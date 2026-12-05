@@ -307,14 +307,50 @@ function OrderCredentialPanel({
 
   const current = loaded?.orderId === orderId ? loaded : undefined;
   const detail = current?.detail;
-  // Older deployments have nothing to show or do.
-  if (detail && !detail.supported) return null;
-  if (!detail)
+  const heading = kind === 'product' ? 'Product credential' : 'Ingredient credential';
+  // Older deployments have nothing to show or do for ingredient orders; product orders keep a labelled unavailable state.
+  if (detail && !detail.supported) {
+    if (kind !== 'product') return null;
+    return (
+      <section
+        aria-label={heading}
+        className="grid min-w-0 gap-3 rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)] p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="m-0">{heading}</h3>
+          <Badge label="Unavailable" variant="pending" />
+        </div>
+        <p className="m-0 text-sm text-[var(--c-text2)]">
+          Product credential is unavailable on this contract deployment.
+        </p>
+      </section>
+    );
+  }
+  if (!detail) {
+    if (kind === 'product') {
+      return (
+        <section
+          aria-label={heading}
+          className="grid min-w-0 gap-3 rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)] p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="m-0">{heading}</h3>
+            <Badge label={current?.failure ? 'Unavailable' : 'Loading'} variant="pending" />
+          </div>
+          {current?.failure ? (
+            <LoadFailed message={current.failure} onRetry={() => setReload((value) => value + 1)} />
+          ) : (
+            <LoadingIndicator embedded layout="detail" label={`Loading ${name}`} />
+          )}
+        </section>
+      );
+    }
     return current?.failure ? (
       <LoadFailed message={current.failure} onRetry={() => setReload((value) => value + 1)} />
     ) : (
       <LoadingIndicator embedded layout="detail" label={`Loading ${name}`} />
     );
+  }
 
   const { status } = detail;
   if (detail.model === 'batch-v1')
@@ -731,8 +767,10 @@ function BatchEvidenceCard({
       ) : (
         <p role="status" className="m-0 text-sm text-[var(--c-text2)]">
           {detail.attached
-            ? 'Attached to this order.'
-            : 'Attached automatically when you approve this order.'}
+            ? 'Attached to this order. Private batch details remain subject to disclosure permissions.'
+            : seller
+              ? 'Attached automatically when you approve this order.'
+              : 'Not attached to this order yet.'}
         </p>
       )}
       {!valid && !failure && (

@@ -32,7 +32,10 @@ import {
 import express from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { CompanyProofReference, CompanyProofReferences } from '../production-flow/company-proof.gateway.js';
+import type {
+  CompanyProofReference,
+  CompanyProofReferences,
+} from '../production-flow/company-proof.gateway.js';
 import {
   buildCredentialPanel,
   CUSTODY_CREDENTIAL_VP_KIND,
@@ -142,9 +145,8 @@ async function createFixture() {
   let ingredientCredValid = true;
   let companyCredValid = true;
 
-  const supplierDid = (
-    await createOrGetSupplierIssuerDid(agent, supplierWallet.address)
-  ).identifier.did;
+  const supplierDid = (await createOrGetSupplierIssuerDid(agent, supplierWallet.address)).identifier
+    .did;
 
   const ingredientSdJwt = await issueIngredientSdJwt(agent, {
     issuerDid: supplierDid,
@@ -228,10 +230,7 @@ async function createFixture() {
       expirationDate: new Date((now + 86_400 * 30) * 1000),
     });
 
-  const manufacturerDid = await createOrGetManufacturerIssuerDid(
-    agent,
-    manufacturerWallet.address,
-  );
+  const manufacturerDid = await createOrGetManufacturerIssuerDid(agent, manufacturerWallet.address);
   const productProducedAt = now - 120;
   const productExpiresAt = now + 86_400 * 30;
   const productIngredientLinks = [{ batchId: BATCH_ID, quantity: '50' }];
@@ -359,34 +358,32 @@ async function createFixture() {
     }
   };
 
-  const sessions: Record<
-    string,
-    { address: string; role: CompanyRole; credentialHash?: string }
-  > = {
-    supplier: {
-      address: supplierWallet.address,
-      role: CompanyRole.SUPPLIER,
-      credentialHash: supplierCredHash,
-    },
-    distributor: {
-      address: distributorWallet.address,
-      role: CompanyRole.DISTRIBUTOR,
-      credentialHash: distributorCredHash,
-    },
-    manufacturer: {
-      address: manufacturerWallet.address,
-      role: CompanyRole.MANUFACTURER,
-      credentialHash: manufacturerCredHash,
-    },
-    retailer: {
-      address: retailerWallet.address,
-      role: CompanyRole.RETAILER,
-    },
-    outsider: {
-      address: outsiderWallet.address,
-      role: CompanyRole.DISTRIBUTOR,
-    },
-  };
+  const sessions: Record<string, { address: string; role: CompanyRole; credentialHash?: string }> =
+    {
+      supplier: {
+        address: supplierWallet.address,
+        role: CompanyRole.SUPPLIER,
+        credentialHash: supplierCredHash,
+      },
+      distributor: {
+        address: distributorWallet.address,
+        role: CompanyRole.DISTRIBUTOR,
+        credentialHash: distributorCredHash,
+      },
+      manufacturer: {
+        address: manufacturerWallet.address,
+        role: CompanyRole.MANUFACTURER,
+        credentialHash: manufacturerCredHash,
+      },
+      retailer: {
+        address: retailerWallet.address,
+        role: CompanyRole.RETAILER,
+      },
+      outsider: {
+        address: outsiderWallet.address,
+        role: CompanyRole.DISTRIBUTOR,
+      },
+    };
 
   const authService = {
     getSession: vi.fn(async (sessionId?: string) => {
@@ -836,11 +833,7 @@ describe('CustodyCredentialVpService', () => {
     // Secret undisclosed claim must NOT be in the selectively disclosed SD-JWT
     expect(material.claims.internalQualityRemarks).toBeUndefined();
 
-    const vp = await signWalletPresentation(
-      supplierWallet,
-      material.sdJwt,
-      material.walletContext,
-    );
+    const vp = await signWalletPresentation(supplierWallet, material.sdJwt, material.walletContext);
     const responded = await f.service.respond('supplier', created.requestId, vp);
     f.applyTx(supplierWallet.address, responded.transaction);
 
@@ -1071,7 +1064,10 @@ describe('CustodyCredentialVpService', () => {
       req.cookies = { sid: req.header('x-session') };
       next();
     });
-    app.use('/api/orders', createOrdersRouter(() => mockOrdersService, 'sid'));
+    app.use(
+      '/api/orders',
+      createOrdersRouter(() => mockOrdersService, 'sid'),
+    );
 
     const reqRes = await request(app)
       .post('/api/orders/credential-vp/request')
@@ -1151,9 +1147,8 @@ describe('CustodyCredentialVpService', () => {
 
   it('expands ingredient certifications in getMaterial and verifies presentation', async () => {
     const f = await createFixture();
-    const supplierDid = (
-      await createOrGetSupplierIssuerDid(agent, supplierWallet.address)
-    ).identifier.did;
+    const supplierDid = (await createOrGetSupplierIssuerDid(agent, supplierWallet.address))
+      .identifier.did;
     const certUuid = '11111111-1111-4111-8111-111111111111';
     const certKey = `certification_${certUuid.replaceAll('-', '')}`;
     const certEntry = {
@@ -1533,5 +1528,24 @@ describe('CustodyCredentialVpService', () => {
     const verified = await f.service.verify('retailer', created.requestId);
     expect(verified.status).toBe('VERIFIED');
     expect(verified.disclosedClaims?.companyName).toBe('Baltic Logistics Oy');
+  });
+
+  it('never falls back to INGREDIENT_BATCH when a product resource is missing productCredential', () => {
+    const panel = buildCredentialPanel({
+      resourceType: 'CUSTODY_POSITION',
+      resourceId: id('product-position-missing-vc'),
+      batchId: PRODUCT_BATCH_ID,
+      manufacturerWallet: manufacturerWallet.address,
+      actorRole: CompanyRole.RETAILER,
+    });
+    expect(panel.items).toHaveLength(1);
+    expect(panel.items[0]).toMatchObject({
+      credentialKind: 'PRODUCT_BATCH',
+      label: 'Product Batch Credential',
+      holderRole: 'MANUFACTURER',
+      attached: false,
+      credentialId: null,
+      attachmentStatus: null,
+    });
   });
 });

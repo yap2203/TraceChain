@@ -1008,8 +1008,8 @@ export function OrdersPage({
                 {ingredientCredential && (
                   <OrderDetailRegion area="credential">{ingredientCredential}</OrderDetailRegion>
                 )}
-                {Number(item?.kind) === 2 &&
-                  [0, 1].includes(Number(order.decision?.status)) &&
+                {(Number(item?.kind) === 2 ||
+                  (!item && (role === 'retailer' || (role === 'manufacturer' && seller)))) &&
                   (seller || buyer) &&
                   !evidenceOnly && (
                     <OrderDetailRegion area="credential">
@@ -1266,9 +1266,7 @@ export function OrdersPage({
                       </section>
                     </OrderDetailRegion>
                   )}
-                {order.decision?.reason && (
-                  <p>Seller decision reason: {order.decision.reason}</p>
-                )}
+                {order.decision?.reason && <p>Seller decision reason: {order.decision.reason}</p>}
                 {!buyerOrderDetail && (
                   <p>
                     {order.custodyOrder
@@ -1295,25 +1293,25 @@ export function OrdersPage({
                   seller &&
                   (role === 'supplier' || mode === 'manage') &&
                   !evidenceOnly && (
-                  <details>
-                    <summary>Company evidence</summary>{' '}
-                    <Btn
-                      variant="outline"
-                      disabled={!activeOrder}
-                      onClick={() => {
-                        setForm((current) => ({
-                          ...current,
-                          purpose:
-                            current.purpose ||
-                            'Verify the requesting company before approving this order',
-                        }));
-                        setCompanyRequestOpen(true);
-                      }}
-                    >
-                      Request company evidence
-                    </Btn>
-                  </details>
-                )}
+                    <details>
+                      <summary>Company evidence</summary>{' '}
+                      <Btn
+                        variant="outline"
+                        disabled={!activeOrder}
+                        onClick={() => {
+                          setForm((current) => ({
+                            ...current,
+                            purpose:
+                              current.purpose ||
+                              'Verify the requesting company before approving this order',
+                          }));
+                          setCompanyRequestOpen(true);
+                        }}
+                      >
+                        Request company evidence
+                      </Btn>
+                    </details>
+                  )}
                 {seller && (role === 'supplier' || mode === 'manage') && !evidenceOnly && (
                   <OrderDetailRegion area="action">
                     {!order.decision && (
@@ -1407,17 +1405,18 @@ export function OrdersPage({
                           required
                           maxLength={1000}
                         />
-                        {pendingDecision === 1 && !order.companyCredentials?.some(
-                          (entry: { wallet: string; attached: boolean }) =>
-                            same(entry.wallet, data.actor) && entry.attached,
-                        ) && (
-                          <OptionalCompanyVcSelector
-                            attach={approvalVc.attach}
-                            onChange={(attach, credentialId) =>
-                              setApprovalVc({ attach, credentialId })
-                            }
-                          />
-                        )}
+                        {pendingDecision === 1 &&
+                          !order.companyCredentials?.some(
+                            (entry: { wallet: string; attached: boolean }) =>
+                              same(entry.wallet, data.actor) && entry.attached,
+                          ) && (
+                            <OptionalCompanyVcSelector
+                              attach={approvalVc.attach}
+                              onChange={(attach, credentialId) =>
+                                setApprovalVc({ attach, credentialId })
+                              }
+                            />
+                          )}
                         <div className="action-row">
                           <Btn
                             variant="outline"
@@ -1543,8 +1542,7 @@ export function OrdersPage({
                                 setNotice(
                                   'Decision recorded — syncing confirmed records if still updating. Dispatch is separate.',
                                 );
-                                if (followUps.length)
-                                  setError(`Approved. ${followUps.join(' ')}`);
+                                if (followUps.length) setError(`Approved. ${followUps.join(' ')}`);
                               })
                             }
                           >

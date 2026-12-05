@@ -527,7 +527,12 @@ export function buildCredentialPanel(input: {
     )[0];
   };
 
-  if (input.ingredientCredential || (input.batchId && !input.productCredential)) {
+  const isProductContext = Boolean(
+    input.productCredential ||
+    (input.manufacturerWallet && !input.supplierWallet && !input.ingredientCredential),
+  );
+
+  if (input.ingredientCredential || (input.batchId && !isProductContext)) {
     const holder = input.supplierWallet ?? ZeroAddress;
     const vp = pickLatestVp('INGREDIENT_BATCH', holder);
     items.push({
@@ -550,13 +555,12 @@ export function buildCredentialPanel(input: {
     });
   }
 
-  if (input.productCredential) {
+  if (input.productCredential || (input.batchId && isProductContext)) {
     const holder =
       input.manufacturerWallet ??
-      input.companyCredentials?.find((c) => c.roleLabel.toUpperCase() === 'MANUFACTURER')
-        ?.wallet ??
+      input.companyCredentials?.find((c) => c.roleLabel.toUpperCase() === 'MANUFACTURER')?.wallet ??
       ZeroAddress;
-    const batchIdForProduct = input.productCredential.batchId ?? input.batchId;
+    const batchIdForProduct = input.productCredential?.batchId ?? input.batchId;
     const vp = pickLatestVp('PRODUCT_BATCH', holder);
     items.push({
       id: `product:${batchIdForProduct ?? input.resourceId}`,
@@ -565,9 +569,9 @@ export function buildCredentialPanel(input: {
       holderWallet: holder,
       holderRole: 'MANUFACTURER',
       mandatory: true,
-      attached: Boolean(input.productCredential.attached),
-      credentialId: input.productCredential.credentialId ?? null,
-      attachmentStatus: input.productCredential.status ?? null,
+      attached: Boolean(input.productCredential?.attached),
+      credentialId: input.productCredential?.credentialId ?? null,
+      attachmentStatus: input.productCredential?.status ?? null,
       ...(vp ? { vpRequestId: vp.requestId } : {}),
       vpStatus: vp?.status ?? 'NOT_REQUESTED',
       canRequestVp: canActorRequestVp(actorRole, 'MANUFACTURER', holder, 'PRODUCT_BATCH'),
@@ -625,9 +629,9 @@ export function buildCredentialPanel(input: {
   };
 }
 
-export class CustodyCredentialVpService
-  implements CredentialPanelProvider<Parameters<typeof buildCredentialPanel>[0]>
-{
+export class CustodyCredentialVpService implements CredentialPanelProvider<
+  Parameters<typeof buildCredentialPanel>[0]
+> {
   private readonly rejectionReasons = new Map<string, string>();
   constructor(private readonly dependencies: CustodyCredentialVpDependencies) {}
 
@@ -652,10 +656,7 @@ export class CustodyCredentialVpService
 
     const requesterRole = session.role;
     const requesterRoleName = normalizeActorRole(requesterRole);
-    if (
-      !requesterRoleName ||
-      requesterRoleName === 'SYSTEM_ADMIN'
-    ) {
+    if (!requesterRoleName || requesterRoleName === 'SYSTEM_ADMIN') {
       throw new CustodyCredentialVpError(
         'PERMISSION_DENIED',
         'Your role is not permitted to request custody credential presentations.',
@@ -992,7 +993,10 @@ export class CustodyCredentialVpService
       issuerDid,
       new Date(now * 1000),
     );
-    if (!verified.verified || normalizeHash(verified.credentialHash!) !== normalizeHash(credentialHash)) {
+    if (
+      !verified.verified ||
+      normalizeHash(verified.credentialHash!) !== normalizeHash(credentialHash)
+    ) {
       throw new CustodyCredentialVpError(
         'COMPANY_CREDENTIAL_INVALID',
         'The current Company Role Credential could not be verified.',
@@ -1015,10 +1019,7 @@ export class CustodyCredentialVpService
     });
 
     const expandedRequestedClaims = companyDisclosureGroup(request.requestedClaims);
-    const allowedKeys = new Set([
-      ...COMPANY_IDENTITY_BINDING_CLAIMS,
-      ...expandedRequestedClaims,
-    ]);
+    const allowedKeys = new Set([...COMPANY_IDENTITY_BINDING_CLAIMS, ...expandedRequestedClaims]);
     const claims = Object.fromEntries(
       Object.entries(credential.credentialSubject).filter(
         ([key]) => key in attestation && allowedKeys.has(key),
@@ -1037,7 +1038,7 @@ export class CustodyCredentialVpService
           typeof (credential.issuer as { id?: unknown } | string | undefined) === 'string'
             ? (credential.issuer as string)
             : typeof (credential.issuer as { id?: unknown } | undefined)?.id === 'string'
-              ? ((credential.issuer as { id: string }).id)
+              ? (credential.issuer as { id: string }).id
               : issuerDid,
         ...(typeof (credential.issuer as { name?: unknown } | undefined)?.name === 'string'
           ? { name: (credential.issuer as { name: string }).name }
@@ -1218,10 +1219,7 @@ export class CustodyCredentialVpService
   }): Promise<{ holderRole: CredentialActorRole; resolvedBatchId?: string }> {
     const { actor, requesterRole, holderWallet, resourceType, resourceId, credentialKind } = input;
 
-    const requireKind = (
-      allowed: readonly CustodyVpCredentialKind[],
-      message: string,
-    ) => {
+    const requireKind = (allowed: readonly CustodyVpCredentialKind[], message: string) => {
       if (!allowed.includes(credentialKind)) {
         throw new CustodyCredentialVpError('PERMISSION_DENIED', message, 403);
       }
@@ -1302,7 +1300,10 @@ export class CustodyCredentialVpService
       if (resourceType === 'CUSTODY_POSITION') {
         const position = await this.readCustodyPosition(resourceId);
         const hasOrderableStock = position.quantity > 0n && position.available > 0n;
-        if (!hasOrderableStock && !(await this.manufacturerHasOrderForPosition(actor, resourceId))) {
+        if (
+          !hasOrderableStock &&
+          !(await this.manufacturerHasOrderForPosition(actor, resourceId))
+        ) {
           throw new CustodyCredentialVpError(
             'PERMISSION_DENIED',
             'Manufacturers can only request presentations for custody positions with active orderable stock or an associated order.',
@@ -1332,7 +1333,6 @@ export class CustodyCredentialVpService
           403,
         );
       }
-
     }
 
     if (requesterRole === CompanyRole.SUPPLIER) {
@@ -1340,10 +1340,7 @@ export class CustodyCredentialVpService
         'MANUFACTURER',
         'DISTRIBUTOR',
       ]);
-      requireKind(
-        ['COMPANY_ROLE'],
-        'Suppliers can only request COMPANY_ROLE presentations.',
-      );
+      requireKind(['COMPANY_ROLE'], 'Suppliers can only request COMPANY_ROLE presentations.');
 
       // CUSTODY_POSITION
       const position = await this.readCustodyPosition(resourceId);
@@ -1544,9 +1541,7 @@ export class CustodyCredentialVpService
   private async manufacturerHasOrderForPosition(actor: string, positionId: string) {
     const gatewayWithEvents = this.dependencies.gateway as Partial<Pick<OrdersGateway, 'events'>>;
     if (!gatewayWithEvents.events) return false;
-    const orderEvents = await gatewayWithEvents
-      .events('orders', 'OrderRequested')
-      .catch(() => []);
+    const orderEvents = await gatewayWithEvents.events('orders', 'OrderRequested').catch(() => []);
     for (const event of orderEvents) {
       if (!same(String(event.buyer ?? ''), actor) || !event.orderId) continue;
       const custodyOrder = await this.dependencies.gateway
@@ -1980,9 +1975,7 @@ export class CustodyCredentialVpService
             ? (metadata.ingredientLinks as Array<{ batchId: string; quantity: string }>)
             : undefined;
         const rawUnit = String(product.unit ?? metadata.unit ?? '');
-        const unit = /^0x[0-9a-fA-F]{64}$/.test(rawUnit)
-          ? decodeBytes32String(rawUnit)
-          : rawUnit;
+        const unit = /^0x[0-9a-fA-F]{64}$/.test(rawUnit) ? decodeBytes32String(rawUnit) : rawUnit;
         const ecosystemId = expectedEcosystemId ?? String(sdJwtPayload.ecosystemId ?? '');
         if (expectedEcosystemId && sdJwtPayload.ecosystemId !== expectedEcosystemId) {
           return { valid: false, reason: 'Product batch credential ecosystemId mismatch.' };
@@ -1992,7 +1985,9 @@ export class CustodyCredentialVpService
           ...(metadata.productionLocationName
             ? { productionLocationName: String(metadata.productionLocationName) }
             : {}),
-          ...(metadata.quality ? { quality: metadata.quality as BatchCredentialClaims['quality'] } : {}),
+          ...(metadata.quality
+            ? { quality: metadata.quality as BatchCredentialClaims['quality'] }
+            : {}),
           ...(Array.isArray(metadata.certifications)
             ? { certifications: metadata.certifications as BatchCredentialClaims['certifications'] }
             : {}),
@@ -2160,7 +2155,8 @@ export class CustodyCredentialVpService
 
   private async readVerifiedProductMetadata(product: Record<string, unknown>) {
     const publicCid = typeof product.publicCid === 'string' ? product.publicCid : '';
-    const metadataHash = typeof product.metadataHash === 'string' ? product.metadataHash : undefined;
+    const metadataHash =
+      typeof product.metadataHash === 'string' ? product.metadataHash : undefined;
     if (!publicCid) {
       throw new CustodyCredentialVpError(
         'PRODUCT_CREDENTIAL_NOT_FOUND',

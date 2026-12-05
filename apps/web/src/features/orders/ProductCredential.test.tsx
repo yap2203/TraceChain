@@ -226,15 +226,18 @@ describe('Product Credential on the order detail', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it('shows and requests nothing on an older deployment', async () => {
+  it('shows unavailable Product credential and requests nothing on an older deployment', async () => {
     server = detail({ supported: false });
     open('manufacturer', 0);
     await approve();
     await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(2));
     expect(await screen.findByText(/Decision recorded/)).toBeTruthy();
-    expect(screen.queryByRole('region', { name: 'Product Credential' })).toBeNull();
+    const section = await screen.findByRole('region', { name: 'Product credential' });
+    expect(within(section).getByText('Unavailable')).toBeTruthy();
+    expect(
+      within(section).getByText('Product credential is unavailable on this contract deployment.'),
+    ).toBeTruthy();
     expect(posts).toEqual([]);
-    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('revokes the credential of a dead order after confirmation', async () => {
@@ -395,6 +398,33 @@ describe('Product Credential on the order detail', () => {
     expect(submit).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('button', { name: /registration|Register Product/ })).toBeNull();
   });
+});
+
+it('shows the Product credential section for a rejected Retailer product order and notes disclosure permissions when attached', async () => {
+  server = detail({
+    model: 'batch-v1',
+    status: 'REGISTERED',
+    attached: true,
+    readOnly: true,
+    orderedQuantity: '10',
+    validUntil: Math.floor(Date.now() / 1000) + 86_400,
+    credential: {
+      claims: {
+        totalRegisteredQuantity: '100',
+        unit: 'kg',
+      },
+    },
+    verification: { verified: true, checks: { issuerSignature: true } },
+  });
+  open('retailer', 2);
+  expect(
+    await screen.findByText(
+      'Attached to this order. Private batch details remain subject to disclosure permissions.',
+      {},
+      { timeout: 4000 },
+    ),
+  ).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Product credential' })).toBeTruthy();
 });
 
 it('explains a blocked replacement and shows no claims or checks for a revoked credential', async () => {
