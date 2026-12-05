@@ -4,6 +4,7 @@ import { CompanyRole } from '@tracechain/shared';
 import type { ProductionFlowRepository } from '../production-flow/production-flow.repository.js';
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
 import type { OrdersGateway, ChainRecord } from './orders.gateway.js';
+import type { PreparedTransaction } from '../blockchain/blockchain-gateway.service.js';
 import { readProductAvailableAtLocation } from './product-inventory.js';
 const same = (left?: string, right?: string) =>
   !!left && !!right && left.toLowerCase() === right.toLowerCase();
@@ -33,7 +34,14 @@ export interface CustodyOffer {
   expiresAt: number;
   createdAt: string;
   status:
-    'REQUESTED' | 'ACCEPTED' | 'SCHEDULED' | 'REJECTED' | 'DISPATCHED' | 'RECEIVED' | 'EXPIRED';
+    | 'REQUESTED'
+    | 'ACCEPTED'
+    | 'SCHEDULED'
+    | 'REJECTED'
+    | 'CANCELLED'
+    | 'DISPATCHED'
+    | 'RECEIVED'
+    | 'EXPIRED';
   pickupAt?: number;
   /** Arranged by the Distributor with the pickup time. */
   vehicle?: string;
@@ -65,6 +73,24 @@ interface Dependencies {
 export class CustodyOffers {
   private locks = new Set<string>();
   constructor(private dependencies: Dependencies) {}
+  private isOnChain() {
+    return Boolean(this.dependencies.gateway.hasContract?.('custodyOffers'));
+  }
+  private async cacheLocally(offer: CustodyOffer, contentHash: string, cid: string, payload: any) {
+    try {
+      await this.dependencies.repository.savePrivate('transfers', {
+        id: offer.offerId,
+        owner: offer.sender,
+        recordType: 'custody-offer',
+        participants: [offer.sender, offer.distributor],
+        contentHash,
+        cid,
+        payload,
+      });
+    } catch {
+      /* On-chain + IPFS remain authoritative; local write failure must not block or duplicate actions. */
+    }
+  }
   private async registration(
     kind: 1 | 2,
     batchId: string,
@@ -114,25 +140,92 @@ export class CustodyOffers {
     registrations?: Map<1 | 2, Promise<ChainRecord[]>>,
   ): Promise<CustodyOffer | undefined> {
     const { repository, store, gateway } = this.dependencies;
-    const record = await repository.findPrivate('transfers', offerId);
-    if (
-      !record ||
-      record.recordType !== 'custody-offer' ||
-      (actor && !record.participants?.some((wallet) => same(wallet, actor)))
-    )
-      return undefined;
-    const serialized = await store.decrypt(record.payload);
-    if (!same(record.contentHash, `0x${createHash('sha256').update(serialized).digest('hex')}`))
-      throw new CustodyOfferError(
-        'OFFER_UNAVAILABLE',
-        'Custody request data failed its integrity check.',
-        503,
-      );
+    let serialized: string;
+    let chainStatus: CustodyOffer['status'] | undefined;
+    let chainOffer: ChainRecord | undefined;
+    if (this.isOnChain()) {
+      const onChainOffer = await gateway.read('custodyOffers', 'getOffer', [offerId]);
+      if (!onChainOffer) return undefined;
+      chainOffer = onChainOffer;
+      const statusCode = Number(onChainOffer.status ?? 0);
+      if (statusCode === 0) return undefined;
+      if (actor && !same(onChainOffer.sender, actor) && !same(onChainOffer.distributor, actor))
+        return undefined;
+      const statusMap: Record<number, CustodyOffer['status']> = {
+        1: 'REQUESTED',
+        2: 'ACCEPTED',
+        3: 'SCHEDULED',
+        4: 'REJECTED',
+        5: 'CANCELLED',
+        6: 'DISPATCHED',
+      };
+      chainStatus = statusMap[statusCode];
+      if (!chainStatus) return undefined;
+      const cached = await repository.findPrivate('transfers', offerId).catch(() => undefined);
+      if (cached && same(cached.contentHash, onChainOffer.detailsHash)) {
+        serialized = await store.decrypt(cached.payload);
+      } else if (store.retrieveAndDecrypt) {
+        serialized = await store.retrieveAndDecrypt(String(onChainOffer.encryptedCid));
+      } else {
+        throw new CustodyOfferError(
+          'OFFER_STORAGE_UNAVAILABLE',
+          'Custody request decryption store is unavailable.',
+          503,
+        );
+      }
+      if (
+        !same(
+          onChainOffer.detailsHash,
+          `0x${createHash('sha256').update(serialized).digest('hex')}`,
+        )
+      )
+        throw new CustodyOfferError(
+          'OFFER_UNAVAILABLE',
+          'Custody request data failed its integrity check.',
+          503,
+        );
+    } else {
+      const record = await repository.findPrivate('transfers', offerId);
+      if (
+        !record ||
+        record.recordType !== 'custody-offer' ||
+        (actor && !record.participants?.some((wallet) => same(wallet, actor)))
+      )
+        return undefined;
+      serialized = await store.decrypt(record.payload);
+      if (!same(record.contentHash, `0x${createHash('sha256').update(serialized).digest('hex')}`))
+        throw new CustodyOfferError(
+          'OFFER_UNAVAILABLE',
+          'Custody request data failed its integrity check.',
+          503,
+        );
+      if (!same(record.owner, (JSON.parse(serialized) as CustodyOffer).sender)) return undefined;
+      if (
+        !record.participants?.some((wallet) =>
+          same(wallet, (JSON.parse(serialized) as CustodyOffer).distributor),
+        )
+      )
+        return undefined;
+    }
     const offer = JSON.parse(serialized) as CustodyOffer;
-    if (
+    if (chainOffer && chainStatus) {
+      if (
+        !same(offer.offerId, offerId) ||
+        !same(chainOffer.sender, offer.sender) ||
+        !same(chainOffer.distributor, offer.distributor) ||
+        offer.chainId !== gateway.chainId ||
+        !same(offer.ordersAddress, gateway.address)
+      )
+        return undefined;
+      offer.status = chainStatus;
+      offer.expiresAt = Number(chainOffer.expiresAt);
+      if (Number(chainOffer.pickupAt) > 0) offer.pickupAt = Number(chainOffer.pickupAt);
+      if (Number(chainOffer.expectedAt) > 0) offer.expectedAt = Number(chainOffer.expectedAt);
+      if (chainOffer.shipmentId && !same(chainOffer.shipmentId, ZeroHash)) {
+        offer.shipmentId = String(chainOffer.shipmentId);
+      }
+    } else if (
       !same(offer.offerId, offerId) ||
-      !same(record.owner, offer.sender) ||
-      !record.participants?.some((wallet) => same(wallet, offer.distributor)) ||
       offer.chainId !== gateway.chainId ||
       !same(offer.ordersAddress, gateway.address)
     )
@@ -159,7 +252,7 @@ export class CustodyOffers {
     // Nothing is saved before the handoff is on chain, so only the chain says whether it happened.
     // Older records may hold a prepared ID and time that were never confirmed.
     const candidate =
-      offer.status === 'REJECTED'
+      offer.status === 'REJECTED' || offer.status === 'CANCELLED'
         ? undefined
         : (offer.shipmentId ??
           (offer.status === 'SCHEDULED'
@@ -212,7 +305,7 @@ export class CustodyOffers {
         );
     }
     if (
-      !['DISPATCHED', 'RECEIVED', 'REJECTED'].includes(offer.status) &&
+      !['DISPATCHED', 'RECEIVED', 'REJECTED', 'CANCELLED'].includes(offer.status) &&
       offer.expiresAt <= Date.now() / 1000
     )
       offer.status = 'EXPIRED';
@@ -226,6 +319,29 @@ export class CustodyOffers {
   }
   async list(sessionId?: string) {
     const session = await this.dependencies.session(sessionId);
+    const registrations = new Map<1 | 2, Promise<ChainRecord[]>>();
+    if (this.isOnChain()) {
+      const created = await this.dependencies.gateway.events(
+        'custodyOffers',
+        'CustodyOfferCreated',
+      );
+      const offerIds = [
+        ...new Set(
+          created
+            .filter(
+              (event) =>
+                same(event.sender, session.address) || same(event.distributor, session.address),
+            )
+            .map((event) => String(event.offerId)),
+        ),
+      ];
+      const rows = (
+        await Promise.all(
+          offerIds.map((offerId) => this.lookup(offerId, session.address, registrations)),
+        )
+      ).filter((offer): offer is CustodyOffer => offer !== undefined);
+      return { offers: rows.sort((left, right) => right.createdAt.localeCompare(left.createdAt)) };
+    }
     if (!this.dependencies.repository.listPrivate)
       throw new CustodyOfferError(
         'OFFER_STORAGE_UNAVAILABLE',
@@ -239,7 +355,6 @@ export class CustodyOffers {
     );
     // Offers are independent; their chain reads batch through multicall when issued together.
     // Share event decoding only for this authenticated list. Actions/details still read afresh.
-    const registrations = new Map<1 | 2, Promise<ChainRecord[]>>();
     const rows = (
       await Promise.all(
         records.map((record) => this.lookup(record.id, session.address, registrations)),
@@ -303,7 +418,14 @@ export class CustodyOffers {
       `custody-offer:${gateway.chainId}:${gateway.address.toLowerCase()}:${session.address.toLowerCase()}:${input.operationId}`,
     );
     return this.exclusive(offerId, async () => {
-      if (await this.dependencies.repository.findPrivate('transfers', offerId))
+      if (this.isOnChain()) {
+        const existing = await gateway.read('custodyOffers', 'getOffer', [offerId]);
+        if (Number(existing.status ?? 0) !== 0)
+          throw new CustodyOfferError(
+            'OFFER_EXISTS',
+            'This request has already been created. Refresh to view it.',
+          );
+      } else if (await this.dependencies.repository.findPrivate('transfers', offerId))
         throw new CustodyOfferError(
           'OFFER_EXISTS',
           'This request has already been created. Refresh to view it.',
@@ -325,7 +447,8 @@ export class CustodyOffers {
           'The source batch is not active and unexpired.',
         );
       if (input.kind === 1) {
-        const credentialId = typeof batch.credentialId === 'string' ? batch.credentialId : undefined;
+        const credentialId =
+          typeof batch.credentialId === 'string' ? batch.credentialId : undefined;
         if (!credentialId || same(credentialId, ZeroHash))
           throw new CustodyOfferError(
             'INGREDIENT_CREDENTIAL_INVALID',
@@ -424,6 +547,25 @@ export class CustodyOffers {
         status: 'REQUESTED',
         ...(supplierCredentialId ? { supplierCredentialId } : {}),
       };
+      if (this.isOnChain()) {
+        const serialized = JSON.stringify(offer);
+        const contentHash = `0x${createHash('sha256').update(serialized).digest('hex')}`;
+        const encrypted = await this.dependencies.store.encryptAndStore(serialized, offer.offerId);
+        const transaction = await gateway.prepare(session.address, 'custodyOffers', 'createOffer', [
+          offer.offerId,
+          offer.kind,
+          offer.batchId,
+          offer.distributor,
+          offer.quantity,
+          offer.fromLocation,
+          offer.toLocation,
+          offer.expiresAt,
+          contentHash,
+          encrypted.cid,
+        ]);
+        await this.cacheLocally(offer, contentHash, encrypted.cid, encrypted.payload);
+        return { offer, transaction };
+      }
       await this.save(offer);
       return { offer };
     });
@@ -432,13 +574,13 @@ export class CustodyOffers {
     sessionId: string | undefined,
     offerId: string,
     input: {
-      action: 'accept' | 'reject' | 'schedule';
+      action: 'accept' | 'reject' | 'schedule' | 'cancel';
       pickupAt?: number;
       vehicle?: string;
       expectedAt?: number;
       distributorCredentialId?: string;
     },
-  ) {
+  ): Promise<{ offer: CustodyOffer; transaction?: PreparedTransaction }> {
     return this.exclusive(offerId, async () => {
       const session = await this.dependencies.session(sessionId),
         offer = await this.get(sessionId, offerId);
@@ -456,7 +598,17 @@ export class CustodyOffers {
           'PARTICIPANT_UNAUTHORIZED',
           'The sender and Distributor must both remain authorized.',
         );
-      if (session.role !== CompanyRole.DISTRIBUTOR || !same(offer.distributor, session.address))
+      if (input.action === 'cancel') {
+        if (!same(offer.sender, session.address))
+          throw new CustodyOfferError(
+            'SENDER_REQUIRED',
+            'Only the sending company can cancel this custody offer.',
+            403,
+          );
+      } else if (
+        session.role !== CompanyRole.DISTRIBUTOR ||
+        !same(offer.distributor, session.address)
+      )
         throw new CustodyOfferError(
           'DISTRIBUTOR_REQUIRED',
           'Only the assigned Distributor can review or schedule this offer.',
@@ -467,8 +619,13 @@ export class CustodyOffers {
           'OFFER_CLOSED',
           'This offer cannot be changed at its current stage.',
         );
-      if (input.action !== 'reject') await this.dependencies.proofCheck(sessionId, offer);
-      if (input.action === 'reject') {
+      if (input.action !== 'reject' && input.action !== 'cancel')
+        await this.dependencies.proofCheck(sessionId, offer);
+      if (input.action === 'cancel') {
+        offer.status = 'CANCELLED';
+        offer.reviewedAt = new Date().toISOString();
+        offer.reviewedBy = session.address;
+      } else if (input.action === 'reject') {
         offer.status = 'REJECTED';
         offer.reviewedAt = new Date().toISOString();
         offer.reviewedBy = session.address;
@@ -526,9 +683,48 @@ export class CustodyOffers {
         offer.pickupArrangedAt = new Date().toISOString();
         offer.status = 'SCHEDULED';
       }
+      if (this.isOnChain()) {
+        const serialized = JSON.stringify(offer);
+        const contentHash = `0x${createHash('sha256').update(serialized).digest('hex')}`;
+        const encrypted = await this.dependencies.store.encryptAndStore(serialized, offer.offerId);
+        const method =
+          input.action === 'cancel'
+            ? 'cancelOffer'
+            : input.action === 'reject'
+              ? 'rejectOffer'
+              : 'scheduleOffer';
+        const args =
+          method === 'scheduleOffer'
+            ? [offerId, offer.pickupAt, offer.expectedAt, contentHash, encrypted.cid]
+            : [offerId, contentHash, encrypted.cid];
+        const transaction = await this.dependencies.gateway.prepare(
+          session.address,
+          'custodyOffers',
+          method,
+          args,
+        );
+        await this.cacheLocally(offer, contentHash, encrypted.cid, encrypted.payload);
+        return { offer, transaction };
+      }
       await this.save(offer);
       return { offer };
     });
+  }
+  async prepareLinkShipment(sessionId: string | undefined, offerId: string, shipmentId: string) {
+    const session = await this.dependencies.session(sessionId);
+    const offer = await this.get(sessionId, offerId);
+    if (!same(offer.sender, session.address) && !same(offer.distributor, session.address))
+      throw new CustodyOfferError(
+        'PARTICIPANT_UNAUTHORIZED',
+        'Only an offer participant can link its shipment.',
+        403,
+      );
+    if (offer.status !== 'SCHEDULED' || offer.shipmentId)
+      throw new CustodyOfferError('OFFER_CLOSED', 'This offer is not awaiting shipment linkage.');
+    return this.dependencies.gateway.prepare(session.address, 'custodyOffers', 'linkShipment', [
+      offerId,
+      shipmentId,
+    ]);
   }
   async prepare(sessionId: string | undefined, offerId: string, signal?: AbortSignal) {
     return this.exclusive(offerId, async () => {

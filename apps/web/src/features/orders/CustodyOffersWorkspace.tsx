@@ -58,6 +58,11 @@ import { proofStatusLabel, proofStatusVariant } from './DeliveryIdentityPanel';
 import { custodyRows } from './custody-rows';
 import { OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
+import { TransactionSyncBanner } from './TransactionSyncBanner';
+import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
+import { reconcileRecord } from '../blockchain/reconcile-record';
+import { authRequestScope } from '../auth/auth-request-scope';
+import type { PreparedTransaction } from '../blockchain/blockchain.api';
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const local = (offset = 0) => {
   const date = new Date(Date.now() + offset);
@@ -70,6 +75,7 @@ const statusLabel: Record<CustodyOffer['status'], string> = {
   ACCEPTED: 'Pickup time needed',
   SCHEDULED: 'Pickup arranged',
   REJECTED: 'Rejected',
+  CANCELLED: 'Cancelled',
   DISPATCHED: 'In shipment',
   RECEIVED: 'Received',
   EXPIRED: 'Expired',
@@ -81,12 +87,13 @@ const statusVariant: Record<CustodyOffer['status'], BadgeVariant> = {
   DISPATCHED: 'moving',
   RECEIVED: 'verified',
   REJECTED: 'rejected',
+  CANCELLED: 'rejected',
   EXPIRED: 'rejected',
 };
 const inShipment = (offer: CustodyOffer) =>
   ['SCHEDULED', 'DISPATCHED', 'RECEIVED'].includes(offer.status);
 const isHistoryOffer = (offer: CustodyOffer) =>
-  ['RECEIVED', 'REJECTED', 'EXPIRED'].includes(offer.status);
+  ['RECEIVED', 'REJECTED', 'CANCELLED', 'EXPIRED'].includes(offer.status);
 // Whose move it is on this page: only the Distributor, until pickup is arranged.
 const isMyTurn = (offer: CustodyOffer, receiver: boolean) =>
   receiver && ['REQUESTED', 'ACCEPTED'].includes(offer.status);
@@ -137,6 +144,8 @@ function CustodyRequestDetail({
   setNotice,
   locationLabel,
   onChanged,
+  syncing,
+  confirmAndReconcile,
 }: {
   offer: CustodyOffer;
   role: WorkspaceRole;
@@ -149,6 +158,12 @@ function CustodyRequestDetail({
   setNotice: (value: string) => void;
   locationLabel: (location: string) => string;
   onChanged?: () => Promise<unknown> | void;
+  syncing: boolean;
+  confirmAndReconcile: (
+    offerId: string,
+    transaction: PreparedTransaction | undefined,
+    ready: (nextOffers: CustodyOffer[]) => boolean,
+  ) => Promise<void>;
 }) {
   const navigate = useNavigate();
   const [attachCompanyVc, setAttachCompanyVc] = useState(false);
@@ -191,7 +206,8 @@ function CustodyRequestDetail({
   useEffect(() => {
     if (offer.pickupAt) setPickup(atLocal(offer.pickupAt));
   }, [offer.offerId, offer.pickupAt]);
-  const terminal = offer.status === 'REJECTED' || offer.status === 'EXPIRED';
+  const terminal =
+    offer.status === 'REJECTED' || offer.status === 'CANCELLED' || offer.status === 'EXPIRED';
   const done = inShipment(offer);
   const steps = [
     { actor: offer.senderName, icon: <Send size={30} />, label: 'Offer sent' },
@@ -456,7 +472,14 @@ function CustodyRequestDetail({
                       disabled={!!busy || !gate?.canReject}
                       onClick={() =>
                         void run('reject', async () => {
-                          await actCustodyOffer(offer.offerId, { action: 'reject' });
+                          const res = await actCustodyOffer(offer.offerId, { action: 'reject' });
+                          await confirmAndReconcile(
+                            offer.offerId,
+                            res.transaction,
+                            (next) =>
+                              next.find((entry) => same(entry.offerId, offer.offerId))?.status ===
+                              'REJECTED',
+                          );
                           setNotice('Custody offer rejected. No stock moved.');
                         })
                       }
@@ -466,17 +489,26 @@ function CustodyRequestDetail({
                   )}
                   <Btn
                     loading={busy === 'accept'}
-                    disabled={!!busy || !gate?.canAccept || !arrangementValid}
+                    disabled={!!busy || !!syncing || !gate?.canAccept || !arrangementValid}
                     onClick={() =>
                       void run('accept', async () => {
-                        await actCustodyOffer(offer.offerId, {
+                        const expectedPickup = Math.floor(Date.parse(pickup) / 1000);
+                        const res = await actCustodyOffer(offer.offerId, {
                           action: offer.status === 'REQUESTED' ? 'accept' : 'schedule',
-                          pickupAt: Math.floor(Date.parse(pickup) / 1000),
+                          pickupAt: expectedPickup,
                           vehicle: vehicle.trim(),
                           expectedAt: Math.floor(Date.parse(eta) / 1000),
                           ...(offer.status === 'REQUESTED' && distributorCredentialId
                             ? { distributorCredentialId }
                             : {}),
+                        });
+                        await confirmAndReconcile(offer.offerId, res.transaction, (next) => {
+                          const updated = next.find((entry) => same(entry.offerId, offer.offerId));
+                          return (
+                            !!updated &&
+                            updated.status === 'SCHEDULED' &&
+                            updated.pickupAt === expectedPickup
+                          );
                         });
                         setNotice(
                           rearranging
@@ -507,6 +539,32 @@ function CustodyRequestDetail({
                 </Btn>
               </div>
             )}
+            {!receiver &&
+              ['REQUESTED', 'ACCEPTED', 'SCHEDULED'].includes(offer.status) &&
+              !offer.shipmentId && (
+                <div className="workspace-custody-detail__action-footer">
+                  <Btn
+                    variant="danger"
+                    loading={busy === 'cancel'}
+                    disabled={!!busy || !!syncing}
+                    onClick={() =>
+                      void run('cancel', async () => {
+                        const res = await actCustodyOffer(offer.offerId, { action: 'cancel' });
+                        await confirmAndReconcile(
+                          offer.offerId,
+                          res.transaction,
+                          (next) =>
+                            next.find((entry) => same(entry.offerId, offer.offerId))?.status ===
+                            'CANCELLED',
+                        );
+                        setNotice('Custody offer cancelled. No stock moved.');
+                      })
+                    }
+                  >
+                    {busy === 'cancel' ? 'Cancelling…' : 'Cancel offer'}
+                  </Btn>
+                </div>
+              )}
           </section>
         </div>
         <CredentialPanelWithModal
@@ -562,6 +620,56 @@ export function CustodyOffersWorkspace({
     [pickup, setPickup] = useState('');
   const [attachCompanyVc, setAttachCompanyVc] = useState(false);
   const [supplierCredentialId, setSupplierCredentialId] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState<{
+    status: 'syncing' | 'timeout';
+    txHash?: string;
+    offerId?: string;
+  }>();
+  const syncController = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => syncController.current?.abort(), []);
+  const confirmAndReconcile = async (
+    offerId: string,
+    transaction: PreparedTransaction | undefined,
+    ready: (nextOffers: CustodyOffer[]) => boolean,
+  ) => {
+    if (!transaction || !data?.actor) return;
+    const ownerScope = authRequestScope();
+    const receipt = await submitProductionTransaction(transaction, data.actor);
+    if (ownerScope !== authRequestScope()) return;
+    setSyncing({ status: 'syncing', txHash: receipt?.hash, offerId });
+    syncController.current?.abort();
+    const controller = new AbortController();
+    syncController.current = controller;
+    try {
+      const updatedOffers = await reconcileRecord(
+        `custody-offer:${offerId}`,
+        async () => {
+          const result = await getCustodyOffers();
+          if (!ready(result.offers)) {
+            throw Object.assign(new Error('Custody offer still updating'), {
+              status: 409,
+              code: 'CUSTODY_OFFER_INDEX_PENDING',
+            });
+          }
+          return result.offers;
+        },
+        controller.signal,
+        {
+          delays: [1500, 3000, 5000],
+          pendingCode: 'CUSTODY_OFFER_INDEX_PENDING',
+          message: 'Your transaction is confirmed. The latest details are taking longer to appear.',
+        },
+      );
+      if (ownerScope === authRequestScope()) {
+        setOffers(updatedOffers);
+        setSyncing(undefined);
+      }
+    } catch {
+      if (ownerScope === authRequestScope()) {
+        setSyncing({ status: 'timeout', txHash: receipt?.hash, offerId });
+      }
+    }
+  };
   const requestedBatchId = params.get('batchId') ?? '';
   const preselectedBatch = useRef('');
   useEffect(() => {
@@ -813,6 +921,19 @@ export function CustodyOffersWorkspace({
         />
       )}
       {error && <Alert type="error" message={error} />}
+      {syncing && (
+        <TransactionSyncBanner
+          status={syncing.status}
+          syncingMessage="Confirmed. Updating your custody offers…"
+          txHash={syncing.txHash}
+          busy={!!busy}
+          onRetry={() =>
+            void run('refresh', async () => {
+              setSyncing(undefined);
+            })
+          }
+        />
+      )}
       {notice && <Alert type="success" message={notice} />}
       {!params.get('offerId') && (
         <>
@@ -855,6 +976,8 @@ export function CustodyOffersWorkspace({
           setNotice={setNotice}
           locationLabel={label}
           onChanged={load}
+          syncing={!!syncing}
+          confirmAndReconcile={confirmAndReconcile}
         />
       ) : (
         <>
@@ -999,7 +1122,8 @@ export function CustodyOffersWorkspace({
               <div style={{ display: 'grid', gap: '0.65rem', marginTop: '0.75rem' }}>
                 {kind === 1 && (
                   <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
-                    The selected batch&apos;s Ingredient Batch VC reference is mandatory and included automatically.
+                    The selected batch&apos;s Ingredient Batch VC reference is mandatory and
+                    included automatically.
                   </p>
                 )}
                 <OptionalCompanyVcSelector
@@ -1036,6 +1160,9 @@ export function CustodyOffersWorkspace({
                         expiresAt: Math.floor(Date.parse(deadline) / 1000),
                         ...(supplierCredentialId ? { supplierCredentialId } : {}),
                       });
+                      await confirmAndReconcile(result.offer.offerId, result.transaction, (next) =>
+                        next.some((entry) => same(entry.offerId, result.offer.offerId)),
+                      );
                       setParams({ offerId: result.offer.offerId });
                       setNotice('Offer sent. No stock moves until physical handoff is confirmed.');
                     })

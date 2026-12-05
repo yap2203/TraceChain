@@ -129,6 +129,7 @@ export const OFFER_STATUS: Record<
   DISPATCHED: { label: 'In transit', variant: 'shared' },
   RECEIVED: { label: 'Received', variant: 'verified' },
   REJECTED: { label: 'Rejected', variant: 'rejected' },
+  CANCELLED: { label: 'Cancelled', variant: 'rejected' },
   EXPIRED: { label: 'Expired', variant: 'rejected' },
 };
 

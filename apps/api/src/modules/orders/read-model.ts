@@ -165,6 +165,9 @@ export class ReadModelGateway implements OrdersGateway {
   assertDeployment() {
     return this.inner.assertDeployment?.() ?? Promise.resolve();
   }
+  hasContract(name: string) {
+    return this.inner.hasContract?.(name) ?? false;
+  }
   events(contract: string, event: string, indexed?: unknown[]): Promise<ChainRecord[]> {
     return indexed
       ? this.inner.events(contract, event, indexed)

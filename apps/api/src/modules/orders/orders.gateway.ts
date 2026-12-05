@@ -15,6 +15,7 @@ export interface OrdersGateway {
   assertDeployment?(): Promise<void>;
   /** The configured credential registry has code and belongs to the configured stakeholder registry. */
   credentialRegistryLinked?(): Promise<boolean>;
+  hasContract?(name: string): boolean;
   chainId: number;
   address: string;
   read(contract: string, method: string, args?: unknown[]): Promise<any>;
@@ -41,6 +42,7 @@ const artifactNames: Record<string, string> = {
   orders: 'traceability/SupplyChainOrders',
   delivery: 'traceability/IngredientDelivery',
   productDelivery: 'traceability/ProductDelivery',
+  custodyOffers: 'traceability/CustodyOfferRegistry',
   ingredients: 'traceability/IngredientRegistry',
   products: 'traceability/ProductRegistry',
   custody: 'traceability/CustodyTransfer',
@@ -76,6 +78,10 @@ export class EthersOrdersGateway implements OrdersGateway {
       });
     }
     return this.deploymentVerification;
+  }
+  hasContract(name: string) {
+    if (name === 'orders') return Boolean(this.address);
+    return Boolean(this.addresses[name]);
   }
   async credentialRegistryLinked() {
     const address = this.addresses.credentials;

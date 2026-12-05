@@ -296,7 +296,14 @@ export interface CustodyOffer {
   toLocationAddress?: string;
   expiresAt: number;
   status:
-    'REQUESTED' | 'ACCEPTED' | 'SCHEDULED' | 'REJECTED' | 'DISPATCHED' | 'RECEIVED' | 'EXPIRED';
+    | 'REQUESTED'
+    | 'ACCEPTED'
+    | 'SCHEDULED'
+    | 'REJECTED'
+    | 'CANCELLED'
+    | 'DISPATCHED'
+    | 'RECEIVED'
+    | 'EXPIRED';
   pickupAt?: number;
   /** Pickup vehicle and expected warehouse arrival, arranged by the Distributor with the pickup. */
   vehicle?: string;
@@ -312,18 +319,21 @@ export const getCustodyOffers = () => request<{ offers: CustodyOffer[] }>('/cust
 export const getCustodyOffer = (offerId: string) =>
   request<{ offer: CustodyOffer }>(`/custody-offers/${encodeURIComponent(offerId)}`);
 export const createCustodyOffer = (input: Record<string, unknown>) =>
-  request<{ offer: CustodyOffer }>('/custody-offers', input);
+  request<{ offer: CustodyOffer; transaction?: PreparedTransaction }>('/custody-offers', input);
 export const actCustodyOffer = (
   offerId: string,
   input: {
-    action: 'accept' | 'reject' | 'schedule';
+    action: 'accept' | 'reject' | 'schedule' | 'cancel';
     pickupAt?: number;
     vehicle?: string;
     expectedAt?: number;
     distributorCredentialId?: string;
   },
 ) =>
-  request<{ offer: CustodyOffer }>(`/custody-offers/${encodeURIComponent(offerId)}/action`, input);
+  request<{ offer: CustodyOffer; transaction?: PreparedTransaction }>(
+    `/custody-offers/${encodeURIComponent(offerId)}/action`,
+    input,
+  );
 // The sender only confirms: the Distributor arranged vehicle and arrival, the server records the time.
 export const prepareCustodyOffer = (offerId: string, signal?: AbortSignal) =>
   request<{ transaction: PreparedTransaction; resultId: string; offerId: string }>(
@@ -695,11 +705,7 @@ export async function verifyCustodyCredentialVp(requestId: string, actor: string
   return res;
 }
 
-export async function rejectCustodyCredentialVp(
-  requestId: string,
-  actor: string,
-  reason?: string,
-) {
+export async function rejectCustodyCredentialVp(requestId: string, actor: string, reason?: string) {
   const res = await request<{ requestId: string; transaction: PreparedTransaction }>(
     `/credential-vp/${encodeURIComponent(requestId)}/reject`,
     reason?.trim() ? { reason: reason.trim() } : {},

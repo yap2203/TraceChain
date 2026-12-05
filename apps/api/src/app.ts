@@ -497,6 +497,9 @@ export function createApp({
             products: chain.PRODUCT_REGISTRY_ADDRESS,
             evidence: chain.EVIDENCE_REGISTRY_ADDRESS,
             custody: chain.CUSTODY_TRANSFER_ADDRESS,
+            ...(chain.CUSTODY_OFFER_REGISTRY_ADDRESS
+              ? { custodyOffers: chain.CUSTODY_OFFER_REGISTRY_ADDRESS }
+              : {}),
           },
         ),
       );

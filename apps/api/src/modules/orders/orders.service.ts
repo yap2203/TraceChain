@@ -186,7 +186,7 @@ export class OrdersService {
         batchId,
         await this.catalogueBatch(kind, batchId),
       );
-    return {
+      return {
         ...(summary.name && !summary.name.endsWith('name unavailable')
           ? { name: summary.name }
           : {}),
@@ -241,7 +241,7 @@ export class OrdersService {
         ) ?? Promise.resolve(),
       session: async (sessionId) => {
         const session = await this.session(sessionId);
-    return { address: session.address, role: session.role };
+        return { address: session.address, role: session.role };
       },
       prepare: (sessionId, input, signal) => this.prepareLogistics(sessionId, input, signal),
       proofCheck: async (_sessionId, offer) => {
@@ -298,32 +298,30 @@ export class OrdersService {
     const companyCredentialResolver =
       shared?.companyCredentialResolver ??
       createCompanyCredentialResolver(this.gateway, this.store);
-    const [
-      summary,
-      resolved,
-      events,
-      ingredientCredential,
-      productCredential,
-      companyCredentials,
-    ] = await Promise.all([
-      this.offerBatchSummary(offer),
-      this.directory?.resolveMany([offer.sender, offer.distributor]),
-      this.gateway.events('orders', 'LocationRegistered'),
-      offer.kind === 1
-        ? resolveIngredientCredential(this.gateway, offer.batchId)
-        : Promise.resolve(undefined),
-      offer.kind === 2
-        ? resolveProductCredential(this.gateway, this.store, offer.batchId)
-        : Promise.resolve(undefined),
-      Promise.all([
-        companyCredentialResolver(
-          offer.sender,
-          offer.kind === 2 ? 'Manufacturer' : 'Supplier',
-          offer.supplierCredentialId,
-        ),
-        companyCredentialResolver(offer.distributor, 'Distributor', offer.distributorCredentialId),
-      ]),
-    ]);
+    const [summary, resolved, events, ingredientCredential, productCredential, companyCredentials] =
+      await Promise.all([
+        this.offerBatchSummary(offer),
+        this.directory?.resolveMany([offer.sender, offer.distributor]),
+        this.gateway.events('orders', 'LocationRegistered'),
+        offer.kind === 1
+          ? resolveIngredientCredential(this.gateway, offer.batchId)
+          : Promise.resolve(undefined),
+        offer.kind === 2
+          ? resolveProductCredential(this.gateway, this.store, offer.batchId)
+          : Promise.resolve(undefined),
+        Promise.all([
+          companyCredentialResolver(
+            offer.sender,
+            offer.kind === 2 ? 'Manufacturer' : 'Supplier',
+            offer.supplierCredentialId,
+          ),
+          companyCredentialResolver(
+            offer.distributor,
+            'Distributor',
+            offer.distributorCredentialId,
+          ),
+        ]),
+      ]);
     const identities = resolved ?? [];
     const name = (wallet: string) =>
       identities.find((identity) => same(identity.walletAddress, wallet))?.companyName ??
@@ -351,9 +349,8 @@ export class OrdersService {
         this.locationAddress(
           offer.fromLocation,
           offer.sender,
-          events.find(
-            (e) => same(e.location, offer.fromLocation) && same(e.company, offer.sender),
-          )?.detailsHash,
+          events.find((e) => same(e.location, offer.fromLocation) && same(e.company, offer.sender))
+            ?.detailsHash,
         ),
         locationName(offer.toLocation, offer.distributor),
         this.locationAddress(
@@ -368,7 +365,9 @@ export class OrdersService {
       resourceType: 'CUSTODY_OFFER',
       resourceId: offer.offerId,
       batchId: offer.batchId,
-      ...(offer.kind === 2 ? { manufacturerWallet: offer.sender } : { supplierWallet: offer.sender }),
+      ...(offer.kind === 2
+        ? { manufacturerWallet: offer.sender }
+        : { supplierWallet: offer.sender }),
       actorRole: shared?.actorRole,
       ingredientCredential,
       ...(productCredential ? { productCredential } : {}),
@@ -435,6 +434,7 @@ export class OrdersService {
     ]);
     return {
       offer: await this.offerView(result.offer, { vpRequests, actorRole: session?.role }),
+      ...(result.transaction ? { transaction: result.transaction } : {}),
     };
   }
   async actCustodyOffer(
@@ -449,6 +449,7 @@ export class OrdersService {
     ]);
     return {
       offer: await this.offerView(result.offer, { vpRequests, actorRole: session?.role }),
+      ...(result.transaction ? { transaction: result.transaction } : {}),
     };
   }
   async prepareCustodyOffer(sessionId: string | undefined, offerId: string, signal?: AbortSignal) {
@@ -543,7 +544,7 @@ export class OrdersService {
             ? this.offers().lookup(record.deliveryOrderId, session.address)
             : undefined,
         ]);
-    return {
+        return {
           sharedReference: record.sharedIdentity === true,
           requestId: record.requestId,
           referenceId: record.deliveryOrderId ?? record.requestId,
@@ -597,7 +598,7 @@ export class OrdersService {
         const retry = 'retry' in entry;
         const required = request?.requiredClaims ?? [];
         const optional = request?.optionalClaims ?? [];
-    return {
+        return {
           sharedReference: true,
           requestId,
           referenceId: requestId,
@@ -1012,6 +1013,12 @@ export class OrdersService {
       toLocation: string;
     },
   ) {
+    if (input.mode === 1)
+      throw new OrdersError(
+        'DIRECT_DELIVERY_REMOVED',
+        'Direct delivery is no longer supported for new orders. Arrange delivery from received Distributor custody.',
+        400,
+      );
     const batchId = await this.gateway.read('orders', 'requestedBatch', [input.orderId]);
     const details = await this.readOptionalPrivateRecord({
       cid: order.detailsCid,
@@ -1038,7 +1045,7 @@ export class OrdersService {
     );
     this.requireResourceOwner(
       await this.gateway.read('orders', 'locationOwner', [input.fromLocation]),
-      input.mode === 1 ? actor : input.distributor,
+      input.distributor,
     );
     this.requireResourceOwner(
       await this.gateway.read('orders', 'locationOwner', [input.toLocation]),
@@ -1322,7 +1329,7 @@ export class OrdersService {
           'PARTICIPANT_UNAUTHORIZED',
           'The sender and Distributor must both remain authorized.',
         );
-    return {
+      return {
         order: {
           seller: offer.sender,
           buyer: offer.distributor,
@@ -1350,7 +1357,7 @@ export class OrdersService {
     if (Number(await this.optionalRead('custody', 'productDeliveryPolicy')) === 1) {
       const delivery = await this.gateway.read('productDelivery', 'get', [referenceId]);
       if (Number(delivery.mode) > 0)
-    return {
+        return {
           order: { ...order, proposedBatch: delivery.batchId },
           delivery,
           contract: 'productDelivery',
@@ -1533,8 +1540,7 @@ export class OrdersService {
       return (await this.getCustodyOffer(sessionId, input.resourceId)).offer.credentialPanel;
     // Same scoped view the page renders the panel from, read fresh so a new attachment counts.
     // state() returns an emptier shape for unsupported deployments, so read it loosely.
-    const shipment =
-      input.resourceType === 'SHIPMENT' || input.resourceType === 'CUSTODY_TRANSFER';
+    const shipment = input.resourceType === 'SHIPMENT' || input.resourceType === 'CUSTODY_TRANSFER';
     const state = (await this.state(
       sessionId,
       shipment ? 'shipment-workspace' : undefined,
@@ -1761,7 +1767,7 @@ export class OrdersService {
         const warehouse = custodyEnabled
           ? await this.gateway.read('delivery', 'warehouses', [event.location])
           : undefined;
-    return {
+        return {
           location: event.location,
           registeredLabel,
           address: await this.locationAddress(event.location, session.address, event.detailsHash),
@@ -2382,10 +2388,10 @@ export class OrdersService {
       // The delivery contract refuses a second challenge until the deadline, so the registry
       // request goes first: cancelling either step then never blocks the same request.
       if (deliveryIdentity && transaction && proof.referenceTransaction)
-    return {
+        return {
           transaction: { ...proof.referenceTransaction, nextTransactions: [transaction] },
         };
-    return {
+      return {
         transaction: transaction
           ? {
               ...transaction,
@@ -2412,7 +2418,7 @@ export class OrdersService {
     if (input.action === 'finish') {
       const proof = await this.flow.getCompanyIdentityProofStatus(sessionId, orderId);
       if (!unfinished(proof)) return { state: 'COMPLETE' };
-    return {
+      return {
         transaction: await this.gateway.prepare(
           session.address,
           identityContract,
@@ -2430,21 +2436,21 @@ export class OrdersService {
         return unfinished(proof) ? { ...proof, unfinished: true } : proof;
       } catch (error) {
         if ((error as { code?: string }).code === 'REQUEST_NOT_FOUND')
-    return { status: 'NOT_REQUESTED' };
+          return { status: 'NOT_REQUESTED' };
         throw error;
       }
     }
     if (input.action === 'verify') {
       const proof = await this.flow.orderIdentityAttestation(sessionId, orderId);
       if (identityContract === 'custody-offer')
-    return { state: 'COMPLETE', checks: proof.checks, transaction: proof.referenceTransaction };
+        return { state: 'COMPLETE', checks: proof.checks, transaction: proof.referenceTransaction };
       if (
         same(order.identityCredentialHash, proof.credentialHash) &&
         same(order.identityChallenge, proof.challengeHash) &&
         Number(order.identityValidUntil) >= proof.expiresAt
       )
-    return { state: 'COMPLETE', checks: proof.checks, transaction: proof.referenceTransaction };
-    return {
+        return { state: 'COMPLETE', checks: proof.checks, transaction: proof.referenceTransaction };
+      return {
         checks: proof.checks,
         transaction: {
           ...(await this.gateway.prepare(
@@ -2768,7 +2774,7 @@ export class OrdersService {
     });
     const { expectedHash, ...presentation } = input;
     if (JSON.stringify(content?.presentation) === JSON.stringify(presentation))
-    return { state: 'COMPLETE' as const, actorWallet: session.address };
+      return { state: 'COMPLETE' as const, actorWallet: session.address };
     if (!same(current?.contentHash ?? ZeroHash, expectedHash))
       throw new OrdersError(
         'PRODUCT_PRESENTATION_CHANGED',
@@ -2900,7 +2906,7 @@ export class OrdersService {
     const key = this.organisationKey(owner);
     const record = await this.repository.findPrivate('products', key);
     if (!record)
-    return {
+      return {
         displayName: 'TraceChain Authority',
         logo: undefined as StoredCatalogueImage | undefined,
       };
@@ -3018,7 +3024,7 @@ export class OrdersService {
       const logo = await this.readCompanyLogo(owner, identity.applicationId);
       if (!logo) throw new OrdersError('MEDIA_NOT_FOUND', 'Catalogue media was not found.', 404);
       try {
-    return {
+        return {
           bytes: logo.bytes,
           contentHash: logo.contentHash,
           fileName: logo.fileName,
@@ -3051,7 +3057,7 @@ export class OrdersService {
           owner,
         }),
       );
-    return {
+      return {
         bytes: stored.bytes,
         contentHash: media.contentHash,
         fileName: `${kind}-${createHash('sha256').update(reference.toLowerCase()).digest('hex').slice(0, 16)}.${extensionFor(stored.mimeType)}`,
@@ -3086,7 +3092,7 @@ export class OrdersService {
           owner: wallet,
         }),
       );
-    return {
+      return {
         bytes: stored.bytes,
         contentHash: branding.contentHash,
         fileName: `company-${createHash('sha256').update(wallet.toLowerCase()).digest('hex').slice(0, 16)}.${extensionFor(stored.mimeType)}`,
@@ -3510,7 +3516,7 @@ export class OrdersService {
                     : Promise.resolve(undefined),
                 ])
               : [undefined, undefined, undefined, undefined];
-    return {
+            return {
               batchId,
               expiresAt: batch.expiresAt,
               producedAt: batch.producedAt,
@@ -3528,7 +3534,7 @@ export class OrdersService {
             };
           }),
         );
-    return { ...item, itemId, unit: decodeBytes32String(item.unit), batches, batchDetails };
+        return { ...item, itemId, unit: decodeBytes32String(item.unit), batches, batchDetails };
       }),
     );
     const catalogue = listedCatalogue.filter((item) => item !== null);
@@ -3589,7 +3595,7 @@ export class OrdersService {
                 ? this.gateway.read('products', 'getIngredientLinks', [batchId])
                 : undefined,
             ]);
-    return {
+          return {
             event,
             batchId,
             batch,
@@ -3696,7 +3702,7 @@ export class OrdersService {
                 ? this.gateway.read('delivery', 'get', [event.orderId])
                 : undefined,
             ]);
-    return {
+            return {
               ...order,
               orderId: event.orderId,
               isRequestOnly,
@@ -3723,7 +3729,7 @@ export class OrdersService {
         ])) ?? [];
       const companyName = (wallet: string) =>
         identities.find((identity) => same(identity.walletAddress, wallet))?.companyName;
-    return {
+      return {
         actor,
         role: session.role,
         chainId: this.gateway.chainId,
@@ -3764,7 +3770,7 @@ export class OrdersService {
         orderable,
         warehouseName,
       } = position;
-    return {
+      return {
         positionId,
         batchId,
         distributor,
@@ -3835,7 +3841,7 @@ export class OrdersService {
               'receivingLocation',
             ].map((method) => this.gateway.read('custody', method, [event.transferId])),
           );
-    return {
+        return {
           ...transfer,
           shipmentId: event.transferId,
           orderId: event.orderId,
@@ -3940,7 +3946,7 @@ export class OrdersService {
           same(actor, delivery?.distributor) ||
           same(actor, custodyPosition?.distributor) ||
           same(actor, productDelivery?.distributor);
-    return {
+        return {
           custodyOrder: custodyPosition
             ? {
                 ...custody,
@@ -3989,7 +3995,7 @@ export class OrdersService {
             this.gateway.read('custody', 'getTransfer', [event.shipmentId]),
             this.gateway.read('custody', 'missingQuantity', [event.shipmentId]),
           ]);
-    return {
+          return {
             ...shipment,
             ...transfer,
             ...ownTransfers.get(event.shipmentId),
@@ -4003,7 +4009,7 @@ export class OrdersService {
           shipment.recipient,
           shipment.toLocation,
         ]);
-    return { ...shipment, shipmentId: event.shipmentId, product: false, stock };
+        return { ...shipment, shipmentId: event.shipmentId, product: false, stock };
       }),
     );
     for (const record of shipmentRecords) if (record) shipments.push(record);
@@ -4023,7 +4029,7 @@ export class OrdersService {
           ) &&
           !shipments.some((s) => [s.fromLocation, s.toLocation].includes(location.location))
         )
-    return { location: location.location, company: location.company };
+          return { location: location.location, company: location.company };
         const locationDetails = await this.readOptionalPrivateRecord({
           cid: location.detailsCid,
           contentHash: location.detailsHash,
@@ -4031,7 +4037,7 @@ export class OrdersService {
           owner: location.company,
         });
         const label = locationDetails?.label ?? 'Location label unavailable';
-    return {
+        return {
           location: location.location,
           company: location.company,
           address: await this.locationAddress(
@@ -4334,8 +4340,7 @@ export class OrdersService {
                     const transfer = (await this.optionalRead('custody', 'getTransfer', [
                       shipment.shipmentId,
                     ])) as
-                      | { senderCredentialId?: string; recipientCredentialId?: string }
-                      | undefined;
+                      { senderCredentialId?: string; recipientCredentialId?: string } | undefined;
                     senderCred = transfer?.senderCredentialId;
                     recipientCred = transfer?.recipientCredentialId;
                   }
@@ -4558,7 +4563,8 @@ export class OrdersService {
               item.batches.some(
                 (batch: string) =>
                   logistics?.positions.some(
-                    (position) => same(position.distributor, actor) && same(position.batchId, batch),
+                    (position) =>
+                      same(position.distributor, actor) && same(position.batchId, batch),
                   ) ||
                   logistics?.shipments.some((shipment) => same(shipment.batchId, batch)) ||
                   shipments.some((shipment) =>
@@ -4640,7 +4646,8 @@ export class OrdersService {
                 ? logistics?.productPositions.filter(
                     (position) =>
                       item.batches.some((batch: string) => same(batch, position.batchId)) &&
-                      (session.role !== CompanyRole.DISTRIBUTOR || same(position.distributor, actor)),
+                      (session.role !== CompanyRole.DISTRIBUTOR ||
+                        same(position.distributor, actor)),
                   )
                 : undefined,
             sellerName: name(item.seller),
@@ -4783,7 +4790,11 @@ export class OrdersService {
             shipment.shipmentId,
             [
               { wallet: shipment.sender, roleLabel: 'Sender', companyName: name(shipment.sender) },
-              { wallet: shipment.recipient, roleLabel: 'Recipient', companyName: name(shipment.recipient) },
+              {
+                wallet: shipment.recipient,
+                roleLabel: 'Recipient',
+                companyName: name(shipment.recipient),
+              },
             ],
             companyCredentialResolver,
             shipmentFallbackCredentials(shipment),
@@ -4839,13 +4850,17 @@ export class OrdersService {
     for (const transferId of candidateIds) {
       let pending = cache.get(transferId);
       if (!pending) {
-        pending = Promise.resolve(
-          this.optionalRead('custody', 'getTransfer', [transferId]),
-        ).catch(() => undefined) as Promise<ChainRecord | undefined>;
+        pending = Promise.resolve(this.optionalRead('custody', 'getTransfer', [transferId])).catch(
+          () => undefined,
+        ) as Promise<ChainRecord | undefined>;
         cache.set(transferId, pending);
       }
       const transfer = await pending;
-      if (!transfer || !same(transfer.recipient, distributor) || !same(transfer.productBatchId, String(batchId)))
+      if (
+        !transfer ||
+        !same(transfer.recipient, distributor) ||
+        !same(transfer.productBatchId, String(batchId))
+      )
         continue;
       const credentialId = transfer.recipientCredentialId;
       return {
@@ -4873,33 +4888,35 @@ export class OrdersService {
     fallbackCredentialIds?: Map<string, string>,
   ): Promise<AttachedCompanyCredentialView[]> {
     return Promise.all(
-      participants.map(async ({ wallet, roleLabel, companyName, attachTo, carryFrom, ownCredentialId }) => {
-        if (!wallet || same(wallet, ZeroAddress)) {
-          const resolved = await resolver(wallet || ZeroAddress, roleLabel, ZeroHash);
-          return companyName ? { ...resolved, companyName } : resolved;
-        }
-        // The record's own attachment wins, then the ones carried into it.
-        const references: unknown[] = await Promise.all(
-          [resourceId, ...(carryFrom ?? [])].map((source) =>
-            this.optionalRead('orders', 'attachedCredentials', [source, wallet]).catch(
-              () => undefined,
+      participants.map(
+        async ({ wallet, roleLabel, companyName, attachTo, carryFrom, ownCredentialId }) => {
+          if (!wallet || same(wallet, ZeroAddress)) {
+            const resolved = await resolver(wallet || ZeroAddress, roleLabel, ZeroHash);
+            return companyName ? { ...resolved, companyName } : resolved;
+          }
+          // The record's own attachment wins, then the ones carried into it.
+          const references: unknown[] = await Promise.all(
+            [resourceId, ...(carryFrom ?? [])].map((source) =>
+              this.optionalRead('orders', 'attachedCredentials', [source, wallet]).catch(
+                () => undefined,
+              ),
             ),
-          ),
-        );
-        const [own, ...carried] = references;
-        const onChainId = [own, ownCredentialId, ...carried].find(
-          (value): value is string => typeof value === 'string' && !same(value, ZeroHash),
-        );
-        const fallbackId = fallbackCredentialIds?.get(wallet.toLowerCase());
-        const resolvedId =
-          onChainId ?? (fallbackId && !same(fallbackId, ZeroHash) ? fallbackId : ZeroHash);
-        const resolved = await resolver(wallet, roleLabel, resolvedId);
-        return {
-          ...resolved,
-          ...(companyName ? { companyName } : {}),
-          ...(attachTo ? { attachTo } : {}),
-        };
-      }),
+          );
+          const [own, ...carried] = references;
+          const onChainId = [own, ownCredentialId, ...carried].find(
+            (value): value is string => typeof value === 'string' && !same(value, ZeroHash),
+          );
+          const fallbackId = fallbackCredentialIds?.get(wallet.toLowerCase());
+          const resolvedId =
+            onChainId ?? (fallbackId && !same(fallbackId, ZeroHash) ? fallbackId : ZeroHash);
+          const resolved = await resolver(wallet, roleLabel, resolvedId);
+          return {
+            ...resolved,
+            ...(companyName ? { companyName } : {}),
+            ...(attachTo ? { attachTo } : {}),
+          };
+        },
+      ),
     );
   }
   async prepare(sessionId: string | undefined, input: OrderAction) {
@@ -4988,7 +5005,7 @@ export class OrdersService {
         requestOnly: true,
         receivingLocation: input.location,
       });
-    return {
+      return {
         resultId: operationKey,
         transaction: await this.prepareWarehouseTransaction(
           session.address,
@@ -5842,7 +5859,7 @@ export class OrdersService {
       ];
     }
     try {
-    return {
+      return {
         resultId,
         transaction: await this.gateway.prepare(session.address, contract, method, args),
         ...(releaseTransaction ? { releaseTransaction } : {}),
@@ -5916,7 +5933,7 @@ export class OrdersService {
             id: correction.correctionId,
             owner: correction.actor,
           });
-    return {
+          return {
             ...correction,
             reason: values?.reason,
             correctedValues: values?.correctedValues,

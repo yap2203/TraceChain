@@ -36,6 +36,20 @@ const blockchainEnvironmentSchema = z
     RPC_RETRY_BASE_DELAY_MS: z.coerce.number().int().min(1).max(60_000).default(1000),
     RPC_ENDPOINT_COOLDOWN_MS: z.coerce.number().int().min(1000).max(3_600_000).default(30_000),
     RPC_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120_000).default(15_000),
+    CUSTODY_OFFER_REGISTRY_ADDRESS: z.preprocess(
+      (value) => (typeof value === 'string' && !value.trim() ? undefined : value),
+      z
+        .string()
+        .transform((value, context) => {
+          try {
+            return getAddress(value);
+          } catch {
+            context.addIssue({ code: 'custom', message: 'Must be a valid Ethereum address' });
+            return z.NEVER;
+          }
+        })
+        .optional(),
+    ),
     CUSTODY_TRANSFER_ADDRESS: z.string().transform((value, context) => {
       try {
         return getAddress(value);

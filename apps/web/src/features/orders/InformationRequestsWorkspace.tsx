@@ -83,10 +83,7 @@ import {
   TechnicalDetails,
 } from '../workspaces/shared/ui';
 import { CompanyAvatar } from './CatalogueMedia';
-import {
-  formatStructuredClaimValue,
-  friendlyCredentialStatus,
-} from './CredentialDocumentModal';
+import { formatStructuredClaimValue, friendlyCredentialStatus } from './CredentialDocumentModal';
 import {
   EvidenceDecision,
   EvidenceVerificationSummary,
@@ -643,37 +640,42 @@ export function InformationRequestsWorkspace({
                 </tr>
               </thead>
               <tbody>
-                {visibleItems.slice(pagination.start, pagination.end).map((item) =>
-                  item.kind === 'company' ? (
-                    <EvidenceRequestRow
-                      key={item.requestId}
-                      row={item.row}
-                      actionable={requestGroup(item.row, direction) === 'action'}
-                      logoPath={
-                        data?.companies?.find(
-                          (company) =>
-                            company.companyName.toLocaleLowerCase() ===
-                            item.row.company.toLocaleLowerCase(),
-                        )?.logoPath
-                      }
-                      onOpen={() =>
-                        setParams({ context: item.row.context, referenceId: item.row.referenceId })
-                      }
-                    />
-                  ) : (
-                    <CustodyVpRequestRow
-                      key={item.requestId}
-                      req={item.req}
-                      role={role}
-                      direction={direction}
-                      actionable={vpRequestGroup(item.req, direction) === 'action'}
-                      companies={data?.companies}
-                      onOpen={() =>
-                        setParams({ context: 'custody-vp', referenceId: item.req.requestId })
-                      }
-                    />
-                  ),
-                )}
+                {visibleItems
+                  .slice(pagination.start, pagination.end)
+                  .map((item) =>
+                    item.kind === 'company' ? (
+                      <EvidenceRequestRow
+                        key={item.requestId}
+                        row={item.row}
+                        actionable={requestGroup(item.row, direction) === 'action'}
+                        logoPath={
+                          data?.companies?.find(
+                            (company) =>
+                              company.companyName.toLocaleLowerCase() ===
+                              item.row.company.toLocaleLowerCase(),
+                          )?.logoPath
+                        }
+                        onOpen={() =>
+                          setParams({
+                            context: item.row.context,
+                            referenceId: item.row.referenceId,
+                          })
+                        }
+                      />
+                    ) : (
+                      <CustodyVpRequestRow
+                        key={item.requestId}
+                        req={item.req}
+                        role={role}
+                        direction={direction}
+                        actionable={vpRequestGroup(item.req, direction) === 'action'}
+                        companies={data?.companies}
+                        onOpen={() =>
+                          setParams({ context: 'custody-vp', referenceId: item.req.requestId })
+                        }
+                      />
+                    ),
+                  )}
               </tbody>
             </table>
           </PaginatedTable>
@@ -737,7 +739,9 @@ function EvidenceRequestRow({
         <span className="evidence-table__stack">
           <strong>
             {row.subject ??
-              (row.productBatchId ? `Batch ${shortWallet(row.productBatchId)}` : shortWallet(row.referenceId))}
+              (row.productBatchId
+                ? `Batch ${shortWallet(row.productBatchId)}`
+                : shortWallet(row.referenceId))}
           </strong>
           <small>Ref: {shortWallet(row.referenceId)}</small>
         </span>
@@ -1022,6 +1026,7 @@ function offerStatusLabel(status: CustodyOffer['status']) {
       ACCEPTED: 'Accepted',
       SCHEDULED: 'Pickup arranged',
       REJECTED: 'Rejected',
+      CANCELLED: 'Cancelled',
       DISPATCHED: 'In transit',
       RECEIVED: 'Received',
       EXPIRED: 'Expired',
@@ -1279,7 +1284,10 @@ function resolveVpCounterparty(
   return { wallet, roleLabel, name, meta, logoPath: company?.logoPath };
 }
 
-function vpResourceLink(role: WorkspaceRole, req: CustodyVpRequest): { label: string; to?: string } {
+function vpResourceLink(
+  role: WorkspaceRole,
+  req: CustodyVpRequest,
+): { label: string; to?: string } {
   const label = RESOURCE_TYPE_LABELS[req.resourceType] ?? formatRole(req.resourceType);
   if (role === 'admin') return { label };
   switch (req.resourceType) {
@@ -1317,7 +1325,11 @@ function vpResourceLink(role: WorkspaceRole, req: CustodyVpRequest): { label: st
         label,
         to: workspacePath(
           role,
-          role === 'distributor' ? 'arrivals' : role === 'retailer' ? 'receive' : 'product-shipments',
+          role === 'distributor'
+            ? 'arrivals'
+            : role === 'retailer'
+              ? 'receive'
+              : 'product-shipments',
         ),
       };
     default:
@@ -1381,8 +1393,7 @@ function CustodyVpRequestRow({
       <td>
         <span className="evidence-table__stack">
           <strong>
-            {req.requestedClaims.length}{' '}
-            {req.requestedClaims.length === 1 ? 'claim' : 'claims'}
+            {req.requestedClaims.length} {req.requestedClaims.length === 1 ? 'claim' : 'claims'}
           </strong>
           <small>{shortWallet(req.resourceId)}</small>
         </span>
@@ -1624,7 +1635,8 @@ function CustodyVpDetailCard({
   const disclosedKeySet = new Set(Object.keys(req.disclosedClaims ?? {}));
   const isClaimDisclosed = (claim: string) =>
     disclosedKeySet.has(claim) ||
-    (claim === 'certifications' && [...disclosedKeySet].some((k) => k.startsWith('certification_')));
+    (claim === 'certifications' &&
+      [...disclosedKeySet].some((k) => k.startsWith('certification_')));
   const omittedDisclosedClaims =
     (req.status === 'SUBMITTED' || req.status === 'VERIFIED') && req.disclosedClaims
       ? req.requestedClaims.filter((c) => !isClaimDisclosed(c))
@@ -1674,10 +1686,16 @@ function CustodyVpDetailCard({
   );
 
   return (
-    <EvidenceDetailLayout aside={requestSummary} asideTitle="Request summary" asideIcon={ClipboardList}>
+    <EvidenceDetailLayout
+      aside={requestSummary}
+      asideTitle="Request summary"
+      asideIcon={ClipboardList}
+    >
       <EvidenceSummaryCard
         icon={HeaderIcon}
-        title={isHolder ? `Requested by ${counterparty.name}` : `Requested from ${counterparty.name}`}
+        title={
+          isHolder ? `Requested by ${counterparty.name}` : `Requested from ${counterparty.name}`
+        }
         subtitle={counterparty.meta}
         context={vpCategoryLabel(req.credentialKind)}
         badges={
@@ -1705,9 +1723,12 @@ function CustodyVpDetailCard({
           tone={
             req.status === 'VERIFIED'
               ? 'done'
-              : req.status === 'REJECTED' || req.status === 'EXPIRED' || req.status === 'VERIFICATION_FAILED'
+              : req.status === 'REJECTED' ||
+                  req.status === 'EXPIRED' ||
+                  req.status === 'VERIFICATION_FAILED'
                 ? 'closed'
-                : (isRequester && req.status === 'SUBMITTED') || (isHolder && req.status === 'REQUESTED')
+                : (isRequester && req.status === 'SUBMITTED') ||
+                    (isHolder && req.status === 'REQUESTED')
                   ? 'action'
                   : 'waiting'
           }
@@ -1768,7 +1789,10 @@ function CustodyVpDetailCard({
         >
           {readableDisclosed.length > 0 && <FieldPairs fields={readableDisclosed} />}
           {technicalDisclosed.length > 0 && (
-            <IdentifierFields title="Digital identity & batch identifiers" fields={technicalDisclosed} />
+            <IdentifierFields
+              title="Digital identity & batch identifiers"
+              fields={technicalDisclosed}
+            />
           )}
         </EvidenceCard>
       )}
@@ -1781,7 +1805,8 @@ function CustodyVpDetailCard({
             material && (
               <div style={{ display: 'grid', gap: '0.5rem' }}>
                 {mandatoryKeys.map((key) => {
-                  const formattedValue = formatStructuredClaimValue(key, material.claims[key]) ?? '';
+                  const formattedValue =
+                    formatStructuredClaimValue(key, material.claims[key]) ?? '';
                   return (
                     <ClaimRow
                       key={key}
@@ -1796,7 +1821,8 @@ function CustodyVpDetailCard({
                   );
                 })}
                 {selectableKeys.map((key) => {
-                  const formattedValue = formatStructuredClaimValue(key, material.claims[key]) ?? '';
+                  const formattedValue =
+                    formatStructuredClaimValue(key, material.claims[key]) ?? '';
                   return (
                     <ClaimRow
                       key={key}
@@ -1808,16 +1834,20 @@ function CustodyVpDetailCard({
                       technical={technicalClaim(key)}
                       onToggle={() =>
                         setSelectedClaims((prev) =>
-                          prev.includes(key)
-                            ? prev.filter((item) => item !== key)
-                            : [...prev, key],
+                          prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
                         )
                       }
                     />
                   );
                 })}
                 {mandatoryKeys.length === 0 && selectableKeys.length === 0 && (
-                  <p style={{ margin: 0, fontSize: 'var(--text-body, 14px)', color: 'var(--c-text2)' }}>
+                  <p
+                    style={{
+                      margin: 0,
+                      fontSize: 'var(--text-body, 14px)',
+                      color: 'var(--c-text2)',
+                    }}
+                  >
                     No selectable claims available for this credential.
                   </p>
                 )}

@@ -272,7 +272,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
         hash.parse(request.params.offerId),
         z
           .object({
-            action: z.enum(['accept', 'reject', 'schedule']),
+            action: z.enum(['accept', 'reject', 'schedule', 'cancel']),
             pickupAt: z.number().int().positive().optional(),
             vehicle: vehicleRegistration.optional(),
             expectedAt: z.number().int().positive().optional(),
@@ -451,9 +451,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
   );
   const vpFilterSchema = z
     .object({
-      resourceType: z
-        .enum(['CUSTODY_OFFER', 'SHIPMENT', 'CUSTODY_POSITION', 'ORDER'])
-        .optional(),
+      resourceType: z.enum(['CUSTODY_OFFER', 'SHIPMENT', 'CUSTODY_POSITION', 'ORDER']).optional(),
       resourceId: hash.optional(),
       batchId: hash.optional(),
       credentialKind: z.enum(['COMPANY_ROLE', 'INGREDIENT_BATCH']).optional(),

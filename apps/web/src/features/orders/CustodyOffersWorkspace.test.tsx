@@ -441,6 +441,34 @@ it('uses scoped orders reads for sender browse and distributor shipment-workspac
   await waitFor(() => expect(api.orders).toHaveBeenCalledWith('shipment-workspace'));
 });
 
+it('signs prepared custody-offer transactions and lets the sender cancel active offers', async () => {
+  const tx = { to: sender, data: '0xabcd', chainId: 31337, value: '0x0' };
+  const cancelled = { ...offer, status: 'CANCELLED' };
+  api.list.mockResolvedValueOnce({ offers: [offer] }).mockResolvedValue({ offers: [cancelled] });
+  api.orders.mockResolvedValue({
+    actor: sender,
+    chainId: 31337,
+    ordersAddress: '0x3000000000000000000000000000000000000003',
+    catalogue: [],
+    locations: [],
+    orders: [],
+    logistics: { warehouses: [], positions: [], productStock: [], shipments: [] },
+  });
+  api.act.mockResolvedValueOnce({ offer: cancelled, transaction: tx });
+  api.sign.mockResolvedValueOnce({ hash: '0x' + '11'.repeat(32) });
+
+  render(
+    <MemoryRouter initialEntries={[`/?offerId=${offer.offerId}`]}>
+      <CustodyOffersWorkspace role="supplier" />
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel offer' }));
+  await waitFor(() => expect(api.act).toHaveBeenCalledWith(offer.offerId, { action: 'cancel' }));
+  await waitFor(() => expect(api.sign).toHaveBeenCalledWith(tx, sender));
+  expect(await screen.findByText('Custody offer cancelled. No stock moved.')).toBeTruthy();
+});
+
 it('pre-selects the batch from ?batchId= when navigating from My ingredients', async () => {
   const batchId = '0x' + 'aa'.repeat(32);
   const supplierWallet = '0x1111111111111111111111111111111111111111';
@@ -517,7 +545,9 @@ it('allows Supplier to create a custody offer with or without attaching Company 
     locations: [{ company: supplierWallet, location: fromLoc, label: 'Farm A', address: '1 Road' }],
     orders: [],
     logistics: {
-      warehouses: [{ location: warehouseLoc, name: 'Hub 1', distributor, distributorName: 'Dist Co' }],
+      warehouses: [
+        { location: warehouseLoc, name: 'Hub 1', distributor, distributorName: 'Dist Co' },
+      ],
       positions: [],
       productStock: [],
       shipments: [],
@@ -549,7 +579,9 @@ it('allows Supplier to create a custody offer with or without attaching Company 
   );
 
   expect(
-    await screen.findByText(/Ingredient Batch VC reference is mandatory and included automatically/i),
+    await screen.findByText(
+      /Ingredient Batch VC reference is mandatory and included automatically/i,
+    ),
   ).toBeTruthy();
   const attachRadio = await screen.findByLabelText('Attach Company Role VC');
 
@@ -600,8 +632,15 @@ it('supports Distributor accept with Company Role VC, VP request, VP verify, and
     },
   });
   api.identity.mockResolvedValue({ status: 'NOT_REQUESTED', expiresAt: 0 });
-  api.requestVp.mockResolvedValue({ requestId: vpReqId, expiresAt: Math.floor(Date.now() / 1000) + 3600 });
-  api.verifyVp.mockResolvedValue({ requestId: vpReqId, status: 'VERIFIED', disclosedClaims: { countryOfOrigin: 'Ghana' } });
+  api.requestVp.mockResolvedValue({
+    requestId: vpReqId,
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  });
+  api.verifyVp.mockResolvedValue({
+    requestId: vpReqId,
+    status: 'VERIFIED',
+    disclosedClaims: { countryOfOrigin: 'Ghana' },
+  });
 
   offer.credentialPanel = {
     counts: { attached: 1, pendingVp: 0, verified: 0 },
@@ -766,7 +805,9 @@ it('pairs registrationCountry with companyRegistrationNumber and enforces 7-day 
     target: { value: tooFar.toISOString().slice(0, 16) },
   });
   expect(await screen.findByText('Request expiry can be at most 7 days ahead.')).toBeTruthy();
-  expect((screen.getByRole('button', { name: 'Send VP request' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(
+    (screen.getByRole('button', { name: 'Send VP request' }) as HTMLButtonElement).disabled,
+  ).toBe(true);
 });
 
 it('omits the Ingredient Batch VC notice for Manufacturer product custody offers', async () => {
