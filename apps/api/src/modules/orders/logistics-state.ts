@@ -1,4 +1,4 @@
-import { decodeBytes32String, solidityPackedKeccak256 } from 'ethers';
+import { decodeBytes32String, solidityPackedKeccak256, ZeroHash } from 'ethers';
 import { encodeShipmentQr } from '@tracechain/shared';
 import type { OrdersGateway, ChainRecord } from './orders.gateway.js';
 import { readProductInventorySnapshot } from './product-inventory.js';
@@ -54,6 +54,7 @@ export async function readLogistics(
   positionsOnly = false,
   view: 'workspace' | 'inventory' | 'shipments' | 'browse' = 'workspace',
   inventoryKind?: 'ingredient' | 'product',
+  productSeller = false,
 ) {
   const [warehouseEvents, positionEvents, shipmentEvents, productEvents, inventoryEvents] =
     await Promise.all([
@@ -357,14 +358,32 @@ export async function readLogistics(
         productBatches.add(String(record.productBatchId));
     }
   } else if (view !== 'browse') {
+    // Only the Manufacturer's own batches can be on its orders, so other transfers need no order read.
+    const ownBatches = new Set(
+      productSeller && productDeliverySupported
+        ? (await gateway.events('products', 'ProductCreated'))
+            .filter((entry) => same(entry.manufacturer, actor))
+            .map((entry) => String(entry.batchId ?? entry.productBatchId).toLowerCase())
+        : [],
+    );
     const withCarrier = await mapBounded(
       keptTransfers,
       LOGISTICS_READ_CONCURRENCY,
       async ({ event, record }) => {
         const directVisible = admin || same(record.sender, actor) || same(record.recipient, actor);
+        // A Manufacturer also follows a delivery of its own order sent from Distributor stock.
+        let sellsOrder = false;
+        if (!directVisible && ownBatches.has(String(record.productBatchId).toLowerCase())) {
+          const orderId = await gateway.read('custody', 'transferOrder', [event.transferId]);
+          if (orderId && orderId !== ZeroHash) {
+            const order = await gateway.read('orders', 'getOrder', [orderId]);
+            sellsOrder = same(order.seller, actor);
+          }
+        }
         return {
           event,
           record,
+          sellsOrder,
           carrier:
             productDeliverySupported && !directVisible
               ? await gateway.read('custody', 'productDeliveryCarrier', [event.transferId])
@@ -373,8 +392,9 @@ export async function readLogistics(
       },
     );
     const visibleTransfers = withCarrier.filter(
-      ({ record, carrier }) =>
+      ({ record, carrier, sellsOrder }) =>
         admin ||
+        sellsOrder ||
         same(record.sender, actor) ||
         same(record.recipient, actor) ||
         same(carrier, actor),
@@ -451,7 +471,14 @@ export async function readLogistics(
             .filter((p) => same(p.batchId, batchId) && same(p.distributor, actor))
             .map((p) => p.location),
           ...shipments
-            .filter((entry) => entry.kind === 'product' && entry.batchId === batchId)
+            .filter(
+              (entry) =>
+                entry.kind === 'product' &&
+                entry.batchId === batchId &&
+                // A delivery the Manufacturer only follows is not one of its stock locations.
+                (!productSeller ||
+                  [entry.sender, entry.recipient, entry.carrier].some((w) => same(w, actor))),
+            )
             .map((entry) => (same(entry.recipient, actor) ? entry.toLocation : entry.fromLocation)),
         ]),
       ];

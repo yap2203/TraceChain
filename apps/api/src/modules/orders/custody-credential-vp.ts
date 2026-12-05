@@ -465,7 +465,10 @@ function canActorRequestVp(
     return false;
   }
   if (actorRole === 'SUPPLIER') {
-    return holderRole === 'MANUFACTURER' && credentialKind === 'COMPANY_ROLE';
+    return (
+      (holderRole === 'MANUFACTURER' || holderRole === 'DISTRIBUTOR') &&
+      credentialKind === 'COMPANY_ROLE'
+    );
   }
   if (actorRole === 'RETAILER') {
     if (holderRole === 'MANUFACTURER') {
@@ -602,6 +605,7 @@ export function buildCredentialPanel(input: {
       ...(vp ? { vpRequestId: vp.requestId } : {}),
       vpStatus: vp?.status ?? 'NOT_REQUESTED',
       canRequestVp: canActorRequestVp(actorRole, holderRole, company.wallet, 'COMPANY_ROLE'),
+      ...(company.attachTo ? { attachTarget: company.attachTo } : {}),
       ...(vp?.status === 'VERIFIED' && vp.disclosedClaims
         ? { disclosedClaims: vp.disclosedClaims }
         : {}),
@@ -1164,150 +1168,9 @@ export class CustodyCredentialVpService
       }
     };
 
+    if (resourceType !== 'CUSTODY_POSITION') return this.enforceParticipantMatrix(input);
+
     if (requesterRole === CompanyRole.DISTRIBUTOR) {
-      if (resourceType === 'CUSTODY_OFFER') {
-        const offer = await this.readCustodyOffer(resourceId);
-        if (!same(offer.distributor, actor) || !same(offer.sender, holderWallet)) {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'You must be the participating Distributor and the holder must be the offering counterparty.',
-            403,
-          );
-        }
-        this.assertBatchMatches(input.batchId, offer.batchId);
-        if (offer.kind === 2) {
-          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
-          requireKind(
-            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
-            'Only COMPANY_ROLE or PRODUCT_BATCH presentations can be requested for product custody offers.',
-          );
-          return { holderRole: 'MANUFACTURER', resolvedBatchId: input.batchId ?? offer.batchId };
-        }
-        await this.assertOnChainRole(holderWallet, 'SUPPLIER');
-        requireKind(
-          ['COMPANY_ROLE', 'INGREDIENT_BATCH'],
-          'Only COMPANY_ROLE or INGREDIENT_BATCH presentations can be requested for ingredient custody offers.',
-        );
-        return { holderRole: 'SUPPLIER', resolvedBatchId: input.batchId ?? offer.batchId };
-      }
-
-      if (resourceType === 'SHIPMENT') {
-        const shipment = await this.readShipment(resourceId);
-        this.assertBatchMatches(input.batchId, shipment.batchId);
-        if (same(shipment.recipient, actor) && same(shipment.sender, holderWallet)) {
-          const holderRole = await this.resolveAuthorizedRole(holderWallet, [
-            'SUPPLIER',
-            'MANUFACTURER',
-          ]);
-          if (holderRole === 'SUPPLIER') {
-            requireKind(
-              ['COMPANY_ROLE', 'INGREDIENT_BATCH'],
-              'Distributors can only request COMPANY_ROLE or INGREDIENT_BATCH from Suppliers.',
-            );
-          } else {
-            requireKind(
-              ['COMPANY_ROLE', 'PRODUCT_BATCH'],
-              'Distributors can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
-            );
-          }
-          return { holderRole, resolvedBatchId: input.batchId ?? shipment.batchId };
-        }
-        if (
-          (same(shipment.sender, actor) || same(shipment.carrier, actor)) &&
-          same(shipment.recipient, holderWallet)
-        ) {
-          await this.assertOnChainRole(holderWallet, 'RETAILER');
-          requireKind(
-            ['COMPANY_ROLE'],
-            'Distributors can only request COMPANY_ROLE presentations from Retailers.',
-          );
-          return { holderRole: 'RETAILER', resolvedBatchId: input.batchId ?? shipment.batchId };
-        }
-        throw new CustodyCredentialVpError(
-          'PERMISSION_DENIED',
-          'You are not a participating Distributor for this shipment and holder.',
-          403,
-        );
-      }
-
-      if (resourceType === 'CUSTODY_TRANSFER') {
-        const transfer = await this.readCustodyTransfer(resourceId);
-        this.assertBatchMatches(input.batchId, transfer.batchId);
-        const participating = same(transfer.sender, actor) || same(transfer.recipient, actor);
-        if (!participating) {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'You must be a participating Distributor on this custody transfer.',
-            403,
-          );
-        }
-        if (same(transfer.sender, actor) && same(transfer.recipient, holderWallet)) {
-          await this.assertOnChainRole(holderWallet, 'RETAILER');
-          requireKind(
-            ['COMPANY_ROLE'],
-            'Distributors can only request COMPANY_ROLE presentations from Retailers.',
-          );
-          return { holderRole: 'RETAILER', resolvedBatchId: input.batchId ?? transfer.batchId };
-        }
-        const productManufacturer = await this.readProductManufacturer(
-          input.batchId ?? transfer.batchId,
-        );
-        if (
-          (same(transfer.recipient, actor) && same(transfer.sender, holderWallet)) ||
-          (productManufacturer && same(productManufacturer, holderWallet))
-        ) {
-          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
-          requireKind(
-            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
-            'Distributors can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
-          );
-          return {
-            holderRole: 'MANUFACTURER',
-            resolvedBatchId: input.batchId ?? transfer.batchId,
-          };
-        }
-        throw new CustodyCredentialVpError(
-          'PERMISSION_DENIED',
-          'The requested holder is not a Manufacturer or Retailer counterparty on this transfer.',
-          403,
-        );
-      }
-
-      if (resourceType === 'ORDER') {
-        const orderContext = await this.readOrderParticipants(resourceId);
-        this.assertBatchMatches(input.batchId, orderContext.batchId);
-        if (
-          (same(orderContext.buyer, actor) || same(orderContext.distributor, actor)) &&
-          same(orderContext.supplier, holderWallet)
-        ) {
-          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
-          requireKind(
-            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
-            'Distributors can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
-          );
-          return {
-            holderRole: 'MANUFACTURER',
-            resolvedBatchId: input.batchId ?? orderContext.batchId,
-          };
-        }
-        if (
-          (same(orderContext.supplier, actor) || same(orderContext.distributor, actor)) &&
-          same(orderContext.buyer, holderWallet)
-        ) {
-          await this.assertOnChainRole(holderWallet, 'RETAILER');
-          requireKind(
-            ['COMPANY_ROLE'],
-            'Distributors can only request COMPANY_ROLE presentations from Retailers.',
-          );
-          return { holderRole: 'RETAILER', resolvedBatchId: input.batchId ?? orderContext.batchId };
-        }
-        throw new CustodyCredentialVpError(
-          'PERMISSION_DENIED',
-          'You are not a participating Distributor for this order and holder.',
-          403,
-        );
-      }
-
       // CUSTODY_POSITION
       const ingredientPos = await this.tryReadCustodyPosition(resourceId);
       if (ingredientPos) {
@@ -1377,14 +1240,6 @@ export class CustodyCredentialVpService
     }
 
     if (requesterRole === CompanyRole.MANUFACTURER) {
-      if (!['CUSTODY_POSITION', 'ORDER', 'CUSTODY_TRANSFER', 'SHIPMENT'].includes(resourceType)) {
-        throw new CustodyCredentialVpError(
-          'PERMISSION_DENIED',
-          'Manufacturers can only request presentations for custody positions, orders, transfers, or shipments.',
-          403,
-        );
-      }
-
       if (resourceType === 'CUSTODY_POSITION') {
         const position = await this.readCustodyPosition(resourceId);
         const hasOrderableStock = position.quantity > 0n && position.available > 0n;
@@ -1419,333 +1274,37 @@ export class CustodyCredentialVpService
         );
       }
 
-      if (resourceType === 'CUSTODY_TRANSFER') {
-        const transfer = await this.readCustodyTransfer(resourceId);
-        this.assertBatchMatches(input.batchId, transfer.batchId);
-        const participating = same(transfer.sender, actor) || same(transfer.recipient, actor);
-        if (!participating) {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'You must be a participating Manufacturer on this custody transfer.',
-            403,
-          );
-        }
-        const isCounterparty =
-          (same(transfer.sender, actor) && same(transfer.recipient, holderWallet)) ||
-          (same(transfer.recipient, actor) && same(transfer.sender, holderWallet));
-        if (!isCounterparty) {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'The requested holder is not the counterparty on this custody transfer.',
-            403,
-          );
-        }
-        const holderRole = await this.resolveAuthorizedRole(holderWallet, [
-          'DISTRIBUTOR',
-          'RETAILER',
-        ]);
-        requireKind(
-          ['COMPANY_ROLE'],
-          'Manufacturers can only request COMPANY_ROLE presentations on custody transfers.',
-        );
-        return { holderRole, resolvedBatchId: input.batchId ?? transfer.batchId };
-      }
-
-      if (resourceType === 'SHIPMENT') {
-        const shipment = await this.readShipment(resourceId);
-        this.assertBatchMatches(input.batchId, shipment.batchId);
-        if (!same(shipment.sender, actor) || !same(shipment.recipient, holderWallet)) {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'You must be the sending Manufacturer and the holder must be the receiving Retailer.',
-            403,
-          );
-        }
-        await this.assertOnChainRole(holderWallet, 'RETAILER');
-        requireKind(
-          ['COMPANY_ROLE'],
-          'Manufacturers can only request COMPANY_ROLE presentations from Retailers.',
-        );
-        return { holderRole: 'RETAILER', resolvedBatchId: input.batchId ?? shipment.batchId };
-      }
-
-      // ORDER
-      const orderContext = await this.readOrderParticipants(resourceId);
-      this.assertBatchMatches(input.batchId, orderContext.batchId);
-      if (same(orderContext.buyer, actor)) {
-        if (same(orderContext.supplier, holderWallet)) {
-          await this.assertOnChainRole(holderWallet, 'SUPPLIER');
-          requireKind(
-            ['COMPANY_ROLE', 'INGREDIENT_BATCH'],
-            'Manufacturers can only request COMPANY_ROLE or INGREDIENT_BATCH from Suppliers.',
-          );
-          return { holderRole: 'SUPPLIER', resolvedBatchId: input.batchId ?? orderContext.batchId };
-        }
-        if (orderContext.distributor && same(orderContext.distributor, holderWallet)) {
-          await this.assertOnChainRole(holderWallet, 'DISTRIBUTOR');
-          requireKind(
-            ['COMPANY_ROLE'],
-            'Manufacturers can only request COMPANY_ROLE presentations from Distributors.',
-          );
-          return {
-            holderRole: 'DISTRIBUTOR',
-            resolvedBatchId: input.batchId ?? orderContext.batchId,
-          };
-        }
-      }
-      if (same(orderContext.supplier, actor)) {
-        if (orderContext.distributor && same(orderContext.distributor, holderWallet)) {
-          await this.assertOnChainRole(holderWallet, 'DISTRIBUTOR');
-          requireKind(
-            ['COMPANY_ROLE'],
-            'Manufacturers can only request COMPANY_ROLE presentations from Distributors.',
-          );
-          return {
-            holderRole: 'DISTRIBUTOR',
-            resolvedBatchId: input.batchId ?? orderContext.batchId,
-          };
-        }
-        if (same(orderContext.buyer, holderWallet)) {
-          const holderRole = await this.resolveAuthorizedRole(holderWallet, [
-            'RETAILER',
-            'DISTRIBUTOR',
-          ]);
-          requireKind(
-            ['COMPANY_ROLE'],
-            'Manufacturers can only request COMPANY_ROLE presentations from order buyers.',
-          );
-          return { holderRole, resolvedBatchId: input.batchId ?? orderContext.batchId };
-        }
-      }
-      throw new CustodyCredentialVpError(
-        'PERMISSION_DENIED',
-        'You are not a participating Manufacturer for this order and holder.',
-        403,
-      );
     }
 
     if (requesterRole === CompanyRole.SUPPLIER) {
-      if (!['ORDER', 'SHIPMENT', 'CUSTODY_POSITION'].includes(resourceType)) {
-        throw new CustodyCredentialVpError(
-          'PERMISSION_DENIED',
-          'Suppliers can only request presentations for orders, shipments, or custody positions.',
-          403,
-        );
-      }
-      await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
+      const holderRole = await this.resolveAuthorizedRole(holderWallet, [
+        'MANUFACTURER',
+        'DISTRIBUTOR',
+      ]);
       requireKind(
         ['COMPANY_ROLE'],
-        'Suppliers can only request COMPANY_ROLE presentations from Manufacturers.',
+        'Suppliers can only request COMPANY_ROLE presentations.',
       );
-
-      if (resourceType === 'ORDER') {
-        const orderContext = await this.readOrderParticipants(resourceId);
-        if (!same(orderContext.supplier, actor) || !same(orderContext.buyer, holderWallet)) {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'You must be the selling Supplier and the holder must be the buying Manufacturer.',
-            403,
-          );
-        }
-        this.assertBatchMatches(input.batchId, orderContext.batchId);
-        return {
-          holderRole: 'MANUFACTURER',
-          resolvedBatchId: input.batchId ?? orderContext.batchId,
-        };
-      }
-
-      if (resourceType === 'SHIPMENT') {
-        const shipment = await this.readShipment(resourceId);
-        if (!same(shipment.sender, actor) || !same(shipment.recipient, holderWallet)) {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'You must be the sending Supplier and the holder must be the receiving Manufacturer.',
-            403,
-          );
-        }
-        this.assertBatchMatches(input.batchId, shipment.batchId);
-        return {
-          holderRole: 'MANUFACTURER',
-          resolvedBatchId: input.batchId ?? shipment.batchId,
-        };
-      }
 
       // CUSTODY_POSITION
       const position = await this.readCustodyPosition(resourceId);
       if (
         !same(position.supplier, actor) ||
-        !(await this.manufacturerHasOrderForPosition(holderWallet, resourceId))
+        !(holderRole === 'DISTRIBUTOR'
+          ? same(position.distributor, holderWallet)
+          : await this.manufacturerHasOrderForPosition(holderWallet, resourceId))
       ) {
         throw new CustodyCredentialVpError(
           'PERMISSION_DENIED',
-          'You must be the position Supplier and the Manufacturer must have an order for this position.',
+          'You must be the position Supplier and the holder must take part in this position.',
           403,
         );
       }
       this.assertBatchMatches(input.batchId, position.batchId);
-      return { holderRole: 'MANUFACTURER', resolvedBatchId: input.batchId ?? position.batchId };
+      return { holderRole, resolvedBatchId: input.batchId ?? position.batchId };
     }
 
     if (requesterRole === CompanyRole.RETAILER) {
-      if (!['ORDER', 'SHIPMENT', 'CUSTODY_TRANSFER', 'CUSTODY_POSITION'].includes(resourceType)) {
-        throw new CustodyCredentialVpError(
-          'PERMISSION_DENIED',
-          'Retailers can only request presentations for orders, shipments, custody transfers, or custody positions.',
-          403,
-        );
-      }
-
-      if (resourceType === 'ORDER') {
-        const orderContext = await this.readOrderParticipants(resourceId);
-        if (!same(orderContext.buyer, actor)) {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'Only the buying Retailer can request presentations for this order.',
-            403,
-          );
-        }
-        this.assertBatchMatches(input.batchId, orderContext.batchId);
-        const batchId = input.batchId ?? orderContext.batchId;
-        const productManufacturer = await this.readProductManufacturer(batchId);
-        if (orderContext.distributor && same(orderContext.distributor, holderWallet)) {
-          await this.assertOnChainRole(holderWallet, 'DISTRIBUTOR');
-          requireKind(
-            ['COMPANY_ROLE'],
-            'Retailers can only request COMPANY_ROLE presentations from Distributors.',
-          );
-          return { holderRole: 'DISTRIBUTOR', resolvedBatchId: batchId };
-        }
-        if (same(orderContext.supplier, holderWallet)) {
-          const holderRole = await this.resolveAuthorizedRole(holderWallet, [
-            'MANUFACTURER',
-            'DISTRIBUTOR',
-          ]);
-          if (holderRole === 'DISTRIBUTOR') {
-            requireKind(
-              ['COMPANY_ROLE'],
-              'Retailers can only request COMPANY_ROLE presentations from Distributors.',
-            );
-          } else {
-            requireKind(
-              ['COMPANY_ROLE', 'PRODUCT_BATCH'],
-              'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
-            );
-          }
-          return { holderRole, resolvedBatchId: batchId };
-        }
-        if (productManufacturer && same(productManufacturer, holderWallet)) {
-          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
-          requireKind(
-            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
-            'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
-          );
-          return { holderRole: 'MANUFACTURER', resolvedBatchId: batchId };
-        }
-        throw new CustodyCredentialVpError(
-          'PERMISSION_DENIED',
-          'The requested holder is not a Manufacturer or Distributor on this order.',
-          403,
-        );
-      }
-
-      if (resourceType === 'SHIPMENT') {
-        const shipment = await this.readShipment(resourceId);
-        if (!same(shipment.recipient, actor)) {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'Only the receiving Retailer can request presentations for this shipment.',
-            403,
-          );
-        }
-        this.assertBatchMatches(input.batchId, shipment.batchId);
-        const batchId = input.batchId ?? shipment.batchId;
-        const productManufacturer = await this.readProductManufacturer(batchId);
-        if (same(shipment.carrier, holderWallet)) {
-          await this.assertOnChainRole(holderWallet, 'DISTRIBUTOR');
-          requireKind(
-            ['COMPANY_ROLE'],
-            'Retailers can only request COMPANY_ROLE presentations from Distributors.',
-          );
-          return { holderRole: 'DISTRIBUTOR', resolvedBatchId: batchId };
-        }
-        if (same(shipment.sender, holderWallet)) {
-          const holderRole = await this.resolveAuthorizedRole(holderWallet, [
-            'MANUFACTURER',
-            'DISTRIBUTOR',
-          ]);
-          if (holderRole === 'DISTRIBUTOR') {
-            requireKind(
-              ['COMPANY_ROLE'],
-              'Retailers can only request COMPANY_ROLE presentations from Distributors.',
-            );
-          } else {
-            requireKind(
-              ['COMPANY_ROLE', 'PRODUCT_BATCH'],
-              'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
-            );
-          }
-          return { holderRole, resolvedBatchId: batchId };
-        }
-        if (productManufacturer && same(productManufacturer, holderWallet)) {
-          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
-          requireKind(
-            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
-            'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
-          );
-          return { holderRole: 'MANUFACTURER', resolvedBatchId: batchId };
-        }
-        throw new CustodyCredentialVpError(
-          'PERMISSION_DENIED',
-          'The requested holder is not a Manufacturer or Distributor on this shipment.',
-          403,
-        );
-      }
-
-      if (resourceType === 'CUSTODY_TRANSFER') {
-        const transfer = await this.readCustodyTransfer(resourceId);
-        if (!same(transfer.recipient, actor) && !same(transfer.sender, actor)) {
-          throw new CustodyCredentialVpError(
-            'PERMISSION_DENIED',
-            'Only a participating Retailer can request presentations for this custody transfer.',
-            403,
-          );
-        }
-        this.assertBatchMatches(input.batchId, transfer.batchId);
-        const batchId = input.batchId ?? transfer.batchId;
-        const productManufacturer = await this.readProductManufacturer(batchId);
-        if (same(transfer.sender, holderWallet)) {
-          const holderRole = await this.resolveAuthorizedRole(holderWallet, [
-            'MANUFACTURER',
-            'DISTRIBUTOR',
-          ]);
-          if (holderRole === 'DISTRIBUTOR') {
-            requireKind(
-              ['COMPANY_ROLE'],
-              'Retailers can only request COMPANY_ROLE presentations from Distributors.',
-            );
-          } else {
-            requireKind(
-              ['COMPANY_ROLE', 'PRODUCT_BATCH'],
-              'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
-            );
-          }
-          return { holderRole, resolvedBatchId: batchId };
-        }
-        if (productManufacturer && same(productManufacturer, holderWallet)) {
-          await this.assertOnChainRole(holderWallet, 'MANUFACTURER');
-          requireKind(
-            ['COMPANY_ROLE', 'PRODUCT_BATCH'],
-            'Retailers can only request COMPANY_ROLE or PRODUCT_BATCH from Manufacturers.',
-          );
-          return { holderRole: 'MANUFACTURER', resolvedBatchId: batchId };
-        }
-        throw new CustodyCredentialVpError(
-          'PERMISSION_DENIED',
-          'The requested holder is not a Manufacturer or Distributor on this custody transfer.',
-          403,
-        );
-      }
-
       // CUSTODY_POSITION (product position)
       const productPos = await this.readProductPosition(resourceId, input.batchId);
       if (same(productPos.manufacturer, holderWallet)) {
@@ -1781,6 +1340,96 @@ export class CustodyCredentialVpService
       'Your role is not permitted to request custody credential presentations.',
       403,
     );
+  }
+
+  /** Orders, offers and shipments: any participant may ask another, limited by the role matrix. */
+  private async enforceParticipantMatrix(input: {
+    actor: string;
+    requesterRole: CompanyRole;
+    holderWallet: string;
+    resourceType: CustodyVpResourceType;
+    resourceId: string;
+    credentialKind: CustodyVpCredentialKind;
+    batchId?: string;
+  }): Promise<{ holderRole: CredentialActorRole; resolvedBatchId?: string }> {
+    const { actor, holderWallet, resourceType, resourceId, credentialKind } = input;
+    const { wallets, producer, batchId } = await this.readParticipants(resourceType, resourceId);
+    const takesPart = (wallet: string) => wallets.some((entry) => same(entry, wallet));
+    const denied = () =>
+      new CustodyCredentialVpError(
+        'PERMISSION_DENIED',
+        'Your company may not request this credential from this company here.',
+        403,
+      );
+    // The product's Manufacturer can be asked, but only a party to the record may ask.
+    if (!takesPart(actor) || !(takesPart(holderWallet) || same(producer, holderWallet)))
+      throw denied();
+    this.assertBatchMatches(input.batchId, batchId);
+    const holderRole = await this.resolveAuthorizedRole(holderWallet, [
+      'SUPPLIER',
+      'MANUFACTURER',
+      'DISTRIBUTOR',
+      'RETAILER',
+    ]);
+    if (
+      !canActorRequestVp(
+        normalizeActorRole(input.requesterRole),
+        holderRole,
+        holderWallet,
+        credentialKind,
+      )
+    )
+      throw denied();
+    return { holderRole, resolvedBatchId: input.batchId ?? batchId };
+  }
+
+  private async readParticipants(
+    resourceType: CustodyVpResourceType,
+    resourceId: string,
+  ): Promise<{ wallets: Array<string | undefined>; producer?: string; batchId?: string }> {
+    if (resourceType === 'CUSTODY_OFFER') {
+      const offer = await this.readCustodyOffer(resourceId);
+      return { wallets: [offer.sender, offer.distributor], batchId: offer.batchId };
+    }
+    if (resourceType === 'ORDER') {
+      const order = await this.readOrderParticipants(resourceId);
+      return {
+        wallets: [order.buyer, order.supplier, order.distributor],
+        producer: await this.readProductManufacturer(order.batchId),
+        batchId: order.batchId,
+      };
+    }
+    if (resourceType === 'CUSTODY_TRANSFER') {
+      const transfer = await this.readCustodyTransfer(resourceId);
+      const carrier = await this.dependencies.gateway
+        .read('custody', 'productDeliveryCarrier', [resourceId])
+        .catch(() => undefined);
+      const orderId = await this.dependencies.gateway
+        .read('custody', 'transferOrder', [resourceId])
+        .catch(() => undefined);
+      const seller =
+        typeof orderId === 'string' && orderId !== ZeroHash
+          ? await this.dependencies.gateway
+              .read('orders', 'getOrder', [orderId])
+              .then((order) => String((order as { seller?: unknown }).seller ?? ''))
+              .catch(() => undefined)
+          : undefined;
+      return {
+        wallets: [
+          transfer.sender,
+          transfer.recipient,
+          typeof carrier === 'string' ? carrier : undefined,
+          seller,
+        ],
+        producer: await this.readProductManufacturer(transfer.batchId),
+        batchId: transfer.batchId,
+      };
+    }
+    const shipment = await this.readShipment(resourceId);
+    return {
+      wallets: [shipment.sender, shipment.recipient, shipment.carrier, shipment.supplier],
+      batchId: shipment.batchId,
+    };
   }
 
   private async resolveAuthorizedRole<T extends CredentialActorRole>(
@@ -1878,7 +1527,13 @@ export class CustodyCredentialVpService
       .read('delivery', 'getRoadShipment', [shipmentId])
       .catch(() => undefined);
     if (road?.sender && road?.recipient) {
+      // The final leg runs Distributor to Manufacturer; the order's Supplier still takes part.
+      const supplier =
+        Number(road.leg) === 2
+          ? (await this.readOrderParticipants(String(road.orderId))).supplier
+          : undefined;
       return {
+        supplier,
         sender: String(road.sender),
         recipient: String(road.recipient),
         carrier: undefined as string | undefined,
@@ -1890,6 +1545,7 @@ export class CustodyCredentialVpService
       .catch(() => undefined);
     if (direct?.sender && direct?.recipient) {
       return {
+        supplier: undefined as string | undefined,
         sender: String(direct.sender),
         recipient: String(direct.recipient),
         carrier: undefined as string | undefined,
@@ -1914,6 +1570,7 @@ export class CustodyCredentialVpService
               ? order.proposedBatch
               : undefined;
         return {
+          supplier: undefined as string | undefined,
           sender: String(order.seller),
           recipient: String(order.buyer),
           carrier:
@@ -1929,6 +1586,7 @@ export class CustodyCredentialVpService
       .catch(() => undefined);
     if (transfer?.sender && transfer?.recipient && !same(transfer.sender, ZeroAddress)) {
       return {
+        supplier: undefined as string | undefined,
         sender: String(transfer.sender),
         recipient: String(transfer.recipient),
         carrier: undefined as string | undefined,

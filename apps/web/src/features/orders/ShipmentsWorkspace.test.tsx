@@ -1000,6 +1000,30 @@ describe('unified warehouse shipments', () => {
     expect(mocks.prepare).not.toHaveBeenCalled();
     expect(mocks.sign).not.toHaveBeenCalled();
   });
+  it('gives a following Manufacturer the credential section but no receipt action', async () => {
+    const next = structuredClone(state);
+    next.actor = '0x9000000000000000000000000000000000000009';
+    next.role = 'MANUFACTURER';
+    Object.assign(next.logistics!.shipments[0], {
+      kind: 'product',
+      status: 1,
+      unit: 'each',
+      credentialPanel: { resourceType: 'CUSTODY_TRANSFER', resourceId: shipmentId, items: [] },
+    });
+    mocks.get.mockResolvedValue(next);
+    render(
+      <ShipmentsWorkspace
+        role="manufacturer"
+        initialKind="product"
+        initialShipmentId={shipmentId}
+      />,
+    );
+    await screen.findByText('Actual flour');
+    expect(document.querySelector('.workspace-arrival-detail__extras')).toBeTruthy();
+    expect(screen.queryByText('Print shipment label')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Confirm receipt/ })).toBeNull();
+    expect(screen.queryByText(/Receipt confirmation is not currently available/)).toBeNull();
+  });
   it('keeps product dispatch behind a read-only shipment review', async () => {
     const next = structuredClone(state);
     next.orders = [

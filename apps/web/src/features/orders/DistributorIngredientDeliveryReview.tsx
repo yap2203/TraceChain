@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
+import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import type { OrderRecord, OrdersState } from './orders.api';
 import { Alert, Badge, Btn, Card, StatusTimeline, TechnicalDetails } from '../workspaces/shared/ui';
 
@@ -228,6 +229,18 @@ export function DistributorIngredientDeliveryReview({
           )}
         </section>
       </div>
+
+      {order.credentialPanel && (
+        <CredentialPanelWithModal
+          resourceType="ORDER"
+          resourceId={order.orderId}
+          batchId={order.custodyOrder.batchId}
+          actor={data.actor}
+          actorRole="DISTRIBUTOR"
+          panel={order.credentialPanel}
+          onChanged={async () => onRefresh()}
+        />
+      )}
 
       <div className="workspace-arrival-detail__technical">
         <TechnicalDetails

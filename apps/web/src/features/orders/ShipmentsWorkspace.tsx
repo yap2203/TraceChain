@@ -3,7 +3,7 @@ import { nextAction as orderNextAction } from './RequestsOverview';
 import { useRecordId } from '../../components/ui/ListNavigation';
 import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { confirmedOrderShipment } from './delivery-state';
+import { confirmedOrderShipment, shipmentNextAction } from './delivery-state';
 import { shipmentStatusVariant } from '../workspaces/shared/shipment-status';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { formatLocationLabel } from './location-format';
@@ -1150,7 +1150,9 @@ export function ShipmentsWorkspace({
       message={
         (shipment.kind === 'product' ? Number(shipment.status) === 2 : Number(shipment.status) >= 3)
           ? 'Physical receipt has already been recorded.'
-          : 'Receipt confirmation is not currently available for this shipment.'
+          : same(shipment.sender, data.actor) || same(shipment.recipient, data.actor)
+            ? 'Receipt confirmation is not currently available for this shipment.'
+            : shipmentNextAction(shipment, data.actor)
       }
     />
   );
@@ -2003,7 +2005,8 @@ export function ShipmentsWorkspace({
           workflowVariant={distributorIngredientDelivery ? 'ingredient-delivery' : 'shipment'}
           additionalContent={
             (shipment.qrPayload && same(shipment.sender, data.actor)) ||
-            shipment.kind === 'ingredient' ? (
+            shipment.kind === 'ingredient' ||
+            shipment.credentialPanel ? (
               <div className="workspace-arrival-detail__extras">
                 {shipment.qrPayload && same(shipment.sender, data.actor) && (
                   <ProductQrDisplay

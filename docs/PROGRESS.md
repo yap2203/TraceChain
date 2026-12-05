@@ -1,5 +1,20 @@
 # Project Progress
 
+## 2026-12-05 - Product screens aligned with ingredient screens
+
+- A Manufacturer now sees, and can request VPs on, the shipment of its own product order delivered from Distributor stock. Product shipment records carry their order ID.
+- Product order detail shows one credential section; a Retailer gets the same delivery facts and "View shipment & receipt" button as a Manufacturer ingredient order; product pickup QR controls match ingredient controls.
+- Product shipment pages show the credential section to every party; a viewer who is neither sender nor recipient sees who must confirm receipt.
+- Not changed: Distributor review screen for product orders, Distributor attach on a product order (likely needs a contract change). No contract change or redeploy. Not checked in a browser.
+
+## 2026-12-05 - Ingredient flow completed; Product flow aligned (credential attachment, VP, carry-forward)
+
+- **VP authorization:** orders, offers, shipments and transfers use one participant rule plus the role matrix; Suppliers may now ask Distributors for company identity. The API refuses a request for an unattached credential (`CREDENTIAL_NOT_ATTACHED`).
+- **Carry-forward:** order and custody-position attachment references appear on the shipment; ingredient final-leg shipments list Supplier, Distributor and Manufacturer with their real roles.
+- **Approve:** optional Company Role VC in the approve dialog; releases delivery in the same action (one button, separate MetaMask signatures).
+- **Hardening after review:** the attachment check fails closed; a revoked or expired reference can be replaced; a transfer's own reference wins over a carried one; an unassigned Distributor cannot be asked; a Distributor VC held only on the custody offer carries into the onward shipment.
+- **Not verified:** no live browser/MetaMask walkthrough. No contract change or redeployment.
+
 ## 2026-12-05 - Manufacturer -> Distributor -> Retailer Product Batch Workflow, Shared Interfaces & UI Consistency
 
 - **Shared Cross-Package Interfaces (`@tracechain/shared`):** Added `packages/shared/src/credential-workflow.ts` (`CredentialVpResourceType`, `CredentialVpKind`, `CredentialVpStatus`, `CredentialActorRole`, `AttachedCredentialStatus`, `AttachedCompanyCredentialView`, `CredentialPanelItem`, `CredentialPanelData`, `CredentialVpRequestView`, `CredentialPanelProvider`) shared by both `@tracechain/api` and `@tracechain/web`. Recorded standing workflow rules in `.claude/session-rules.md`.

@@ -10,6 +10,10 @@ const api = vi.hoisted(() => ({
   prepareLogistics: vi.fn(),
 }));
 vi.mock('./orders.api', () => api);
+vi.mock('../auth/auth.api', async (original) => ({
+  ...(await original<typeof import('../auth/auth.api')>()),
+  getMyCompanyIdentity: () => Promise.reject(new Error('No Company Role VC')),
+}));
 const submit = vi.hoisted(() => vi.fn());
 // The real completePreparedWorkflow calls the module-local submit, so the stand-in repeats its steps.
 vi.mock('../production-flow/production-flow.transaction', () => ({

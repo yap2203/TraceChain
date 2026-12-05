@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { encodeBytes32String, id } from 'ethers';
+import { encodeBytes32String, id, ZeroHash } from 'ethers';
 import { readLogistics } from './logistics-state.js';
 import type { OrdersGateway } from './orders.gateway.js';
 const supplier = '0x1000000000000000000000000000000000000001',
@@ -376,5 +376,82 @@ describe('on-chain warehouse views', () => {
     expect(f.read.mock.calls.filter(([, m]) => m === 'isValidTraceabilitySource')).toHaveLength(0);
     expect(f.read.mock.calls.filter(([, m]) => m === 'isAuthorized')).toHaveLength(0);
     expect(f.read.mock.calls.filter(([, m]) => m === 'locationStock')).toHaveLength(0);
+  });
+});
+
+describe('product delivery from Distributor stock', () => {
+  it('shows the order Manufacturer its delivery, but not an unlinked resale of its batch', async () => {
+    const retailer = '0x4000000000000000000000000000000000000004';
+    const linked = id('linked-transfer'),
+      resale = id('resale-transfer'),
+      orderId = id('product-order');
+    const f = gateway(),
+      read = f.read.getMockImplementation()!;
+    f.events.mockImplementation(async (_contract, event) =>
+      event === 'TransferCreated'
+        ? [{ transferId: linked }, { transferId: resale }]
+        : event === 'ProductCreated'
+          ? [{ batchId: id('product'), manufacturer }]
+          : [],
+    );
+    f.read.mockImplementation(async (contract, method, args = []) => {
+      if (method === 'getTransfer')
+        return {
+          productBatchId: id('product'),
+          sender: distributor,
+          recipient: retailer,
+          status: '1',
+          quantity: '5',
+        };
+      if (method === 'transferOrder') return args[0] === linked ? orderId : ZeroHash;
+      if (method === 'getOrder') return { seller: manufacturer };
+      if (method === 'productDeliveryCarrier') return distributor;
+      if (
+        [
+          'vehicleRegistration',
+          'receivingLocation',
+          'dispatchConfirmedBy',
+          'reportedDispatchAt',
+        ].includes(method)
+      )
+        return '';
+      if (method === 'dispatchLocation') return id('distributor-shelf');
+      if (method === 'getInventory') return { available: '0', reserved: '0' };
+      if (method === 'locationTracked') return true;
+      if (method === 'productionLocation') return id('factory');
+      if (method === 'locationStock') return '0';
+      if (method === 'getProduct')
+        return { manufacturer, unit: encodeBytes32String('each'), producedAt: '1' };
+      return read(contract, method, args);
+    });
+    const shipmentIds = async (productSeller: boolean) =>
+      (
+        await readLogistics(
+          f,
+          manufacturer,
+          false,
+          false,
+          true,
+          false,
+          'shipments',
+          undefined,
+          productSeller,
+        )
+      ).shipments.map((entry) => entry.shipmentId);
+    expect(await shipmentIds(true)).toEqual([linked]);
+    expect(await shipmentIds(false)).toEqual([]);
+    const workspace = await readLogistics(
+      f,
+      manufacturer,
+      false,
+      false,
+      true,
+      false,
+      'workspace',
+      undefined,
+      true,
+    );
+    expect(workspace.productStock).toHaveLength(1);
+    expect(JSON.stringify(workspace.productStock)).not.toContain(id('distributor-shelf'));
   });
 });

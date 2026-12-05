@@ -280,8 +280,11 @@ export function CredentialAttachmentPanel({
     const vpStatus = resolveVpStatus(item);
     const vpBadge = vpStatus ? vpStatusBadge(vpStatus) : null;
     const isActorSlot = !!actor && !!item.wallet && same(item.wallet, actor);
+    // A revoked or expired reference (often carried in) can be replaced on this record.
+    const replaceable =
+      item.credentialStatus === 'REVOKED' || item.credentialStatus === 'EXPIRED';
     const canAttach =
-      !item.attached &&
+      (!item.attached || replaceable) &&
       isCompanyRole &&
       !!onAttachCompanyRole &&
       (item.canAttach ?? isActorSlot);

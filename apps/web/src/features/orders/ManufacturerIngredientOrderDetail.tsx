@@ -21,6 +21,7 @@ import { nextAction as orderNextAction, requestStatus } from './RequestsOverview
 import { ReadModelStatus } from './ReadModelStatus';
 import { Alert, Badge, Btn, Card, StatusTimeline, TechnicalDetails } from '../workspaces/shared/ui';
 
+/** The embedded facts block also serves a Retailer's product order. */
 export function ManufacturerIngredientOrderDetail({
   data,
   order,
@@ -115,6 +116,8 @@ export function ManufacturerIngredientOrderDetail({
       ? 'Direct Distributor delivery'
       : 'Awaiting fulfilment selection';
   const expectedAt = shipment?.expectedAt ?? order.custodyOrder?.expectedAt;
+  const isProduct = Number(item?.kind) === 2;
+  const productMode = Number(order.productDelivery?.mode ?? 0);
 
   const orderProgress = [
     {
@@ -187,6 +190,9 @@ export function ManufacturerIngredientOrderDetail({
     },
   ];
 
+  // A product transfer reports zero received until the Retailer confirms it.
+  const receivedFact = isProduct && received === 0n ? undefined : received;
+
   if (embedded)
     return (
       <div className="grid gap-4">
@@ -197,15 +203,39 @@ export function ManufacturerIngredientOrderDetail({
           />
           <SummaryFact
             label="Received"
-            value={received !== undefined ? `${received} ${unit}` : 'Awaiting receipt'}
+            value={receivedFact !== undefined ? `${receivedFact} ${unit}` : 'Awaiting receipt'}
           />
           <SummaryFact
             label="Requested on"
             value={dateTime(order.createdAt ?? order.requestedAt)}
           />
           <SummaryFact label="Response deadline" value={dateTime(order.expiresAt)} />
-          <SummaryFact label="Delivery method" value={fulfilment} />
-          <SummaryFact label="Destination" value={receivingLocation} />
+          <SummaryFact
+            label="Delivery method"
+            value={
+              !isProduct
+                ? fulfilment
+                : productMode === 1
+                  ? 'Manufacturer stock delivery'
+                  : productMode === 2
+                    ? 'Distributor stock delivery'
+                    : 'Awaiting fulfilment selection'
+            }
+          />
+          <SummaryFact
+            label="Destination"
+            value={
+              isProduct
+                ? locationName(
+                    data,
+                    order.productDelivery?.toLocation ??
+                      order.deliveryReceivingLocation ??
+                      shipment?.toLocation,
+                    'Retailer receiving location',
+                  )
+                : receivingLocation
+            }
+          />
         </dl>
         {order.details?.note && <p>Request note: {order.details.note}</p>}
         <p>Company evidence: {evidence.label}</p>
@@ -218,9 +248,9 @@ export function ManufacturerIngredientOrderDetail({
         <TechnicalDetails
           fields={[
             { label: 'Order ID', value: order.orderId },
-            { label: 'Ingredient batch ID', value: batchId },
-            { label: 'Supplier wallet', value: order.seller },
-            { label: 'Manufacturer wallet', value: order.buyer },
+            { label: isProduct ? 'Product batch ID' : 'Ingredient batch ID', value: batchId },
+            { label: isProduct ? 'Manufacturer wallet' : 'Supplier wallet', value: order.seller },
+            { label: isProduct ? 'Retailer wallet' : 'Manufacturer wallet', value: order.buyer },
             { label: 'Orders contract', value: data.ordersAddress },
           ]}
         />

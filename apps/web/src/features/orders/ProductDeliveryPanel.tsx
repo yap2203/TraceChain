@@ -40,6 +40,7 @@ export function ProductDeliveryPanel({
   reconcile,
   initialQr = '',
   embedded = false,
+  hideCredentialPanel = false,
   credentialReady = true,
 }: {
   data: OrdersState;
@@ -49,6 +50,8 @@ export function ProductDeliveryPanel({
   reconcile?: (ready: (order: OrderRecord) => boolean, signal: AbortSignal) => Promise<boolean>;
   initialQr?: string;
   embedded?: boolean;
+  /** Set where the surrounding page already shows this order's credential panel. */
+  hideCredentialPanel?: boolean;
   credentialReady?: boolean;
 }) {
   const r = order.productDelivery;
@@ -544,6 +547,15 @@ export function ProductDeliveryPanel({
             <>
               <video ref={video} playsInline muted className="max-h-[220px] w-full" />
               <Btn
+                variant="outline"
+                onClick={() => {
+                  attempt.current++;
+                  stop.current?.();
+                }}
+              >
+                Stop camera
+              </Btn>
+              <Btn
                 icon={<Camera size={16} />}
                 onClick={() => {
                   const current = ++attempt.current;
@@ -557,13 +569,13 @@ export function ProductDeliveryPanel({
                     .catch((c) => setError(cameraErrorMessage(c)));
                 }}
               >
-                Scan product pickup QR
+                Scan with camera
               </Btn>
               <label>
                 Upload product pickup QR image
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/png,image/jpeg,image/webp"
                   onChange={async (event) => {
                     const file = event.target.files?.[0];
                     event.target.value = '';
@@ -572,8 +584,11 @@ export function ProductDeliveryPanel({
                     setError('');
                     setConfirmed(false);
                     if (!file) return;
-                    if (file.size > 5 * 1024 * 1024) {
-                      setError('Select a supported image up to 5 MB.');
+                    if (
+                      !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ||
+                      file.size > 5 * 1024 * 1024
+                    ) {
+                      setError('Choose a PNG, JPEG or WebP image up to 5 MB.');
                       return;
                     }
                     try {
@@ -585,7 +600,7 @@ export function ProductDeliveryPanel({
                   }}
                 />
               </label>
-              {scanned && <p role="status">Correct product-order label scanned.</p>}
+              {scanned && <Alert type="success" message="Correct product-order label scanned." />}
             </>
           )}
           <Input
@@ -668,16 +683,18 @@ export function ProductDeliveryPanel({
             : 'Cancel product delivery arrangement'}
         </Btn>
       )}
-      <CredentialPanelWithModal
-        resourceType="ORDER"
-        resourceId={order.orderId}
-        actor={data.actor}
-        actorRole={data.role}
-        batchId={order.requestedBatch ?? order.proposedBatch ?? item?.batches?.[0]}
-        panel={order.credentialPanel}
-        fallbackCredentials={order.companyCredentials}
-        onChanged={onChanged}
-      />
+      {!hideCredentialPanel && (
+        <CredentialPanelWithModal
+          resourceType="ORDER"
+          resourceId={order.orderId}
+          actor={data.actor}
+          actorRole={data.role}
+          batchId={order.requestedBatch ?? order.proposedBatch ?? item?.batches?.[0]}
+          panel={order.credentialPanel}
+          fallbackCredentials={order.companyCredentials}
+          onChanged={onChanged}
+        />
+      )}
       <WorkflowHelp title="When does stock become available?">
         Approval and evidence verification do not credit stock. Retailer usable stock changes only
         after the intended Retailer confirms physical receipt.

@@ -29,6 +29,9 @@ vi.mock('./ingredient-credential.api', () => ({
   revokeIngredientCredential: vi.fn(),
   awaitingIngredientConfirmation: () => false,
 }));
+vi.mock('../auth/auth.api', () => ({
+  getMyCompanyIdentity: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('./ProductAccessGrant', () => ({
   ProductAccessGrant: () => null,
   SharedProductDetails: () => null,
@@ -120,8 +123,9 @@ it.each([
       </MemoryRouter>,
     );
     const approve = await screen.findByRole('button', { name: 'Approve' });
+    // The credential section loads after the order, so wait for it.
     expect(
-      screen.getByRole('region', {
+      await screen.findByRole('region', {
         name: role === 'manufacturer' ? 'Product credential' : 'Ingredient credential',
       }),
     ).toBeTruthy();

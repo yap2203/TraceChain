@@ -70,7 +70,7 @@ import { EvidenceRequestModal } from './EvidenceRequestModal';
 import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
 import { IngredientCredentialPanel, ProductCredentialPanel } from './ProductCredentialPanel';
-import { OptionalCompanyVcSection } from './OptionalCompanyVcSection';
+import { OptionalCompanyVcSection, OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import { attachCompanyCredential } from './orders.api';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
@@ -156,6 +156,10 @@ export function OrdersPage({
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [pendingDecision, setPendingDecision] = useState<1 | 2>();
   const [decisionReason, setDecisionReason] = useState('');
+  const [approvalVc, setApprovalVc] = useState<{ attach: boolean; credentialId: string | null }>({
+    attach: false,
+    credentialId: null,
+  });
   const [receiptConfirmed, setReceiptConfirmed] = useState(false);
   const [companyRequestOpen, setCompanyRequestOpen] = useState(false);
   useEffect(() => {
@@ -461,14 +465,14 @@ export function OrdersPage({
       same(entry.orderId, order?.orderId) &&
       (same(entry.recipient, data.actor) || same(entry.sender, data.actor)),
   );
-  const manufacturerIngredientDetail =
+  const buyerOrderDetail =
     !!order &&
     !!data &&
-    role === 'manufacturer' &&
+    ((role === 'manufacturer' && Number(item?.kind ?? 1) === 1) ||
+      (role === 'retailer' && Number(item?.kind) === 2)) &&
     mode === 'manage' &&
     buyer &&
-    !evidenceOnly &&
-    Number(item?.kind ?? 1) === 1;
+    !evidenceOnly;
   const ingredientCredential = order &&
     data &&
     Number(item?.kind) === 1 &&
@@ -497,6 +501,7 @@ export function OrdersPage({
     toLocation: order?.deliveryReceivingLocation ?? order?.details?.receivingLocation,
   };
   const releasesProduct =
+    Number(item?.kind) === 2 &&
     Object.values(productRoute).every(Boolean) &&
     !order?.productDelivery &&
     !!data?.productDeliverySupported;
@@ -569,7 +574,7 @@ export function OrdersPage({
       {mode === 'browse' && !evidenceOnly && !data && !initialBatchId && catalogueHeader}
       {(mode !== 'browse' || evidenceOnly) &&
         !selected &&
-        !manufacturerIngredientDetail &&
+        !buyerOrderDetail &&
         (!selected &&
         !evidenceOnly &&
         (mode === 'manage' || (role === 'supplier' && tab === 'orders')) ? (
@@ -905,7 +910,7 @@ export function OrdersPage({
                   })
                 }
                 onOpenShipment={
-                  manufacturerIngredientDetail && orderShipment
+                  buyerOrderDetail && orderShipment
                     ? () =>
                         navigate(
                           workspacePath(role, 'shipments') +
@@ -918,7 +923,7 @@ export function OrdersPage({
                     : undefined
                 }
               >
-                {manufacturerIngredientDetail && (
+                {buyerOrderDetail && (
                   <ManufacturerIngredientOrderDetail
                     data={data}
                     order={order}
@@ -956,7 +961,7 @@ export function OrdersPage({
                     }
                   />
                 )}
-                {!manufacturerIngredientDetail && (
+                {!buyerOrderDetail && (
                   <dl className="request-detail-facts">
                     <div>
                       <dt>Submitted</dt>
@@ -978,7 +983,7 @@ export function OrdersPage({
                     message={`Next action: ${nextAction(order, data.actor, item)}`}
                   />
                 )}
-                {!manufacturerIngredientDetail &&
+                {!buyerOrderDetail &&
                   buyer &&
                   mode === 'manage' &&
                   !evidenceOnly &&
@@ -997,7 +1002,7 @@ export function OrdersPage({
                       Respond to company evidence request
                     </Btn>
                   )}
-                {!manufacturerIngredientDetail && (
+                {!buyerOrderDetail && (
                   <p>Private note: {order.details?.note || 'No note recorded'}</p>
                 )}
                 <OrderDetailRegion area="credential">{ingredientCredential}</OrderDetailRegion>
@@ -1029,6 +1034,7 @@ export function OrdersPage({
                         (!!batchPreview.attached && !!batchPreview.verification?.verified)
                       }
                       embedded
+                      hideCredentialPanel
                       key={`product-delivery:${order.orderId}`}
                       data={data}
                       order={order}
@@ -1067,7 +1073,7 @@ export function OrdersPage({
                     />
                   )}
                 </OrderDetailRegion>
-                {order.custodyOrder && !manufacturerIngredientDetail && (
+                {order.custodyOrder && !buyerOrderDetail && (
                   <OrderDetailRegion area="action">
                     <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-1">
                       <Btn
@@ -1258,10 +1264,10 @@ export function OrdersPage({
                       </section>
                     </OrderDetailRegion>
                   )}
-                {!manufacturerIngredientDetail && order.decision?.reason && (
+                {order.decision?.reason && (
                   <p>Seller decision reason: {order.decision.reason}</p>
                 )}
-                {!manufacturerIngredientDetail && (
+                {!buyerOrderDetail && (
                   <p>
                     {order.custodyOrder
                       ? 'Warehouse stock is reserved at request placement. Supplier approval permits Distributor dispatch; only Manufacturer physical receipt credits production stock.'
@@ -1370,6 +1376,7 @@ export function OrdersPage({
                               }
                               setPendingDecision(1);
                               setDecisionReason('Request approved');
+                              setApprovalVc({ attach: false, credentialId: null });
                             }}
                           >
                             Approve
@@ -1386,8 +1393,10 @@ export function OrdersPage({
                       >
                         {error && <Alert type="error" announce={false} message={error} />}
                         <p>
-                          Records your decision only. Credential registration and delivery
-                          arrangement are separate actions. No stock moves.
+                          {pendingDecision === 1 &&
+                          ((order.custodyOrder && !order.custodyOrder.arranged) || releasesProduct)
+                            ? 'Approves this request and releases it to the Distributor. MetaMask asks you to confirm each step. No stock moves yet.'
+                            : 'Records your decision. No stock moves.'}
                         </p>
                         <Input
                           label="Decision reason"
@@ -1396,6 +1405,17 @@ export function OrdersPage({
                           required
                           maxLength={1000}
                         />
+                        {pendingDecision === 1 && !order.companyCredentials?.some(
+                          (entry: { wallet: string; attached: boolean }) =>
+                            same(entry.wallet, data.actor) && entry.attached,
+                        ) && (
+                          <OptionalCompanyVcSelector
+                            attach={approvalVc.attach}
+                            onChange={(attach, credentialId) =>
+                              setApprovalVc({ attach, credentialId })
+                            }
+                          />
+                        )}
                         <div className="action-row">
                           <Btn
                             variant="outline"
@@ -1421,12 +1441,34 @@ export function OrdersPage({
                                   prepared.transaction,
                                   data.actor,
                                 );
-                                if (
-                                  pendingDecision === 1 &&
-                                  order.custodyOrder &&
-                                  !order.custodyOrder.arranged
-                                ) {
-                                  await releaseDelivery(order.orderId);
+                                // The approval is final from here: a failed follow-up must not
+                                // leave the dialog offering to approve again.
+                                const followUps: string[] = [];
+                                if (pendingDecision === 1) {
+                                  if (approvalVc.attach && approvalVc.credentialId) {
+                                    try {
+                                      await attachCompanyCredential({
+                                        target: 0,
+                                        resourceId: order.orderId,
+                                        credentialId: approvalVc.credentialId,
+                                        actor: data.actor,
+                                      });
+                                    } catch {
+                                      followUps.push('Your Company Role VC was not attached.');
+                                    }
+                                  }
+                                  if (
+                                    (order.custodyOrder && !order.custodyOrder.arranged) ||
+                                    releasesProduct
+                                  ) {
+                                    try {
+                                      await releaseDelivery(order.orderId);
+                                    } catch {
+                                      followUps.push(
+                                        'Delivery was not released. Use “Release delivery to Distributor”.',
+                                      );
+                                    }
+                                  }
                                 }
                                 setConfirmedDecision({
                                   orderId: order.orderId,
@@ -1499,6 +1541,8 @@ export function OrdersPage({
                                 setNotice(
                                   'Decision recorded — syncing confirmed records if still updating. Dispatch is separate.',
                                 );
+                                if (followUps.length)
+                                  setError(`Approved. ${followUps.join(' ')}`);
                               })
                             }
                           >
@@ -1509,7 +1553,7 @@ export function OrdersPage({
                     )}
                   </OrderDetailRegion>
                 )}
-                {!manufacturerIngredientDetail && (
+                {!buyerOrderDetail && (
                   <TechnicalDetails
                     fields={[
                       { label: 'Request ID', value: order.orderId },

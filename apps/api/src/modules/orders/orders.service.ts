@@ -3,6 +3,7 @@ import {
   createCompanyCredentialResolver,
   type AttachedCompanyCredentialView,
 } from './company-credential-attachment.js';
+import type { CredentialPanelData } from '@tracechain/shared';
 import {
   buildCredentialPanel,
   CustodyCredentialVpError,
@@ -103,6 +104,13 @@ export interface ProductCredentialReader {
   /** Local records only, so order lists add no chain reads. */
   statuses(orderIds: string[]): Promise<Map<string, string>>;
 }
+type PanelRecord = {
+  orderId?: unknown;
+  positionId?: unknown;
+  shipmentId?: unknown;
+  credentialPanel?: CredentialPanelData;
+};
+
 export class OrdersService {
   private summaryReader?: OrderSummaryReader;
   private actionSnapshots = new DisplaySnapshots<Awaited<ReturnType<typeof readActionSummary>>>();
@@ -1493,7 +1501,65 @@ export class OrdersService {
     sessionId: string | undefined,
     input: Parameters<CustodyCredentialVpService['createRequest']>[1],
   ) {
-    return this.requireCustodyCredentialVp().createRequest(sessionId, input);
+    const service = this.requireCustodyCredentialVp();
+    // Authorization is the service's job; this only refuses a credential nobody attached.
+    // Fails closed: no panel for this company means no request.
+    const panel = await this.credentialPanelFor(sessionId, input);
+    if (!panel)
+      throw new CustodyCredentialVpError(
+        'PERMISSION_DENIED',
+        'This record is not available to your company. Refresh and try again.',
+        403,
+      );
+    const attached = panel.items.some(
+      (entry) =>
+        entry.attached &&
+        entry.credentialKind === input.credentialKind &&
+        same(entry.holderWallet, input.holderWallet),
+    );
+    if (!attached)
+      throw new CustodyCredentialVpError(
+        'CREDENTIAL_NOT_ATTACHED',
+        'This company has not attached that credential here yet.',
+        409,
+      );
+    return service.createRequest(sessionId, input);
+  }
+  private async credentialPanelFor(
+    sessionId: string | undefined,
+    input: { resourceType: string; resourceId: string },
+  ): Promise<CredentialPanelData | undefined> {
+    if (input.resourceType === 'CUSTODY_OFFER')
+      return (await this.getCustodyOffer(sessionId, input.resourceId)).offer.credentialPanel;
+    // Same scoped view the page renders the panel from, read fresh so a new attachment counts.
+    // state() returns an emptier shape for unsupported deployments, so read it loosely.
+    const shipment =
+      input.resourceType === 'SHIPMENT' || input.resourceType === 'CUSTODY_TRANSFER';
+    const state = (await this.state(
+      sessionId,
+      shipment ? 'shipment-workspace' : undefined,
+      input.resourceType === 'ORDER' ? input.resourceId : undefined,
+      true,
+    )) as unknown as {
+      orders?: PanelRecord[];
+      catalogue?: Array<{ custodyPositions?: PanelRecord[] }>;
+      logistics?: Partial<Record<'positions' | 'productPositions' | 'shipments', PanelRecord[]>>;
+    };
+    const [key, records] = shipment
+      ? (['shipmentId', state.logistics?.shipments ?? []] as const)
+      : input.resourceType === 'ORDER'
+        ? (['orderId', state.orders ?? []] as const)
+        : ([
+            'positionId',
+            [
+              ...(state.logistics?.positions ?? []),
+              ...(state.logistics?.productPositions ?? []),
+              ...(state.catalogue ?? []).flatMap((item) => item.custodyPositions ?? []),
+            ],
+          ] as const);
+    return records.find(
+      (entry) => typeof entry[key] === 'string' && same(entry[key], input.resourceId),
+    )?.credentialPanel;
   }
   async getCustodyCredentialVpMaterial(sessionId: string | undefined, requestId: string) {
     return this.requireCustodyCredentialVp().getMaterial(sessionId, requestId);
@@ -3311,6 +3377,8 @@ export class OrdersService {
             productDeliverySupported,
             inventoryOnly,
             browseOnly ? 'browse' : shipmentOnly ? 'shipments' : 'workspace',
+            undefined,
+            session.role === CompanyRole.MANUFACTURER,
           )
         : undefined;
     const focusedOrders = new Map<
@@ -4183,12 +4251,16 @@ export class OrdersService {
             ),
             positions: await Promise.all(
               logistics.positions.filter(ownsInventory).map(async (position) => {
+                const attachTo = {
+                  resourceType: 'CUSTODY_POSITION' as const,
+                  resourceId: position.positionId,
+                };
                 const [companyCredentials, ingredientCredential] = await Promise.all([
                   this.attachedCompanyCredentials(
                     position.positionId,
                     [
-                      { wallet: position.supplier, roleLabel: 'Supplier' },
-                      { wallet: position.distributor, roleLabel: 'Distributor' },
+                      { wallet: position.supplier, roleLabel: 'Supplier', attachTo },
+                      { wallet: position.distributor, roleLabel: 'Distributor', attachTo },
                     ],
                     companyCredentialResolver,
                     positionFallbackCredentials(position),
@@ -4254,16 +4326,103 @@ export class OrdersService {
                   }
                   return fallbacks;
                 };
+                const isFinalLeg = !isProductShipment && Number(shipment.leg) === 2;
+                const orderRef = isProductShipment
+                  ? await this.optionalRead('custody', 'transferOrder', [shipment.shipmentId])
+                  : isFinalLeg
+                    ? shipment.orderId
+                    : undefined;
+                const orderId =
+                  typeof orderRef === 'string' && !same(orderRef, ZeroHash) ? orderRef : undefined;
+                const order = orderId
+                  ? orders.find((entry) => same(entry.orderId, orderId))
+                  : undefined;
+                const manufacturer = isProductShipment
+                  ? (catalogue.find((item) =>
+                      item.batches.some((batch: string) => same(batch, shipmentBatchId)),
+                    )?.seller ?? shipment.sender)
+                  : undefined;
+                const supplier = isProductShipment
+                  ? undefined
+                  : String(shipment.supplier ?? shipment.sender);
+                const ownShipment = {
+                  resourceType: isProductShipment
+                    ? ('CUSTODY_TRANSFER' as const)
+                    : ('SHIPMENT' as const),
+                  resourceId: shipment.shipmentId,
+                };
+                const roleOf = (wallet: string) => {
+                  if (!isProductShipment) {
+                    if (supplier && same(wallet, supplier)) return 'Supplier';
+                    return isFinalLeg && same(wallet, shipment.recipient)
+                      ? 'Manufacturer'
+                      : 'Distributor';
+                  }
+                  if (same(wallet, manufacturer)) return 'Manufacturer';
+                  if (same(wallet, shipment.carrier)) return 'Distributor';
+                  return role(wallet) === CompanyRole.DISTRIBUTOR ? 'Distributor' : 'Retailer';
+                };
+                const participants = [
+                  shipment.sender,
+                  shipment.recipient,
+                  shipment.carrier,
+                  isFinalLeg ? supplier : undefined,
+                  order?.seller,
+                ]
+                  .filter(
+                    (wallet): wallet is string =>
+                      typeof wallet === 'string' && !same(wallet, ZeroAddress),
+                  )
+                  .filter(
+                    (wallet, index, all) => all.findIndex((other) => same(other, wallet)) === index,
+                  )
+                  .map((wallet) => ({
+                    wallet,
+                    roleLabel: roleOf(wallet),
+                    companyName: name(wallet),
+                    ownCredentialId: !isProductShipment
+                      ? undefined
+                      : same(wallet, shipment.sender)
+                        ? shipment.senderCredentialId
+                        : same(wallet, shipment.recipient)
+                          ? shipment.recipientCredentialId
+                          : undefined,
+                    attachTo:
+                      same(wallet, shipment.sender) || same(wallet, shipment.recipient)
+                        ? ownShipment
+                        : orderId && same(wallet, order?.seller)
+                          ? { resourceType: 'ORDER' as const, resourceId: orderId }
+                          : undefined,
+                    carryFrom: [
+                      ...(orderId ? [orderId] : []),
+                      ...(typeof shipment.positionId === 'string' ? [shipment.positionId] : []),
+                    ],
+                  }));
+                // The Distributor's reference may exist only on the custody offer that put the
+                // stock in its warehouse, so it carries into the onward shipment too.
+                const withCarriedOfferReferences = (fallbacks: Map<string, string>) => {
+                  const distributor = isProductShipment
+                    ? shipment.carrier
+                    : isFinalLeg
+                      ? shipment.sender
+                      : undefined;
+                  if (typeof distributor !== 'string') return fallbacks;
+                  const held = positionFallbackCredentials({
+                    batchId: shipmentBatchId,
+                    distributor,
+                    location: shipment.fromLocation,
+                  }).get(distributor.toLowerCase());
+                  if (held && !fallbacks.has(distributor.toLowerCase()))
+                    fallbacks.set(distributor.toLowerCase(), held);
+                  return fallbacks;
+                };
                 const [companyCredentials, ingredientCredential, productCredential] =
                   await Promise.all([
                     this.attachedCompanyCredentials(
                       shipment.shipmentId,
-                      [
-                        { wallet: shipment.sender, roleLabel: 'Sender', companyName: name(shipment.sender) },
-                        { wallet: shipment.recipient, roleLabel: 'Recipient', companyName: name(shipment.recipient) },
-                      ],
+                      participants,
                       companyCredentialResolver,
-                      await transferFallback(),
+                      await withCarriedOfferReferences(await transferFallback()),
                     ),
                     isProductShipment
                       ? Promise.resolve(undefined)
@@ -4279,6 +4438,7 @@ export class OrdersService {
                   )?.offerId;
                 return {
                   ...shipment,
+                  ...(orderId ? { orderId } : {}),
                   senderName: name(shipment.sender),
                   senderLogoPath: logoWallets.has(shipment.sender.toLowerCase())
                     ? `/branding/${getAddress(shipment.sender)}/logo`
@@ -4305,14 +4465,12 @@ export class OrdersService {
                       ...(linkedOfferId
                         ? [{ resourceType: 'CUSTODY_OFFER' as const, resourceId: linkedOfferId }]
                         : []),
-                      ...(typeof shipment.orderId === 'string' && shipment.orderId && !same(shipment.orderId, ZeroHash)
-                        ? [{ resourceType: 'ORDER' as const, resourceId: shipment.orderId }]
-                        : []),
+                      ...(orderId ? [{ resourceType: 'ORDER' as const, resourceId: orderId }] : []),
                     ],
                     batchId: shipmentBatchId,
                     ...(isProductShipment
-                      ? { manufacturerWallet: shipment.sender }
-                      : { supplierWallet: shipment.sender }),
+                      ? { manufacturerWallet: manufacturer }
+                      : { supplierWallet: supplier }),
                     actorRole: session.role,
                     ingredientCredential,
                     ...(productCredential ? { productCredential } : {}),
@@ -4465,6 +4623,23 @@ export class OrdersService {
             order.requestedBatch && !same(order.requestedBatch, ZeroHash)
               ? order.requestedBatch
               : order.proposedBatch;
+          const ownOrder = { resourceType: 'ORDER' as const, resourceId: order.orderId };
+          const distributor = [
+            order.delivery?.distributor,
+            order.productDelivery?.distributor,
+            order.custodyOrder?.distributor,
+          ].find((wallet) => typeof wallet === 'string' && !same(wallet, ZeroAddress));
+          // The order contract accepts only buyer and seller, so a Distributor attaches on the
+          // custody position it delivers from; that reference carries into the order.
+          const positionId: string | undefined = order.custodyOrder?.positionId;
+          const positionRef = {
+            batchId,
+            distributor,
+            location:
+              order.details?.custodySource?.location ??
+              order.custodyOrder?.location ??
+              order.productDelivery?.fromLocation,
+          };
           const [companyCredentials, ingredientCredential, productCredential] = await Promise.all([
             this.attachedCompanyCredentials(
               order.orderId,
@@ -4472,21 +4647,33 @@ export class OrdersService {
                 {
                   wallet: order.seller,
                   roleLabel: itemKind === 2 ? 'Manufacturer' : 'Supplier',
+                  attachTo: ownOrder,
                 },
                 {
                   wallet: order.buyer,
                   roleLabel: itemKind === 2 ? 'Retailer' : 'Manufacturer',
+                  attachTo: ownOrder,
                 },
-                ...(order.delivery?.distributor
-                  ? [{ wallet: order.delivery.distributor, roleLabel: 'Distributor' }]
-                  : order.productDelivery?.distributor &&
-                      !same(order.productDelivery.distributor, ZeroAddress)
-                    ? [{ wallet: order.productDelivery.distributor, roleLabel: 'Distributor' }]
-                    : order.custodyOrder?.distributor
-                      ? [{ wallet: order.custodyOrder.distributor, roleLabel: 'Distributor' }]
-                      : []),
+                ...(distributor
+                  ? [
+                      {
+                        wallet: distributor,
+                        roleLabel: 'Distributor',
+                        ...(positionId
+                          ? {
+                              attachTo: {
+                                resourceType: 'CUSTODY_POSITION' as const,
+                                resourceId: positionId,
+                              },
+                              carryFrom: [positionId],
+                            }
+                          : {}),
+                      },
+                    ]
+                  : []),
               ],
               companyCredentialResolver,
+              distributor ? positionFallbackCredentials(positionRef) : undefined,
             ),
             isIngredientOrder
               ? resolveBatchIngredientCredential(batchId)
@@ -4594,34 +4781,46 @@ export class OrdersService {
   }
   private async attachedCompanyCredentials(
     resourceId: string,
-    participants: Array<{ wallet: string; roleLabel: string; companyName?: string }>,
+    participants: Array<{
+      wallet: string;
+      roleLabel: string;
+      companyName?: string;
+      attachTo?: AttachedCompanyCredentialView['attachTo'];
+      /** Earlier process records whose attachment reference carries into this one. */
+      carryFrom?: string[];
+      /** Reference held by the record itself outside the orders contract (custody transfers). */
+      ownCredentialId?: unknown;
+    }>,
     resolver: ReturnType<typeof createCompanyCredentialResolver>,
     fallbackCredentialIds?: Map<string, string>,
   ): Promise<AttachedCompanyCredentialView[]> {
     return Promise.all(
-      participants.map(async ({ wallet, roleLabel, companyName }) => {
+      participants.map(async ({ wallet, roleLabel, companyName, attachTo, carryFrom, ownCredentialId }) => {
         if (!wallet || same(wallet, ZeroAddress)) {
           const resolved = await resolver(wallet || ZeroAddress, roleLabel, ZeroHash);
           return companyName ? { ...resolved, companyName } : resolved;
         }
-        let credentialId: unknown;
-        try {
-          credentialId = await this.optionalRead('orders', 'attachedCredentials', [
-            resourceId,
-            wallet,
-          ]);
-        } catch {
-          credentialId = undefined;
-        }
-        const onChainId =
-          typeof credentialId === 'string' && !same(credentialId, ZeroHash)
-            ? credentialId
-            : undefined;
+        // The record's own attachment wins, then the ones carried into it.
+        const references: unknown[] = await Promise.all(
+          [resourceId, ...(carryFrom ?? [])].map((source) =>
+            this.optionalRead('orders', 'attachedCredentials', [source, wallet]).catch(
+              () => undefined,
+            ),
+          ),
+        );
+        const [own, ...carried] = references;
+        const onChainId = [own, ownCredentialId, ...carried].find(
+          (value): value is string => typeof value === 'string' && !same(value, ZeroHash),
+        );
         const fallbackId = fallbackCredentialIds?.get(wallet.toLowerCase());
         const resolvedId =
           onChainId ?? (fallbackId && !same(fallbackId, ZeroHash) ? fallbackId : ZeroHash);
         const resolved = await resolver(wallet, roleLabel, resolvedId);
-        return companyName ? { ...resolved, companyName } : resolved;
+        return {
+          ...resolved,
+          ...(companyName ? { companyName } : {}),
+          ...(attachTo ? { attachTo } : {}),
+        };
       }),
     );
   }

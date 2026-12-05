@@ -1187,10 +1187,10 @@ describe('browse and request-only UI', () => {
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });
   it.each([
-    ['Approve', 'Confirm approval', 0],
+    ['Approve', 'Confirm approval', 1],
     ['Reject', 'Confirm rejection', 0],
   ])(
-    'does not automatically release a Retailer custody request after %s',
+    'releases a Retailer custody request together with approval only: %s',
     async (choice, confirm, releases) => {
       api.prepareLogistics.mockReset();
       api.getOrders.mockResolvedValue({
@@ -1246,6 +1246,49 @@ describe('browse and request-only UI', () => {
         );
     },
   );
+  it('keeps the approval and offers a retry when the release fails', async () => {
+    api.prepareLogistics.mockReset();
+    api.getOrders.mockResolvedValue({
+      ...state,
+      productDeliverySupported: true,
+      catalogue: [
+        {
+          itemId: 'item',
+          name: 'Custody product',
+          kind: 2,
+          unit: 'each',
+          batches: ['batch'],
+          storageLocations: [],
+        },
+      ],
+      orders: [
+        {
+          ...order,
+          seller: actor,
+          buyer: distributor,
+          isRequestOnly: true,
+          decision: { status: 0 },
+          details: { custodySource: { distributor: 'carrier', location: 'warehouse' } },
+          deliveryReceivingLocation: 'shop',
+        },
+      ],
+    });
+    api.prepareOrder.mockResolvedValue({
+      transaction: { chainId: 31337, to: actor, data: '0x', value: '0x0' },
+    });
+    api.prepareLogistics.mockRejectedValue(new Error('The chain rejected this action.'));
+    render(
+      <MemoryRouter>
+        <OrdersPage role="manufacturer" mode="manage" initialOrderId="request" />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    fireEvent.change(screen.getByLabelText(/Decision reason/), { target: { value: 'Ok' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
+    expect(await screen.findByText(/Approved\. Delivery was not released/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Confirm approval' })).toBeNull();
+    expect(api.prepareOrder).toHaveBeenCalledTimes(1);
+  });
   it.each([
     ['confirmed', true, 0, 1],
     ['unsupported', true, 0, 1],
@@ -1365,4 +1408,59 @@ describe('browse and request-only UI', () => {
     expect(await screen.findByText('Browse Ingredient')).toBeTruthy();
     expect(api.getOrders).toHaveBeenCalledWith('browse', { refresh: false });
   });
+});
+
+it('gives a Retailer product order one credential section, delivery facts and a shipment link', async () => {
+  const distributor = '0x2000000000000000000000000000000000000002';
+  api.getOrders.mockResolvedValue({
+    ...state,
+    role: 'RETAILER',
+    productDeliverySupported: true,
+    catalogue: [
+      {
+        itemId: 'item',
+        name: 'Shop product',
+        kind: 2,
+        unit: 'each',
+        batches: ['batch'],
+        storageLocations: [],
+      },
+    ],
+    orders: [
+      {
+        orderId: 'request',
+        itemId: 'item',
+        seller: distributor,
+        buyer: actor,
+        requested: '5',
+        expiresAt: 4_000_000_000,
+        decision: { status: 1 },
+        productDelivery: { mode: 2, stage: 4, distributor, transferId: 'transfer' },
+      },
+    ],
+    logistics: {
+      warehouses: [],
+      shipments: [
+        {
+          orderId: 'request',
+          shipmentId: 'transfer',
+          kind: 'product',
+          sender: distributor,
+          recipient: actor,
+          quantity: '5',
+          received: '0',
+          status: 1,
+        },
+      ],
+    },
+  });
+  render(
+    <MemoryRouter>
+      <OrdersPage role="retailer" mode="manage" initialOrderId="request" />
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText('Distributor stock delivery')).toBeTruthy();
+  expect(screen.getByRole('button', { name: /View shipment & receipt/ })).toBeTruthy();
+  expect(screen.getByText('Awaiting receipt')).toBeTruthy();
+  await waitFor(() => expect(screen.getAllByText('Company Role VC Attachments')).toHaveLength(1));
 });

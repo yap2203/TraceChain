@@ -43,6 +43,7 @@ const ALLOWED_VP_MATRIX: Record<string, Record<string, readonly CredentialVpKind
   },
   SUPPLIER: {
     MANUFACTURER: ['COMPANY_ROLE'],
+    DISTRIBUTOR: ['COMPANY_ROLE'],
   },
   RETAILER: {
     MANUFACTURER: ['COMPANY_ROLE', 'PRODUCT_BATCH'],
@@ -358,9 +359,12 @@ export function CredentialPanelWithModal({
       item.canRequestVp !== false &&
       isAllowedVpRequester(resolvedActorRole, item.holderRole, item.credentialKind),
     canAttach:
-      !item.attached &&
+      (!item.attached ||
+        item.attachmentStatus === 'REVOKED' ||
+        item.attachmentStatus === 'EXPIRED') &&
       item.credentialKind === 'COMPANY_ROLE' &&
       resourceType !== 'CUSTODY_OFFER' &&
+      !!item.attachTarget &&
       item.holderWallet.toLowerCase() === actor.toLowerCase(),
     verifiedDocument:
       item.vpStatus === 'VERIFIED' && item.disclosedClaims
@@ -397,6 +401,8 @@ export function CredentialPanelWithModal({
 
   const handleAttachCompanyRole = async (item: CredentialAttachmentItem) => {
     if (resourceType === 'CUSTODY_OFFER') return;
+    const target = panelById.get(item.id)?.attachTarget;
+    if (!target) return;
     setAttachingId(item.id);
     setError('');
     setNotice('');
@@ -408,17 +414,17 @@ export function CredentialPanelWithModal({
       ) {
         throw new Error('No active Company Role VC is available for this wallet.');
       }
-      if (resourceType === 'CUSTODY_TRANSFER') {
+      if (target.resourceType === 'CUSTODY_TRANSFER') {
         await attachTransferCompanyCredential({
-          transferId: resourceId,
+          transferId: target.resourceId,
           credentialId: identity.registryCredentialId,
           actor,
         });
       } else {
-        const target = resourceType === 'ORDER' ? 0 : resourceType === 'SHIPMENT' ? 1 : 2;
         await attachCompanyCredential({
-          target,
-          resourceId,
+          target:
+            target.resourceType === 'ORDER' ? 0 : target.resourceType === 'SHIPMENT' ? 1 : 2,
+          resourceId: target.resourceId,
           credentialId: identity.registryCredentialId,
           actor,
         });

@@ -499,7 +499,17 @@ async function createFixture() {
       if (contract === 'delivery' && method === 'custodyOrders') {
         return { positionId: ZeroHash };
       }
+      if (contract === 'custody' && method === 'transferOrder') {
+        return args[0] === id('stock-transfer') ? PRODUCT_ORDER_ID : ZeroHash;
+      }
       if (contract === 'custody' && method === 'getTransfer') {
+        if (args[0] === id('stock-transfer') || args[0] === id('resale-transfer')) {
+          return {
+            productBatchId: PRODUCT_BATCH_ID,
+            sender: distributorWallet.address,
+            recipient: retailerWallet.address,
+          };
+        }
         if (args[0] === PRODUCT_TRANSFER_ID) {
           return {
             productBatchId: PRODUCT_BATCH_ID,
@@ -667,13 +677,13 @@ describe('CustodyCredentialVpService', () => {
       expect(res.requestId).toMatch(/^0x[0-9a-f]{64}$/);
     }
 
-    // DISTRIBUTOR -> SUPPLIER disallowed on ORDER
+    // DISTRIBUTOR -> SUPPLIER on ORDER: company yes, product batch no
     await expect(
       f.service.createRequest('distributor', {
         resourceType: 'ORDER',
         resourceId: ORDER_ID,
         holderWallet: supplierWallet.address,
-        credentialKind: 'COMPANY_ROLE',
+        credentialKind: 'PRODUCT_BATCH',
         purpose: 'Check supplier',
         requestedClaims: ['companyName'],
       }),
@@ -737,17 +747,69 @@ describe('CustodyCredentialVpService', () => {
       }),
     ).rejects.toMatchObject({ status: 403 });
 
-    // SUPPLIER cannot initiate requests
+    // SUPPLIER may not request a batch credential from the Distributor
     await expect(
       f.service.createRequest('supplier', {
         resourceType: 'CUSTODY_OFFER',
         resourceId: OFFER_ID,
         holderWallet: distributorWallet.address,
-        credentialKind: 'COMPANY_ROLE',
+        credentialKind: 'INGREDIENT_BATCH',
         purpose: 'Supplier request',
         requestedClaims: ['companyName'],
       }),
     ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('lets all three ingredient order parties ask each other for company identity', async () => {
+    const f = await createFixture();
+    for (const [session, holder] of [
+      ['supplier', distributorWallet.address],
+      ['supplier', manufacturerWallet.address],
+      ['distributor', supplierWallet.address],
+      ['distributor', manufacturerWallet.address],
+      ['manufacturer', supplierWallet.address],
+      ['manufacturer', distributorWallet.address],
+    ] as const) {
+      await expect(
+        f.service.createRequest(session, {
+          resourceType: 'ORDER',
+          resourceId: ORDER_ID,
+          holderWallet: holder,
+          credentialKind: 'COMPANY_ROLE',
+          purpose: 'Verify company',
+          requestedClaims: ['companyName'],
+        }),
+      ).resolves.toHaveProperty('requestId');
+    }
+  });
+
+  it('lets the product Manufacturer be asked, but not ask on an order it is not party to', async () => {
+    const f = await createFixture();
+    await expect(
+      f.service.createRequest('manufacturer', {
+        resourceType: 'ORDER',
+        resourceId: RETAILER_ORDER_ID,
+        holderWallet: retailerWallet.address,
+        credentialKind: 'COMPANY_ROLE',
+        purpose: 'Not my order',
+        requestedClaims: ['companyName'],
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('lets the order Manufacturer ask on a Distributor-stock delivery, not on a resale', async () => {
+    const f = await createFixture();
+    const ask = (resourceId: string) =>
+      f.service.createRequest('manufacturer', {
+        resourceType: 'CUSTODY_TRANSFER',
+        resourceId,
+        holderWallet: retailerWallet.address,
+        credentialKind: 'COMPANY_ROLE',
+        purpose: 'Verify company',
+        requestedClaims: ['companyName'],
+      });
+    await expect(ask(id('stock-transfer'))).resolves.toHaveProperty('requestId');
+    await expect(ask(id('resale-transfer'))).rejects.toMatchObject({ status: 403 });
   });
 
   it('completes selective disclosure INGREDIENT_BATCH flow and hides undisclosed claims', async () => {
@@ -1046,7 +1108,7 @@ describe('CustodyCredentialVpService', () => {
         resourceType: 'CUSTODY_OFFER',
         resourceId: OFFER_ID,
         holderWallet: distributorWallet.address,
-        credentialKind: 'COMPANY_ROLE',
+        credentialKind: 'INGREDIENT_BATCH',
         purpose: 'Forbidden',
         requestedClaims: ['companyName'],
       });

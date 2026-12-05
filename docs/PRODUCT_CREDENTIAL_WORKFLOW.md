@@ -6,7 +6,7 @@ A Product Batch VC is Manufacturer-signed evidence issued once for a product bat
 
 1. Create the product using received ingredients. The encrypted product metadata anchors the prepared Batch VC ID, hash, CID and registry.
 2. Product creation confirms first. Explicitly choose Continue to register Batch VC for the separate MetaMask registration. Rejection retries only registration, using its original ID and expiry. Existing batch details expose the recovery control. A known submitted transaction offers Retry loading, not another issuance.
-3. For each order choose Approve and attach VC. A confirmed approval event and exact order/batch/party bindings attach the existing credential. No credential transaction or delivery release follows automatically.
+3. For each order choose Approve and attach VC. A confirmed approval event and exact order/batch/party bindings attach the existing credential. No credential transaction follows automatically. When the request already names a Distributor warehouse source, the same Approve action then asks for the release signature; if that fails, the approval stands and **Release delivery to Distributor** retries it.
 4. Arrange/dispatch delivery separately. Live registry, signature, expiry, issuer, batch/product state, permissions, stock and order checks remain required. Cancellation of one order never revokes the shared VC.
 
 ## Two different access paths
@@ -15,6 +15,14 @@ A Product Batch VC is Manufacturer-signed evidence issued once for a product bat
 - Retailer to requester: Evidence Exchange requests named fields for a purpose/audience/deadline. The Retailer signs a distinct order-authorized batch presentation, not a false issuer-holder presentation. It contains request-limited disclosures and mandatory proof bindings. Order-specific challenge, current approved attachment, wallet, deployment, signature and lifecycle are revalidated. Preview/technical verification do not accept evidence or confirm receipt.
 
 Full disclosure bundles remain encrypted on the backend. A normal order detail returns a permitted business summary. Request signing material includes only requested disclosures. Revoking access cannot erase content already downloaded.
+
+## Company Role VC attachment and VP requests (Ingredient and Product)
+
+Attaching is optional, stores only a reference and discloses nothing. A VP can be requested only for a credential attached (or, for batch credentials, associated) in that context, by another company taking part in it.
+
+- Order: buyer and seller attach on the order. The order contract rejects other wallets, so a Distributor attaches on the custody position it delivers from and that reference shows on the order.
+- Shipment: order, position and custody-offer references carry in; nothing is copied or attached again.
+- Limits: without a custody position (product orders, or direct Distributor assignment) the Distributor can attach only through a custody offer or, as sender or recipient, on the shipment. A Manufacturer follows the shipment of its own order sent from Distributor stock (read and VP requests only; no dispatch or receipt actions). Later resales of the batch stay hidden from it.
 
 ## Enforcement and limitations
 

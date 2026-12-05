@@ -36,6 +36,13 @@ export interface AttachedCompanyCredentialView {
   issuer?: string;
   issuedAt?: string;
   expiresAt?: string;
+  /** Where this holder's own attach transaction is accepted on-chain; absent = cannot attach here. */
+  attachTo?: CredentialAttachTarget;
+}
+
+export interface CredentialAttachTarget {
+  resourceType: CredentialVpResourceType;
+  resourceId: string;
 }
 
 export interface CredentialPanelItem {
@@ -51,6 +58,7 @@ export interface CredentialPanelItem {
   vpRequestId?: string;
   vpStatus: CredentialVpStatus;
   canRequestVp: boolean;
+  attachTarget?: CredentialAttachTarget;
   disclosedClaims?: Record<string, unknown>;
   expiresAt?: number;
 }
