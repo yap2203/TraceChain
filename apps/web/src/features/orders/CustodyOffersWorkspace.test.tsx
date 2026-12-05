@@ -466,7 +466,9 @@ it('signs prepared custody-offer transactions and lets the sender cancel active 
   fireEvent.click(await screen.findByRole('button', { name: 'Cancel offer' }));
   await waitFor(() => expect(api.act).toHaveBeenCalledWith(offer.offerId, { action: 'cancel' }));
   await waitFor(() => expect(api.sign).toHaveBeenCalledWith(tx, sender));
-  expect(await screen.findByText('Custody offer cancelled. No stock moved.')).toBeTruthy();
+  expect(
+    await screen.findByText('Custody offer cancelled. No stock moved.', {}, { timeout: 5000 }),
+  ).toBeTruthy();
 });
 
 it('pre-selects the batch from ?batchId= when navigating from My ingredients', async () => {

@@ -232,6 +232,9 @@ describe('On-chain CustodyOffers & Direct Delivery removal', () => {
       chainId: 31337,
       address: ordersAddress,
       read: vi.fn(async (contract: string, method: string) => {
+        if (contract === 'custody' && method === 'productDeliveryPolicy') return '1';
+        if (contract === 'identity' && method === 'isAuthorized') return true;
+        if (contract === 'identity' && method === 'roleOf') return CompanyRole.MANUFACTURER;
         if (contract === 'orders' && method === 'getOrder')
           return {
             seller: sender,
@@ -247,10 +250,17 @@ describe('On-chain CustodyOffers & Direct Delivery removal', () => {
       }),
     };
     const service = new OrdersService(
+      {
+        getSession: async () => ({
+          authenticated: true,
+          authorizationReady: true,
+          address: sender,
+          role: CompanyRole.MANUFACTURER,
+        }),
+      } as any,
       gateway as any,
       {} as any,
       {} as any,
-      async () => ({ address: sender, role: CompanyRole.MANUFACTURER }) as any,
     );
     await expect(
       service.prepareLogistics('s1', {

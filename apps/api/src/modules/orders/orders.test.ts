@@ -159,16 +159,12 @@ describe('Manufacturer-selected Retailer product delivery', () => {
     fromLocation: id('manufacturer-location'),
     toLocation: id('retailer-location'),
   };
-  it('lets the owning Manufacturer prepare direct carrier selection for the Retailer order', async () => {
+  it('rejects Direct Delivery (mode === 1) for new Retailer product orders', async () => {
     const f = product();
-    await f.service.prepareLogistics('session', selection);
-    expect(f.gateway.prepare).toHaveBeenCalledWith(seller, 'productDelivery', 'select', [
-      orderId,
-      1,
-      outsider,
-      selection.fromLocation,
-      selection.toLocation,
-    ]);
+    await expect(f.service.prepareLogistics('session', selection)).rejects.toThrow(
+      'Direct delivery is no longer supported for new orders.',
+    );
+    expect(f.gateway.prepare).not.toHaveBeenCalled();
     expect(f.store.encryptAndStore).not.toHaveBeenCalled();
   });
   it('lets the product Distributor attach on the transfer that stocked its warehouse', async () => {
