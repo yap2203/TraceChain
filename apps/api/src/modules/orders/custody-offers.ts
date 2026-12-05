@@ -128,6 +128,11 @@ export class CustodyOffers {
         'Custody request data failed its integrity check.',
         503,
       );
+    const drop = (reason: string) => {
+      if (process.env.NODE_ENV !== 'test')
+        console.warn(`[CustodyOffers] Excluding offer ${offerId}: ${reason}`);
+      return undefined;
+    };
     const offer = JSON.parse(serialized) as CustodyOffer;
     if (
       !same(offer.offerId, offerId) ||
@@ -136,11 +141,13 @@ export class CustodyOffers {
       offer.chainId !== gateway.chainId ||
       !same(offer.ordersAddress, gateway.address)
     )
-      return undefined;
+      return drop('offer_context_mismatch');
     // A stale offer (reset chain, missing batch) is dropped here, before reads that would throw.
     const registrationBlockHash = await this.registration(offer.kind, offer.batchId, registrations);
     if (!registrationBlockHash || !same(registrationBlockHash, offer.registrationBlockHash))
-      return undefined;
+      return drop(
+        registrationBlockHash ? 'registration_block_mismatch' : 'registration_event_missing',
+      );
     const [batch, fromOwner, toOwner] = await Promise.all([
       gateway.read(
         offer.kind === 1 ? 'ingredients' : 'products',
@@ -154,27 +161,32 @@ export class CustodyOffers {
       !same(offer.kind === 1 ? batch.supplier : batch.manufacturer, offer.sender) ||
       !same(batch.metadataHash, offer.metadataHash)
     )
-      return undefined;
-    if (!same(fromOwner, offer.sender) || !same(toOwner, offer.distributor)) return undefined;
+      return drop('batch_metadata_mismatch');
+    if (!same(fromOwner, offer.sender) || !same(toOwner, offer.distributor))
+      return drop('location_owner_mismatch');
     // Nothing is saved before the handoff is on chain, so only the chain says whether it happened.
     // Older records may hold a prepared ID and time that were never confirmed.
-    const candidate =
+    const opId = offer.dispatchOperationId ?? offer.operationId;
+    const candidates =
       offer.status === 'REJECTED'
-        ? undefined
-        : (offer.shipmentId ??
-          (offer.status === 'SCHEDULED'
-            ? this.shipmentIdFor(offer.sender, offer.dispatchOperationId ?? offer.operationId)
-            : undefined));
+        ? []
+        : offer.shipmentId
+          ? [offer.shipmentId]
+          : offer.status === 'SCHEDULED'
+            ? this.shipmentIdCandidates(offer.sender, opId, offer.ordersAddress)
+            : [];
     delete offer.shipmentId;
     delete offer.dispatchOccurredAt;
     // getTransfer reverts for unknown IDs; only a creation event makes it readable.
-    const recorded =
-      candidate &&
-      (offer.kind !== 2 ||
-        (await gateway.events('custody', 'TransferCreated')).some((event) =>
-          same(event.transferId, candidate),
-        ));
-    if (candidate && recorded) {
+    const transferEvents =
+      candidates.length && offer.kind === 2
+        ? await gateway.events('custody', 'TransferCreated')
+        : undefined;
+    for (const candidate of candidates) {
+      const recorded =
+        offer.kind !== 2 ||
+        (transferEvents ?? []).some((event) => same(event.transferId, candidate));
+      if (!recorded) continue;
       const shipment = await gateway.read(
         offer.kind === 1 ? 'delivery' : 'custody',
         offer.kind === 1 ? 'getRoadShipment' : 'getTransfer',
@@ -194,7 +206,8 @@ export class CustodyOffers {
           offer.kind === 1
             ? shipment.toLocation
             : await gateway.read('custody', 'receivingLocation', [candidate]);
-        if (!same(from, offer.fromLocation) || !same(to, offer.toLocation)) return undefined;
+        if (!same(from, offer.fromLocation) || !same(to, offer.toLocation))
+          return drop('shipment_route_mismatch');
         offer.shipmentId = candidate;
         // A product transfer's dispatchedAt is the mined time; the reported handoff is separate.
         offer.dispatchOccurredAt = Number(
@@ -204,6 +217,7 @@ export class CustodyOffers {
         );
         offer.status =
           Number(shipment.status) === (offer.kind === 1 ? 3 : 2) ? 'RECEIVED' : 'DISPATCHED';
+        break;
       } else if (Number(shipment.status) > 0)
         throw new CustodyOfferError(
           'OFFER_UNAVAILABLE',
@@ -217,10 +231,7 @@ export class CustodyOffers {
     )
       offer.status = 'EXPIRED';
     if (offer.status === 'SCHEDULED' && !offer.shipmentId)
-      offer.plannedShipmentId = this.shipmentIdFor(
-        offer.sender,
-        offer.dispatchOperationId ?? offer.operationId,
-      );
+      offer.plannedShipmentId = this.shipmentIdFor(offer.sender, opId);
     else delete offer.plannedShipmentId;
     return offer;
   }
@@ -248,9 +259,22 @@ export class CustodyOffers {
     return { offers: rows.sort((left, right) => right.createdAt.localeCompare(left.createdAt)) };
   }
   /** Same derivation as the logistics dispatch (orders.service), so a printed label matches. */
-  private shipmentIdFor(sender: string, operationId: string) {
-    const { chainId, address } = this.dependencies.gateway;
-    return id(`logistics:${chainId}:${address}:${sender.toLowerCase()}:${operationId}`);
+  private shipmentIdFor(
+    sender: string,
+    operationId: string,
+    ordersAddress = this.dependencies.gateway.address,
+  ) {
+    const { chainId } = this.dependencies.gateway;
+    return id(`logistics:${chainId}:${ordersAddress}:${sender.toLowerCase()}:${operationId}`);
+  }
+  /** Checks current gateway address plus saved/lowercase variants so env casing changes still link. */
+  private shipmentIdCandidates(sender: string, operationId: string, savedOrdersAddress?: string) {
+    const addresses = [
+      this.dependencies.gateway.address,
+      ...(savedOrdersAddress ? [savedOrdersAddress] : []),
+      this.dependencies.gateway.address.toLowerCase(),
+    ];
+    return [...new Set(addresses)].map((address) => this.shipmentIdFor(sender, operationId, address));
   }
 
   async get(sessionId: string | undefined, offerId: string) {

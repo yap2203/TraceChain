@@ -4106,11 +4106,18 @@ export class OrdersService {
       return pending;
     };
     const storedOffers = await this.loadStoredCustodyOffers();
-    const derivedOfferShipmentId = (offer: CustodyOffer) =>
-      offer.shipmentId ??
-      id(
-        `logistics:${this.gateway.chainId}:${this.gateway.address}:${offer.sender.toLowerCase()}:${offer.dispatchOperationId ?? offer.operationId}`,
+    const derivedOfferShipmentIds = (offer: CustodyOffer) => {
+      if (offer.shipmentId) return [offer.shipmentId];
+      const opId = offer.dispatchOperationId ?? offer.operationId;
+      const addresses = [
+        this.gateway.address,
+        offer.ordersAddress,
+        this.gateway.address.toLowerCase(),
+      ].filter((value): value is string => !!value);
+      return [...new Set(addresses)].map((address) =>
+        id(`logistics:${this.gateway.chainId}:${address}:${offer.sender.toLowerCase()}:${opId}`),
       );
+    };
     const inboundTransferCache = new Map<string, Promise<ChainRecord | undefined>>();
     const inboundTransferFor = (ref: {
       batchId: unknown;
@@ -4130,7 +4137,7 @@ export class OrdersService {
                   same(offer.distributor, String(ref.distributor)) &&
                   same(offer.toLocation ?? '', String(ref.location)),
               )
-              .map(derivedOfferShipmentId)
+              .flatMap(derivedOfferShipmentIds)
               .reverse(),
             ref.distributor,
             ref.batchId,
@@ -4141,7 +4148,7 @@ export class OrdersService {
       const offer = storedOffers.find(
         (entry) =>
           (entry.shipmentId && same(entry.shipmentId, shipment.shipmentId)) ||
-          same(derivedOfferShipmentId(entry), shipment.shipmentId),
+          derivedOfferShipmentIds(entry).some((candidate) => same(candidate, shipment.shipmentId)),
       );
       if (!offer) return fallbacks;
       if (
