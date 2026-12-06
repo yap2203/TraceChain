@@ -19,6 +19,7 @@ import type {
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { beginWorkflowProgress } from '../blockchain/transaction-progress';
+import { isTransactionTimingEnabled, recordHttpTiming } from '../blockchain/transaction-timing';
 export type OrderRecord = Record<string, any>;
 export interface SupplierStock {
   batchId: string;
@@ -74,6 +75,7 @@ async function request<T>(
 ): Promise<T> {
   const countScope = authRequestScope();
   if (method === 'GET') beginNavigationData(path, countScope);
+  const timingStarted = isTransactionTimingEnabled() ? performance.now() : 0;
   const response = await fetch(`${base}/api/orders${path}`, {
     credentials: 'include',
     signal,
@@ -81,9 +83,27 @@ async function request<T>(
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   }).catch((cause) => {
+    if (timingStarted) {
+      recordHttpTiming({
+        method,
+        url: `/api/orders${path}`,
+        status: null,
+        durationMs: performance.now() - timingStarted,
+        serverTimingHeader: null,
+      });
+    }
     observeNavigationData(path, undefined, countScope, true);
     throw cause;
   });
+  if (timingStarted) {
+    recordHttpTiming({
+      method,
+      url: `/api/orders${path}`,
+      status: response.status ?? null,
+      durationMs: performance.now() - timingStarted,
+      serverTimingHeader: response.headers?.get?.('Server-Timing') ?? null,
+    });
+  }
   if (!response.ok) {
     observeNavigationData(path, undefined, countScope, true);
     const error = await response.json().catch(() => ({}));

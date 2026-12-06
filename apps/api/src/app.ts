@@ -761,6 +761,7 @@ export function createApp({
     cors({
       credentials: true,
       origin: env.FRONTEND_URL,
+      exposedHeaders: ['Server-Timing'],
     }),
   );
   app.use(cookieParser());

@@ -2,6 +2,7 @@ import { apiErrorMessage, readableError } from '../../components/ui/feedback';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 import { completePreparedWorkflow } from '../production-flow/production-flow.transaction';
 import { authRequestScope } from '../auth/auth-request-scope';
+import { isTransactionTimingEnabled, recordHttpTiming } from '../blockchain/transaction-timing';
 
 /** Fields shared by the per-order Product and Ingredient Credential detail responses. */
 export interface OrderCredentialDetail {
@@ -61,6 +62,7 @@ export async function failRequest(response: Response, fallback: string): Promise
 
 export function orderCredentialApi(segment: string, label: string) {
   async function request<T>(orderId: string, path = '', method = 'GET'): Promise<T> {
+    const timingStarted = isTransactionTimingEnabled() ? performance.now() : 0;
     const response = await fetch(
       `${apiBase}/api/${segment}/${encodeURIComponent(orderId)}${path}`,
       {
@@ -70,7 +72,27 @@ export function orderCredentialApi(segment: string, label: string) {
           ? { headers: { 'Content-Type': 'application/json' }, body: '{}' }
           : {}),
       },
-    );
+    ).catch((cause) => {
+      if (timingStarted) {
+        recordHttpTiming({
+          method,
+          url: `/api/${segment}/${encodeURIComponent(orderId)}${path}`,
+          status: null,
+          durationMs: performance.now() - timingStarted,
+          serverTimingHeader: null,
+        });
+      }
+      throw cause;
+    });
+    if (timingStarted) {
+      recordHttpTiming({
+        method,
+        url: `/api/${segment}/${encodeURIComponent(orderId)}${path}`,
+        status: response.status ?? null,
+        durationMs: performance.now() - timingStarted,
+        serverTimingHeader: response.headers?.get?.('Server-Timing') ?? null,
+      });
+    }
     if (!response.ok) await failRequest(response, `The ${label} service is unavailable.`);
     return response.json();
   }

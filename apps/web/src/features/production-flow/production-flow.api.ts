@@ -5,6 +5,7 @@ import { apiErrorMessage } from '../../components/ui/feedback';
 import type { CompanyRole } from '@tracechain/shared';
 
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
+import { isTransactionTimingEnabled, recordHttpTiming } from '../blockchain/transaction-timing';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(
   /\/$/,
@@ -17,15 +18,35 @@ interface ApiErrorBody {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const countScope = authRequestScope();
+  const method = init?.method ?? 'GET';
   if (!init?.method || init.method === 'GET') beginNavigationData(path, countScope);
+  const timingStarted = isTransactionTimingEnabled() ? performance.now() : 0;
   const response = await fetch(`${API_BASE_URL}/api/production-flow${path}`, {
     ...init,
     credentials: 'include',
     headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
   }).catch((cause) => {
+    if (timingStarted) {
+      recordHttpTiming({
+        method,
+        url: `/api/production-flow${path}`,
+        status: null,
+        durationMs: performance.now() - timingStarted,
+        serverTimingHeader: null,
+      });
+    }
     observeNavigationData(path, undefined, countScope, true);
     throw cause;
   });
+  if (timingStarted) {
+    recordHttpTiming({
+      method,
+      url: `/api/production-flow${path}`,
+      status: response.status ?? null,
+      durationMs: performance.now() - timingStarted,
+      serverTimingHeader: response.headers?.get?.('Server-Timing') ?? null,
+    });
+  }
   if (!response.ok) {
     observeNavigationData(path, undefined, countScope, true);
     const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
