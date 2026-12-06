@@ -655,7 +655,7 @@ export function ProductDeliveryPanel({
             : 'Cancel product delivery arrangement'}
         </Btn>
       )}
-      {(!hideCredentialPanel || carrier) && (
+      {!hideCredentialPanel && (
         <CredentialPanelWithModal
           resourceType="ORDER"
           resourceId={order.orderId}

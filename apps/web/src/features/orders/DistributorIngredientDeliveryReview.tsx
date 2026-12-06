@@ -447,6 +447,8 @@ export function DistributorProductDeliveryReview({
         panel={order.credentialPanel}
         fallbackCredentials={order.companyCredentials}
         onChanged={onChanged}
+        title="Shared product details"
+        description="Request and verify specific product credential fields from the Manufacturer. Attachment alone does not disclose private claims."
       />
 
       <div className="workspace-arrival-detail__technical">

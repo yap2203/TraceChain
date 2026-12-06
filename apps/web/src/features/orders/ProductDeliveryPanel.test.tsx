@@ -2,10 +2,18 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeShipmentQr } from '@tracechain/shared';
-const m = vi.hoisted(() => ({ prepare: vi.fn(), sign: vi.fn(), decode: vi.fn() }));
+const m = vi.hoisted(() => ({
+  prepare: vi.fn(),
+  sign: vi.fn(),
+  decode: vi.fn(),
+  requestVp: vi.fn(),
+  verifyVp: vi.fn(),
+}));
 vi.mock('./orders.api', () => ({
   prepareLogistics: m.prepare,
   deliveryIdentity: vi.fn(async () => ({ status: 'NOT_REQUESTED' })),
+  requestCustodyCredentialVp: m.requestVp,
+  verifyCustodyCredentialVp: m.verifyVp,
   getPickupPlan: vi.fn(async () => ({
     plan: {
       pickupAt: Math.floor(Date.now() / 1000) + 300,
@@ -30,6 +38,7 @@ vi.mock('../custody-transfers/qr-reader', () => ({
   cameraErrorMessage: (e: Error) => e.message,
   qrImageErrorMessage: (e: Error) => e.message,
 }));
+import { DistributorProductDeliveryReview } from './DistributorIngredientDeliveryReview';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
 import type { OrdersState } from './orders.api';
 const manufacturer = '0x1000000000000000000000000000000000000001',
@@ -407,4 +416,163 @@ it('shows VP-based Shared product details for the assigned Distributor without o
   expect(screen.getByText('Shared product details')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Request VP' })).toBeTruthy();
   expect(screen.queryByText(/Share with carrier|Manage shared fields|Revoke access/i)).toBeNull();
+});
+
+it('renders a single consolidated credential/VP panel on DistributorProductDeliveryReview and completes request, verify, and preview', async () => {
+  const onChanged = vi.fn().mockResolvedValue(undefined);
+  m.requestVp.mockResolvedValue({
+    request: { requestId: 'vp-req-1', status: 'REQUESTED' },
+  });
+  m.verifyVp.mockResolvedValue({
+    status: 'VERIFIED',
+    disclosedClaims: { batchReference: 'BATCH-99', productName: 'Actual product' },
+  });
+
+  const distributorState: OrdersState = {
+    actor: distributor,
+    role: 'DISTRIBUTOR',
+    chainId: 31337,
+    ordersAddress: manufacturer,
+    productDeliverySupported: true,
+    companies: [
+      { wallet: manufacturer, role: 'MANUFACTURER', companyName: 'Actual Manufacturer' },
+      { wallet: distributor, role: 'DISTRIBUTOR', companyName: 'Actual Distributor' },
+      { wallet: retailer, role: 'RETAILER', companyName: 'Actual Retailer' },
+    ],
+    catalogue: [],
+    orders: [],
+    shipments: [],
+    locations: [
+      { company: distributor, location: 'warehouse', label: 'Central Warehouse' },
+      { company: retailer, location: 'shop', label: 'Retail Shop' },
+    ],
+    logistics: { warehouses: [], positions: [], productStock: [], shipments: [] },
+  };
+
+  const baseOrder = {
+    orderId,
+    seller: manufacturer,
+    buyer: retailer,
+    requested: '10',
+    proposedBatch: 'product',
+    decision: { status: '1' },
+    productDelivery: {
+      mode: '2',
+      stage: '3',
+      distributor,
+      fromLocation: 'warehouse',
+      toLocation: 'shop',
+    },
+  };
+
+  const buildReview = (
+    vpStatus: 'NOT_REQUESTED' | 'SUBMITTED' | 'VERIFIED',
+    disclosedClaims?: Record<string, unknown>,
+  ) => (
+    <DistributorProductDeliveryReview
+      data={distributorState}
+      order={{
+        ...baseOrder,
+        credentialPanel: {
+          counts: {
+            attached: 2,
+            pendingVp: vpStatus === 'SUBMITTED' ? 1 : 0,
+            verified: vpStatus === 'VERIFIED' ? 1 : 0,
+          },
+          items: [
+            {
+              id: 'company:manufacturer',
+              credentialKind: 'COMPANY_ROLE',
+              label: 'Manufacturer Company Role',
+              holderWallet: manufacturer,
+              holderRole: 'MANUFACTURER',
+              mandatory: false,
+              attached: true,
+              credentialId: '0x' + 'bb'.repeat(32),
+              attachmentStatus: 'ACTIVE',
+              vpStatus: 'NOT_REQUESTED',
+              canRequestVp: true,
+            },
+            {
+              id: 'product:product',
+              credentialKind: 'PRODUCT_BATCH',
+              label: 'Product Batch Credential',
+              holderWallet: manufacturer,
+              holderRole: 'MANUFACTURER',
+              mandatory: true,
+              attached: true,
+              credentialId: '0x' + 'aa'.repeat(32),
+              attachmentStatus: 'ACTIVE',
+              vpStatus,
+              vpRequestId: vpStatus === 'NOT_REQUESTED' ? undefined : 'vp-req-1',
+              canRequestVp: vpStatus === 'NOT_REQUESTED',
+              disclosedClaims,
+            },
+          ],
+        },
+      }}
+      item={{ kind: '2', name: 'Actual product', unit: 'each', batches: ['product'] }}
+      originName="Central Warehouse"
+      destinationName="Retail Shop"
+      nextAction="Scan the Retailer QR or record dispatch."
+      busy={false}
+      onBack={vi.fn()}
+      onRefresh={vi.fn()}
+      onChanged={onChanged}
+    >
+      <ProductDeliveryPanel
+        embedded
+        hideCredentialPanel
+        data={distributorState}
+        order={baseOrder}
+        item={{ kind: '2', name: 'Actual product', unit: 'each', batches: ['product'] }}
+        onChanged={onChanged}
+      />
+    </DistributorProductDeliveryReview>
+  );
+
+  const view = render(buildReview('NOT_REQUESTED'));
+
+  // Only one consolidated panel renders; no duplicate "Credential Attachments" panel.
+  expect(screen.getAllByText('Shared product details')).toHaveLength(1);
+  expect(screen.queryByText('Credential Attachments')).toBeNull();
+  // One Request VP button per credential item (2 total, not 4).
+  const requestButtons = screen.getAllByRole('button', { name: 'Request VP' });
+  expect(requestButtons).toHaveLength(2);
+  // Dispatch controls remain separate in Next action.
+  expect(screen.getByRole('heading', { name: /Next action/i })).toBeTruthy();
+
+  // 1. Request VP on Product Batch Credential (rendered in batchItems before companyItems)
+  fireEvent.click(requestButtons[0]);
+  const modalSubmit = await screen.findByRole('button', { name: 'Send VP request' });
+  fireEvent.click(modalSubmit);
+  await waitFor(() =>
+    expect(m.requestVp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resourceType: 'ORDER',
+        resourceId: orderId,
+        credentialKind: 'PRODUCT_BATCH',
+        holderWallet: manufacturer,
+      }),
+      distributor,
+    ),
+  );
+  expect(m.requestVp).toHaveBeenCalledTimes(1);
+
+  // 2. Verify VP after Manufacturer responds (SUBMITTED -> VERIFIED)
+  view.rerender(buildReview('SUBMITTED'));
+  const verifyBtn = screen.getByRole('button', { name: 'Verify & approve' });
+  fireEvent.click(verifyBtn);
+  await waitFor(() => expect(m.verifyVp).toHaveBeenCalledWith('vp-req-1', distributor));
+  expect(m.verifyVp).toHaveBeenCalledTimes(1);
+
+  // 3. Preview disclosed details
+  view.rerender(
+    buildReview('VERIFIED', {
+      batchReference: 'BATCH-99',
+      productName: 'Actual product',
+    }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Preview credential' }));
+  expect(await screen.findByText('BATCH-99')).toBeTruthy();
 });
