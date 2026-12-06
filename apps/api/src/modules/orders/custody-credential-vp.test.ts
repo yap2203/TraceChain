@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -17,6 +17,7 @@ import {
   issueBatchSdJwt,
   issueCompanyRoleCredential,
   issueIngredientSdJwt,
+  presentBatchSdJwt,
   walletAddressToDid,
   type TraceChainAgent,
 } from '@tracechain/ssi';
@@ -565,6 +566,17 @@ async function createFixture() {
         return companyCredValid;
       }
       if (contract === 'credentials' && method === 'getCredential') {
+        if (args[0] === PRODUCT_CRED_ID) {
+          return {
+            issuer: manufacturerWallet.address,
+            subject: manufacturerWallet.address,
+            credentialType: 4,
+            credentialHash: sha256(productSdJwt),
+            encryptedCid: productCredCid,
+            status: 1,
+            expiresAt: productExpiresAt,
+          };
+        }
         return { encryptedCid: '', status: 1, expiresAt: now + 86_400 };
       }
       throw new Error(`Unexpected read: ${contract}.${method}`);
@@ -1559,115 +1571,122 @@ describe('CustodyCredentialVpService', () => {
     });
   });
 
-  it('fails closed when a restart restores stale identity data without the Manufacturer alias, and verifies after restarting with restored identity data', async () => {
+  it('verifies PRODUCT_BATCH VP against on-chain registered credential bindings even after a restart without local Manufacturer alias, and rejects forged issuer SD-JWTs', async () => {
     const f = await createFixture();
     const restartRoot = await mkdtemp(join(tmpdir(), 'tracechain-custody-vp-restart-'));
     try {
-      const staleDir = join(restartRoot, 'stale');
-      const restoredDir = join(restartRoot, 'restored');
-      await mkdir(staleDir, { recursive: true });
-      await mkdir(restoredDir, { recursive: true });
+      const noAliasDir = join(restartRoot, 'no-alias');
+      await mkdir(noAliasDir, { recursive: true });
 
-      // Simulate an older identity backup that only has the authority DID (before the Manufacturer issuer DID was created).
-      const staleSeedAgent = await createTraceChainAgent({
+      // Simulate Render restart with only the authority DID (local Manufacturer alias missing).
+      const noAliasSeedAgent = await createTraceChainAgent({
         chainId: CHAIN_ID,
         networkName: 'sepolia',
         kmsSecretKey: '8'.repeat(64),
         rpcUrl: 'https://example.invalid',
-        publicStorePath: join(staleDir, 'public.json'),
-        privateKeyStorePath: join(staleDir, 'private.json'),
+        publicStorePath: join(noAliasDir, 'public.json'),
+        privateKeyStorePath: join(noAliasDir, 'private.json'),
         resolverOverrides: createEthrResolverOverrides(),
       });
-      await createOrGetAuthorityDid(staleSeedAgent, 'custody-vp-authority');
+      await createOrGetAuthorityDid(noAliasSeedAgent, 'custody-vp-authority');
 
-      // Request 1: Distributor requests PRODUCT_BATCH VP; Manufacturer responds using the original VC.
-      const staleReq = await f.service.createRequest('distributor', {
+      const noAliasAgent = await createTraceChainAgent({
+        chainId: CHAIN_ID,
+        networkName: 'sepolia',
+        kmsSecretKey: '8'.repeat(64),
+        rpcUrl: 'https://example.invalid',
+        publicStorePath: join(noAliasDir, 'public.json'),
+        privateKeyStorePath: join(noAliasDir, 'private.json'),
+        resolverOverrides: createEthrResolverOverrides(),
+      });
+      f.setAgent(noAliasAgent);
+      expect(
+        await findManufacturerIssuerDid(noAliasAgent, manufacturerWallet.address),
+      ).toBeUndefined();
+
+      // 1. Full request -> respond -> verify flow succeeds without a local Manufacturer alias.
+      const req = await f.service.createRequest('distributor', {
         resourceType: 'ORDER',
         resourceId: PRODUCT_ORDER_ID,
         holderWallet: manufacturerWallet.address,
         credentialKind: 'PRODUCT_BATCH',
         batchId: PRODUCT_BATCH_ID,
-        purpose: 'Verify product batch after stale restart',
+        purpose: 'Verify product batch without local Manufacturer alias',
         requestedClaims: ['category', 'productionLocationName'],
       });
-      f.applyTx(distributorWallet.address, staleReq.transaction);
-      const staleMaterial = await f.service.getMaterial('manufacturer', staleReq.requestId);
-      const staleVp = await signWalletPresentation(
+      f.applyTx(distributorWallet.address, req.transaction);
+      const material = await f.service.getMaterial('manufacturer', req.requestId);
+      const vp = await signWalletPresentation(
         manufacturerWallet,
-        staleMaterial.sdJwt,
-        staleMaterial.walletContext,
+        material.sdJwt,
+        material.walletContext,
       );
-      const staleResp = await f.service.respond('manufacturer', staleReq.requestId, staleVp);
-      f.applyTx(manufacturerWallet.address, staleResp.transaction);
+      const resp = await f.service.respond('manufacturer', req.requestId, vp);
+      f.applyTx(manufacturerWallet.address, resp.transaction);
 
-      // Simulate API restart loading the stale identity store: fails closed and never creates a replacement DID.
-      const staleRestartedAgent = await createTraceChainAgent({
-        chainId: CHAIN_ID,
-        networkName: 'sepolia',
-        kmsSecretKey: '8'.repeat(64),
-        rpcUrl: 'https://example.invalid',
-        publicStorePath: join(staleDir, 'public.json'),
-        privateKeyStorePath: join(staleDir, 'private.json'),
-        resolverOverrides: createEthrResolverOverrides(),
+      const verified = await f.service.verify('distributor', req.requestId);
+      expect(verified.status).toBe('VERIFIED');
+      expect(verified.disclosedClaims).toMatchObject({
+        category: 'Bakery',
+        productionLocationName: 'Tampere Secret Mill',
       });
-      f.setAgent(staleRestartedAgent);
+      // Never creates a replacement DID during verification/response.
       expect(
-        await findManufacturerIssuerDid(staleRestartedAgent, manufacturerWallet.address),
+        await findManufacturerIssuerDid(noAliasAgent, manufacturerWallet.address),
       ).toBeUndefined();
 
-      const failedVerify = await f.service.verify('distributor', staleReq.requestId);
-      expect(failedVerify.status).toBe('VERIFICATION_FAILED');
-      expect(failedVerify.reason).toBe('Manufacturer issuer DID could not be resolved.');
-      expect(
-        await findManufacturerIssuerDid(staleRestartedAgent, manufacturerWallet.address),
-      ).toBeUndefined();
-
-      // Simulate API restart with the original identity files restored (no VC reissue).
-      await copyFile(join(tempDir, 'public.json'), join(restoredDir, 'public.json'));
-      await copyFile(join(tempDir, 'private.json'), join(restoredDir, 'private.json'));
-      const restoredAgent = await createTraceChainAgent({
-        chainId: CHAIN_ID,
-        networkName: 'sepolia',
-        kmsSecretKey: '8'.repeat(64),
-        rpcUrl: 'https://example.invalid',
-        publicStorePath: join(restoredDir, 'public.json'),
-        privateKeyStorePath: join(restoredDir, 'private.json'),
-        resolverOverrides: createEthrResolverOverrides(),
-      });
-      f.setAgent(restoredAgent);
-      expect(await findManufacturerIssuerDid(restoredAgent, manufacturerWallet.address)).toBe(
-        f.manufacturerDid,
-      );
-
-      // Request 2 against the same original Product Batch VC now verifies cleanly.
-      const restoredReq = await f.service.createRequest('distributor', {
+      // 2. Security negative test: forged/unregistered SD-JWT with a different issuer DID is rejected.
+      const forgedReq = await f.service.createRequest('distributor', {
         resourceType: 'CUSTODY_TRANSFER',
         resourceId: PRODUCT_TRANSFER_ID,
         holderWallet: manufacturerWallet.address,
         credentialKind: 'PRODUCT_BATCH',
         batchId: PRODUCT_BATCH_ID,
-        purpose: 'Verify product batch after restored restart',
-        requestedClaims: ['category', 'productionLocationName'],
+        purpose: 'Reject unregistered issuer SD-JWT',
+        requestedClaims: ['category'],
       });
-      f.applyTx(distributorWallet.address, restoredReq.transaction);
-      const restoredMaterial = await f.service.getMaterial('manufacturer', restoredReq.requestId);
-      const restoredVp = await signWalletPresentation(
+      f.applyTx(distributorWallet.address, forgedReq.transaction);
+      const forgedMaterial = await f.service.getMaterial('manufacturer', forgedReq.requestId);
+      const forgedIssuerDid = await createOrGetManufacturerIssuerDid(
+        noAliasAgent,
+        Wallet.createRandom().address,
+      );
+      const forgedSdJwt = await issueBatchSdJwt(noAliasAgent, {
+        issuerDid: forgedIssuerDid,
+        issuedAt: f.getNow() - 60,
+        claims: {
+          credentialModel: 'batch-v1',
+          ecosystemId: 'tracechain-test',
+          chainId: CHAIN_ID,
+          credentialRegistry: CREDENTIAL_REGISTRY,
+          batchRegistry: PRODUCT_REGISTRY,
+          batchKind: 'product',
+          batchId: PRODUCT_BATCH_ID,
+          credentialId: PRODUCT_CRED_ID,
+          issuerWallet: manufacturerWallet.address,
+          batchReference: PRODUCT_BATCH_REF,
+          name: 'Nordic Oat Loaf',
+          totalRegisteredQuantity: '200',
+          unit: 'box',
+          producedAt: f.getNow() - 3600,
+          expiresAt: f.getNow() + 86_400 * 30,
+          ingredientLinks: [{ batchId: BATCH_ID, quantity: '10' }],
+          category: 'Bakery',
+          productionLocationName: 'Tampere Secret Mill',
+        },
+      });
+      const forgedPresentation = await presentBatchSdJwt(noAliasAgent, forgedSdJwt, ['category']);
+      const forgedVp = await signWalletPresentation(
         manufacturerWallet,
-        restoredMaterial.sdJwt,
-        restoredMaterial.walletContext,
+        forgedPresentation,
+        forgedMaterial.walletContext,
       );
-      const restoredResp = await f.service.respond(
-        'manufacturer',
-        restoredReq.requestId,
-        restoredVp,
-      );
-      f.applyTx(manufacturerWallet.address, restoredResp.transaction);
-
-      const verified = await f.service.verify('distributor', restoredReq.requestId);
-      expect(verified.status).toBe('VERIFIED');
-      expect(verified.disclosedClaims).toMatchObject({
-        category: 'Bakery',
-        productionLocationName: 'Tampere Secret Mill',
+      await expect(
+        f.service.respond('manufacturer', forgedReq.requestId, forgedVp),
+      ).rejects.toMatchObject({
+        code: 'PRESENTATION_INVALID',
+        message:
+          'Presented product batch credential does not match the registered on-chain batch credential.',
       });
     } finally {
       await rm(restartRoot, { recursive: true, force: true });
