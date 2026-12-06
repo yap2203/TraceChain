@@ -22,6 +22,27 @@ import { timeOrderRead } from '../blockchain/read-timing.js';
 import { BlockchainTimeWaitError, COMPANY_EVIDENCE_CLAIM_IDS } from '@tracechain/shared';
 import { IssuanceJournalError } from '../ssi/issuance.repository.js';
 
+function safeDiagnosticError(error: unknown, request: any) {
+  const err = error && typeof error === 'object' ? (error as Record<string, any>) : undefined;
+  const rawMessage =
+    error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const summary = rawMessage
+    .replace(/https?:\/\/[^\s"'`]+/gi, '[redacted-url]')
+    .replace(/0x[0-9a-fA-F]{32,}/g, '[redacted-hex]')
+    .slice(0, 160);
+  return {
+    method: typeof request?.method === 'string' ? request.method : undefined,
+    path: typeof request?.path === 'string' ? request.path : undefined,
+    action: typeof request?.body?.action === 'string' ? request.body.action : undefined,
+    kind: typeof request?.body?.kind === 'string' ? request.body.kind : undefined,
+    errorName: error instanceof Error ? error.name : typeof error,
+    errorCode:
+      typeof err?.code === 'string' || typeof err?.code === 'number' ? err.code : undefined,
+    revertName: typeof err?.revert?.name === 'string' ? err.revert.name : undefined,
+    summary,
+  };
+}
+
 export function createOrdersRouter(resolve: () => OrdersService, cookieName: string) {
   const router = Router();
   router.use((_request, response, next) => {
@@ -64,6 +85,10 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
             .status(error.status)
             .json({ error: { code: error.code, message: error.message } });
         // No RPC URLs, calldata or private documents are reflected to clients/logs.
+        console.error(
+          '[orders-route] 503 ORDER_SERVICE_UNAVAILABLE',
+          safeDiagnosticError(error, request),
+        );
         return response.status(503).json({
           error: {
             code: 'ORDER_SERVICE_UNAVAILABLE',

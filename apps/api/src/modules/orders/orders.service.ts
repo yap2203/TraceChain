@@ -875,10 +875,32 @@ export class OrdersService {
         );
       }
       if (input.kind === 'ingredient') {
-        this.requireResourceOwner(
-          (await this.gateway.read('delivery', 'getRoadShipment', [input.shipmentId])).recipient,
-          session.address,
-        );
+        let roadShipment: ChainRecord;
+        try {
+          roadShipment = await this.gateway.read('delivery', 'getRoadShipment', [input.shipmentId]);
+        } catch (cause) {
+          if (
+            cause &&
+            typeof cause === 'object' &&
+            'code' in cause &&
+            cause.code === 'CALL_EXCEPTION'
+          ) {
+            throw new OrdersError(
+              'SHIPMENT_NOT_FOUND',
+              'This ingredient shipment was not found on the configured registry.',
+              404,
+            );
+          }
+          throw cause;
+        }
+        this.requireResourceOwner(roadShipment.recipient, session.address);
+        if (Number(roadShipment.status) >= 3) {
+          throw new OrdersError(
+            'SHIPMENT_ALREADY_RECEIVED',
+            'Physical receipt has already been confirmed for this shipment. Refresh to view the updated status.',
+            409,
+          );
+        }
         if (input.vehicle) {
           method = 'receiveRoadShipmentWithVehicle';
           args = [key, input.shipmentId, input.quantity, input.occurredAt, input.vehicle];
@@ -887,12 +909,52 @@ export class OrdersService {
           args = [key, input.shipmentId, input.quantity, input.occurredAt];
         }
       } else {
-        const shipment = await this.gateway.read('custody', 'getTransfer', [input.shipmentId]);
-        if (!same(shipment.recipient, session.address) || shipment.quantity !== input.quantity)
+        let shipment: ChainRecord;
+        try {
+          shipment = await this.gateway.read('custody', 'getTransfer', [input.shipmentId]);
+        } catch (cause) {
+          if (
+            cause &&
+            typeof cause === 'object' &&
+            'code' in cause &&
+            cause.code === 'CALL_EXCEPTION'
+          ) {
+            throw new OrdersError(
+              'SHIPMENT_NOT_FOUND',
+              'This product shipment was not found on the configured registry.',
+              404,
+            );
+          }
+          throw cause;
+        }
+        if (!same(shipment.recipient, session.address)) {
+          throw new OrdersError(
+            'RECEIPT_UNAUTHORIZED',
+            'Only the assigned shipment recipient can confirm receipt.',
+            403,
+          );
+        }
+        const status = Number(shipment.status);
+        if (status === 2) {
+          throw new OrdersError(
+            'SHIPMENT_ALREADY_RECEIVED',
+            'Physical receipt has already been confirmed for this shipment. Refresh to view the updated status.',
+            409,
+          );
+        }
+        if (status !== 1) {
+          throw new OrdersError(
+            'CUSTODY_TRANSITION_REJECTED',
+            'This product shipment is not awaiting receipt confirmation.',
+            409,
+          );
+        }
+        if (String(shipment.quantity) !== input.quantity) {
           throw new OrdersError(
             'RECEIPT_MISMATCH',
             'Confirm the complete expected product quantity here; use the existing reconciliation workflow for discrepancies.',
           );
+        }
         const receipt = await this.privateRecord(key, session.address, {
           shipmentId: input.shipmentId,
           quantity: input.quantity,
@@ -4094,7 +4156,12 @@ export class OrdersService {
     );
     const companyCredentialResolver = createCompanyCredentialResolver(this.gateway, this.store);
     const vpRequests = this.custodyCredentialVp
-      ? await this.custodyCredentialVp.listForActor(actor)
+      ? await this.custodyCredentialVp.listForActor(actor).catch((cause) => {
+          console.warn('[orders-state] VP list enrichment unavailable', {
+            errorName: cause instanceof Error ? cause.name : typeof cause,
+          });
+          return [];
+        })
       : [];
     const ingredientCredentialCache = new Map<
       string,
@@ -4105,7 +4172,7 @@ export class OrdersService {
       const key = batchId.toLowerCase();
       let pending = ingredientCredentialCache.get(key);
       if (!pending) {
-        pending = resolveIngredientCredential(this.gateway, batchId);
+        pending = resolveIngredientCredential(this.gateway, batchId).catch(() => undefined);
         ingredientCredentialCache.set(key, pending);
       }
       return pending;
@@ -4116,12 +4183,14 @@ export class OrdersService {
       const key = batchId.toLowerCase();
       let pending = productCredentialCache.get(key);
       if (!pending) {
-        pending = resolveProductCredential(this.gateway, this.store, batchId);
+        pending = resolveProductCredential(this.gateway, this.store, batchId).catch(
+          () => undefined,
+        );
         productCredentialCache.set(key, pending);
       }
       return pending;
     };
-    const storedOffers = await this.loadStoredCustodyOffers();
+    const storedOffers = await this.loadStoredCustodyOffers().catch(() => []);
     const derivedOfferShipmentIds = (offer: CustodyOffer) => {
       if (offer.shipmentId) return [offer.shipmentId];
       const opId = offer.dispatchOperationId ?? offer.operationId;
@@ -4480,7 +4549,7 @@ export class OrdersService {
                       participants,
                       companyCredentialResolver,
                       await withCarriedOfferReferences(await transferFallback()),
-                    ),
+                    ).catch(() => []),
                     isProductShipment
                       ? Promise.resolve(undefined)
                       : resolveBatchIngredientCredential(shipmentBatchId),

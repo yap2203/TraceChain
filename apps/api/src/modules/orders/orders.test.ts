@@ -4064,12 +4064,24 @@ it('finds a product transfer panel through the real shipment view for the VP gat
   const events = f.gateway.events.getMockImplementation()!;
   const transferId = id('product-transfer-gate');
   f.gateway.events.mockImplementation(async (contract, event) =>
-    event === 'TransferCreated' ? [{ transferId }] : events(contract, event),
+    event === 'TransferCreated'
+      ? [{ transferId }]
+      : event === 'CustodyOrderCreated' || event === 'RoadShipmentCreated'
+        ? []
+        : events(contract, event),
   );
   f.gateway.read.mockImplementation(async (contract, method, args = []) => {
     if (['ingredientDeliveryPolicy', 'custodyPolicy', 'productDeliveryPolicy'].includes(method))
       return 1;
     if (method === 'get') return { mode: 0, stage: 0, distributor: ZeroAddress };
+    if (method === 'custodyOrders')
+      return {
+        orderId: ZeroHash,
+        positionId: ZeroHash,
+        distributor: ZeroAddress,
+        arranged: false,
+        dispatched: '0',
+      };
     if (method === 'getTransfer')
       return { sender: seller, recipient: outsider, productBatchId: batchId, status: 1 };
     if (method === 'productDeliveryCarrier') return ZeroAddress;
@@ -4091,4 +4103,191 @@ it('finds a product transfer panel through the real shipment view for the VP gat
     resourceId: transferId,
   });
   expect(panel?.items.some((item: any) => item.holderWallet.toLowerCase() === seller)).toBe(true);
+});
+
+it('logs safe diagnostics without secrets when POST /logistics/prepare hits an unexpected 503', async () => {
+  vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  const shipmentId = id('product-503-log');
+  const qrPayload = encodeShipmentQr({
+    shipmentId: shipmentId as `0x${string}`,
+    kind: 'product',
+    chainId: 31337,
+    ordersAddress: f.gateway.address,
+    publicAppUrl: 'http://localhost:5173',
+  });
+  const read = f.gateway.read.getMockImplementation()!;
+  f.gateway.read.mockImplementation(async (c, m, args) => {
+    if (c === 'delivery' && m === 'custodyPolicy') return 1;
+    if (c === 'custody' && m === 'getTransfer') {
+      throw new Error('connect ETIMEDOUT https://eth-sepolia.g.alchemy.com/v2/secret-api-key');
+    }
+    return read(c, m, args);
+  });
+  const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    const response = await request(f.app)
+      .post('/api/orders/logistics/prepare')
+      .send({
+        operationId: '11111111-1111-4111-8111-111111111111',
+        action: 'shipment-receive',
+        shipmentId,
+        kind: 'product',
+        quantity: '10',
+        occurredAt: 1000,
+        qrPayload,
+      })
+      .expect(503);
+    expect(response.body.error.code).toBe('ORDER_SERVICE_UNAVAILABLE');
+    expect(JSON.stringify(response.body)).not.toContain('secret-api-key');
+    expect(consoleSpy).toHaveBeenCalledWith(
+      '[orders-route] 503 ORDER_SERVICE_UNAVAILABLE',
+      expect.objectContaining({
+        method: 'POST',
+        path: '/logistics/prepare',
+        action: 'shipment-receive',
+        kind: 'product',
+        errorName: 'Error',
+      }),
+    );
+    const loggedText = JSON.stringify(consoleSpy.mock.calls);
+    expect(loggedText).not.toContain('secret-api-key');
+    expect(loggedText).not.toContain('alchemy.com');
+    expect(loggedText).not.toContain(qrPayload);
+  } finally {
+    consoleSpy.mockRestore();
+  }
+});
+
+it('rejects product shipment-receive cleanly on already-received, wrong-recipient, and missing transfers without uploading private records', async () => {
+  vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  const shipmentId = id('product-state-check');
+  const qrPayload = encodeShipmentQr({
+    shipmentId: shipmentId as `0x${string}`,
+    kind: 'product',
+    chainId: 31337,
+    ordersAddress: f.gateway.address,
+    publicAppUrl: 'http://localhost:5173',
+  });
+  const baseInput = {
+    operationId: '22222222-2222-4222-8222-222222222222',
+    action: 'shipment-receive' as const,
+    shipmentId,
+    kind: 'product' as const,
+    quantity: '10',
+    occurredAt: 1000,
+    qrPayload,
+  };
+  const read = f.gateway.read.getMockImplementation()!;
+
+  // 1. Already received (status 2) -> 409 SHIPMENT_ALREADY_RECEIVED
+  f.gateway.read.mockImplementation(async (c, m, args) => {
+    if (c === 'delivery' && m === 'custodyPolicy') return 1;
+    if (c === 'custody' && m === 'getTransfer') {
+      return { sender: outsider, recipient: buyer, quantity: '10', status: 2 };
+    }
+    return read(c, m, args);
+  });
+  await expect(f.service.prepareLogistics('session', baseInput)).rejects.toMatchObject({
+    code: 'SHIPMENT_ALREADY_RECEIVED',
+    status: 409,
+  });
+
+  // 2. Wrong recipient -> 403 RECEIPT_UNAUTHORIZED
+  f.gateway.read.mockImplementation(async (c, m, args) => {
+    if (c === 'delivery' && m === 'custodyPolicy') return 1;
+    if (c === 'custody' && m === 'getTransfer') {
+      return { sender: outsider, recipient: seller, quantity: '10', status: 1 };
+    }
+    return read(c, m, args);
+  });
+  await expect(f.service.prepareLogistics('session', baseInput)).rejects.toMatchObject({
+    code: 'RECEIPT_UNAUTHORIZED',
+    status: 403,
+  });
+
+  // 3. Missing transfer (CALL_EXCEPTION) -> 404 SHIPMENT_NOT_FOUND
+  f.gateway.read.mockImplementation(async (c, m, args) => {
+    if (c === 'delivery' && m === 'custodyPolicy') return 1;
+    if (c === 'custody' && m === 'getTransfer') {
+      throw Object.assign(new Error('missing transfer'), { code: 'CALL_EXCEPTION' });
+    }
+    return read(c, m, args);
+  });
+  await expect(f.service.prepareLogistics('session', baseInput)).rejects.toMatchObject({
+    code: 'SHIPMENT_NOT_FOUND',
+    status: 404,
+  });
+
+  expect(f.store.encryptAndStore).not.toHaveBeenCalled();
+  expect(f.gateway.prepare).not.toHaveBeenCalled();
+});
+
+it('keeps Retailer post-confirmation shipment refresh working even when unrelated credential/VP enrichment fails', async () => {
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  const transferId = id('retailer-confirmed-product');
+  const read = f.gateway.read.getMockImplementation()!;
+  const events = f.gateway.events.getMockImplementation()!;
+  f.gateway.events.mockImplementation(async (contract, event) =>
+    event === 'TransferCreated'
+      ? [{ transferId }]
+      : event === 'CustodyOrderCreated' || event === 'RoadShipmentCreated'
+        ? []
+        : events(contract, event),
+  );
+  f.gateway.read.mockImplementation(async (contract, method, args = []) => {
+    if (['ingredientDeliveryPolicy', 'custodyPolicy', 'productDeliveryPolicy'].includes(method))
+      return 1;
+    if (method === 'get') return { mode: 0, stage: 0, distributor: ZeroAddress };
+    if (method === 'custodyOrders')
+      return {
+        orderId: ZeroHash,
+        positionId: ZeroHash,
+        distributor: ZeroAddress,
+        arranged: false,
+        dispatched: '0',
+      };
+    if (method === 'getTransfer')
+      return {
+        sender: outsider,
+        recipient: buyer,
+        productBatchId: batchId,
+        quantity: '10',
+        usable: '10',
+        status: 2,
+      };
+    if (method === 'productDeliveryCarrier') return ZeroAddress;
+    if (
+      [
+        'vehicleRegistration',
+        'dispatchLocation',
+        'receivingLocation',
+        'dispatchConfirmedBy',
+        'reportedDispatchAt',
+      ].includes(method)
+    )
+      return '';
+    if (method === 'transferOrder' || method === 'attachedCredentials') return ZeroHash;
+    return read(contract, method, args);
+  });
+  (f.service as any).custodyCredentialVp = {
+    listForActor: vi.fn().mockRejectedValue(new Error('VP cache unavailable')),
+  };
+  vi.spyOn(f.service as any, 'loadStoredCustodyOffers').mockRejectedValue(
+    new Error('Offer store unavailable'),
+  );
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  try {
+    const state = await f.service.state('session', 'shipment-workspace');
+    const confirmed = state.logistics?.shipments.find((s: any) => s.shipmentId === transferId);
+    expect(confirmed).toMatchObject({
+      shipmentId: transferId,
+      kind: 'product',
+      status: 2,
+      received: '10',
+    });
+  } finally {
+    warnSpy.mockRestore();
+  }
 });

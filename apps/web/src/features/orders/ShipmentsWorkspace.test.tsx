@@ -1394,6 +1394,93 @@ it('shows Transaction confirmed — updating records on receipt refresh failure 
   expect(mocks.sign).toHaveBeenCalledTimes(1);
 });
 
+it('shows confirmed-but-updating feedback, disables duplicate receipt submission on 503 refresh failure, and recovers on retry', async () => {
+  const productShipmentId = hash('a');
+  const qr = encodeShipmentQr({
+    shipmentId: productShipmentId as `0x${string}`,
+    kind: 'product',
+    chainId: 31337,
+    ordersAddress,
+    publicAppUrl: 'http://localhost:5173',
+  });
+  const baseState = {
+    ...state,
+    actor: manufacturer,
+    role: 'RETAILER',
+    catalogue: [{ itemId: 'b1', kind: 2, name: 'Product A', unit: 'each', batches: ['b1'] }],
+    logistics: {
+      warehouses: [],
+      positions: [],
+      productStock: [],
+      shipments: [
+        {
+          shipmentId: productShipmentId,
+          kind: 'product',
+          batchId: 'b1',
+          sender: supplier,
+          recipient: manufacturer,
+          quantity: '5',
+          received: '0',
+          unit: 'each',
+          status: 1,
+          toLocation: 'loc-1',
+        },
+      ],
+    },
+  };
+  mocks.get
+    .mockResolvedValueOnce(baseState)
+    .mockRejectedValueOnce(
+      Object.assign(
+        new Error(
+          'Orders could not be loaded. Retry or ask the API operator to check the order service.',
+        ),
+        { status: 503, code: 'ORDER_SERVICE_UNAVAILABLE' },
+      ),
+    )
+    .mockResolvedValueOnce({
+      ...baseState,
+      logistics: {
+        ...baseState.logistics,
+        shipments: [{ ...baseState.logistics.shipments[0], status: 2, received: '5' }],
+      },
+    });
+  mocks.prepare.mockResolvedValue({
+    transaction: { chainId: 31337, to: manufacturer, data: '0x03', value: '0x0' },
+  });
+  mocks.sign.mockResolvedValue({ hash: '0x' + 'dd'.repeat(32), blockNumber: 44 });
+
+  render(
+    <ShipmentsWorkspace
+      role="retailer"
+      initialKind="product"
+      initialShipmentId={productShipmentId}
+      initialQr={qr}
+    />,
+  );
+  await screen.findByRole('button', { name: 'Confirm receipt with MetaMask' });
+  fireEvent.change(screen.getByLabelText(/Quantity physically received/), {
+    target: { value: '5' },
+  });
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm receipt with MetaMask' }));
+
+  expect(
+    await screen.findByText(
+      'Your transaction is confirmed. The latest details are taking longer to appear.',
+    ),
+  ).toBeTruthy();
+  const confirmButton = screen.getByRole('button', {
+    name: 'Confirm receipt with MetaMask',
+  }) as HTMLButtonElement;
+  expect(confirmButton.disabled).toBe(true);
+  expect(mocks.sign).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+  expect(await screen.findByText('Physical receipt has already been recorded.')).toBeTruthy();
+  expect(mocks.sign).toHaveBeenCalledTimes(1);
+});
+
 it('redirects distributor custody intake back to Incoming stock after receipt confirmation', async () => {
   const qr = encodeShipmentQr({
     shipmentId: shipmentId as `0x${string}`,

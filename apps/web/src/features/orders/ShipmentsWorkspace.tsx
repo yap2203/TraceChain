@@ -180,7 +180,11 @@ export function ShipmentsWorkspace({
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false);
-  const [syncing, setSyncing] = useState<{ txHash?: string; status: 'syncing' | 'timeout' }>();
+  const [syncing, setSyncing] = useState<{
+    shipmentId?: string;
+    txHash?: string;
+    status: 'syncing' | 'timeout';
+  }>();
   const syncController = useRef<AbortController | undefined>(undefined);
   const [custodyOffers, setCustodyOffers] = useState<CustodyOffer[]>([]),
     [pickupOfferId, setPickupOfferId] = useState(initialOfferId);
@@ -389,12 +393,12 @@ export function ShipmentsWorkspace({
     const targetShipmentId = shipment?.shipmentId;
     const ownerScope = authRequestScope();
     const receipt = await submitProductionTransaction(prepared.transaction, data!.actor);
-    setSyncing({ txHash: receipt?.hash, status: 'syncing' });
+    setSyncing({ shipmentId: targetShipmentId, txHash: receipt?.hash, status: 'syncing' });
     let refreshed: OrdersState | undefined;
     try {
       refreshed = await load(true);
     } catch {
-      setSyncing({ txHash: receipt?.hash, status: 'timeout' });
+      setSyncing({ shipmentId: targetShipmentId, txHash: receipt?.hash, status: 'timeout' });
       throw new WorkflowRefreshPendingError();
     }
     if (expectStatusChange && targetShipmentId && previousStatus !== undefined) {
@@ -437,7 +441,11 @@ export function ShipmentsWorkspace({
             }
           } catch {
             if (ownerScope === authRequestScope()) {
-              setSyncing({ txHash: receipt?.hash, status: 'timeout' });
+              setSyncing({
+                shipmentId: targetShipmentId,
+                txHash: receipt?.hash,
+                status: 'timeout',
+              });
             }
           }
         })();
@@ -447,7 +455,16 @@ export function ShipmentsWorkspace({
     if (ownerScope === authRequestScope()) setSyncing(undefined);
   };
   const submit = async (values: Record<string, unknown>) => {
-    const prepared = await prepareLogistics({ operationId: crypto.randomUUID(), ...values });
+    let prepared: Awaited<ReturnType<typeof prepareLogistics>>;
+    try {
+      prepared = await prepareLogistics({ operationId: crypto.randomUUID(), ...values });
+    } catch (cause) {
+      if ((cause as { code?: string })?.code === 'SHIPMENT_ALREADY_RECEIVED') {
+        setNotice('Physical receipt has already been recorded. Refreshing shipment status.');
+        void load(true);
+      }
+      throw cause;
+    }
     try {
       await sign(prepared, values.action !== 'warehouse-decision');
     } catch (cause) {
@@ -685,7 +702,9 @@ export function ShipmentsWorkspace({
       });
       const refreshed = await load(true).catch(() => undefined);
       setView('shipments');
-      if (refreshed?.logistics?.shipments?.some((entry) => same(entry.shipmentId, result.resultId))) {
+      if (
+        refreshed?.logistics?.shipments?.some((entry) => same(entry.shipmentId, result.resultId))
+      ) {
         navigateShipment(result.resultId);
       } else {
         navigateShipment('');
@@ -863,6 +882,7 @@ export function ShipmentsWorkspace({
   const arrivalReceiptDisabled =
     !shipment ||
     busy ||
+    Boolean(syncing && (!syncing.shipmentId || same(syncing.shipmentId, shipment?.shipmentId))) ||
     !checked ||
     !confirmed ||
     (!returning && intake && proofPending) ||
@@ -1442,49 +1462,50 @@ export function ShipmentsWorkspace({
           );
           const recorded = confirmedOrderShipment(productDeliveryOrder, shipments);
           const productPanel = productDeliveryOrder.productDelivery && (
-              <ProductDeliveryPanel
-                embedded
-                hideCredentialPanel={
-                  same(productDeliveryOrder.productDelivery?.distributor, data.actor)
-                }
-                data={data}
-                order={productDeliveryOrder}
-                item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
-                onChanged={async () => {
-                  await load(true);
-                }}
-                reconcile={async (ready, signal) => {
-                  await reconcileRecord(
-                    `product-delivery:${productDeliveryOrder.orderId}`,
-                    async () => {
-                      const next = await getOrders('order-detail', {
-                        orderId: productDeliveryOrder.orderId,
-                        refresh: true,
+            <ProductDeliveryPanel
+              embedded
+              hideCredentialPanel={same(
+                productDeliveryOrder.productDelivery?.distributor,
+                data.actor,
+              )}
+              data={data}
+              order={productDeliveryOrder}
+              item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
+              onChanged={async () => {
+                await load(true);
+              }}
+              reconcile={async (ready, signal) => {
+                await reconcileRecord(
+                  `product-delivery:${productDeliveryOrder.orderId}`,
+                  async () => {
+                    const next = await getOrders('order-detail', {
+                      orderId: productDeliveryOrder.orderId,
+                      refresh: true,
+                    });
+                    const target = next.orders.find((entry) =>
+                      same(entry.orderId, productDeliveryOrder.orderId),
+                    );
+                    if (!target || !ready(target)) {
+                      throw Object.assign(new Error('Delivery record still updating'), {
+                        status: 409,
+                        code: 'DELIVERY_INDEX_PENDING',
                       });
-                      const target = next.orders.find((entry) =>
-                        same(entry.orderId, productDeliveryOrder.orderId),
-                      );
-                      if (!target || !ready(target)) {
-                        throw Object.assign(new Error('Delivery record still updating'), {
-                          status: 409,
-                          code: 'DELIVERY_INDEX_PENDING',
-                        });
-                      }
-                      return next;
-                    },
-                    signal,
-                    {
-                      delays: [1500, 3000, 5000],
-                      pendingCode: 'DELIVERY_INDEX_PENDING',
-                      message:
-                        'Your transaction is confirmed. The latest details are taking longer to appear.',
-                    },
-                  );
-                  await load(true);
-                  return true;
-                }}
-                initialQr={same(productDeliveryOrder.orderId, initialOrderId) ? initialQr : ''}
-              />
+                    }
+                    return next;
+                  },
+                  signal,
+                  {
+                    delays: [1500, 3000, 5000],
+                    pendingCode: 'DELIVERY_INDEX_PENDING',
+                    message:
+                      'Your transaction is confirmed. The latest details are taking longer to appear.',
+                  },
+                );
+                await load(true);
+                return true;
+              }}
+              initialQr={same(productDeliveryOrder.orderId, initialOrderId) ? initialQr : ''}
+            />
           );
           if (same(productDeliveryOrder.productDelivery?.distributor, data.actor))
             return (
@@ -1507,46 +1528,48 @@ export function ShipmentsWorkspace({
               </DistributorProductDeliveryReview>
             );
           return (
-        <OrderDetailLayout
-          enabled
-          data={data}
-          order={productDeliveryOrder}
-          item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
-          role={role}
-          actionMessage={orderNextAction(
-            productDeliveryOrder,
-            data.actor,
-            data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId)),
-          )}
-          onBack={() => navigateShipment('')}
-          onOpenShipment={
-            confirmedOrderShipment(productDeliveryOrder, shipments)
-              ? () =>
-                  navigateShipment(
-                    confirmedOrderShipment(productDeliveryOrder, shipments)!.shipmentId,
-                  )
-              : undefined
-          }
-          backLabel="Back to shipments"
-          onRefresh={() => void load()}
-          busy={busy}
-        >
-          <OrderDetailRegion area="action">
-            {productDeliveryOrder.productDelivery ? (
-              productPanel
-            ) : (
-              <IngredientDeliveryPanel
-                embedded
-                data={data}
-                order={productDeliveryOrder}
-                item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
-                onChanged={async () => {
-                  await load(true);
-                }}
-              />
-            )}
-          </OrderDetailRegion>
-        </OrderDetailLayout>
+            <OrderDetailLayout
+              enabled
+              data={data}
+              order={productDeliveryOrder}
+              item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
+              role={role}
+              actionMessage={orderNextAction(
+                productDeliveryOrder,
+                data.actor,
+                data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId)),
+              )}
+              onBack={() => navigateShipment('')}
+              onOpenShipment={
+                confirmedOrderShipment(productDeliveryOrder, shipments)
+                  ? () =>
+                      navigateShipment(
+                        confirmedOrderShipment(productDeliveryOrder, shipments)!.shipmentId,
+                      )
+                  : undefined
+              }
+              backLabel="Back to shipments"
+              onRefresh={() => void load()}
+              busy={busy}
+            >
+              <OrderDetailRegion area="action">
+                {productDeliveryOrder.productDelivery ? (
+                  productPanel
+                ) : (
+                  <IngredientDeliveryPanel
+                    embedded
+                    data={data}
+                    order={productDeliveryOrder}
+                    item={data.catalogue.find((item) =>
+                      same(item.itemId, productDeliveryOrder.itemId),
+                    )}
+                    onChanged={async () => {
+                      await load(true);
+                    }}
+                  />
+                )}
+              </OrderDetailRegion>
+            </OrderDetailLayout>
           );
         })()}
       {view === 'shipments' &&

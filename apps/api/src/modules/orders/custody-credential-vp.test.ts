@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -13,6 +13,7 @@ import {
   createOrGetManufacturerIssuerDid,
   createOrGetSupplierIssuerDid,
   createTraceChainAgent,
+  findManufacturerIssuerDid,
   issueBatchSdJwt,
   issueCompanyRoleCredential,
   issueIngredientSdJwt,
@@ -78,6 +79,44 @@ const PRODUCT_BATCH_ID = id(PRODUCT_BATCH_REF);
 const INGREDIENT_CRED_ID = id('ingredient-cred-1');
 const PRODUCT_CRED_ID = id('product-cred-1');
 
+function createEthrResolverOverrides() {
+  return {
+    ethr: async (did: string, parsed: { id: string }) => {
+      const publicKey = parsed.id.split(':').at(-1)!;
+      const address = isAddress(publicKey) ? getAddress(publicKey) : computeAddress(publicKey);
+      const controller = `${did}#controller`;
+      const controllerKey = `${did}#controllerKey`;
+      return {
+        didDocument: {
+          id: did,
+          verificationMethod: [
+            {
+              id: controller,
+              controller: did,
+              type: 'EcdsaSecp256k1RecoveryMethod2020',
+              blockchainAccountId: `eip155:${CHAIN_ID}:${address}`,
+            },
+            ...(!isAddress(publicKey)
+              ? [
+                  {
+                    id: controllerKey,
+                    controller: did,
+                    type: 'EcdsaSecp256k1VerificationKey2019',
+                    publicKeyHex: publicKey.slice(2),
+                  },
+                ]
+              : []),
+          ],
+          authentication: [controller, controllerKey],
+          assertionMethod: [controller, controllerKey],
+        },
+        didDocumentMetadata: {},
+        didResolutionMetadata: {},
+      };
+    },
+  };
+}
+
 beforeAll(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'tracechain-custody-vp-'));
   agent = await createTraceChainAgent({
@@ -87,41 +126,7 @@ beforeAll(async () => {
     rpcUrl: 'https://example.invalid',
     publicStorePath: join(tempDir, 'public.json'),
     privateKeyStorePath: join(tempDir, 'private.json'),
-    resolverOverrides: {
-      ethr: async (did, parsed) => {
-        const publicKey = parsed.id.split(':').at(-1)!;
-        const address = isAddress(publicKey) ? getAddress(publicKey) : computeAddress(publicKey);
-        const controller = `${did}#controller`;
-        const controllerKey = `${did}#controllerKey`;
-        return {
-          didDocument: {
-            id: did,
-            verificationMethod: [
-              {
-                id: controller,
-                controller: did,
-                type: 'EcdsaSecp256k1RecoveryMethod2020',
-                blockchainAccountId: `eip155:${CHAIN_ID}:${address}`,
-              },
-              ...(!isAddress(publicKey)
-                ? [
-                    {
-                      id: controllerKey,
-                      controller: did,
-                      type: 'EcdsaSecp256k1VerificationKey2019',
-                      publicKeyHex: publicKey.slice(2),
-                    },
-                  ]
-                : []),
-            ],
-            authentication: [controller, controllerKey],
-            assertionMethod: [controller, controllerKey],
-          },
-          didDocumentMetadata: {},
-          didResolutionMetadata: {},
-        };
-      },
-    },
+    resolverOverrides: createEthrResolverOverrides(),
   });
   authorityDid = (await createOrGetAuthorityDid(agent, 'custody-vp-authority')).identifier.did;
 });
@@ -619,6 +624,7 @@ async function createFixture() {
     ]),
   };
 
+  let currentAgent = agent;
   const service = new CustodyCredentialVpService({
     authService,
     gateway,
@@ -627,7 +633,7 @@ async function createFixture() {
     ingredientRecords,
     companyRoleRepository,
     references: () => references,
-    agentProvider: async () => agent,
+    agentProvider: async () => currentAgent,
     trustedAuthorityDid: async () => authorityDid,
     ecosystemId: () => 'tracechain-test',
     clock: () => new Date(now * 1000),
@@ -636,6 +642,10 @@ async function createFixture() {
   return {
     service,
     applyTx,
+    setAgent: (nextAgent: TraceChainAgent) => {
+      currentAgent = nextAgent;
+    },
+    manufacturerDid,
     setNow: (value: number) => {
       now = value;
     },
@@ -1547,5 +1557,120 @@ describe('CustodyCredentialVpService', () => {
       credentialId: null,
       attachmentStatus: null,
     });
+  });
+
+  it('fails closed when a restart restores stale identity data without the Manufacturer alias, and verifies after restarting with restored identity data', async () => {
+    const f = await createFixture();
+    const restartRoot = await mkdtemp(join(tmpdir(), 'tracechain-custody-vp-restart-'));
+    try {
+      const staleDir = join(restartRoot, 'stale');
+      const restoredDir = join(restartRoot, 'restored');
+      await mkdir(staleDir, { recursive: true });
+      await mkdir(restoredDir, { recursive: true });
+
+      // Simulate an older identity backup that only has the authority DID (before the Manufacturer issuer DID was created).
+      const staleSeedAgent = await createTraceChainAgent({
+        chainId: CHAIN_ID,
+        networkName: 'sepolia',
+        kmsSecretKey: '8'.repeat(64),
+        rpcUrl: 'https://example.invalid',
+        publicStorePath: join(staleDir, 'public.json'),
+        privateKeyStorePath: join(staleDir, 'private.json'),
+        resolverOverrides: createEthrResolverOverrides(),
+      });
+      await createOrGetAuthorityDid(staleSeedAgent, 'custody-vp-authority');
+
+      // Request 1: Distributor requests PRODUCT_BATCH VP; Manufacturer responds using the original VC.
+      const staleReq = await f.service.createRequest('distributor', {
+        resourceType: 'ORDER',
+        resourceId: PRODUCT_ORDER_ID,
+        holderWallet: manufacturerWallet.address,
+        credentialKind: 'PRODUCT_BATCH',
+        batchId: PRODUCT_BATCH_ID,
+        purpose: 'Verify product batch after stale restart',
+        requestedClaims: ['category', 'productionLocationName'],
+      });
+      f.applyTx(distributorWallet.address, staleReq.transaction);
+      const staleMaterial = await f.service.getMaterial('manufacturer', staleReq.requestId);
+      const staleVp = await signWalletPresentation(
+        manufacturerWallet,
+        staleMaterial.sdJwt,
+        staleMaterial.walletContext,
+      );
+      const staleResp = await f.service.respond('manufacturer', staleReq.requestId, staleVp);
+      f.applyTx(manufacturerWallet.address, staleResp.transaction);
+
+      // Simulate API restart loading the stale identity store: fails closed and never creates a replacement DID.
+      const staleRestartedAgent = await createTraceChainAgent({
+        chainId: CHAIN_ID,
+        networkName: 'sepolia',
+        kmsSecretKey: '8'.repeat(64),
+        rpcUrl: 'https://example.invalid',
+        publicStorePath: join(staleDir, 'public.json'),
+        privateKeyStorePath: join(staleDir, 'private.json'),
+        resolverOverrides: createEthrResolverOverrides(),
+      });
+      f.setAgent(staleRestartedAgent);
+      expect(
+        await findManufacturerIssuerDid(staleRestartedAgent, manufacturerWallet.address),
+      ).toBeUndefined();
+
+      const failedVerify = await f.service.verify('distributor', staleReq.requestId);
+      expect(failedVerify.status).toBe('VERIFICATION_FAILED');
+      expect(failedVerify.reason).toBe('Manufacturer issuer DID could not be resolved.');
+      expect(
+        await findManufacturerIssuerDid(staleRestartedAgent, manufacturerWallet.address),
+      ).toBeUndefined();
+
+      // Simulate API restart with the original identity files restored (no VC reissue).
+      await copyFile(join(tempDir, 'public.json'), join(restoredDir, 'public.json'));
+      await copyFile(join(tempDir, 'private.json'), join(restoredDir, 'private.json'));
+      const restoredAgent = await createTraceChainAgent({
+        chainId: CHAIN_ID,
+        networkName: 'sepolia',
+        kmsSecretKey: '8'.repeat(64),
+        rpcUrl: 'https://example.invalid',
+        publicStorePath: join(restoredDir, 'public.json'),
+        privateKeyStorePath: join(restoredDir, 'private.json'),
+        resolverOverrides: createEthrResolverOverrides(),
+      });
+      f.setAgent(restoredAgent);
+      expect(await findManufacturerIssuerDid(restoredAgent, manufacturerWallet.address)).toBe(
+        f.manufacturerDid,
+      );
+
+      // Request 2 against the same original Product Batch VC now verifies cleanly.
+      const restoredReq = await f.service.createRequest('distributor', {
+        resourceType: 'CUSTODY_TRANSFER',
+        resourceId: PRODUCT_TRANSFER_ID,
+        holderWallet: manufacturerWallet.address,
+        credentialKind: 'PRODUCT_BATCH',
+        batchId: PRODUCT_BATCH_ID,
+        purpose: 'Verify product batch after restored restart',
+        requestedClaims: ['category', 'productionLocationName'],
+      });
+      f.applyTx(distributorWallet.address, restoredReq.transaction);
+      const restoredMaterial = await f.service.getMaterial('manufacturer', restoredReq.requestId);
+      const restoredVp = await signWalletPresentation(
+        manufacturerWallet,
+        restoredMaterial.sdJwt,
+        restoredMaterial.walletContext,
+      );
+      const restoredResp = await f.service.respond(
+        'manufacturer',
+        restoredReq.requestId,
+        restoredVp,
+      );
+      f.applyTx(manufacturerWallet.address, restoredResp.transaction);
+
+      const verified = await f.service.verify('distributor', restoredReq.requestId);
+      expect(verified.status).toBe('VERIFIED');
+      expect(verified.disclosedClaims).toMatchObject({
+        category: 'Bakery',
+        productionLocationName: 'Tampere Secret Mill',
+      });
+    } finally {
+      await rm(restartRoot, { recursive: true, force: true });
+    }
   });
 });
