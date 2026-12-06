@@ -27,9 +27,11 @@ try {
     blockchain.INGREDIENT_REGISTRY_ADDRESS,
     blockchain.PRODUCT_REGISTRY_ADDRESS,
     blockchain.CUSTODY_TRANSFER_ADDRESS,
-    ...[process.env.SUPPLY_ORDERS_ADDRESS, process.env.COMPANY_PROOF_REGISTRY_ADDRESS].filter(
-      (address): address is string => !!address,
-    ),
+    ...[
+      process.env.SUPPLY_ORDERS_ADDRESS,
+      process.env.COMPANY_PROOF_REGISTRY_ADDRESS,
+      blockchain.CUSTODY_OFFER_REGISTRY_ADDRESS,
+    ].filter((address): address is string => !!address),
   ];
   await validateBlockchainRpcStartup(blockchain.CHAIN_RPC_URL, env.CHAIN_ID, configuredContracts);
   app.listen(env.PORT, () => {

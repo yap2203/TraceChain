@@ -14,10 +14,12 @@ import {
   createOrGetSupplierIssuerDid,
   createTraceChainAgent,
   findManufacturerIssuerDid,
+  findSupplierIssuerDid,
   issueBatchSdJwt,
   issueCompanyRoleCredential,
   issueIngredientSdJwt,
   presentBatchSdJwt,
+  presentIngredientSdJwt,
   walletAddressToDid,
   type TraceChainAgent,
 } from '@tracechain/ssi';
@@ -566,6 +568,17 @@ async function createFixture() {
         return companyCredValid;
       }
       if (contract === 'credentials' && method === 'getCredential') {
+        if (args[0] === INGREDIENT_CRED_ID) {
+          return {
+            issuer: supplierWallet.address,
+            subject: supplierWallet.address,
+            credentialType: 2,
+            credentialHash: sha256(ingredientSdJwt),
+            encryptedCid: '',
+            status: 1,
+            expiresAt: now + 86_400 * 30,
+          };
+        }
         if (args[0] === PRODUCT_CRED_ID) {
           return {
             issuer: manufacturerWallet.address,
@@ -1204,9 +1217,24 @@ describe('CustodyCredentialVpService', () => {
         [certKey]: certEntry,
       },
     });
-    (f.ingredientRecords.find as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+    (f.ingredientRecords.find as ReturnType<typeof vi.fn>).mockResolvedValue({
       batchId: BATCH_ID,
       encryptedPayload: { ciphertext: JSON.stringify({ sdJwt: certSdJwt }) },
+    });
+    const prevRead = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (c: string, m: string, args: unknown[] = []) => {
+      if (c === 'credentials' && m === 'getCredential' && args[0] === INGREDIENT_CRED_ID) {
+        return {
+          issuer: supplierWallet.address,
+          subject: supplierWallet.address,
+          credentialType: 2,
+          credentialHash: sha256(certSdJwt),
+          encryptedCid: '',
+          status: 1,
+          expiresAt: f.getNow() + 86_400 * 30,
+        };
+      }
+      return prevRead(c, m, args);
     });
 
     const created = await f.service.createRequest('distributor', {
@@ -1688,6 +1716,150 @@ describe('CustodyCredentialVpService', () => {
         message:
           'Presented product batch credential does not match the registered on-chain batch credential.',
       });
+    } finally {
+      await rm(restartRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies INGREDIENT_BATCH VP without local Supplier alias, rejects same-issuer unregistered substitution, and returns read-only failures in verify()', async () => {
+    const f = await createFixture();
+    const restartRoot = await mkdtemp(join(tmpdir(), 'tracechain-custody-ing-restart-'));
+    try {
+      const noAliasDir = join(restartRoot, 'no-alias');
+      await mkdir(noAliasDir, { recursive: true });
+      const noAliasSeed = await createTraceChainAgent({
+        chainId: CHAIN_ID,
+        networkName: 'sepolia',
+        kmsSecretKey: '8'.repeat(64),
+        rpcUrl: 'https://example.invalid',
+        publicStorePath: join(noAliasDir, 'public.json'),
+        privateKeyStorePath: join(noAliasDir, 'private.json'),
+        resolverOverrides: createEthrResolverOverrides(),
+      });
+      await createOrGetAuthorityDid(noAliasSeed, 'custody-vp-authority');
+
+      const noAliasAgent = await createTraceChainAgent({
+        chainId: CHAIN_ID,
+        networkName: 'sepolia',
+        kmsSecretKey: '8'.repeat(64),
+        rpcUrl: 'https://example.invalid',
+        publicStorePath: join(noAliasDir, 'public.json'),
+        privateKeyStorePath: join(noAliasDir, 'private.json'),
+        resolverOverrides: createEthrResolverOverrides(),
+      });
+      f.setAgent(noAliasAgent);
+      expect(await findSupplierIssuerDid(noAliasAgent, supplierWallet.address)).toBeUndefined();
+
+      // 1. Valid INGREDIENT_BATCH VP succeeds without local Supplier alias (and creates no replacement DID).
+      const req = await f.service.createRequest('distributor', {
+        resourceType: 'ORDER',
+        resourceId: ORDER_ID,
+        holderWallet: supplierWallet.address,
+        credentialKind: 'INGREDIENT_BATCH',
+        batchId: BATCH_ID,
+        purpose: 'Verify ingredient origin without local Supplier alias',
+        requestedClaims: ['countryOfOrigin'],
+      });
+      f.applyTx(distributorWallet.address, req.transaction);
+      const material = await f.service.getMaterial('supplier', req.requestId);
+      const vp = await signWalletPresentation(
+        supplierWallet,
+        material.sdJwt,
+        material.walletContext,
+      );
+      const resp = await f.service.respond('supplier', req.requestId, vp);
+      f.applyTx(supplierWallet.address, resp.transaction);
+      const verified = await f.service.verify('distributor', req.requestId);
+      expect(verified.status).toBe('VERIFIED');
+      expect(verified.disclosedClaims?.countryOfOrigin).toBe('Finland');
+      expect(verified.transaction).toBeDefined();
+      expect(await findSupplierIssuerDid(noAliasAgent, supplierWallet.address)).toBeUndefined();
+
+      // 2. Substitution attack: new token signed by the SAME Supplier DID changing origin FI -> MY is rejected.
+      const subReq = await f.service.createRequest('manufacturer', {
+        resourceType: 'ORDER',
+        resourceId: ORDER_ID,
+        holderWallet: supplierWallet.address,
+        credentialKind: 'INGREDIENT_BATCH',
+        batchId: BATCH_ID,
+        purpose: 'Reject same-issuer unregistered ingredient substitution',
+        requestedClaims: ['countryOfOrigin'],
+      });
+      f.applyTx(manufacturerWallet.address, subReq.transaction);
+      const subMaterial = await f.service.getMaterial('supplier', subReq.requestId);
+      const supplierDid = (await createOrGetSupplierIssuerDid(agent, supplierWallet.address))
+        .identifier.did;
+      const forgedIngredientSdJwt = await issueIngredientSdJwt(agent, {
+        issuerDid: supplierDid,
+        holderWallet: supplierWallet.address,
+        issuedAt: f.getNow() - 30,
+        expiresAt: f.getNow() + 86_400 * 30,
+        claims: {
+          credentialModel: 'batch-v1',
+          credentialId: `urn:tracechain:ingredient:${BATCH_ID}`,
+          batchId: BATCH_ID,
+          batchReference: BATCH_REF,
+          ecosystemId: 'tracechain-test',
+          chainId: CHAIN_ID,
+          credentialRegistry: CREDENTIAL_REGISTRY,
+          batchRegistry: BATCH_REGISTRY,
+          ingredientName: 'Organic Oats',
+          supplierWallet: supplierWallet.address,
+          supplierDid,
+          category: 'Grains',
+          countryOfOrigin: 'MY',
+          quantity: '100',
+          unit: 'kg',
+        },
+      });
+      const forgedIngredientPres = await presentIngredientSdJwt(forgedIngredientSdJwt, [
+        'countryOfOrigin',
+      ]);
+      const forgedSubVp = await signWalletPresentation(
+        supplierWallet,
+        forgedIngredientPres,
+        subMaterial.walletContext,
+      );
+      await expect(
+        f.service.respond('supplier', subReq.requestId, forgedSubVp),
+      ).rejects.toMatchObject({
+        code: 'PRESENTATION_INVALID',
+        message:
+          'Presented ingredient batch credential does not match the registered on-chain batch credential.',
+      });
+
+      // 3. Failure branches of verify() return read-only results with NO review(requestId, true) transaction.
+      const failReq = await f.service.createRequest('distributor', {
+        resourceType: 'SHIPMENT',
+        resourceId: SHIPMENT_ID,
+        holderWallet: supplierWallet.address,
+        credentialKind: 'INGREDIENT_BATCH',
+        batchId: BATCH_ID,
+        purpose: 'Check read-only verify failures',
+        requestedClaims: ['countryOfOrigin'],
+      });
+      f.applyTx(distributorWallet.address, failReq.transaction);
+      const failMaterial = await f.service.getMaterial('supplier', failReq.requestId);
+      const failVp = await signWalletPresentation(
+        supplierWallet,
+        failMaterial.sdJwt,
+        failMaterial.walletContext,
+      );
+      const failResp = await f.service.respond('supplier', failReq.requestId, failVp);
+      f.applyTx(supplierWallet.address, failResp.transaction);
+
+      // REVOKED
+      f.setIngredientValid(false);
+      const revokedResult = await f.service.verify('distributor', failReq.requestId);
+      expect(revokedResult.status).toBe('REVOKED');
+      expect((revokedResult as { transaction?: unknown }).transaction).toBeUndefined();
+      f.setIngredientValid(true);
+
+      // EXPIRED
+      f.setNow(f.getNow() + 86_400 * 2);
+      const expiredResult = await f.service.verify('distributor', failReq.requestId);
+      expect(expiredResult.status).toBe('EXPIRED');
+      expect((expiredResult as { transaction?: unknown }).transaction).toBeUndefined();
     } finally {
       await rm(restartRoot, { recursive: true, force: true });
     }

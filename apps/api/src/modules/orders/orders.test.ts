@@ -4338,3 +4338,18 @@ it('uses stable shipmentId record binding for product shipment-receive retries s
   expect(secondKey).toBe(shipmentId);
   expect(secondSerialized).toBe(firstSerialized);
 });
+
+it('accepts CUSTODY_TRANSFER and PRODUCT_BATCH query filters on GET /api/orders/credential-vp', async () => {
+  const f = fixture(buyer, true, CompanyRole.DISTRIBUTOR);
+  const transferId = id('filter-transfer-1');
+  const productBatchId = id('filter-batch-1');
+  (f.service as any).custodyCredentialVp = {
+    listRequests: vi.fn().mockResolvedValue({ requests: [] }),
+  };
+  const response = await request(f.app)
+    .get(
+      `/api/orders/credential-vp?resourceType=CUSTODY_TRANSFER&resourceId=${transferId}&batchId=${productBatchId}&credentialKind=PRODUCT_BATCH`,
+    )
+    .expect(200);
+  expect(response.body).toEqual({ requests: [] });
+});

@@ -492,10 +492,12 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
   );
   const vpFilterSchema = z
     .object({
-      resourceType: z.enum(['CUSTODY_OFFER', 'SHIPMENT', 'CUSTODY_POSITION', 'ORDER']).optional(),
+      resourceType: z
+        .enum(['CUSTODY_OFFER', 'SHIPMENT', 'CUSTODY_POSITION', 'ORDER', 'CUSTODY_TRANSFER'])
+        .optional(),
       resourceId: hash.optional(),
       batchId: hash.optional(),
-      credentialKind: z.enum(['COMPANY_ROLE', 'INGREDIENT_BATCH']).optional(),
+      credentialKind: z.enum(['COMPANY_ROLE', 'INGREDIENT_BATCH', 'PRODUCT_BATCH']).optional(),
       role: z.enum(['requester', 'holder', 'all']).optional(),
     })
     .optional();
