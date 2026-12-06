@@ -1008,25 +1008,42 @@ export function OrdersPage({
                 {ingredientCredential && (
                   <OrderDetailRegion area="credential">{ingredientCredential}</OrderDetailRegion>
                 )}
-                {(Number(item?.kind) === 2 ||
-                  (!item && (role === 'retailer' || (role === 'manufacturer' && seller)))) &&
-                  (seller || buyer) &&
-                  !evidenceOnly && (
-                    <OrderDetailRegion area="credential">
-                      <ProductCredentialPanel
-                        onResolved={resolveBatchPreview}
-                        compact
-                        issuerName={order.sellerName}
-                        holderName={order.buyerName}
-                        key={`product-credential:${order.orderId}`}
-                        orderId={order.orderId}
-                        actor={data.actor}
-                        seller={seller}
-                        revision={data}
-                        busy={busy}
-                      />
-                    </OrderDetailRegion>
-                  )}
+                {(() => {
+                  const productBatchPanelItem = order.credentialPanel?.items.find(
+                    (entry: {
+                      credentialKind?: string;
+                      attached?: boolean;
+                      attachmentStatus?: string | null;
+                    }) => entry.credentialKind === 'PRODUCT_BATCH',
+                  );
+                  const needsProductRecovery =
+                    !productBatchPanelItem ||
+                    (seller &&
+                      (!productBatchPanelItem.attached ||
+                        productBatchPanelItem.attachmentStatus !== 'ACTIVE'));
+                  return (
+                    needsProductRecovery &&
+                    (Number(item?.kind) === 2 ||
+                      (!item && (role === 'retailer' || (role === 'manufacturer' && seller)))) &&
+                    (seller || buyer) &&
+                    !evidenceOnly && (
+                      <OrderDetailRegion area="credential">
+                        <ProductCredentialPanel
+                          onResolved={resolveBatchPreview}
+                          compact
+                          issuerName={order.sellerName}
+                          holderName={order.buyerName}
+                          key={`product-credential:${order.orderId}`}
+                          orderId={order.orderId}
+                          actor={data.actor}
+                          seller={seller}
+                          revision={data}
+                          busy={busy}
+                        />
+                      </OrderDetailRegion>
+                    )
+                  );
+                })()}
                 {Number(item?.kind) === 2 && Number(order.decision?.status) === 1 && (
                   <OrderDetailRegion area="action">
                     <ProductDeliveryPanel

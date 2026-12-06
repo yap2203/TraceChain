@@ -697,12 +697,12 @@ it('supports Distributor accept with Company Role VC, VP request, VP verify, and
     </MemoryRouter>,
   );
 
-  expect(await screen.findByText('Credential Attachments')).toBeTruthy();
+  expect(await screen.findByText('Credential attachments')).toBeTruthy();
 
-  // 1. Request VP on Ingredient Batch
-  fireEvent.click(screen.getByRole('button', { name: 'Request VP' }));
-  expect(await screen.findByText(/Request VP · Ingredient Batch Credential/i)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Send VP request' }));
+  // 1. Request details on Ingredient Batch
+  fireEvent.click(screen.getByRole('button', { name: 'Request details' }));
+  expect(await screen.findByText(/Request details · Ingredient Batch Credential/i)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Send request' }));
   await waitFor(() =>
     expect(api.requestVp).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -714,12 +714,12 @@ it('supports Distributor accept with Company Role VC, VP request, VP verify, and
     ),
   );
 
-  // 2. Verify VP on SUBMITTED Supplier Company Role
-  fireEvent.click(screen.getByRole('button', { name: 'Verify & approve' }));
+  // 2. Verify details on SUBMITTED Supplier Company Role
+  fireEvent.click(screen.getByRole('button', { name: 'Verify details' }));
   await waitFor(() => expect(api.verifyVp).toHaveBeenCalledWith(vpReqId, distributor));
 
-  // 3. Preview credential opens modal with ONLY disclosedClaims
-  fireEvent.click(screen.getByRole('button', { name: 'Preview credential' }));
+  // 3. View details opens modal with ONLY disclosedClaims
+  fireEvent.click(screen.getByRole('button', { name: 'View details' }));
   expect(await screen.findByText('Verified Credential Document')).toBeTruthy();
   expect(screen.getByText('Disclosed Dist Co')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
@@ -785,8 +785,8 @@ it('pairs registrationCountry with companyRegistrationNumber and enforces 7-day 
     </MemoryRouter>,
   );
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Request VP' }));
-  expect(await screen.findByText(/Request VP · Supplier Company Role/i)).toBeTruthy();
+  fireEvent.click(await screen.findByRole('button', { name: 'Request details' }));
+  expect(await screen.findByText(/Request details · Supplier Company Role/i)).toBeTruthy();
 
   const regNoSwitch = screen.getByRole('switch', { name: 'Company registration number' });
   const regCountrySwitch = screen.getByRole('switch', { name: 'Registration country' });
@@ -810,9 +810,9 @@ it('pairs registrationCountry with companyRegistrationNumber and enforces 7-day 
     target: { value: tooFar.toISOString().slice(0, 16) },
   });
   expect(await screen.findByText('Request expiry can be at most 7 days ahead.')).toBeTruthy();
-  expect(
-    (screen.getByRole('button', { name: 'Send VP request' }) as HTMLButtonElement).disabled,
-  ).toBe(true);
+  expect((screen.getByRole('button', { name: 'Send request' }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
 });
 
 it('omits the Ingredient Batch VC notice for Manufacturer product custody offers', async () => {

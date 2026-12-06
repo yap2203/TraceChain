@@ -152,10 +152,10 @@ export function ReceiveProduct({
           </dl>
         </section>
         <section className="workspace-arrival-panel">
-          <h3>Next Action</h3>
+          <h3>Next action</h3>
           <Alert
             type="info"
-            message="Use the receipt QR flow to prepare and sign custody confirmation. This screen does not simulate a blockchain write."
+            message="Scan the shipment QR code to confirm physical receipt. Wallet confirmation is required when you submit receipt."
           />
         </section>
       </div>

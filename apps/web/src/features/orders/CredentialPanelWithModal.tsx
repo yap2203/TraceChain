@@ -18,6 +18,7 @@ import {
 import {
   attachCompanyCredential,
   attachTransferCompanyCredential,
+  rejectCustodyCredentialVp,
   requestCustodyCredentialVp,
   verifyCustodyCredentialVp,
   type AttachedCompanyCredentialView,
@@ -85,6 +86,12 @@ function claimOptionsFor(
     return BATCH_EVIDENCE_CLAIMS.map((claim) => ({ id: claim.id, label: claim.label }));
   }
   return COMPANY_EVIDENCE_CLAIMS.map((claim) => ({ id: claim.id, label: claim.label }));
+}
+
+function isTemporaryVerificationError(message: string): boolean {
+  return /temporarily unavailable|could not be retrieved|timeout|network|503|unavailable/i.test(
+    message,
+  );
 }
 
 export function CredentialVpRequestModal({
@@ -188,7 +195,7 @@ export function CredentialVpRequestModal({
 
   return (
     <Modal
-      title={`Request VP · ${item.label}`}
+      title={`Request details · ${item.label}`}
       onClose={onClose}
       width={720}
       footer={
@@ -201,13 +208,17 @@ export function CredentialVpRequestModal({
             disabled={busy || !purpose.trim() || !validExpiry}
             onClick={() => void handleSubmit()}
           >
-            {busy ? 'Requesting…' : 'Send VP request'}
+            {busy ? 'Requesting…' : 'Send request'}
           </Btn>
         </div>
       }
     >
       <div style={{ display: 'grid', gap: '0.85rem' }}>
         {error && <Alert type="error" message={error} />}
+        <Alert
+          type="info"
+          message="Wallet confirmation is required to send this request. Attaching a credential does not automatically share private fields."
+        />
         <Input
           label="Purpose"
           value={purpose}
@@ -308,6 +319,10 @@ export function CredentialPanelWithModal({
 }) {
   const [requestItem, setRequestItem] = useState<CredentialPanelItem | null>(null);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const [retryVerifyItem, setRetryVerifyItem] = useState<CredentialAttachmentItem | null>(null);
+  const [rejectItem, setRejectItem] = useState<CredentialAttachmentItem | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [attachingId, setAttachingId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -384,22 +399,55 @@ export function CredentialPanelWithModal({
 
   const handleVerifyVp = async (item: CredentialAttachmentItem) => {
     const raw = panelById.get(item.id);
-    if (!raw?.vpRequestId) return;
+    if (!raw?.vpRequestId || verifyingId !== null) return;
     setVerifyingId(item.id);
+    setRetryVerifyItem(null);
     setError('');
     setNotice('');
     try {
       const result = await verifyCustodyCredentialVp(raw.vpRequestId, actor);
       if (result.status === 'VERIFIED') {
-        setNotice('Verifiable presentation verified.');
+        setNotice('Details verified on-chain. Updating records…');
       } else {
-        setError(result.reason ?? `Verification ended with status: ${result.status}`);
+        const message = result.reason ?? `Verification ended with status: ${result.status}`;
+        if (isTemporaryVerificationError(message)) {
+          setRetryVerifyItem(item);
+        } else {
+          setError(message);
+        }
       }
       await onChanged?.();
     } catch (cause) {
-      setError(reportError(cause, 'Could not verify presentation.'));
+      const message = reportError(cause, 'Could not verify presentation.');
+      if (isTemporaryVerificationError(message)) {
+        setRetryVerifyItem(item);
+      } else {
+        setError(message);
+      }
     } finally {
       setVerifyingId(null);
+    }
+  };
+
+  const handleRejectVp = async () => {
+    if (!rejectItem?.vpRequestId || rejectingId !== null) return;
+    setRejectingId(rejectItem.id);
+    setError('');
+    setNotice('');
+    try {
+      await rejectCustodyCredentialVp(
+        rejectItem.vpRequestId,
+        actor,
+        rejectReason.trim() || undefined,
+      );
+      setRejectItem(null);
+      setRejectReason('');
+      setNotice('Submission rejected on-chain. Updating records…');
+      await onChanged?.();
+    } catch (cause) {
+      setError(reportError(cause, 'Could not reject submission.'));
+    } finally {
+      setRejectingId(null);
     }
   };
 
@@ -445,6 +493,25 @@ export function CredentialPanelWithModal({
     <div style={{ display: 'grid', gap: '0.6rem' }}>
       {notice && <Alert type="success" message={notice} />}
       {error && <Alert type="error" message={error} />}
+      {retryVerifyItem && (
+        <div style={{ display: 'grid', gap: '0.5rem' }}>
+          <Alert
+            type="warning"
+            message="Verification is temporarily unavailable. Retry in a moment — this does not mean the credential is invalid."
+          />
+          <div>
+            <Btn
+              size="sm"
+              variant="secondary"
+              loading={verifyingId === retryVerifyItem.id}
+              disabled={verifyingId !== null}
+              onClick={() => void handleVerifyVp(retryVerifyItem)}
+            >
+              Retry verification
+            </Btn>
+          </div>
+        </div>
+      )}
       <CredentialAttachmentPanel
         title={title}
         description={description}
@@ -454,6 +521,11 @@ export function CredentialPanelWithModal({
         onAttachCompanyRole={resourceType !== 'CUSTODY_OFFER' ? handleAttachCompanyRole : undefined}
         verifyingItemId={verifyingId}
         onVerifyVp={handleVerifyVp}
+        rejectingItemId={rejectingId}
+        onRejectVp={(item) => {
+          setRejectReason('');
+          setRejectItem(item);
+        }}
         onRequestVp={(item) => {
           const raw = panelById.get(item.id);
           if (raw) setRequestItem(raw);
@@ -469,6 +541,48 @@ export function CredentialPanelWithModal({
         actor={actor}
         onRequested={onChanged}
       />
+      {rejectItem && (
+        <Modal
+          title="Reject submitted details"
+          onClose={() => {
+            if (rejectingId === null) setRejectItem(null);
+          }}
+          width={520}
+          footer={
+            <div
+              style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', width: '100%' }}
+            >
+              <Btn
+                variant="outline"
+                onClick={() => setRejectItem(null)}
+                disabled={rejectingId !== null}
+              >
+                Cancel
+              </Btn>
+              <Btn
+                loading={rejectingId !== null}
+                disabled={rejectingId !== null}
+                onClick={() => void handleRejectVp()}
+              >
+                {rejectingId !== null ? 'Rejecting…' : 'Confirm rejection'}
+              </Btn>
+            </div>
+          }
+        >
+          <div style={{ display: 'grid', gap: '0.85rem' }}>
+            <Alert
+              type="warning"
+              message="Wallet confirmation is required to record this rejection on-chain. Only reject if the submitted details cannot be accepted."
+            />
+            <Input
+              label="Reason (optional)"
+              value={rejectReason}
+              onChange={setRejectReason}
+              placeholder="Explain why the submitted details cannot be accepted"
+            />
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

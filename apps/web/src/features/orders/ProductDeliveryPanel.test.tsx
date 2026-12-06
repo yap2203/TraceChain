@@ -8,12 +8,14 @@ const m = vi.hoisted(() => ({
   decode: vi.fn(),
   requestVp: vi.fn(),
   verifyVp: vi.fn(),
+  rejectVp: vi.fn(),
 }));
 vi.mock('./orders.api', () => ({
   prepareLogistics: m.prepare,
   deliveryIdentity: vi.fn(async () => ({ status: 'NOT_REQUESTED' })),
   requestCustodyCredentialVp: m.requestVp,
   verifyCustodyCredentialVp: m.verifyVp,
+  rejectCustodyCredentialVp: m.rejectVp,
   getPickupPlan: vi.fn(async () => ({
     plan: {
       pickupAt: Math.floor(Date.now() / 1000) + 300,
@@ -414,7 +416,7 @@ it('shows VP-based Shared product details for the assigned Distributor without o
     />,
   );
   expect(screen.getByText('Shared product details')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Request VP' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Request details' })).toBeTruthy();
   expect(screen.queryByText(/Share with carrier|Manage shared fields|Revoke access/i)).toBeNull();
 });
 
@@ -536,15 +538,15 @@ it('renders a single consolidated credential/VP panel on DistributorProductDeliv
   // Only one consolidated panel renders; no duplicate "Credential Attachments" panel.
   expect(screen.getAllByText('Shared product details')).toHaveLength(1);
   expect(screen.queryByText('Credential Attachments')).toBeNull();
-  // One Request VP button per credential item (2 total, not 4).
-  const requestButtons = screen.getAllByRole('button', { name: 'Request VP' });
+  // One Request details button per credential item (2 total, not 4).
+  const requestButtons = screen.getAllByRole('button', { name: 'Request details' });
   expect(requestButtons).toHaveLength(2);
   // Dispatch controls remain separate in Next action.
   expect(screen.getByRole('heading', { name: /Next action/i })).toBeTruthy();
 
-  // 1. Request VP on Product Batch Credential (rendered in batchItems before companyItems)
+  // 1. Request details on Product Batch Credential (rendered in batchItems before companyItems)
   fireEvent.click(requestButtons[0]);
-  const modalSubmit = await screen.findByRole('button', { name: 'Send VP request' });
+  const modalSubmit = await screen.findByRole('button', { name: 'Send request' });
   fireEvent.click(modalSubmit);
   await waitFor(() =>
     expect(m.requestVp).toHaveBeenCalledWith(
@@ -559,9 +561,9 @@ it('renders a single consolidated credential/VP panel on DistributorProductDeliv
   );
   expect(m.requestVp).toHaveBeenCalledTimes(1);
 
-  // 2. Verify VP after Manufacturer responds (SUBMITTED -> VERIFIED)
+  // 2. Verify details after Manufacturer responds (SUBMITTED -> VERIFIED)
   view.rerender(buildReview('SUBMITTED'));
-  const verifyBtn = screen.getByRole('button', { name: 'Verify & approve' });
+  const verifyBtn = screen.getByRole('button', { name: 'Verify details' });
   fireEvent.click(verifyBtn);
   await waitFor(() => expect(m.verifyVp).toHaveBeenCalledWith('vp-req-1', distributor));
   expect(m.verifyVp).toHaveBeenCalledTimes(1);
@@ -573,6 +575,115 @@ it('renders a single consolidated credential/VP panel on DistributorProductDeliv
       productName: 'Actual product',
     }),
   );
-  fireEvent.click(screen.getByRole('button', { name: 'Preview credential' }));
+  fireEvent.click(screen.getByRole('button', { name: 'View details' }));
   expect(await screen.findByText('BATCH-99')).toBeTruthy();
+});
+
+it('shows Retry verification on temporary outage without auto-rejecting, and requires explicit confirmation for inline Reject submission', async () => {
+  const onChanged = vi.fn().mockResolvedValue(undefined);
+  m.verifyVp.mockResolvedValueOnce({
+    status: 'VERIFICATION_FAILED',
+    reason: 'Product batch credential verification is temporarily unavailable.',
+  });
+  m.rejectVp.mockResolvedValueOnce({ requestId: 'vp-req-1' });
+
+  const distributorState: OrdersState = {
+    actor: distributor,
+    role: 'DISTRIBUTOR',
+    chainId: 31337,
+    ordersAddress: manufacturer,
+    productDeliverySupported: true,
+    companies: [
+      { wallet: manufacturer, role: 'MANUFACTURER', companyName: 'Actual Manufacturer' },
+      { wallet: distributor, role: 'DISTRIBUTOR', companyName: 'Actual Distributor' },
+      { wallet: retailer, role: 'RETAILER', companyName: 'Actual Retailer' },
+    ],
+    catalogue: [],
+    orders: [],
+    shipments: [],
+    locations: [],
+    logistics: { warehouses: [], positions: [], productStock: [], shipments: [] },
+  };
+  const submittedOrder = {
+    orderId,
+    seller: manufacturer,
+    buyer: retailer,
+    requested: '10',
+    proposedBatch: 'product',
+    decision: { status: '1' },
+    productDelivery: {
+      mode: '2',
+      stage: '3',
+      distributor,
+      fromLocation: 'warehouse',
+      toLocation: 'shop',
+    },
+    credentialPanel: {
+      counts: { attached: 1, pendingVp: 1, verified: 0 },
+      items: [
+        {
+          id: 'product:product',
+          credentialKind: 'PRODUCT_BATCH' as const,
+          label: 'Product Batch Credential',
+          holderWallet: manufacturer,
+          holderRole: 'MANUFACTURER',
+          mandatory: true,
+          attached: true,
+          credentialId: '0x' + 'aa'.repeat(32),
+          attachmentStatus: 'ACTIVE',
+          vpStatus: 'SUBMITTED' as const,
+          vpRequestId: 'vp-req-1',
+          canRequestVp: false,
+        },
+      ],
+    },
+  };
+
+  render(
+    <DistributorProductDeliveryReview
+      data={distributorState}
+      order={submittedOrder}
+      item={{ kind: '2', name: 'Actual product', unit: 'each', batches: ['product'] }}
+      originName="Central Warehouse"
+      destinationName="Retail Shop"
+      nextAction="Verify details or record dispatch."
+      busy={false}
+      onBack={vi.fn()}
+      onRefresh={vi.fn()}
+      onChanged={onChanged}
+    >
+      <ProductDeliveryPanel
+        embedded
+        hideCredentialPanel
+        data={distributorState}
+        order={submittedOrder}
+        item={{ kind: '2', name: 'Actual product', unit: 'each', batches: ['product'] }}
+        onChanged={onChanged}
+      />
+    </DistributorProductDeliveryReview>,
+  );
+
+  // Temporary failure shows Retry verification and never calls rejectCustodyCredentialVp.
+  fireEvent.click(screen.getByRole('button', { name: 'Verify details' }));
+  expect(
+    await screen.findByText(
+      /Verification is temporarily unavailable\. Retry in a moment — this does not mean the credential is invalid\./,
+    ),
+  ).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Retry verification' })).toBeTruthy();
+  expect(m.rejectVp).not.toHaveBeenCalled();
+
+  // Explicit confirmation required for Reject submission.
+  fireEvent.click(screen.getByRole('button', { name: 'Reject submission' }));
+  expect(await screen.findByText('Reject submitted details')).toBeTruthy();
+  expect(m.rejectVp).not.toHaveBeenCalled();
+
+  fireEvent.change(screen.getByLabelText('Reason (optional)'), {
+    target: { value: 'Missing lab test' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm rejection' }));
+  await waitFor(() =>
+    expect(m.rejectVp).toHaveBeenCalledWith('vp-req-1', distributor, 'Missing lab test'),
+  );
+  expect(m.rejectVp).toHaveBeenCalledTimes(1);
 });

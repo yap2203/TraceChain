@@ -2045,10 +2045,10 @@ export function ShipmentsWorkspace({
           }
           actionTitle={
             distributorIngredientDelivery
-              ? 'Next Action'
+              ? 'Next action'
               : same(shipment.recipient, data.actor) || returning
-                ? 'Receipt Confirmation'
-                : 'Next Action'
+                ? 'Receipt confirmation'
+                : 'Next action'
           }
           backLabel="Back to shipments"
           onBack={

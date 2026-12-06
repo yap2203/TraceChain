@@ -227,8 +227,8 @@ function CredentialAttachSwitch({
 }
 
 export function CredentialAttachmentPanel({
-  title = 'Credential Attachments',
-  description = 'Verify attached credentials via holder-approved VP.',
+  title = 'Credential attachments',
+  description = 'Attaching a credential links it to this record; private details are only shared after you request and verify them.',
   actor,
   items,
   onAttachCompanyRole,
@@ -237,6 +237,8 @@ export function CredentialAttachmentPanel({
   requestingItemId,
   onVerifyVp,
   verifyingItemId,
+  onRejectVp,
+  rejectingItemId,
   emptyMessage = 'No credentials configured for this workflow.',
 }: {
   title?: string;
@@ -249,6 +251,8 @@ export function CredentialAttachmentPanel({
   requestingItemId?: string | null;
   onVerifyVp?: (item: CredentialAttachmentItem) => Promise<unknown> | void;
   verifyingItemId?: string | null;
+  onRejectVp?: (item: CredentialAttachmentItem) => Promise<unknown> | void;
+  rejectingItemId?: string | null;
   emptyMessage?: string;
 }) {
   const inRouter = useInRouterContext();
@@ -262,8 +266,7 @@ export function CredentialAttachmentPanel({
   const verifiedCount = items.filter((item) => resolveVpStatus(item) === 'VERIFIED').length;
 
   const batchItems = items.filter(
-    (item) =>
-      item.credentialType === 'INGREDIENT_BATCH' || item.credentialType === 'PRODUCT_BATCH',
+    (item) => item.credentialType === 'INGREDIENT_BATCH' || item.credentialType === 'PRODUCT_BATCH',
   );
   const companyItems = items.filter((item) => item.credentialType === 'COMPANY_ROLE');
 
@@ -281,8 +284,7 @@ export function CredentialAttachmentPanel({
     const vpBadge = vpStatus ? vpStatusBadge(vpStatus) : null;
     const isActorSlot = !!actor && !!item.wallet && same(item.wallet, actor);
     // A revoked or expired reference (often carried in) can be replaced on this record.
-    const replaceable =
-      item.credentialStatus === 'REVOKED' || item.credentialStatus === 'EXPIRED';
+    const replaceable = item.credentialStatus === 'REVOKED' || item.credentialStatus === 'EXPIRED';
     const canAttach =
       (!item.attached || replaceable) &&
       isCompanyRole &&
@@ -297,24 +299,22 @@ export function CredentialAttachmentPanel({
       vpStatus !== 'REQUEST_PENDING' &&
       vpStatus !== 'SUBMITTED';
     const canVerifyVp = !!onVerifyVp && !isActorSlot && vpStatus === 'SUBMITTED';
+    const canRejectVp = !!onRejectVp && !isActorSlot && vpStatus === 'SUBMITTED';
     const canRespondVp = isActorSlot && vpStatus === 'REQUEST_PENDING' && !!item.respondVpHref;
     const canPreview = vpStatus === 'VERIFIED';
 
     return (
-      <div
-        key={item.id}
-        className={`cred-card${item.attached ? '' : ' cred-card--unattached'}`}
-      >
+      <div key={item.id} className={`cred-card${item.attached ? '' : ' cred-card--unattached'}`}>
         <div className="cred-card__row">
           <div className="cred-card__meta">
             <div className="cred-card__title-row">
               <TypeIcon size={15} aria-hidden="true" className="cred-icon" />
-              <span className="cred-card__role">{item.roleLabel ?? item.holderName ?? kindLabel}</span>
+              <span className="cred-card__role">
+                {item.roleLabel ?? item.holderName ?? kindLabel}
+              </span>
             </div>
             <div className="cred-card__holder">
-              {item.holderName ? (
-                <strong>{item.holderName}</strong>
-              ) : null}
+              {item.holderName ? <strong>{item.holderName}</strong> : null}
               {item.wallet ? (
                 <span className="cred-card__sub">
                   {item.holderName ? ' · ' : ''}Wallet address: {shortWallet(item.wallet)}
@@ -327,11 +327,7 @@ export function CredentialAttachmentPanel({
           </div>
 
           <div className="cred-card__badges">
-            <Badge
-              variant={item.required ? 'pending' : 'default'}
-              label={typeLabel}
-              size="xs"
-            />
+            <Badge variant={item.required ? 'pending' : 'default'} label={typeLabel} size="xs" />
             <Badge
               variant={item.attached ? 'shared' : 'default'}
               label={item.attached ? 'Attached' : 'Not attached'}
@@ -341,7 +337,12 @@ export function CredentialAttachmentPanel({
           </div>
         </div>
 
-        {(canAttach || canRequestVp || canVerifyVp || canRespondVp || canPreview) && (
+        {(canAttach ||
+          canRequestVp ||
+          canVerifyVp ||
+          canRejectVp ||
+          canRespondVp ||
+          canPreview) && (
           <div className="cred-card__actions">
             {canRespondVp &&
               item.respondVpHref &&
@@ -365,7 +366,7 @@ export function CredentialAttachmentPanel({
                 checked={attachingItemId === item.id}
                 disabled={attachingItemId === item.id}
                 label={attachingItemId === item.id ? 'Attaching…' : 'Attach (optional)'}
-                hint="Optional — not required to continue"
+                hint="Optional — requires wallet confirmation; does not share private fields"
                 ariaLabel="Attach my Company Role VC (optional)"
                 onToggle={() => void onAttachCompanyRole?.(item)}
               />
@@ -377,7 +378,7 @@ export function CredentialAttachmentPanel({
                 loading={requestingItemId === item.id}
                 onClick={() => void onRequestVp?.(item)}
               >
-                Request VP
+                Request details
               </Btn>
             )}
             {canVerifyVp && (
@@ -385,9 +386,21 @@ export function CredentialAttachmentPanel({
                 size="sm"
                 variant="primary"
                 loading={verifyingItemId === item.id}
+                disabled={rejectingItemId === item.id}
                 onClick={() => void onVerifyVp?.(item)}
               >
-                Verify &amp; approve
+                Verify details
+              </Btn>
+            )}
+            {canRejectVp && (
+              <Btn
+                size="sm"
+                variant="outline"
+                loading={rejectingItemId === item.id}
+                disabled={verifyingItemId === item.id || rejectingItemId === item.id}
+                onClick={() => void onRejectVp?.(item)}
+              >
+                Reject submission
               </Btn>
             )}
             {canPreview && (
@@ -406,7 +419,7 @@ export function CredentialAttachmentPanel({
                   })
                 }
               >
-                Preview credential
+                View details
               </Btn>
             )}
           </div>
@@ -661,7 +674,7 @@ export function OptionalCompanyVcSection({
                   {onRequestVp && !same(cred.wallet, actor) && (
                     <div className="cred-card__actions">
                       <Btn variant="secondary" onClick={() => onRequestVp(cred.wallet)}>
-                        Request VP disclosure
+                        Request details
                       </Btn>
                     </div>
                   )}
