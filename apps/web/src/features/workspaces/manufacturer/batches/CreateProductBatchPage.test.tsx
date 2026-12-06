@@ -240,13 +240,15 @@ describe('multi-ingredient production', () => {
     await screen.findByText('Remaining ingredient stock');
     expect(screen.getAllByRole('heading', { name: 'Product batch created' })).toHaveLength(1);
     expect(screen.getByText('Product summary')).toBeTruthy();
-    expect(screen.getByText('CHOC-1')).toBeTruthy();
-    expect(screen.getByText('Factory')).toBeTruthy();
-    expect(screen.getByText('50 each')).toBeTruthy();
+    expect(screen.getAllByText('CHOC-1').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Factory').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('50 each').length).toBeGreaterThan(0);
     expect(screen.queryByText(/Production occurred:/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Transfer product' })).toBeNull();
     expect(screen.getByText('Technical details').closest('details')?.open).toBe(false);
     expect(screen.getByRole('button', { name: 'View product' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Back to products' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Create another batch' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'View product' }));
     expect(mocks.view).toHaveBeenCalledWith('product');
     expect(mocks.back).not.toHaveBeenCalled();
@@ -255,14 +257,25 @@ describe('multi-ingredient production', () => {
     expect(mocks.view).toHaveBeenCalledTimes(1);
   });
 
-  it('registers the Product Batch VC automatically alongside product creation', async () => {
+  it('registers the product credential automatically and verifies completion', async () => {
     const actorWallet = '0x1000000000000000000000000000000000000001';
-    const vcTx = { chainId: 11155111, to: '0x2000000000000000000000000000000000000002', data: '0xdeadbeef', value: '0x0' };
+    const vcTx = {
+      chainId: 11155111,
+      to: '0x2000000000000000000000000000000000000002',
+      data: '0xdeadbeef',
+      value: '0x0',
+    };
     mocks.prepare.mockResolvedValueOnce({ batchId: 'product', state: 'COMPLETE', actorWallet });
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ state: 'REGISTRATION_REQUIRED', transaction: vcTx }),
-    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ state: 'REGISTRATION_REQUIRED', transaction: vcTx }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ state: 'COMPLETE' }),
+      });
     vi.stubGlobal('fetch', fetchMock);
     mocks.submitTx.mockResolvedValue({ hash: '0xabc' });
     await setup();
@@ -275,7 +288,61 @@ describe('multi-ingredient production', () => {
       ),
     );
     await waitFor(() => expect(mocks.submitTx).toHaveBeenCalledWith(vcTx, actorWallet));
-    expect(await screen.findByText(/Your product batch and Product Batch VC are registered/i)).toBeTruthy();
+    expect(
+      await screen.findByText('Product batch created. Your product credential is registered.'),
+    ).toBeTruthy();
+    expect(screen.getByText('Credential registered')).toBeTruthy();
+    expect(screen.queryByText(/\bVC\b|confirmed on-chain/i)).toBeNull();
+  });
+
+  it('shows pending credential recovery without false success and never shows estimated stock on refresh failure', async () => {
+    const actorWallet = '0x1000000000000000000000000000000000000001';
+    const vcTx = {
+      chainId: 11155111,
+      to: '0x2000000000000000000000000000000000000002',
+      data: '0xdeadbeef',
+      value: '0x0',
+    };
+    mocks.prepare.mockResolvedValueOnce({ batchId: 'product', state: 'COMPLETE', actorWallet });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ state: 'REGISTRATION_REQUIRED', transaction: vcTx }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ state: 'REGISTRATION_REQUIRED', transaction: vcTx }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ state: 'COMPLETE' }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+    mocks.submitTx
+      .mockRejectedValueOnce(Object.assign(new Error('Rejected'), { code: 'REJECTED' }))
+      .mockResolvedValueOnce({ hash: '0xdef' });
+    await setup();
+    mocks.ingredients.mockRejectedValueOnce(new Error('Stock RPC unavailable'));
+    fireEvent.click(screen.getByRole('button', { name: /Review and create/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create product batch' }));
+    expect(
+      await screen.findByText(
+        'Product batch created. Complete product credential registration below.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText('Credential pending')).toBeTruthy();
+    expect(
+      screen.queryByText('Product batch created. Your product credential is registered.'),
+    ).toBeNull();
+    expect(screen.getByText('Remaining stock unavailable')).toBeTruthy();
+    expect(screen.queryByText(/Remaining: 3750/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry product credential' }));
+    expect(
+      await screen.findByText('Product batch created. Your product credential is registered.'),
+    ).toBeTruthy();
+    expect(screen.getByText('Credential registered')).toBeTruthy();
   });
   it('reopens and focuses an invalid earlier field on final validation without signing', async () => {
     await setup();
@@ -330,7 +397,7 @@ describe('multi-ingredient production', () => {
         }),
       ),
     );
-    expect(await screen.findByText('0 g')).toBeTruthy();
+    expect(await screen.findByText('Remaining: 0 g')).toBeTruthy();
     expect(screen.getByText('Cocoa', { selector: '.product-success__stock dt' })).toBeTruthy();
   });
   it('keeps a confirmed product pending refresh and never offers duplicate creation', async () => {
@@ -354,7 +421,7 @@ describe('multi-ingredient production', () => {
     fireEvent.click(screen.getByRole('button', { name: /Review and create/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Create product batch' }));
     expect(
-      await screen.findByText(/product transaction was confirmed.*do not submit/i),
+      await screen.findByText(/product transaction is confirmed.*do not submit/i),
     ).toBeTruthy();
     expect(screen.queryByText(/does not have enough/i)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Create product batch' })).toBeNull();
@@ -362,7 +429,7 @@ describe('multi-ingredient production', () => {
 
     mocks.ingredients.mockResolvedValueOnce({ batches: [] });
     fireEvent.click(screen.getByRole('button', { name: 'Refresh records' }));
-    expect(await screen.findByText('0 g')).toBeTruthy();
+    expect(await screen.findByText('Remaining: 0 g')).toBeTruthy();
     expect(mocks.complete).toHaveBeenCalledOnce();
     expect(mocks.prepare).toHaveBeenCalledOnce();
   });

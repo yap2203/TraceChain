@@ -261,11 +261,18 @@ export async function submitProductionTransaction(
 
 export async function completePreparedWorkflow<
   T extends { actorWallet: string; state: string; transaction?: PreparedTransaction },
->(prepare: () => Promise<T>): Promise<T> {
+>(
+  prepare: () => Promise<T>,
+  onStage?: (stage: 'wallet' | 'confirming' | 'syncing', txHash?: string) => void,
+): Promise<T> {
   const first = await prepare();
   if (first.state === 'COMPLETE') return first;
   if (!first.transaction) throw new Error('The API did not return the required transaction.');
-  const receipt = await submitProductionTransaction(first.transaction, first.actorWallet);
+  onStage?.('wallet');
+  const receipt = await submitProductionTransaction(first.transaction, first.actorWallet, {
+    onSubmitted: (hash) => onStage?.('confirming', hash),
+  });
+  onStage?.('syncing', receipt?.hash);
   const controller = new AbortController();
   try {
     return await reconcileRecord(

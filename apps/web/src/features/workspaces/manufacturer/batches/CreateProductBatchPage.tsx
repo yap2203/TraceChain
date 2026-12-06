@@ -1,9 +1,10 @@
+import '../../supplier/batches/ingredient-creation.css';
+import { ArrowLeft, ArrowRight, LoaderCircle, Upload } from 'lucide-react';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { AsyncFieldStatus } from '../../../../components/ui/AsyncFieldStatus';
 import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
 import { formatLocationLabel } from '../../../orders/location-format';
-import { RequiredMarker } from '../../../../components/ui/RequiredLabel';
 import { reportError } from '../../../../components/ui/feedback';
 import { useEffect, useRef, useState } from 'react';
 import { apiBase, failRequest } from '../../../orders/order-credential.api';
@@ -27,7 +28,6 @@ import {
   Input,
   SelectField,
   StepProgress,
-  T,
   Textarea,
   TechnicalDetails,
 } from '../../shared/ui';
@@ -46,15 +46,24 @@ import {
 } from '../../../validation/form-validation';
 
 type ProductPreparationInput = Parameters<typeof prepareProduct>[0];
-type IngredientBalance = { batchId: string; remaining: string; unit: string };
+type UsedIngredientSummary = {
+  batchId: string;
+  name: string;
+  used: string;
+  unit: string;
+};
 type SubmittedProduct = {
   batchId?: string;
   batchReference: string;
-  ingredientBalances: IngredientBalance[];
+  category?: string;
+  expiresAt: string;
   imageFile?: File;
+  imagePreview?: string;
+  priceLabel?: string;
   producedAt: string;
   productName: string;
   request: ProductPreparationInput;
+  usedIngredients: UsedIngredientSummary[];
 };
 
 export function CreateProductBatch({
@@ -101,6 +110,7 @@ export function CreateProductBatch({
   const [names, setNames] = useState<Record<string, string>>({});
   const [stockLoading, setStockLoading] = useState(true);
   const [stockError, setStockError] = useState('');
+  const [stockConfirmed, setStockConfirmed] = useState(false);
   const [confirmedStock, setConfirmedStock] = useState<ProductionIngredient[]>([]);
   const [locations, setLocations] = useState<
     { location: string; label: string; address?: string }[]
@@ -122,6 +132,7 @@ export function CreateProductBatch({
   const [producedAt, setProducedAt] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
   const [busy, setBusy] = useState(false);
+  const [statusMessage, setStatusMessage] = useState('');
   const [error, setError] = useState('');
   const [credentialWarning, setCredentialWarning] = useState('');
   const [presentationWarning, setPresentationWarning] = useState('');
@@ -130,9 +141,16 @@ export function CreateProductBatch({
     actorWallet?: string;
     production?: { location: string; recordedAt: number };
     producedAt?: string;
+    expiresAt?: string;
+    category?: string;
+    priceLabel?: string;
+    imagePreview?: string;
+    txHash?: string;
+    credentialTxHash?: string;
+    credentialStatus: 'REGISTERED' | 'PENDING';
     batchId: string;
     batchReference: string;
-    ingredientBalances: IngredientBalance[];
+    usedIngredients: UsedIngredientSummary[];
     locationName: string;
     output: string;
     productName: string;
@@ -182,7 +200,8 @@ export function CreateProductBatch({
     return () => {
       active = false;
     };
-  }, [locationAttempt]);
+  }, [locationAttempt, recoveredBatchId]);
+
   useEffect(() => {
     if (recoveredBatchId) return;
     let active = true;
@@ -202,7 +221,7 @@ export function CreateProductBatch({
     return () => {
       active = false;
     };
-  }, [productionLocation, stockAttempt]);
+  }, [productionLocation, stockAttempt, recoveredBatchId]);
 
   const selections = ingredients
     .filter((ingredient) => selected[ingredient.batchId])
@@ -319,15 +338,16 @@ export function CreateProductBatch({
   const refreshStock = async (location: string) => {
     try {
       setConfirmedStock((await listProductionIngredients(location, 'production')).batches);
+      setStockConfirmed(true);
       setStockError('');
     } catch {
+      setStockConfirmed(false);
       setStockError(
-        'Product creation succeeded, but the updated stock could not be loaded. Refresh before creating another product.',
+        'Product batch created, but updated ingredient stock could not be loaded. Refresh before creating another batch.',
       );
     }
   };
-  const registerProductCredential = async (batchId: string, actorWallet?: string) => {
-    if (!actorWallet) return;
+  const prepareCredentialStep = async (batchId: string) => {
     const response = await fetch(
       `${apiBase}/api/product-batch-credentials/${encodeURIComponent(batchId)}/prepare`,
       {
@@ -340,13 +360,32 @@ export function CreateProductBatch({
     if (!response.ok) {
       await failRequest(response, 'Product credential registration could not be prepared.');
     }
-    const prepared = (await response.json()) as {
+    return (await response.json()) as {
       state: string;
       transaction?: PreparedTransaction;
     };
-    if (prepared.state === 'REGISTRATION_REQUIRED' && prepared.transaction) {
-      await submitProductionTransaction(prepared.transaction, actorWallet);
+  };
+  const registerProductCredential = async (
+    batchId: string,
+    actorWallet?: string,
+  ): Promise<{ status: 'REGISTERED' | 'PENDING'; txHash?: string }> => {
+    if (!actorWallet) return { status: 'PENDING' };
+    setStatusMessage('Preparing product credential…');
+    const prepared = await prepareCredentialStep(batchId);
+    if (prepared.state === 'COMPLETE') {
+      return { status: 'REGISTERED' };
     }
+    if (prepared.state === 'REGISTRATION_REQUIRED' && prepared.transaction) {
+      setStatusMessage('Waiting for wallet confirmation for product credential…');
+      const receipt = await submitProductionTransaction(prepared.transaction, actorWallet);
+      setStatusMessage('Verifying product credential registration…');
+      const verified = await prepareCredentialStep(batchId);
+      if (verified.state === 'COMPLETE') {
+        return { status: 'REGISTERED', txHash: receipt?.hash };
+      }
+      return { status: 'PENDING', txHash: receipt?.hash };
+    }
+    return { status: 'PENDING' };
   };
   const showCreatedProduct = async (
     result: {
@@ -356,9 +395,10 @@ export function CreateProductBatch({
     },
     submitted: SubmittedProduct,
     outer?: ReturnType<typeof beginWorkflowProgress>,
+    productTxHash?: string,
   ) => {
     if (!result.batchId)
-      throw new Error('The confirmed product did not include its on-chain batch ID.');
+      throw new Error('The confirmed product did not include its product batch ID.');
     onCreated?.(result.batchId);
     const steps = [
       'Create product',
@@ -367,24 +407,39 @@ export function CreateProductBatch({
     ];
     const flow = outer ?? beginWorkflowProgress(steps, 1, 'Registering product credential');
     if (outer) outer.advance('Registering product credential');
+    let credentialStatus: 'REGISTERED' | 'PENDING' = 'PENDING';
+    let credentialTxHash: string | undefined;
     try {
       if (result.actorWallet) {
         try {
-          await registerProductCredential(result.batchId, result.actorWallet);
-          setCredentialWarning('');
+          const outcome = await registerProductCredential(result.batchId, result.actorWallet);
+          credentialStatus = outcome.status;
+          credentialTxHash = outcome.txHash;
+          if (outcome.status === 'REGISTERED') {
+            setCredentialWarning('');
+          } else {
+            setCredentialWarning(
+              'Product batch created, but product credential registration is still updating. Retry below to confirm.',
+            );
+          }
         } catch (cause) {
           setCredentialWarning(
             (cause as { code?: string }).code === 'REJECTED'
-              ? 'Product created. Complete Product Batch VC registration below.'
-              : 'Product created. ' +
+              ? 'Product batch created. Complete product credential registration below.'
+              : 'Product batch created. ' +
                   reportError(
                     cause,
                     'Product credential registration did not complete. Retry only this step.',
                   ),
           );
         }
+      } else {
+        setCredentialWarning(
+          'Product batch created. Product credential status is pending verification.',
+        );
       }
       if (submitted.imageFile) {
+        setStatusMessage('Saving product image…');
         flow.advance('Preparing image');
         try {
           await uploadProductCatalogueImage(
@@ -409,9 +464,16 @@ export function CreateProductBatch({
         ...(result.actorWallet ? { actorWallet: result.actorWallet } : {}),
         production: result.production,
         producedAt: submitted.producedAt,
+        expiresAt: submitted.expiresAt,
+        category: submitted.category,
+        priceLabel: submitted.priceLabel,
+        imagePreview: submitted.imagePreview,
+        txHash: productTxHash,
+        credentialTxHash,
+        credentialStatus,
         batchId: result.batchId,
         batchReference: submitted.batchReference,
-        ingredientBalances: submitted.ingredientBalances,
+        usedIngredients: submitted.usedIngredients,
         locationName:
           locations.find((entry) => entry.location === submitted.request.productionLocation)
             ?.label ?? 'Recorded production location',
@@ -421,6 +483,7 @@ export function CreateProductBatch({
       setRefreshPending(undefined);
       await refreshStock(submitted.request.productionLocation ?? '');
     } finally {
+      setStatusMessage('');
       flow.finish();
     }
   };
@@ -457,22 +520,29 @@ export function CreateProductBatch({
     };
     const submitted: SubmittedProduct = {
       batchReference: submittedBatchReference,
+      ...(category.trim() ? { category: category.trim() } : {}),
+      expiresAt,
       ...(imageFile ? { imageFile } : {}),
-      ingredientBalances: links.map((link) => {
-        const ingredient = ingredients.find((item) => item.batchId === link.batchId)!;
-        return {
-          batchId: link.batchId,
-          remaining: (BigInt(ingredient.availableQuantity) - BigInt(link.quantity)).toString(),
-          unit: ingredient.unit,
-        };
-      }),
+      ...(imagePreview ? { imagePreview } : {}),
+      ...(price ? { priceLabel: `${currency} ${Number(price).toFixed(2)} / ${unit}` } : {}),
       producedAt,
       productName: submittedProductName,
       request,
+      usedIngredients: links.map((link) => {
+        const ingredient = ingredients.find((item) => item.batchId === link.batchId)!;
+        return {
+          batchId: link.batchId,
+          name: names[link.batchId] ?? shortChainId(link.batchId),
+          used: link.quantity,
+          unit: ingredient.unit,
+        };
+      }),
     };
     submissionLock.current = true;
     setBusy(true);
     setError('');
+    setStatusMessage('Preparing product batch…');
+    let latestTxHash: string | undefined;
     const progress = beginWorkflowProgress(
       [
         'Create product',
@@ -483,8 +553,20 @@ export function CreateProductBatch({
       'Preparing product',
     );
     try {
-      const result = await completePreparedWorkflow(() => prepareProduct(request));
-      await showCreatedProduct(result, submitted, progress);
+      const result = await completePreparedWorkflow(
+        () => prepareProduct(request),
+        (stage, txHash) => {
+          if (txHash) latestTxHash = txHash;
+          setStatusMessage(
+            stage === 'wallet'
+              ? 'Waiting for wallet confirmation in MetaMask…'
+              : stage === 'confirming'
+                ? 'Waiting for transaction confirmation…'
+                : 'Updating product records…',
+          );
+        },
+      );
+      await showCreatedProduct(result, submitted, progress, latestTxHash);
     } catch (cause) {
       if (cause instanceof WorkflowRefreshPendingError) {
         const prepared = cause.prepared as { batchId?: string } | undefined;
@@ -493,6 +575,7 @@ export function CreateProductBatch({
       } else setError(reportError(cause, 'Product creation failed.'));
     } finally {
       progress?.finish();
+      setStatusMessage('');
       submissionLock.current = false;
       setBusy(false);
     }
@@ -502,6 +585,7 @@ export function CreateProductBatch({
     if (!refreshPending || busy) return;
     setBusy(true);
     setError('');
+    setStatusMessage('Updating product records…');
     try {
       const result = await prepareProduct(refreshPending.request);
       if (result.state !== 'COMPLETE') {
@@ -516,60 +600,105 @@ export function CreateProductBatch({
         'The confirmed product is not readable yet. Wait briefly and refresh records again; do not create it again.',
       );
     } finally {
+      setStatusMessage('');
       setBusy(false);
     }
   };
 
   if (recoveredBatchId)
     return (
-      <Card>
-        <h2>Product batch recovery</h2>
-        <p>
-          Check the confirmed batch records before continuing. Do not submit product creation again.
-        </p>
-        <div className="action-row">
-          <Btn onClick={() => onViewProduct(recoveredBatchId)}>View product</Btn>
-          <Btn variant="outline" onClick={onBack}>
-            Back to products
-          </Btn>
-        </div>
-      </Card>
-    );
-  if (createdProduct) {
-    return (
-      <div className="workspace-editor product-success">
-        <h2>Product batch created</h2>
-        <Alert
-          type="success"
-          message="Confirmed on-chain. Your product batch and Product Batch VC are registered."
-        />
-        {credentialWarning && (
+      <div className="ingredient-create">
+        <BackNavigation record={false} onClick={onBack}>
+          Back to products
+        </BackNavigation>
+        <Card>
+          <h2>Product batch recovery</h2>
+          <p>
+            Check the confirmed batch records before continuing. Do not submit product creation
+            again.
+          </p>
           <div className="action-row">
-            <Alert type="warning" message={credentialWarning} />
-            <Btn
-              disabled={busy}
-              onClick={() => {
-                if (submissionLock.current) return;
-                submissionLock.current = true;
-                setBusy(true);
-                void registerProductCredential(createdProduct.batchId, createdProduct.actorWallet)
-                  .then(() => setCredentialWarning(''))
-                  .catch((cause) =>
-                    setCredentialWarning(
-                      reportError(
-                        cause,
-                        'Product credential registration did not complete. Retry only this step.',
-                      ),
-                    ),
-                  )
-                  .finally(() => {
-                    submissionLock.current = false;
-                    setBusy(false);
-                  });
-              }}
-            >
-              Retry product credential
+            <Btn onClick={() => onViewProduct(recoveredBatchId)}>View product</Btn>
+            <Btn variant="outline" onClick={onBack}>
+              Back to products
             </Btn>
+          </div>
+        </Card>
+      </div>
+    );
+
+  if (createdProduct) {
+    const credentialVerified =
+      createdProduct.credentialStatus === 'REGISTERED' && !credentialWarning;
+    return (
+      <div className="ingredient-create product-success">
+        <header className="ingredient-create-header">
+          <div className="product-success__header">
+            <h2>Product batch created</h2>
+            <Badge
+              label={credentialVerified ? 'Credential registered' : 'Credential pending'}
+              variant={credentialVerified ? 'verified' : 'pending'}
+            />
+          </div>
+        </header>
+        {credentialVerified ? (
+          <Alert
+            type="success"
+            message="Product batch created. Your product credential is registered."
+          />
+        ) : (
+          <div className="action-row">
+            <Alert
+              type="warning"
+              message={
+                credentialWarning ||
+                'Product batch created. Complete product credential registration below.'
+              }
+            />
+            {createdProduct.actorWallet && (
+              <Btn
+                disabled={busy}
+                onClick={() => {
+                  if (submissionLock.current) return;
+                  submissionLock.current = true;
+                  setBusy(true);
+                  void registerProductCredential(createdProduct.batchId, createdProduct.actorWallet)
+                    .then((outcome) => {
+                      if (outcome.status === 'REGISTERED') {
+                        setCreatedProduct((current) =>
+                          current
+                            ? {
+                                ...current,
+                                credentialStatus: 'REGISTERED',
+                                credentialTxHash: outcome.txHash ?? current.credentialTxHash,
+                              }
+                            : current,
+                        );
+                        setCredentialWarning('');
+                      } else {
+                        setCredentialWarning(
+                          'Product batch created, but product credential registration is still updating. Retry below to confirm.',
+                        );
+                      }
+                    })
+                    .catch((cause) =>
+                      setCredentialWarning(
+                        reportError(
+                          cause,
+                          'Product credential registration did not complete. Retry only this step.',
+                        ),
+                      ),
+                    )
+                    .finally(() => {
+                      setStatusMessage('');
+                      submissionLock.current = false;
+                      setBusy(false);
+                    });
+                }}
+              >
+                {busy ? 'Retrying…' : 'Retry product credential'}
+              </Btn>
+            )}
           </div>
         )}
         {presentationWarning && (
@@ -610,65 +739,94 @@ export function CreateProductBatch({
             )}
           </div>
         )}
-        <div className="product-success__layout">
-          <Card className="product-success__details">
-            <h3>Product summary</h3>
-            <dl className="workspace-record-facts">
-              <div>
-                <dt>Product name</dt>
-                <dd>{createdProduct.productName}</dd>
+        {statusMessage && (
+          <div className="ingredient-registration-status" role="status" aria-live="polite">
+            <LoaderCircle size={18} className="animate-spin shrink-0" aria-hidden="true" />
+            <span>{statusMessage}</span>
+          </div>
+        )}
+        <Card className="product-success__details">
+          <div className="product-success__hero">
+            {createdProduct.imagePreview && !presentationWarning && (
+              <img
+                src={createdProduct.imagePreview}
+                alt={createdProduct.productName}
+                className="ingredient-create-image"
+              />
+            )}
+            <div className="product-success__hero-meta">
+              <h3>Product summary</h3>
+              <p className="product-success__hero-sub">
+                {createdProduct.productName} · {createdProduct.batchReference}
+              </p>
+              <div className="product-success__hero-facts">
+                <span>{createdProduct.output}</span>
+                <span>{createdProduct.locationName}</span>
               </div>
+            </div>
+          </div>
+          <dl className="workspace-review-grid">
+            <div>
+              <dt>Batch reference</dt>
+              <dd>{createdProduct.batchReference}</dd>
+            </div>
+            <div>
+              <dt>Output quantity</dt>
+              <dd>{createdProduct.output}</dd>
+            </div>
+            <div>
+              <dt>Production location</dt>
+              <dd>{createdProduct.locationName}</dd>
+            </div>
+            <div>
+              <dt>Production date</dt>
+              <dd>{formatReviewDate(createdProduct.producedAt ?? '')}</dd>
+            </div>
+            <div>
+              <dt>Expiry date</dt>
+              <dd>{formatReviewDate(createdProduct.expiresAt ?? '')}</dd>
+            </div>
+            {createdProduct.category && (
               <div>
-                <dt>Batch reference</dt>
-                <dd>{createdProduct.batchReference}</dd>
+                <dt>Category</dt>
+                <dd>{createdProduct.category}</dd>
               </div>
+            )}
+            {createdProduct.priceLabel && (
               <div>
-                <dt>Output quantity</dt>
-                <dd>{createdProduct.output}</dd>
+                <dt>Indicative price</dt>
+                <dd>{createdProduct.priceLabel}</dd>
               </div>
-              <div>
-                <dt>Production location</dt>
-                <dd>{createdProduct.locationName}</dd>
-              </div>
-              <div>
-                <dt>Production date</dt>
-                <dd>{createdProduct.producedAt ?? 'Unavailable'}</dd>
-              </div>
-              <div>
-                <dt>Linked ingredients</dt>
-                <dd>{createdProduct.ingredientBalances.length}</dd>
-              </div>
-              <div>
-                <dt>Recorded on-chain</dt>
-                <dd>
-                  {createdProduct.production?.recordedAt
-                    ? new Date(createdProduct.production.recordedAt * 1000).toLocaleString()
-                    : 'Unavailable'}
-                </dd>
-              </div>
-            </dl>
+            )}
+          </dl>
+          <section className="ingredient-review-section" style={{ marginTop: 18 }}>
             <h3>Remaining ingredient stock</h3>
             {stockError && <Alert type="warning" message={stockError} />}
             <dl className="product-success__stock">
-              {links.map((link) => {
-                const stock = confirmedStock.find((item) => item.batchId === link.batchId);
-                const submittedBalance = createdProduct.ingredientBalances.find(
-                  (item) => item.batchId === link.batchId,
-                );
+              {createdProduct.usedIngredients.map((item) => {
+                const stock = confirmedStock.find((entry) => entry.batchId === item.batchId);
                 return (
-                  <div key={link.batchId}>
-                    <dt>{names[link.batchId] ?? 'Ingredient'}</dt>
+                  <div key={item.batchId}>
+                    <dt>{item.name}</dt>
                     <dd>
-                      {stock
-                        ? `${stock.availableQuantity} ${stock.unit}`
-                        : submittedBalance
-                          ? `${submittedBalance.remaining} ${submittedBalance.unit}`
-                          : 'Refreshing / unavailable'}
+                      <span>
+                        Used: {item.used} {item.unit}
+                      </span>
+                      {' · '}
+                      <span>
+                        {stockConfirmed && !stockError
+                          ? stock
+                            ? `Remaining: ${stock.availableQuantity} ${stock.unit}`
+                            : `Remaining: 0 ${item.unit}`
+                          : 'Remaining stock unavailable'}
+                      </span>
                     </dd>
                   </div>
                 );
               })}
             </dl>
+          </section>
+          <div style={{ marginTop: 16 }}>
             <TechnicalDetails
               fields={[
                 { label: 'Product batch ID', value: createdProduct.batchId },
@@ -676,21 +834,47 @@ export function CreateProductBatch({
                   label: 'Production location ID',
                   value: createdProduct.production?.location ?? productionLocation,
                 },
-                ...createdProduct.ingredientBalances.map((item) => ({
-                  label: `Ingredient ID (${names[item.batchId] ?? 'Ingredient'})`,
+                ...(createdProduct.txHash
+                  ? [{ label: 'Product transaction hash', value: createdProduct.txHash }]
+                  : []),
+                ...(createdProduct.credentialTxHash
+                  ? [
+                      {
+                        label: 'Credential transaction hash',
+                        value: createdProduct.credentialTxHash,
+                      },
+                    ]
+                  : []),
+                ...(createdProduct.production?.recordedAt
+                  ? [
+                      {
+                        label: 'Blockchain timestamp',
+                        value: new Date(createdProduct.production.recordedAt * 1000).toISOString(),
+                      },
+                    ]
+                  : []),
+                ...createdProduct.usedIngredients.map((item) => ({
+                  label: `Ingredient ID (${item.name})`,
                   value: item.batchId,
                 })),
               ]}
             />
-          </Card>
-        </div>
-        <div className="product-success__actions action-row">
+          </div>
+        </Card>
+        <div className="product-success__actions">
+          <Btn onClick={() => onViewProduct(createdProduct.batchId)}>View product</Btn>
+          <Btn variant="outline" onClick={onBack}>
+            Back to products
+          </Btn>
           <Btn
-            variant="outline"
+            variant="ghost"
             onClick={() => {
               setCreatedProduct(undefined);
               setStep(0);
               setError('');
+              setCredentialWarning('');
+              setPresentationWarning('');
+              setStockConfirmed(false);
               setFocusField('');
               setProductName('');
               setBatchReference('');
@@ -702,23 +886,6 @@ export function CreateProductBatch({
           >
             Create another batch
           </Btn>
-          <Btn
-            variant="outline"
-            onClick={() => {
-              window.history.pushState(
-                {},
-                '',
-                `/manufacturer/transfers?batchId=${encodeURIComponent(createdProduct.batchId)}`,
-              );
-              window.dispatchEvent(new PopStateEvent('popstate'));
-            }}
-          >
-            Transfer product
-          </Btn>
-          <Btn onClick={() => onViewProduct(createdProduct.batchId)}>View product</Btn>
-          <Btn variant="outline" onClick={onBack}>
-            Back to products
-          </Btn>
         </div>
       </div>
     );
@@ -726,13 +893,13 @@ export function CreateProductBatch({
 
   if (refreshPending) {
     return (
-      <div className="workspace-editor">
+      <div className="ingredient-create">
         <BackNavigation record={false} onClick={onBack}>
           Return to products
         </BackNavigation>
         <Alert
-          type="success"
-          message="The product transaction was confirmed. TraceChain is waiting to refresh the authoritative product record. Do not submit the transaction again."
+          type="info"
+          message="Your product transaction is confirmed. TraceChain is waiting to refresh the authoritative product record. Do not submit the transaction again."
         />
         {error && <Alert type="warning" message={error} />}
         <Card>
@@ -745,7 +912,7 @@ export function CreateProductBatch({
           )}
           <div className="action-row">
             <Btn disabled={busy} onClick={() => void refreshConfirmedProduct()}>
-              {busy ? 'Refreshing records…' : 'Refresh records'}
+              {busy ? 'Updating records…' : 'Refresh records'}
             </Btn>
           </div>
         </Card>
@@ -754,13 +921,17 @@ export function CreateProductBatch({
   }
 
   return (
-    <div className="workspace-editor product-wizard" ref={wizardRef}>
-      <BackNavigation record={false} onClick={onBack}>
+    <div className="ingredient-create product-wizard" ref={wizardRef}>
+      <BackNavigation record={false} onClick={onBack} disabled={busy}>
         Back to products
       </BackNavigation>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
-        <h2 style={{ margin: 0, color: T.navy }}>Create Product Batch</h2>
-      </div>
+      <header className="ingredient-create-header">
+        <h2>Create product batch</h2>
+        <p>
+          Record a new product batch from received ingredients. You confirm it in MetaMask at the
+          last step.
+        </p>
+      </header>
       <StepProgress
         steps={[
           'Product details',
@@ -774,162 +945,161 @@ export function CreateProductBatch({
         disabled={busy}
       />
       {error && <Alert type="error" message={error} />}
-      <div hidden={step !== 0} data-product-step="0">
-        <Card>
-          <h3 tabIndex={-1}>1. Product details</h3>
-          <div className="product-wizard__fields">
-            <Input
-              label="Product name"
-              maxLength={160}
-              value={productName}
-              onChange={setProductName}
-              error={productNameError || undefined}
-              required
-            />
-            <Input
-              label="Product batch reference"
-              maxLength={120}
-              pattern="[A-Za-z0-9._:/-]+"
-              value={batchReference}
-              onChange={setBatchReference}
-              error={batchReferenceError || undefined}
-              required
-            />
-            <Input
-              label="Quantity produced"
-              inputMode="numeric"
-              pattern="[1-9][0-9]{0,38}"
-              maxLength={39}
-              value={quantity}
-              onChange={setQuantity}
-              error={outputQuantityError || undefined}
-              required
-            />
-            <SelectField
-              label="Product output unit"
-              value={['each', 'kg', 'g', 'litre', 'ml'].includes(unit) ? unit : 'custom'}
-              onChange={(value) => setUnit(value === 'custom' ? '' : value)}
-              options={['each', 'kg', 'g', 'litre', 'ml', 'custom'].map((value) => ({
-                value,
-                label: value === 'custom' ? 'Other unit' : value,
-              }))}
-            />
-            {!['each', 'kg', 'g', 'litre', 'ml'].includes(unit) && (
+      <Card>
+        <div hidden={step !== 0} data-product-step="0">
+          <fieldset disabled={busy} className="ingredient-create-fields">
+            <h3 tabIndex={-1} style={{ margin: 0 }}>
+              1. Product details
+            </h3>
+            <div className="workspace-form-grid">
               <Input
-                label="Custom product unit"
-                value={unit}
-                onChange={setUnit}
-                maxLength={31}
+                label="Product name"
+                maxLength={160}
+                value={productName}
+                onChange={setProductName}
+                error={productNameError || undefined}
                 required
               />
-            )}
-            <Input
-              label="Production date"
-              type="date"
-              value={producedAt}
-              onChange={setProducedAt}
-              error={(showDates && dates.produced) || undefined}
+              <Input
+                label="Product batch reference"
+                maxLength={120}
+                pattern="[A-Za-z0-9._:/-]+"
+                value={batchReference}
+                onChange={setBatchReference}
+                error={batchReferenceError || undefined}
+                required
+              />
+              <div className="ingredient-quantity-fields">
+                <Input
+                  label="Quantity produced"
+                  inputMode="numeric"
+                  pattern="[1-9][0-9]{0,38}"
+                  maxLength={39}
+                  value={quantity}
+                  onChange={setQuantity}
+                  error={outputQuantityError || undefined}
+                  required
+                />
+                <SelectField
+                  label="Product output unit"
+                  value={['each', 'kg', 'g', 'litre', 'ml'].includes(unit) ? unit : 'custom'}
+                  onChange={(value) => setUnit(value === 'custom' ? '' : value)}
+                  options={['each', 'kg', 'g', 'litre', 'ml', 'custom'].map((value) => ({
+                    value,
+                    label: value === 'custom' ? 'Other unit' : value,
+                  }))}
+                />
+              </div>
+              {!['each', 'kg', 'g', 'litre', 'ml'].includes(unit) && (
+                <Input
+                  label="Custom product unit"
+                  value={unit}
+                  onChange={setUnit}
+                  maxLength={31}
+                  required
+                />
+              )}
+              <Input
+                label="Production date"
+                type="date"
+                value={producedAt}
+                onChange={setProducedAt}
+                error={(showDates && dates.produced) || undefined}
+                required
+              />
+              <Input
+                label="Expiry date"
+                type="date"
+                value={expiresAt}
+                onChange={setExpiresAt}
+                error={(showDates && dates.expiry) || undefined}
+                required
+              />
+            </div>
+          </fieldset>
+        </div>
+
+        <div hidden={step !== 1} data-product-step="1">
+          <fieldset disabled={busy} className="ingredient-create-fields">
+            <h3 tabIndex={-1} style={{ margin: 0 }}>
+              2. Product presentation
+            </h3>
+            <p className="ingredient-help" style={{ margin: 0 }}>
+              Select the production location holding your ingredients. Catalogue details below are
+              optional and encrypted separately.
+            </p>
+            <SelectField
+              label="Production location"
+              ariaLabel="Production stock location"
               required
+              value={productionLocation}
+              loading={locationsLoading}
+              loadError={locationsError}
+              loadingLabel="Loading locations…"
+              emptyLabel="No registered locations"
+              onRetry={() => retryLocations((attempt) => attempt + 1)}
+              disabled={busy}
+              onChange={(value) => {
+                setProductionLocation(value);
+                setSelected({});
+                setAmounts({});
+                setIngredientUnits({});
+              }}
+              options={[
+                { value: '', label: 'Select production location' },
+                ...locations.map((location) => ({
+                  value: location.location,
+                  label: formatLocationLabel(location, location.location),
+                })),
+              ]}
             />
-            <Input
-              label="Expiry date"
-              type="date"
-              value={expiresAt}
-              onChange={setExpiresAt}
-              error={(showDates && dates.expiry) || undefined}
-              required
-            />
-          </div>
-        </Card>
-      </div>
-      <div hidden={step !== 1} data-product-step="1">
-        <Card>
-          <h3 tabIndex={-1}>2. Product presentation</h3>
-          <p style={{ color: T.text2 }}>
-            These catalogue details are encrypted off chain and remain separate from the signed and
-            on-chain product identity.
-          </p>
-          <SelectField
-            label="Production location"
-            ariaLabel="Production stock location"
-            required
-            value={productionLocation}
-            loading={locationsLoading}
-            loadError={locationsError}
-            loadingLabel="Loading locations…"
-            emptyLabel="No registered locations"
-            onRetry={() => retryLocations((attempt) => attempt + 1)}
-            disabled={busy}
-            onChange={(value) => {
-              setProductionLocation(value);
-              setSelected({});
-              setAmounts({});
-              setIngredientUnits({});
-            }}
-            options={[
-              { value: '', label: 'Select production location' },
-              ...locations.map((location) => ({
-                value: location.location,
-                label: formatLocationLabel(location, location.location),
-              })),
-            ]}
-          />
-          <div className="product-wizard__fields" style={{ marginTop: 14 }}>
-            <Input
-              label="Product category (optional)"
-              maxLength={100}
-              value={category}
-              onChange={setCategory}
-            />
-            <Input
-              label="Country of manufacture (optional)"
-              maxLength={120}
-              value={origin}
-              onChange={setOrigin}
-            />
-            <Input
-              label={`Indicative price per ${unit || 'unit'} (optional)`}
-              value={price}
-              onChange={setPrice}
-              type="number"
-              min="0"
-              step="0.01"
-              error={priceError || undefined}
-              hint="Indicative catalogue price only; this is not a payment or on-chain sale price."
-            />
-            <Input
-              label="Currency code"
-              value={currency}
-              onChange={(value) => setCurrency(value.toUpperCase())}
-              maxLength={3}
-            />
-          </div>
-          <div style={{ marginTop: 14 }}>
+            <h4 className="ingredient-form-divider">Optional listing details</h4>
+            <div className="workspace-form-grid">
+              <Input
+                label="Product category (optional)"
+                maxLength={100}
+                value={category}
+                onChange={setCategory}
+              />
+              <Input
+                label="Country of manufacture (optional)"
+                maxLength={120}
+                value={origin}
+                onChange={setOrigin}
+              />
+              <Input
+                label={`Indicative price per ${unit || 'unit'} (optional)`}
+                value={price}
+                onChange={setPrice}
+                type="number"
+                min="0"
+                step="0.01"
+                error={priceError || undefined}
+                hint="Indicative catalogue price only; not a payment or sale price."
+              />
+              <Input
+                label="Currency code"
+                value={currency}
+                onChange={(value) => setCurrency(value.toUpperCase())}
+                maxLength={3}
+              />
+            </div>
             <Textarea
               label="Product description (optional)"
               value={description}
               onChange={setDescription}
               maxLength={1_000}
-              rows={4}
+              rows={3}
             />
-          </div>
-          <div className="ingredient-photo-review" tabIndex={-1} data-focus-field="Product image">
-            <div>
-              <span className="ingredient-photo-review__label">Product image (optional)</span>
-              {imagePreview && imageFile ? (
-                <>
-                  <img src={imagePreview} alt="Product image preview" />
-                  <span className="ingredient-photo-review__filename" title={imageFile.name}>
-                    {imageFile.name}
-                  </span>
-                </>
-              ) : (
-                <span className="ingredient-photo-review__empty">No image selected</span>
-              )}
-            </div>
-            <div>
+            <div
+              className="ingredient-listing-upload"
+              tabIndex={-1}
+              data-focus-field="Product image"
+            >
+              <label htmlFor="product-listing-image">Product image (optional)</label>
               <input
                 ref={imageInputRef}
+                id="product-listing-image"
                 aria-label="Product image"
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
@@ -952,257 +1122,376 @@ export function CreateProductBatch({
                   setImageFile(file);
                 }}
               />
-              <Btn
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={() => imageInputRef.current?.click()}
-              >
-                {imageFile ? 'Replace image' : 'Choose image'}
-              </Btn>
-              {imageFile && (
-                <Btn
-                  variant="ghost"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => {
-                    setImageFile(undefined);
-                    setImageError('');
-                    if (imageInputRef.current) imageInputRef.current.value = '';
-                  }}
-                >
-                  Remove image
-                </Btn>
-              )}
-            </div>
-          </div>
-          {imageError && <Alert type="error" message={imageError} />}
-        </Card>
-      </div>
-      <div hidden={step !== 2} data-product-step="2">
-        <Card>
-          <h3 tabIndex={-1}>3. Select received ingredients</h3>
-          <p style={{ color: T.text2, fontSize: 12, marginTop: 0 }}>
-            Choose received ingredients and the amount to use. Remaining stock updates
-            automatically; ingredient evidence is optional.
-          </p>
-          {stockLoading && (
-            <LoadingIndicator page layout="table" label="Reading ingredient stock…" />
-          )}
-          <AsyncFieldStatus
-            loadError={stockError}
-            onRetry={() => retryStock((attempt) => attempt + 1)}
-          />
-          {!stockLoading && !stockError && ingredients.length === 0 ? (
-            <Alert
-              type="warning"
-              message="No received ingredient stock is available here. Confirm receipt of a Supplier-approved request at this location first. Ingredient evidence is optional."
-            />
-          ) : (
-            <div style={{ display: 'grid', gap: 10 }}>
-              {ingredients.map((ingredient) => {
-                const selection = selections.find(
-                  (entry) => entry.ingredient.batchId === ingredient.batchId,
-                );
-                return (
-                  <div
-                    key={ingredient.batchId}
-                    className="grid grid-cols-1 md:grid-cols-2 items-center gap-3 rounded-[9px] border border-ws-border p-3"
+              {imagePreview && imageFile ? (
+                <div className="ingredient-image-selection">
+                  <img
+                    src={imagePreview}
+                    alt="Product image preview"
+                    className="ingredient-create-image"
+                  />
+                  <div className="ingredient-image-file">
+                    <strong className="ingredient-photo-review__filename" title={imageFile.name}>
+                      {imageFile.name}
+                    </strong>
+                    <small className="ingredient-help">
+                      {(imageFile.size / 1024).toFixed(1)} KB
+                    </small>
+                    <div className="ingredient-image-actions">
+                      <Btn
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => imageInputRef.current?.click()}
+                      >
+                        Replace image
+                      </Btn>
+                      <Btn
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => {
+                          setImageFile(undefined);
+                          setImageError('');
+                          if (imageInputRef.current) imageInputRef.current.value = '';
+                        }}
+                      >
+                        Remove image
+                      </Btn>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <span className="ingredient-photo-review__empty ingredient-help">
+                    No image selected
+                  </span>
+                  <Btn
+                    variant="outline"
+                    icon={<Upload size={16} aria-hidden="true" />}
+                    disabled={busy}
+                    onClick={() => imageInputRef.current?.click()}
                   >
-                    <div>
-                      <label className="flex items-start gap-[8px]">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${names[ingredient.batchId] ?? shortChainId(ingredient.batchId)}`}
-                          disabled={
-                            busy ||
-                            !productionLocation ||
-                            BigInt(ingredient.availableQuantity) === 0n
-                          }
-                          checked={!!selected[ingredient.batchId]}
-                          onChange={(event) =>
-                            setSelected((current) => ({
-                              ...current,
-                              [ingredient.batchId]: event.target.checked,
-                            }))
-                          }
-                        />
-                        <b>{names[ingredient.batchId] ?? shortChainId(ingredient.batchId)}</b>
-                      </label>
-                      <div style={{ fontSize: 12, color: T.text2 }}>
-                        {ingredient.supplierName ?? 'Verified Supplier'} ·{' '}
-                        {ingredient.availableQuantity} {ingredient.unit} received and available
+                    Choose image
+                  </Btn>
+                </>
+              )}
+              <small className="ingredient-help">
+                PNG, JPEG or WebP · Up to 2 MB · Manufacturer-provided listing photo.
+              </small>
+              {imageError && <Alert type="error" message={imageError} />}
+            </div>
+          </fieldset>
+        </div>
+
+        <div hidden={step !== 2} data-product-step="2">
+          <fieldset disabled={busy} className="ingredient-create-fields">
+            <h3 tabIndex={-1} style={{ margin: 0 }}>
+              3. Select received ingredients
+            </h3>
+            <p className="ingredient-help" style={{ margin: 0 }}>
+              Choose received ingredients and the amount to use. Remaining stock updates
+              automatically; ingredient evidence is optional.
+            </p>
+            {stockLoading && (
+              <LoadingIndicator page layout="table" label="Reading ingredient stock…" />
+            )}
+            <AsyncFieldStatus
+              loadError={stockError}
+              onRetry={() => retryStock((attempt) => attempt + 1)}
+            />
+            {!stockLoading && !stockError && ingredients.length === 0 ? (
+              <Alert
+                type="warning"
+                message="No received ingredient stock is available here. Confirm receipt of a Supplier-approved request at this location first. Ingredient evidence is optional."
+              />
+            ) : (
+              <div className="grid gap-3">
+                {ingredients.map((ingredient) => {
+                  const selection = selections.find(
+                    (entry) => entry.ingredient.batchId === ingredient.batchId,
+                  );
+                  const batchLabel = names[ingredient.batchId] ?? shortChainId(ingredient.batchId);
+                  return (
+                    <div
+                      key={ingredient.batchId}
+                      className="grid grid-cols-1 md:grid-cols-2 items-start gap-3 rounded-xl border border-solid border-ws-border bg-ws-surface p-4"
+                    >
+                      <div className="grid gap-1">
+                        <label className="flex items-center gap-2 font-semibold text-ws-text cursor-pointer">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${batchLabel}`}
+                            disabled={
+                              busy ||
+                              !productionLocation ||
+                              BigInt(ingredient.availableQuantity) === 0n
+                            }
+                            checked={!!selected[ingredient.batchId]}
+                            onChange={(event) =>
+                              setSelected((current) => ({
+                                ...current,
+                                [ingredient.batchId]: event.target.checked,
+                              }))
+                            }
+                          />
+                          <span>{batchLabel}</span>
+                        </label>
+                        <div className="ingredient-help">
+                          {ingredient.supplierName ?? 'Verified Supplier'} ·{' '}
+                          {ingredient.availableQuantity} {ingredient.unit} received and available
+                        </div>
+                        {selected[ingredient.batchId] && (
+                          <p aria-live="polite" className="ingredient-help m-0 font-medium">
+                            Remaining after production:{' '}
+                            {selection?.quantity && !selection.error
+                              ? `${BigInt(ingredient.availableQuantity) - BigInt(selection.quantity)} ${ingredient.unit}`
+                              : 'Enter a valid amount'}
+                          </p>
+                        )}
                       </div>
                       {selected[ingredient.batchId] && (
-                        <p aria-live="polite">
-                          Remaining after production:{' '}
-                          {selection?.quantity && !selection.error
-                            ? `${BigInt(ingredient.availableQuantity) - BigInt(selection.quantity)} ${ingredient.unit}`
-                            : 'Enter a valid amount'}
-                        </p>
+                        <div className="grid gap-2">
+                          <SelectField
+                            label={`Ingredient unit for ${batchLabel}`}
+                            value={ingredientUnits[ingredient.batchId] ?? ingredient.unit}
+                            onChange={(value) =>
+                              setIngredientUnits((current) => ({
+                                ...current,
+                                [ingredient.batchId]: value,
+                              }))
+                            }
+                            options={ingredientUnitOptions(ingredient.unit)}
+                          />
+                          <Input
+                            label={`Quantity to use for ${batchLabel}`}
+                            value={amounts[ingredient.batchId] ?? ''}
+                            inputMode="decimal"
+                            maxLength={46}
+                            error={amounts[ingredient.batchId] ? selection?.error : undefined}
+                            onChange={(value) =>
+                              setAmounts((current) => ({ ...current, [ingredient.batchId]: value }))
+                            }
+                          />
+                        </div>
                       )}
                     </div>
-                    {selected[ingredient.batchId] && (
-                      <div className="grid gap-[8px]">
-                        <SelectField
-                          label={`Ingredient unit for ${names[ingredient.batchId] ?? shortChainId(ingredient.batchId)}`}
-                          value={ingredientUnits[ingredient.batchId] ?? ingredient.unit}
-                          onChange={(value) =>
-                            setIngredientUnits((current) => ({
-                              ...current,
-                              [ingredient.batchId]: value,
-                            }))
-                          }
-                          options={ingredientUnitOptions(ingredient.unit)}
-                        />
-                        <Input
-                          label={`Quantity to use for ${names[ingredient.batchId] ?? shortChainId(ingredient.batchId)}`}
-                          value={amounts[ingredient.batchId] ?? ''}
-                          inputMode="decimal"
-                          maxLength={46}
-                          error={amounts[ingredient.batchId] ? selection?.error : undefined}
-                          onChange={(value) =>
-                            setAmounts((current) => ({ ...current, [ingredient.batchId]: value }))
-                          }
-                        />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          <div style={{ marginTop: 14 }}>
+                  );
+                })}
+              </div>
+            )}
             <Alert
               type="info"
-              message="Private product metadata is encrypted off chain. The contract receives only the metadata hash, encrypted content reference, quantities, dates, and accepted ingredient links."
+              message="Private product details stay encrypted. Only quantities, dates, production location, and ingredient links are recorded on the ledger."
             />
-          </div>
-        </Card>
-      </div>
-      <div hidden={step !== 3} data-product-step="3">
-        <Card>
-          <h3 tabIndex={-1}>4. Review and create</h3>
-          <div className="ingredient-photo-review">
-            <div>
-              <span className="ingredient-photo-review__label">Product image</span>
-              {imagePreview && imageFile ? (
-                <>
-                  <img src={imagePreview} alt="Product image review preview" />
-                  <span className="ingredient-photo-review__filename" title={imageFile.name}>
-                    {imageFile.name}
+          </fieldset>
+        </div>
+
+        <div hidden={step !== 3} data-product-step="3">
+          <div className="ingredient-create-review">
+            <h3 tabIndex={-1} style={{ margin: 0 }}>
+              4. Review and create
+            </h3>
+            <section className="ingredient-review-section" aria-labelledby="product-review-heading">
+              <header className="ingredient-review-heading">
+                <h3 id="product-review-heading">Product details</h3>
+                <Btn variant="ghost" size="sm" disabled={busy} onClick={() => navigateStep(0)}>
+                  Edit product details
+                </Btn>
+              </header>
+              <dl className="workspace-review-grid">
+                <div>
+                  <dt>Product</dt>
+                  <dd>{productName || 'Not entered'}</dd>
+                </div>
+                <div>
+                  <dt>Batch reference</dt>
+                  <dd>{batchReference || 'Not entered'}</dd>
+                </div>
+                <div>
+                  <dt>Output</dt>
+                  <dd>
+                    {quantity && unit
+                      ? `${quantity} ${unit === 'each' ? 'units' : unit}`
+                      : 'Not entered'}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Production date</dt>
+                  <dd>{producedAt ? formatReviewDate(producedAt) : 'Not entered'}</dd>
+                </div>
+                <div>
+                  <dt>Expiry</dt>
+                  <dd>{expiresAt ? formatReviewDate(expiresAt) : 'Not entered'}</dd>
+                </div>
+              </dl>
+            </section>
+
+            <section
+              className="ingredient-review-section"
+              aria-labelledby="presentation-review-heading"
+            >
+              <header className="ingredient-review-heading">
+                <h3 id="presentation-review-heading">Production &amp; listing</h3>
+                <Btn variant="ghost" size="sm" disabled={busy} onClick={() => navigateStep(1)}>
+                  Edit presentation
+                </Btn>
+              </header>
+              <dl className="workspace-review-grid">
+                <div>
+                  <dt>Production location</dt>
+                  <dd>
+                    {locations.find((entry) => entry.location === productionLocation)?.label ??
+                      'Not selected'}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Category</dt>
+                  <dd>{category || 'Not provided'}</dd>
+                </div>
+                <div>
+                  <dt>Country of manufacture</dt>
+                  <dd>{origin || 'Not provided'}</dd>
+                </div>
+                <div>
+                  <dt>Indicative price</dt>
+                  <dd>
+                    {price ? `${currency} ${Number(price).toFixed(2)} / ${unit}` : 'Not provided'}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Description</dt>
+                  <dd>{description || 'Not provided'}</dd>
+                </div>
+              </dl>
+              <div className="ingredient-listing-upload">
+                <span className="ingredient-help">Product image</span>
+                {imagePreview && imageFile ? (
+                  <div className="ingredient-image-selection">
+                    <img
+                      src={imagePreview}
+                      alt="Product image review preview"
+                      className="ingredient-create-image"
+                    />
+                    <div className="ingredient-image-file">
+                      <strong className="ingredient-photo-review__filename" title={imageFile.name}>
+                        {imageFile.name}
+                      </strong>
+                      <small className="ingredient-help">
+                        {(imageFile.size / 1024).toFixed(1)} KB
+                      </small>
+                    </div>
+                  </div>
+                ) : (
+                  <span className="ingredient-photo-review__empty ingredient-help">
+                    No image selected
                   </span>
-                </>
-              ) : (
-                <span className="ingredient-photo-review__empty">No image selected</span>
-              )}
-            </div>
-            <Btn variant="outline" size="sm" disabled={busy} onClick={() => navigateStep(1)}>
-              {imageFile ? 'Change image' : 'Add image'}
-            </Btn>
+                )}
+              </div>
+            </section>
+
+            <section
+              className="ingredient-review-section"
+              aria-labelledby="ingredients-review-heading"
+            >
+              <header className="ingredient-review-heading">
+                <h3 id="ingredients-review-heading">Ingredients used</h3>
+                <Btn variant="ghost" size="sm" disabled={busy} onClick={() => navigateStep(2)}>
+                  Edit ingredients
+                </Btn>
+              </header>
+              <dl className="workspace-review-grid">
+                {links.length ? (
+                  links.map((link) => {
+                    const ingredient = ingredients.find((item) => item.batchId === link.batchId);
+                    return (
+                      <div key={link.batchId}>
+                        <dt>{names[link.batchId] ?? shortChainId(link.batchId)}</dt>
+                        <dd>
+                          {link.quantity} {ingredient?.unit ?? ''}
+                        </dd>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div>
+                    <dt>Ingredient batches</dt>
+                    <dd>None selected</dd>
+                  </div>
+                )}
+              </dl>
+            </section>
+
+            <section className="ingredient-confirm" aria-labelledby="product-confirm-title">
+              <h3 id="product-confirm-title">Before you create</h3>
+              <p className="ingredient-confirm__summary">
+                <strong>{productName || 'Product'}</strong> · batch {batchReference || '—'} ·{' '}
+                {quantity || '0'} {unit || 'unit'} · {links.length}{' '}
+                {links.length === 1 ? 'ingredient' : 'ingredients'}
+              </p>
+              <ul>
+                <li>
+                  Batch details, dates, production location, and ingredient links are recorded
+                  permanently and cannot be edited later.
+                </li>
+                <li>
+                  Creating the batch opens MetaMask to confirm the batch and register its product
+                  credential. Adding a photo is a separate optional step.
+                </li>
+              </ul>
+            </section>
+
+            {statusMessage && (
+              <div className="ingredient-registration-status" role="status" aria-live="polite">
+                {busy && (
+                  <LoaderCircle size={18} className="animate-spin shrink-0" aria-hidden="true" />
+                )}
+                <span>{statusMessage}</span>
+              </div>
+            )}
           </div>
-          <dl className="workspace-record-facts">
-            <div>
-              <dt>Product</dt>
-              <dd>{productName || 'Not entered'}</dd>
-            </div>
-            <div>
-              <dt>Batch reference</dt>
-              <dd>{batchReference || 'Not entered'}</dd>
-            </div>
-            <div>
-              <dt>Category</dt>
-              <dd>{category || 'Not provided'}</dd>
-            </div>
-            <div>
-              <dt>Description</dt>
-              <dd>{description || 'Not provided'}</dd>
-            </div>
-            <div>
-              <dt>Country of manufacture</dt>
-              <dd>{origin || 'Not provided'}</dd>
-            </div>
-            <div>
-              <dt>Output</dt>
-              <dd>
-                {quantity && unit
-                  ? `${quantity} ${unit === 'each' ? 'units' : unit}`
-                  : 'Not entered'}
-              </dd>
-            </div>
-            <div>
-              <dt>Indicative price</dt>
-              <dd>
-                {price ? `${currency} ${Number(price).toFixed(2)} / ${unit}` : 'Not provided'}
-              </dd>
-            </div>
-            <div>
-              <dt>Ingredient batches</dt>
-              <dd>
-                {links.length
-                  ? links
-                      .map(
-                        (link) =>
-                          `${names[link.batchId] ?? shortChainId(link.batchId)} — ${link.quantity} ${ingredients.find((item) => item.batchId === link.batchId)?.unit ?? ''}`,
-                      )
-                      .join(', ')
-                  : 'None selected'}
-              </dd>
-            </div>
-            <div>
-              <dt>Production location</dt>
-              <dd>
-                {locations.find((entry) => entry.location === productionLocation)?.label ??
-                  'Not selected'}
-              </dd>
-            </div>
-            <div>
-              <dt>Production date</dt>
-              <dd>{producedAt || 'Not entered'}</dd>
-            </div>
-            <div>
-              <dt>Expiry</dt>
-              <dd>{expiresAt || 'Not entered'}</dd>
-            </div>
-          </dl>
-          <div className="action-row">
-            <Btn variant="ghost" onClick={() => navigateStep(0)}>
-              Edit product details
+        </div>
+
+        <div className="ingredient-create-actions">
+          {step > 0 && (
+            <Btn
+              variant="outline"
+              icon={<ArrowLeft size={16} aria-hidden="true" />}
+              disabled={busy}
+              onClick={() => navigateStep(step - 1)}
+            >
+              Back
             </Btn>
-            <Btn variant="ghost" onClick={() => navigateStep(1)}>
-              Edit presentation
+          )}
+          {step < 3 ? (
+            <Btn
+              disabled={
+                busy ||
+                (step === 1 && (locationsLoading || !!locationsError)) ||
+                (step === 2 && (stockLoading || !!stockError))
+              }
+              onClick={() => navigateStep(step + 1)}
+            >
+              Next <ArrowRight size={16} aria-hidden="true" />
             </Btn>
-            <Btn variant="ghost" onClick={() => navigateStep(2)}>
-              Edit ingredients
-            </Btn>
-          </div>
-          <div className="action-row">
-            <Btn disabled={busy} style={{ marginLeft: 'auto' }} onClick={() => void submit()}>
+          ) : (
+            <Btn disabled={busy} onClick={() => void submit()}>
               {busy ? 'Confirming product…' : 'Create product batch'}
             </Btn>
-          </div>
-        </Card>
-      </div>
-      <div className="action-row">
-        {step > 0 && (
-          <Btn variant="outline" disabled={busy} onClick={() => navigateStep(step - 1)}>
-            Back
-          </Btn>
-        )}
-        {step < 3 && (
-          <Btn
-            disabled={
-              busy ||
-              (step === 1 && (locationsLoading || !!locationsError)) ||
-              (step === 2 && (stockLoading || !!stockError))
-            }
-            style={{ marginLeft: 'auto' }}
-            onClick={() => navigateStep(step + 1)}
-          >
-            Next
-          </Btn>
-        )}
-      </div>
+          )}
+        </div>
+      </Card>
     </div>
   );
+}
+
+function formatReviewDate(value: string) {
+  const date = new Date(`${value.slice(0, 10)}T00:00:00Z`);
+  return Number.isNaN(date.getTime())
+    ? value || 'Unavailable'
+    : new Intl.DateTimeFormat('en-GB', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }).format(date);
 }

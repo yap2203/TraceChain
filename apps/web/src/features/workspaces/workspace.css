@@ -3713,10 +3713,58 @@
   margin: 0;
 }
 
+.product-success__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.product-success__hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--c-border);
+}
+
+.product-success__hero-meta {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.product-success__hero-meta h3 {
+  margin: 0;
+}
+
+.product-success__hero-sub {
+  margin: 0;
+  color: var(--c-text2);
+  font-size: var(--text-body);
+  overflow-wrap: anywhere;
+}
+
+.product-success__hero-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  color: var(--c-text);
+  font-size: var(--text-value);
+  font-weight: 600;
+}
+
 .product-success__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 10px;
+}
+
+.product-success__actions > :last-child {
+  margin-left: auto;
 }
 
 .product-success > h2 {
