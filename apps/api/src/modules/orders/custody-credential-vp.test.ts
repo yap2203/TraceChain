@@ -1864,4 +1864,35 @@ describe('CustodyCredentialVpService', () => {
       await rm(restartRoot, { recursive: true, force: true });
     }
   });
+
+  it('fails closed when credentials.getCredential rejects during INGREDIENT_BATCH verification instead of falling back to local records', async () => {
+    const f = await createFixture();
+    const req = await f.service.createRequest('distributor', {
+      resourceType: 'ORDER',
+      resourceId: ORDER_ID,
+      holderWallet: supplierWallet.address,
+      credentialKind: 'INGREDIENT_BATCH',
+      batchId: BATCH_ID,
+      purpose: 'Verify ingredient fail-closed on getCredential RPC failure',
+      requestedClaims: ['countryOfOrigin'],
+    });
+    f.applyTx(distributorWallet.address, req.transaction);
+    const material = await f.service.getMaterial('supplier', req.requestId);
+    const vp = await signWalletPresentation(supplierWallet, material.sdJwt, material.walletContext);
+    const resp = await f.service.respond('supplier', req.requestId, vp);
+    f.applyTx(supplierWallet.address, resp.transaction);
+
+    const prevRead = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (c: string, m: string, args: unknown[] = []) => {
+      if (c === 'credentials' && m === 'getCredential') {
+        throw new Error('RPC timeout');
+      }
+      return prevRead(c, m, args);
+    });
+
+    const result = await f.service.verify('distributor', req.requestId);
+    expect(result.status).toBe('VERIFICATION_FAILED');
+    expect(result.reason).toBe('Ingredient credential verification is temporarily unavailable.');
+    expect((result as { transaction?: unknown }).transaction).toBeUndefined();
+  });
 });

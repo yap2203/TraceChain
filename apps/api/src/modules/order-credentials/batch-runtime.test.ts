@@ -661,3 +661,24 @@ it('reuses the prepared product batch credential on identical unchanged draft re
   expect(second).toEqual(first);
   expect(f.content.encryptAndStore).toHaveBeenCalledTimes(1);
 });
+
+it('deduplicates simultaneous identical prepareProductDraft calls to a single signing and upload', async () => {
+  const f = fixture();
+  const draftInput = {
+    batchId,
+    batchReference: 'PROD-CONCURRENT-001',
+    productName: 'Chocolate',
+    quantity: '123',
+    unit: 'each',
+    producedAt: now - 10,
+    expiresAt: now + 1000,
+    ingredientLinks: [{ batchId: id('ing'), quantity: '10' }],
+    presentation: { category: 'Snacks' },
+  };
+  const [first, second] = await Promise.all([
+    f.runtime.prepareProductDraft(maker.address, draftInput),
+    f.runtime.prepareProductDraft(maker.address, draftInput),
+  ]);
+  expect(second).toEqual(first);
+  expect(f.content.encryptAndStore).toHaveBeenCalledTimes(1);
+});

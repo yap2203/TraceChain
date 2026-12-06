@@ -1840,20 +1840,37 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         return { valid: false, revoked: true, reason: 'Ingredient credential is revoked.' };
       }
 
-      const registered = await this.dependencies.gateway
-        .read('credentials', 'getCredential', [credentialId])
-        .catch(() => undefined);
+      let registered: Record<string, unknown> | undefined;
+      try {
+        registered = await this.dependencies.gateway.read('credentials', 'getCredential', [
+          credentialId,
+        ]);
+      } catch {
+        return {
+          valid: false,
+          reason: 'Ingredient credential verification is temporarily unavailable.',
+        };
+      }
       if (
-        registered &&
-        ((registered.issuer &&
+        !registered ||
+        typeof registered.credentialHash !== 'string' ||
+        same(registered.credentialHash, ZeroHash)
+      ) {
+        return {
+          valid: false,
+          reason: 'Ingredient credential verification is temporarily unavailable.',
+        };
+      }
+      if (
+        (registered.issuer &&
           !same(String(registered.issuer), ZeroAddress) &&
           !same(String(registered.issuer), String(batch.supplier))) ||
-          (registered.subject &&
-            !same(String(registered.subject), ZeroAddress) &&
-            !same(String(registered.subject), String(batch.supplier))) ||
-          (registered.credentialType !== undefined &&
-            Number(registered.credentialType) !== 0 &&
-            Number(registered.credentialType) !== 2))
+        (registered.subject &&
+          !same(String(registered.subject), ZeroAddress) &&
+          !same(String(registered.subject), String(batch.supplier))) ||
+        (registered.credentialType !== undefined &&
+          Number(registered.credentialType) !== 0 &&
+          Number(registered.credentialType) !== 2)
       ) {
         return {
           valid: false,
@@ -1906,11 +1923,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
           reason: 'Stored ingredient credential is missing or not an SD-JWT.',
         };
       }
-      if (
-        registered?.credentialHash &&
-        !same(String(registered.credentialHash), ZeroHash) &&
-        !same(sha256(registeredSdJwt), String(registered.credentialHash))
-      ) {
+      if (!same(sha256(registeredSdJwt), String(registered.credentialHash))) {
         return {
           valid: false,
           reason: 'Stored ingredient credential hash does not match on-chain commitment.',
@@ -2029,29 +2042,42 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
           reason: 'Product batch credential is revoked or no longer valid on-chain.',
         };
       }
-      const registered = await this.dependencies.gateway
-        .read('credentials', 'getCredential', [credentialId])
-        .catch(() => undefined);
+      let registered: Record<string, unknown> | undefined;
+      try {
+        registered = await this.dependencies.gateway.read('credentials', 'getCredential', [
+          credentialId,
+        ]);
+      } catch {
+        return {
+          valid: false,
+          reason: 'Product batch credential verification is temporarily unavailable.',
+        };
+      }
+      if (!registered) {
+        return {
+          valid: false,
+          reason: 'Product batch credential verification is temporarily unavailable.',
+        };
+      }
       if (
-        registered &&
-        ((registered.issuer &&
+        (registered.issuer &&
           !same(String(registered.issuer), ZeroAddress) &&
           !same(String(registered.issuer), String(product.manufacturer))) ||
-          (registered.subject &&
-            !same(String(registered.subject), ZeroAddress) &&
-            !same(String(registered.subject), String(product.manufacturer))) ||
-          (registered.credentialType !== undefined &&
-            Number(registered.credentialType) !== 0 &&
-            Number(registered.credentialType) !== 4) ||
-          (registered.credentialHash &&
-            !same(String(registered.credentialHash), ZeroHash) &&
-            typeof batchCredential.credentialHash === 'string' &&
-            !same(String(registered.credentialHash), batchCredential.credentialHash)) ||
-          (typeof registered.encryptedCid === 'string' &&
-            registered.encryptedCid &&
-            typeof batchCredential.encryptedCredentialCid === 'string' &&
-            batchCredential.encryptedCredentialCid &&
-            registered.encryptedCid !== batchCredential.encryptedCredentialCid))
+        (registered.subject &&
+          !same(String(registered.subject), ZeroAddress) &&
+          !same(String(registered.subject), String(product.manufacturer))) ||
+        (registered.credentialType !== undefined &&
+          Number(registered.credentialType) !== 0 &&
+          Number(registered.credentialType) !== 4) ||
+        (registered.credentialHash &&
+          !same(String(registered.credentialHash), ZeroHash) &&
+          typeof batchCredential.credentialHash === 'string' &&
+          !same(String(registered.credentialHash), batchCredential.credentialHash)) ||
+        (typeof registered.encryptedCid === 'string' &&
+          registered.encryptedCid &&
+          typeof batchCredential.encryptedCredentialCid === 'string' &&
+          batchCredential.encryptedCredentialCid &&
+          registered.encryptedCid !== batchCredential.encryptedCredentialCid)
       ) {
         return {
           valid: false,
