@@ -14,13 +14,6 @@ const claims = z
   .array(z.enum(PRODUCT_SELECTIVE_CLAIMS as [string, ...string[]]))
   .max(PRODUCT_SELECTIVE_CLAIMS.length)
   .default([]);
-const grantRequest = z
-  .object({
-    claims: z
-      .array(z.enum(PRODUCT_SELECTIVE_CLAIMS as [string, ...string[]]))
-      .max(PRODUCT_SELECTIVE_CLAIMS.length),
-  })
-  .strict();
 const wallet = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const createRequest = z
   .object({
@@ -53,28 +46,21 @@ export function createProductCredentialRouter(
     message: 'The Product Credential service is unavailable. Retry.',
   };
   return createOrderCredentialRouter(resolve, cookieName, unavailable, (router, handle) => {
-    const order = (request: Request) => reference.parse(request.params.orderId);
-    router.get(
-      '/:orderId/access-grant',
-      handle((request, session) => resolve().accessGrant(session, order(request))),
-    );
-    router.post(
-      '/:orderId/access-grant',
-      handle((request, session) =>
-        resolve().saveAccessGrant(session, order(request), grantRequest.parse(request.body).claims),
-      ),
-    );
-    router.post(
-      '/:orderId/access-grant/revoke',
-      handle((request, session) => {
-        noBody.parse(request.body ?? {});
-        return resolve().revokeAccessGrant(session, order(request));
-      }),
-    );
-    router.get(
-      '/:orderId/shared',
-      handle((request, session) => resolve().shared(session, order(request))),
-    );
+    const retiredGrant = (
+      _request: Request,
+      response: { status: (code: number) => { json: (body: unknown) => void } },
+    ) =>
+      response.status(410).json({
+        error: {
+          code: 'CARRIER_ACCESS_GRANT_RETIRED',
+          message:
+            'Carrier access grants have been retired. Use the Verifiable Presentation request and verification flow instead.',
+        },
+      });
+    router.get('/:orderId/access-grant', retiredGrant);
+    router.post('/:orderId/access-grant', retiredGrant);
+    router.post('/:orderId/access-grant/revoke', retiredGrant);
+    router.get('/:orderId/shared', retiredGrant);
     if (presentations) {
       const base = '/presentation-requests';
       const key = (request: Request) => reference.parse(request.params.requestId);

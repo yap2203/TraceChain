@@ -1,12 +1,8 @@
-import { randomUUID } from 'node:crypto';
-
 import { CompanyRole } from '@tracechain/shared';
 import {
   createOrGetManufacturerIssuerDid,
   findManufacturerIssuerDid,
   issueProductSdJwt,
-  presentProductSdJwt,
-  PRODUCT_SELECTIVE_CLAIMS,
   productQualitySchema,
   verifyIssuedProductSdJwt,
   type DisclosedProductClaims,
@@ -14,10 +10,8 @@ import {
 } from '@tracechain/ssi';
 import { decodeBytes32String, getAddress, id } from 'ethers';
 
-import { assertAuthorizationAvailable } from '../auth/auth.service.js';
 import type { OrderCredentialRecord } from '../order-credentials/order-credential.repository.js';
 import {
-  chainStatus,
   matchesOrderCredential,
   OrderCredentialError,
   OrderCredentialService,
@@ -31,7 +25,7 @@ import {
 import type { ChainRecord } from '../orders/orders.gateway.js';
 import type { ProductCredentialReader } from '../orders/orders.service.js';
 import type { ProductionFlowRepository } from '../production-flow/production-flow.repository.js';
-import type { ProductAccessGrant, ProductAccessRepository } from './product-access.repository.js';
+import type { ProductAccessRepository } from './product-access.repository.js';
 import {
   isDeadProductOrder,
   PRODUCT_CREDENTIAL_TYPE,
@@ -57,11 +51,8 @@ type Dependencies = OrderCredentialDependencies<
   ProductCredentialGateway
 > & {
   products: Pick<ProductionFlowRepository, 'findPrivate'>;
-  grants: ProductAccessRepository;
+  grants?: ProductAccessRepository;
 };
-
-/** A Distributor keeps access this long after delivery. */
-const ACCESS_AFTER_DELIVERY = 30 * 24 * 60 * 60;
 
 export class ProductCredentialService
   extends OrderCredentialService<
@@ -224,252 +215,32 @@ export class ProductCredentialService
     };
   }
 
-  /** The order's Manufacturer reads its grant. */
-  async accessGrant(sessionId: string | undefined, orderId: string) {
-    const batch = await this.resolveBatchIfPresent(orderId, { sessionId });
-    if (batch.useBatch)
-      return this.batchRuntime!.grant(sessionId, orderId, undefined, false, batch.resolved);
-    const { gateway, order } = await this.requireIssuer(sessionId, orderId);
-    return this.grantView(gateway, order, orderId);
+  private retiredAccessGrant(): never {
+    throw this.error(
+      'CARRIER_ACCESS_GRANT_RETIRED',
+      'Carrier access grants have been retired. Use the Verifiable Presentation request and verification flow instead.',
+      410,
+    );
   }
 
-  /** Creates or replaces the grant for the carrier the chain currently assigns. */
-  async saveAccessGrant(sessionId: string | undefined, orderId: string, claims: string[]) {
-    const batch = await this.resolveBatchIfPresent(orderId, { sessionId });
-    if (batch.useBatch)
-      return this.batchRuntime!.grant(sessionId, orderId, claims, false, batch.resolved);
-    const { gateway, order, actor } = await this.requireIssuer(sessionId, orderId);
-    const key = this.key(orderId);
-    await this.serial(`grant:${key}`, async () => {
-      const record = await this.registeredRecord(gateway, order, orderId);
-      if (!record)
-        throw this.error(
-          'PRODUCT_CREDENTIAL_NOT_REGISTERED',
-          'Register the Product Credential before sharing it.',
-        );
-      const carrier = this.carrier(order);
-      if (!carrier)
-        throw this.error(
-          'DISTRIBUTOR_NOT_ASSIGNED',
-          'Access needs an assigned Distributor, from assignment until 30 days after delivery.',
-        );
-      if (!(await gateway.isActiveDistributor(carrier)))
-        throw this.error(
-          'DISTRIBUTOR_NOT_AUTHORIZED',
-          'The assigned Distributor is not currently authorized, so access cannot be granted.',
-        );
-      const assignment = await gateway.assignment(orderId);
-      if (!assignment || !same(assignment.distributor, carrier))
-        throw this.error(
-          'ASSIGNMENT_NOT_CONFIRMED',
-          'The Distributor assignment is not confirmed yet. Retry shortly.',
-        );
-      const now = this.now();
-      await this.storeGrant(key, {
-        version: 1,
-        grantId: randomUUID(),
-        grantorWallet: actor,
-        granteeWallet: getAddress(carrier),
-        orderId: orderId.toLowerCase(),
-        credentialId: record.credentialId,
-        assignment: assignment.marker,
-        claims: PRODUCT_SELECTIVE_CLAIMS.filter(
-          // A quantity without its unit is ambiguous, so both are always shared.
-          (claim) => claim === 'quantity' || claim === 'unit' || claims.includes(claim),
-        ),
-        revokedAt: null,
-        createdAt: now,
-        updatedAt: now,
-      });
-    });
-    return this.grantView(gateway, order, orderId);
+  /** Retired: carrier access grants are replaced by the Verifiable Presentation flow. */
+  async accessGrant(_sessionId: string | undefined, _orderId: string) {
+    return this.retiredAccessGrant();
   }
 
-  /** Ends the grant, never the credential. Repeating it keeps the first revocation time. */
-  async revokeAccessGrant(sessionId: string | undefined, orderId: string) {
-    const batch = await this.resolveBatchIfPresent(orderId, { sessionId });
-    if (batch.useBatch)
-      return this.batchRuntime!.grant(sessionId, orderId, undefined, true, batch.resolved);
-    const { gateway, order } = await this.requireIssuer(sessionId, orderId);
-    const key = this.key(orderId);
-    await this.serial(`grant:${key}`, async () => {
-      const grant = (await this.product.grants.list())[key];
-      if (!grant)
-        throw this.error('ACCESS_GRANT_NOT_FOUND', 'There is no access grant to revoke.', 404);
-      if (grant.revokedAt !== null) return;
-      const now = this.now();
-      await this.storeGrant(key, { ...grant, revokedAt: now, updatedAt: now });
-    });
-    return this.grantView(gateway, order, orderId);
+  /** Retired: carrier access grants are replaced by the Verifiable Presentation flow. */
+  async saveAccessGrant(_sessionId: string | undefined, _orderId: string, _claims: string[]) {
+    return this.retiredAccessGrant();
   }
 
-  /** The granted Distributor's view: chosen disclosures only, never the full SD-JWT. */
-  async shared(sessionId: string | undefined, orderId: string) {
-    const batch = await this.resolveBatchIfPresent(orderId, { sessionId, allowGrant: true });
-    if (batch.useBatch) return this.batchRuntime!.shared(sessionId, orderId, batch.resolved);
-    const session = await this.product.authService.getSession(sessionId, {
-      includeCompanyIdentity: false,
-    });
-    assertAuthorizationAvailable(session);
-    if (!session.authenticated || !session.authorizationReady || !session.address)
-      throw this.error(
-        'AUTHORIZATION_REQUIRED',
-        'Sign in with an active authorized company wallet.',
-        403,
-      );
-    if (session.role !== CompanyRole.DISTRIBUTOR)
-      throw this.error('DISTRIBUTOR_REQUIRED', 'Only a Distributor reads shared credentials.', 403);
-    // Wallets the grant does not name get one answer, so it never reveals whether an order exists.
-    const notShared = () =>
-      this.error(
-        'ACCESS_NOT_SHARED',
-        'No Product Credential is shared with your company for this order.',
-        404,
-      );
-    // Said only to the wallet the grant names.
-    const ended = () =>
-      this.error(
-        'ACCESS_ENDED',
-        'Your access to this Product Credential has ended. Ask the Manufacturer if you still need it.',
-        403,
-      );
-    const actor = getAddress(session.address);
-    const key = this.key(orderId);
-    // Checked before any chain read: strangers cannot probe orders.
-    const grant = (await this.product.grants.list())[key];
-    if (!grant || !same(grant.granteeWallet, actor)) throw notShared();
-    if (grant.revokedAt !== null) throw ended();
-    const gateway = this.product.gateway();
-    await gateway.assertDeployment();
-    const order = await gateway.productOrder(orderId, await gateway.order(orderId));
-    const record = (await this.product.repository.list())[key];
-    if (!order || !record || !(await this.grantActive(gateway, order, record, grant)))
-      throw ended();
-    const chain = await gateway.credential(record.credentialId);
-    if (!chain || !this.isOurs(chain, record, order.order)) throw ended();
-    const full = await this.verifyRegistered(orderId, order, record, chain);
-    return {
-      orderId,
-      productBatchId: order.batchId,
-      status: chainStatus(chain.status),
-      expired: record.expiresAt <= this.now(),
-      validUntil: record.expiresAt,
-      ...(await gateway.productState(order.batchId)),
-      verification: full.verification,
-      ...(full.claims
-        ? { credential: await this.partialCredential(orderId, order, record, grant, full.sdJwt) }
-        : {}),
-    };
+  /** Retired: carrier access grants are replaced by the Verifiable Presentation flow. */
+  async revokeAccessGrant(_sessionId: string | undefined, _orderId: string) {
+    return this.retiredAccessGrant();
   }
 
-  private async partialCredential(
-    orderId: string,
-    order: ChainProductOrder,
-    record: ProductCredentialRecord,
-    grant: ProductAccessGrant,
-    full: string,
-  ) {
-    const agent = await this.agent();
-    const sdJwt = await presentProductSdJwt(agent, full, grant.claims);
-    // Claims come from verifying the partial copy, never from the full one.
-    const claims = await this.verifySigned(agent, sdJwt, {
-      issuerDid: record.issuerDid,
-      ecosystemId: this.ecosystemId(),
-      orderId,
-      batchId: order.batchId,
-      holderWallet: order.order.buyer,
-      now: this.now(),
-    });
-    if (
-      sdJwt.split('~')[0] !== full.split('~')[0] ||
-      PRODUCT_SELECTIVE_CLAIMS.some(
-        (claim) => claims[claim] !== undefined && !grant.claims.includes(claim),
-      )
-    )
-      throw this.error(
-        'ACCESS_DISCLOSURE_FAILED',
-        'The shared fields could not be prepared safely.',
-        503,
-      );
-    return { claims };
-  }
-
-  /** The carrier that may hold access now: assigned, order alive, within the delivery window. */
-  private carrier(order: ChainProductOrder) {
-    const { deliveryStage: stage, deliveredAt } = order;
-    if (stage < 2 || stage > 5 || this.isDead(order, this.now())) return undefined;
-    if (stage === 5 && !(deliveredAt && this.now() <= deliveredAt + ACCESS_AFTER_DELIVERY))
-      return undefined;
-    return order.distributor;
-  }
-
-  /** The one validity rule behind both the Manufacturer's `active` and the Distributor's read. */
-  private async grantActive(
-    gateway: ProductCredentialGateway,
-    order: ChainProductOrder,
-    record: ProductCredentialRecord,
-    grant: ProductAccessGrant,
-  ) {
-    const carrier = this.carrier(order);
-    if (
-      grant.revokedAt !== null ||
-      grant.credentialId !== record.credentialId ||
-      !same(grant.grantorWallet, order.order.seller) ||
-      !carrier ||
-      !same(carrier, grant.granteeWallet) ||
-      !(await gateway.isActiveDistributor(grant.granteeWallet))
-    )
-      return false;
-    const assignment = await gateway.assignment(grant.orderId);
-    return assignment?.marker === grant.assignment && same(assignment.distributor, carrier);
-  }
-
-  private async registeredRecord(
-    gateway: ProductCredentialGateway,
-    order: ChainProductOrder,
-    orderId: string,
-  ) {
-    const record = (await this.product.repository.list())[this.key(orderId)];
-    const chain = record && (await gateway.credential(record.credentialId));
-    return chain &&
-      this.isOurs(chain, record, order.order) &&
-      chainStatus(chain.status) !== 'REVOKED'
-      ? record
-      : undefined;
-  }
-
-  private async grantView(
-    gateway: ProductCredentialGateway,
-    order: ChainProductOrder,
-    orderId: string,
-  ) {
-    const grant = (await this.product.grants.list())[this.key(orderId)];
-    const record = await this.registeredRecord(gateway, order, orderId);
-    return {
-      available: !!record && !!this.carrier(order),
-      assignedDistributorWallet: this.carrier(order) ?? null,
-      grant: grant
-        ? {
-            grantId: grant.grantId,
-            distributorWallet: grant.granteeWallet,
-            claims: grant.claims,
-            active: !!record && (await this.grantActive(gateway, order, record, grant)),
-            revokedAt: grant.revokedAt,
-            credentialExpired: record ? record.expiresAt <= this.now() : false,
-            accessUntil:
-              order.deliveryStage === 5 && order.deliveredAt
-                ? order.deliveredAt + ACCESS_AFTER_DELIVERY
-                : null,
-          }
-        : null,
-    };
-  }
-
-  /** Callers hold the order's grant lock, so the record read here is the one replaced. */
-  private async storeGrant(key: string, grant: ProductAccessGrant) {
-    const current = (await this.product.grants.list())[key];
-    if (current) await this.product.grants.update(key, current.grantId, grant);
-    else await this.product.grants.create(key, grant);
+  /** Retired: carrier access grants are replaced by the Verifiable Presentation flow. */
+  async shared(_sessionId: string | undefined, _orderId: string) {
+    return this.retiredAccessGrant();
   }
 
   /** Signed claims come only from metadata that matches the on-chain hash and batch. */

@@ -24,7 +24,6 @@ import { submitProductionTransaction } from '../production-flow/production-flow.
 import { workspacePath } from '../workspaces/workspace-paths';
 import { PickupPlanPanel } from './PickupPlanPanel';
 import { DeliveryIdentityPanel } from './DeliveryIdentityPanel';
-import { SharedProductDetails } from './ProductAccessGrant';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const localTime = (offset = 0) => {
@@ -448,14 +447,6 @@ export function ProductDeliveryPanel({
           instruction="Attach to these products. Assigned Distributor scans before confirming pickup; Retailer scans the final shipment label on arrival."
         />
       )}
-      {carrier && (
-        <SharedProductDetails
-          compact={embedded}
-          key={order.orderId}
-          orderId={order.orderId}
-          revision={order}
-        />
-      )}
       {carrier && stage === 2 && (
         <div className="flex flex-wrap gap-[8px] action-row">
           <Btn
@@ -664,7 +655,7 @@ export function ProductDeliveryPanel({
             : 'Cancel product delivery arrangement'}
         </Btn>
       )}
-      {!hideCredentialPanel && (
+      {(!hideCredentialPanel || carrier) && (
         <CredentialPanelWithModal
           resourceType="ORDER"
           resourceId={order.orderId}
@@ -674,6 +665,12 @@ export function ProductDeliveryPanel({
           panel={order.credentialPanel}
           fallbackCredentials={order.companyCredentials}
           onChanged={onChanged}
+          title={carrier ? 'Shared product details' : undefined}
+          description={
+            carrier
+              ? 'Request and verify specific product credential fields from the Manufacturer. Attachment alone does not disclose private claims.'
+              : undefined
+          }
         />
       )}
       <WorkflowHelp title="When does stock become available?">

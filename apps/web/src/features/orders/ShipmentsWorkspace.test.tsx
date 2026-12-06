@@ -70,7 +70,6 @@ vi.mock('./orders.api', () => ({
   prepareLogistics: mocks.prepare,
   prepareOrder: mocks.prepare,
 }));
-vi.mock('./ProductAccessGrant', () => ({ SharedProductDetails: () => null }));
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: mocks.sign,
   WorkflowRefreshPendingError: class extends Error {},

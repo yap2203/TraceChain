@@ -32,10 +32,6 @@ vi.mock('./ingredient-credential.api', () => ({
 vi.mock('../auth/auth.api', () => ({
   getMyCompanyIdentity: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('./ProductAccessGrant', () => ({
-  ProductAccessGrant: () => null,
-  SharedProductDetails: () => null,
-}));
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: mock.submit,
 }));
@@ -254,6 +250,7 @@ it('reconciles batch-v1 attachmentPending and notifies onResolved once attached'
     />,
   );
   await screen.findByText(/Attached to this order\./);
+  expect(screen.queryByText(/Carrier access|Manage shared fields|Share with carrier/i)).toBeNull();
   expect(onResolved).toHaveBeenLastCalledWith(
     expect.objectContaining({ attached: true, attachmentPending: false }),
   );

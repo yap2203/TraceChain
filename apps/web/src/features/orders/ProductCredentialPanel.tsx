@@ -3,7 +3,6 @@ import { reportError } from '../../components/ui/feedback';
 import { Alert, Badge, Btn, LoadFailed, Modal, TechnicalDetails } from '../workspaces/shared/ui';
 import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
 import { credentialChecks, readable, statusBadge } from './product-claims';
-import { ProductAccessGrant } from './ProductAccessGrant';
 import {
   awaitingConfirmation,
   getProductCredential,
@@ -678,9 +677,6 @@ function OrderCredentialPanel({
           />
         )}
       </CredentialDetails>
-      {kind === 'product' && seller && (
-        <ProductAccessGrant compact={compact} orderId={orderId} revision={revision} />
-      )}
     </section>
   );
 }
@@ -827,9 +823,6 @@ function BatchEvidenceCard({
           />
         </div>
       </details>
-      {kind === 'product' && seller && detail.attached && !failure && (
-        <ProductAccessGrant compact orderId={detail.orderId} revision={revision} />
-      )}
     </section>
   );
 }

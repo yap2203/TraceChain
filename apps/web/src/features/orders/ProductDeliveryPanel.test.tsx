@@ -15,7 +15,6 @@ vi.mock('./orders.api', () => ({
   })),
   savePickupPlan: vi.fn(),
 }));
-vi.mock('./ProductAccessGrant', () => ({ SharedProductDetails: () => null }));
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: m.sign,
 }));
@@ -355,4 +354,57 @@ it('hides Arrange delivery dropdowns for custody-source orders and only offers R
       }),
     ),
   );
+});
+
+it('shows VP-based Shared product details for the assigned Distributor without old grant controls', () => {
+  render(
+    <ProductDeliveryPanel
+      data={{
+        actor: distributor,
+        role: 'DISTRIBUTOR',
+        catalogue: [],
+        locations: [],
+        orders: [],
+        shipments: [],
+        logistics: { warehouses: [], positions: [], productStock: [], shipments: [] },
+      }}
+      order={{
+        orderId,
+        seller: manufacturer,
+        buyer: retailer,
+        proposedBatch: 'product',
+        decision: { status: '1' },
+        productDelivery: {
+          mode: '2',
+          stage: '3',
+          distributor,
+          fromLocation: 'warehouse',
+          toLocation: 'shop',
+        },
+        credentialPanel: {
+          counts: { attached: 1, pendingVp: 0, verified: 0 },
+          items: [
+            {
+              id: 'product:product',
+              credentialKind: 'PRODUCT_BATCH',
+              label: 'Product Batch Credential',
+              holderWallet: manufacturer,
+              holderRole: 'MANUFACTURER',
+              mandatory: true,
+              attached: true,
+              credentialId: '0x' + 'aa'.repeat(32),
+              attachmentStatus: 'ACTIVE',
+              vpStatus: 'NOT_REQUESTED',
+              canRequestVp: true,
+            },
+          ],
+        },
+      }}
+      item={{ kind: '2', name: 'Actual product', unit: 'each', batches: ['product'] }}
+      onChanged={vi.fn().mockResolvedValue(undefined)}
+    />,
+  );
+  expect(screen.getByText('Shared product details')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Request VP' })).toBeTruthy();
+  expect(screen.queryByText(/Share with carrier|Manage shared fields|Revoke access/i)).toBeNull();
 });

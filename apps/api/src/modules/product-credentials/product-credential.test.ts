@@ -1310,9 +1310,7 @@ describe('Product Credential presentation', () => {
   });
 });
 
-describe('Distributor access grant', () => {
-  const DAY = 24 * 60 * 60;
-  const now = () => Math.floor(Date.now() / 1000);
+describe('Retired carrier access grant endpoints', () => {
   const get = (who: string, path: string) =>
     request(app).get(`/api/product-credentials/${path}`).set('Cookie', `session=${who}`);
   const post = (who: string, path: string, body: object = {}) =>
@@ -1320,256 +1318,26 @@ describe('Distributor access grant', () => {
       .post(`/api/product-credentials/${path}`)
       .set('Cookie', `session=${who}`)
       .send(body);
-  const grantPath = `${orderId}/access-grant`;
-  const save = (claims: string[] = [], who = 'seller') => post(who, grantPath, { claims });
-  const shared = (who = 'carrier', order = orderId) => get(who, `${order}/shared`);
-  const refused = async (code = 'ACCESS_ENDED', who = 'carrier', order = orderId) => {
-    const status = code === 'ACCESS_ENDED' ? 403 : 404;
-    expect((await shared(who, order).expect(status)).body.error.code).toBe(code);
-  };
 
-  /** ProductDeliveryChanged as the contract emits it; mode 1 is the direct carrier. */
-  const changed = (stage: number, distributor = chain.state.distributor) => {
-    const events = chain.state.events as Array<Record<string, unknown>>;
-    Object.assign(chain.state, { stage, distributor });
-    events.push({
-      orderId,
-      distributor,
-      mode: '1',
-      stage: String(stage),
-      transactionHash: id(`tx-${events.length}`),
-    });
-  };
-  const assign = (distributor = carrier) => changed(2, distributor);
-
-  async function assigned() {
-    const prepared = (await prepare().expect(200)).body;
-    chain.register(prepared.transaction);
-    assign();
-    changed(3);
-    return prepared.credentialId as string;
-  }
-
-  it('shows nothing before a grant, then only the chosen disclosures', async () => {
-    await assigned();
-    expect((await get('seller', grantPath).expect(200)).body).toEqual({
-      available: true,
-      assignedDistributorWallet: carrier,
-      grant: null,
-    });
-    await refused('ACCESS_NOT_SHARED');
-    const saved = (await save().expect(200)).body;
-    expect(saved).toMatchObject({
-      available: true,
-      grant: {
-        distributorWallet: carrier,
-        claims: ['quantity', 'unit'],
-        active: true,
-        revokedAt: null,
-      },
-    });
-
-    const response = await shared().expect(200);
-    expect(response.body).toMatchObject({
-      orderId,
-      productBatchId: batchId,
-      status: 'REGISTERED',
-      verification: {
-        verified: true,
-        checks: {
-          hashMatches: true,
-          credentialValid: true,
-          signedClaimsValid: true,
-          orderActive: true,
-        },
-      },
-      credential: { claims: { quantity: '20', unit: 'each' } },
-    });
-    expect(
-      PRODUCT_SELECTIVE_CLAIMS.filter((claim) => claim in response.body.credential.claims),
-    ).toEqual(['quantity', 'unit']);
-
-    const full: string = JSON.parse((await records())[0].encryptedPayload as never).sdJwt;
-    const [issuerPart, ...disclosures] = full.split('~').filter(Boolean);
-    expect(response.body.credential).not.toHaveProperty('sdJwt');
-    expect(response.text).not.toContain(full);
-    expect(response.text).not.toContain(issuerPart);
-    for (const part of disclosures) expect(response.text).not.toContain(part);
-    for (const value of ['Chocolate bar', 'Factory 1', 'Food', 'BAR-1', id('cocoa')])
-      expect(response.text).not.toContain(value);
-  });
-
-  it('refuses other callers, other orders and wrong roles', async () => {
-    await assigned();
-    await save().expect(200);
-    await refused('ACCESS_NOT_SHARED', 'otherCarrier');
-    await refused('ACCESS_NOT_SHARED', 'carrier', id('another-order'));
-    expect((await shared('nobody').expect(403)).body.error.code).toBe('AUTHORIZATION_REQUIRED');
-    for (const who of ['seller', 'buyer', 'outsider'])
-      expect((await shared(who).expect(403)).body.error.code).toBe('DISTRIBUTOR_REQUIRED');
-    expect((await save([], 'nobody').expect(403)).body.error.code).toBe('AUTHORIZATION_REQUIRED');
-    expect((await save([], 'buyer').expect(403)).body.error.code).toBe('MANUFACTURER_REQUIRED');
-    await save([], 'carrier').expect(404);
-    await save([], 'outsider').expect(404);
-    await get('carrier', grantPath).expect(404);
-    await post('buyer', `${grantPath}/revoke`).expect(403);
-    await save(['orderId']).expect(400);
-    await post('seller', grantPath).expect(400);
-    await post('seller', grantPath, { claims: [], distributorWallet: otherCarrier }).expect(400);
-  });
-
-  it('needs a registered credential and an assigned Distributor', async () => {
-    chain.state.stage = 3;
-    expect((await save().expect(409)).body.error.code).toBe('PRODUCT_CREDENTIAL_NOT_REGISTERED');
-    await assigned();
-    chain.state.stage = 1;
-    expect((await get('seller', grantPath).expect(200)).body.available).toBe(false);
-    expect((await save().expect(409)).body.error.code).toBe('DISTRIBUTOR_NOT_ASSIGNED');
-    expect((await post('seller', `${grantPath}/revoke`).expect(404)).body.error.code).toBe(
-      'ACCESS_GRANT_NOT_FOUND',
-    );
-  });
-
-  it('ends access when the carrier is replaced, cancelled or suspended', async () => {
-    await assigned();
-    await save().expect(200);
-    changed(1);
-    assign(otherCarrier);
-    await refused();
-    // The new carrier has no grant until the Manufacturer saves one.
-    await refused('ACCESS_NOT_SHARED', 'otherCarrier');
-    expect((await get('seller', grantPath).expect(200)).body.grant.active).toBe(false);
-    await save().expect(200);
-    await shared('otherCarrier').expect(200);
-    await refused('ACCESS_NOT_SHARED');
-    for (const change of [{ stage: 6 }, { stage: 1 }, { decision: 2 }, { orderStatus: 3 }]) {
-      const before = { ...chain.state };
-      Object.assign(chain.state, change);
-      await refused('ACCESS_ENDED', 'otherCarrier');
-      Object.assign(chain.state, before);
+  it('returns 410 CARRIER_ACCESS_GRANT_RETIRED on all grant routes and never discloses private claims', async () => {
+    for (const response of [
+      await get('seller', `${orderId}/access-grant`).expect(410),
+      await post('seller', `${orderId}/access-grant`, { claims: ['productName'] }).expect(410),
+      await post('seller', `${orderId}/access-grant/revoke`, {}).expect(410),
+      await get('carrier', `${orderId}/shared`).expect(410),
+    ]) {
+      expect(response.body.error.code).toBe('CARRIER_ACCESS_GRANT_RETIRED');
+      expect(response.body).not.toHaveProperty('credential');
+      expect(response.body).not.toHaveProperty('grant');
     }
-    chain.state.suspended = [otherCarrier];
-    await refused('ACCESS_ENDED', 'otherCarrier');
-  });
-
-  it('does not revive a grant when the same carrier is selected again', async () => {
-    await assigned();
-    await save().expect(200);
-    // A normal accept and dispatch keep the assignment.
-    changed(4);
-    await shared().expect(200);
-    for (const replacements of [[], [otherCarrier]]) {
-      changed(1);
-      for (const other of replacements) {
-        assign(other);
-        changed(1);
-      }
-      // The decline is indexed before any re-selection: no current assignment.
-      chain.state.stage = 2;
-      chain.state.distributor = carrier;
-      await refused();
-      assign();
-      await refused();
-      expect((await get('seller', grantPath).expect(200)).body.grant.active).toBe(false);
-      await save().expect(200);
-      await shared().expect(200);
-    }
-  });
-
-  it('fails closed on an unreadable or lagging event log', async () => {
-    await assigned();
-    await save().expect(200);
-    const events = chain.state.events;
-    chain.state.events = 'down';
-    expect((await shared().expect(503)).body.error.code).toBe('PRODUCT_CREDENTIAL_UNAVAILABLE');
-    await save().expect(503);
-    // Revoking must still work.
-    await post('seller', `${grantPath}/revoke`).expect(200);
-    chain.state.events = [];
-    expect((await save().expect(409)).body.error.code).toBe('ASSIGNMENT_NOT_CONFIRMED');
-    chain.state.events = events;
-    await save().expect(200);
-  });
-
-  it('refuses to grant to an unauthorized Distributor', async () => {
-    await assigned();
-    chain.state.suspended = [carrier];
-    expect((await save().expect(409)).body.error.code).toBe('DISTRIBUTOR_NOT_AUTHORIZED');
-    expect((await get('seller', grantPath).expect(200)).body.grant).toBeNull();
-  });
-
-  it('sends no credential when the stored copy differs from the registered hash', async () => {
-    await assigned();
-    await save().expect(200);
-    const [[key, record]] = Object.entries(await repository.list());
-    const parts = JSON.parse(record.encryptedPayload as never)
-      .sdJwt.split('~')
-      .filter(Boolean);
-    await repository.update(key, record.credentialId, {
-      ...record,
-      encryptedPayload: JSON.stringify({ sdJwt: `${parts.slice(0, -1).join('~')}~` }) as never,
+    await expect(service.accessGrant('seller', orderId)).rejects.toMatchObject({
+      code: 'CARRIER_ACCESS_GRANT_RETIRED',
+      status: 410,
     });
-    const body = (await shared().expect(200)).body;
-    expect(body.verification).toMatchObject({ verified: false, checks: { hashMatches: false } });
-    expect(body).not.toHaveProperty('credential');
-  });
-
-  it('returns checks but no claims for an expired product within 30 days', async () => {
-    await assigned();
-    await save().expect(200);
-    const afterExpiry = later + 2 * 3600;
-    Object.assign(chain.state, { stage: 5, deliveredAt: afterExpiry - DAY });
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(afterExpiry * 1000);
-    try {
-      const body = (await shared().expect(200)).body;
-      expect(body.verification).toMatchObject({
-        verified: false,
-        checks: { hashMatches: true, signedClaimsValid: false, orderActive: true },
-      });
-      expect(body).not.toHaveProperty('credential');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps access for 30 days after delivery only', async () => {
-    await assigned();
-    await save().expect(200);
-    Object.assign(chain.state, { stage: 5, deliveredAt: now() - 29 * DAY });
-    await shared().expect(200);
-    chain.state.deliveredAt = now() - 31 * DAY;
-    await refused();
-    expect((await get('seller', grantPath).expect(200)).body).toMatchObject({
-      available: false,
-      grant: { active: false },
+    await expect(service.shared('carrier', orderId)).rejects.toMatchObject({
+      code: 'CARRIER_ACCESS_GRANT_RETIRED',
+      status: 410,
     });
-    expect((await save().expect(409)).body.error.code).toBe('DISTRIBUTOR_NOT_ASSIGNED');
-  });
-
-  it('revokes the grant without touching the credential', async () => {
-    await assigned();
-    await save().expect(200);
-    const first = (await post('seller', `${grantPath}/revoke`).expect(200)).body.grant;
-    expect(first).toMatchObject({ active: false, revokedAt: expect.any(Number) });
-    expect((await post('seller', `${grantPath}/revoke`).expect(200)).body.grant).toEqual(first);
-    await refused();
-    expect((await detail('buyer').expect(200)).body.verification.verified).toBe(true);
-    expect((await save().expect(200)).body.grant.grantId).not.toBe(first.grantId);
-    await shared().expect(200);
-  });
-
-  it('sends no claims for a revoked credential and drops the grant once it is replaced', async () => {
-    const first = await assigned();
-    await save().expect(200);
-    chain.state.credentials.get(first)!.status = 3;
-    expect((await get('seller', grantPath).expect(200)).body.grant.active).toBe(false);
-    const revoked = (await shared().expect(200)).body;
-    expect(revoked).toMatchObject({ status: 'REVOKED', verification: { verified: false } });
-    expect(revoked).not.toHaveProperty('credential');
-    chain.register((await prepare().expect(200)).body.transaction);
-    await refused();
-    expect((await get('seller', grantPath).expect(200)).body.grant.active).toBe(false);
   });
 });
 
