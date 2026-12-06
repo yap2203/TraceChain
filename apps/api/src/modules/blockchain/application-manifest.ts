@@ -19,11 +19,13 @@ const wallet = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const contentHash = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
 const cid = z.string().regex(/^ipfs:\/\/(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{20,})$/);
 const declarationVersion = 'tracechain-company-registration-v1';
+export const INLINE_APPLICATION_BUNDLE_MAX_BYTES = 4 * 1024 * 1024;
 
 const storedFileReferenceSchema = z
   .object({
     contentHash,
-    encryptedCid: cid,
+    encryptedCid: cid.optional(),
+    inlineData: z.string().min(4).optional(),
     fileName: z.string().min(1).max(180),
     kind: z.string().min(1).max(64),
     mimeType: z.string().min(1).max(100),
@@ -33,7 +35,11 @@ const storedFileReferenceSchema = z
       .positive()
       .max(10 * 1024 * 1024),
   })
-  .strict();
+  .strict()
+  .refine(
+    (entry) => Boolean(entry.encryptedCid) !== Boolean(entry.inlineData),
+    'Attachment must specify either encryptedCid or inlineData.',
+  );
 
 const storedFileEnvelopeSchema = z
   .object({
@@ -208,15 +214,25 @@ export class ApplicationManifestService {
       );
     }
 
-    const documentReferences = await mapBounded(input.documents, 2, async (document) =>
-      this.storeFile(document.kind, document),
-    );
+    const totalAttachmentBytes =
+      documents.reduce((sum, entry) => sum + entry.size, 0) + (logo?.size ?? 0);
+    const bundleInline = totalAttachmentBytes <= INLINE_APPLICATION_BUNDLE_MAX_BYTES;
+    const documentReferences = bundleInline
+      ? input.documents.map((document) => this.inlineFile(document.kind, document))
+      : await mapBounded(input.documents, 2, async (document) =>
+          this.storeFile(document.kind, document),
+        );
     const logoReference =
       input.logo && validatedLogo
-        ? await this.storeFile('companyLogo', {
-            ...input.logo,
-            data: validatedLogo.data,
-          })
+        ? bundleInline
+          ? this.inlineFile('companyLogo', {
+              ...input.logo,
+              data: validatedLogo.data,
+            })
+          : await this.storeFile('companyLogo', {
+              ...input.logo,
+              data: validatedLogo.data,
+            })
         : undefined;
     const manifest: ApplicationManifest = {
       applicationId: input.applicationId,
@@ -418,6 +434,14 @@ export class ApplicationManifestService {
       );
   }
 
+  private inlineFile(kind: string, file: { data: string; fileName: string; mimeType: string }) {
+    const bytes = Buffer.from(file.data, 'base64');
+    return {
+      ...descriptor(kind, file),
+      inlineData: bytes.toString('base64'),
+    };
+  }
+
   private async storeFile(
     kind: string,
     file: { data: string; fileName: string; mimeType: string },
@@ -440,6 +464,27 @@ export class ApplicationManifestService {
   }
 
   private async readFile(reference: z.infer<typeof storedFileReferenceSchema>) {
+    if (reference.inlineData) {
+      const bytes = Buffer.from(reference.inlineData, 'base64');
+      if (
+        sha256(bytes).toLowerCase() !== reference.contentHash.toLowerCase() ||
+        bytes.length !== reference.size
+      )
+        throw new ApplicationManifestError(
+          'APPLICATION_ATTACHMENT_INTEGRITY_MISMATCH',
+          'An encrypted application attachment failed its integrity check.',
+          409,
+        );
+      return {
+        contentHash: reference.contentHash,
+        fileName: reference.fileName,
+        kind: reference.kind,
+        mimeType: reference.mimeType,
+        size: reference.size,
+        bytes,
+        data: bytes.toString('base64'),
+      };
+    }
     if (!this.contentStore.retrieveAndDecrypt)
       throw new ApplicationManifestError(
         'APPLICATION_CONTENT_UNAVAILABLE',
@@ -448,7 +493,7 @@ export class ApplicationManifestService {
       );
     let value: unknown;
     try {
-      value = JSON.parse(await this.contentStore.retrieveAndDecrypt(reference.encryptedCid));
+      value = JSON.parse(await this.contentStore.retrieveAndDecrypt(reference.encryptedCid!));
     } catch (error) {
       if (error instanceof SyntaxError)
         throw new ApplicationManifestError(

@@ -4291,3 +4291,50 @@ it('keeps Retailer post-confirmation shipment refresh working even when unrelate
     warnSpy.mockRestore();
   }
 });
+
+it('uses stable shipmentId record binding for product shipment-receive retries so identical receipts deduplicate uploads', async () => {
+  vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  const shipmentId = id('product-dedup-retry');
+  const qrPayload = encodeShipmentQr({
+    shipmentId: shipmentId as `0x${string}`,
+    kind: 'product',
+    chainId: 31337,
+    ordersAddress: f.gateway.address,
+    publicAppUrl: 'http://localhost:5173',
+  });
+  const read = f.gateway.read.getMockImplementation()!;
+  f.gateway.read.mockImplementation(async (c, m, args) => {
+    if (c === 'delivery' && m === 'custodyPolicy') return 1;
+    if (c === 'custody' && m === 'getTransfer') {
+      return { sender: outsider, recipient: buyer, quantity: '10', status: 1 };
+    }
+    return read(c, m, args);
+  });
+
+  await f.service.prepareLogistics('session', {
+    operationId: '33333333-3333-4333-8333-333333333333',
+    action: 'shipment-receive',
+    shipmentId,
+    kind: 'product',
+    quantity: '10',
+    occurredAt: 1000,
+    qrPayload,
+  });
+  await f.service.prepareLogistics('session', {
+    operationId: '44444444-4444-4444-8444-444444444444',
+    action: 'shipment-receive',
+    shipmentId,
+    kind: 'product',
+    quantity: '10',
+    occurredAt: 1000,
+    qrPayload,
+  });
+
+  expect(f.store.encryptAndStore).toHaveBeenCalledTimes(2);
+  const [firstSerialized, firstKey] = f.store.encryptAndStore.mock.calls[0];
+  const [secondSerialized, secondKey] = f.store.encryptAndStore.mock.calls[1];
+  expect(firstKey).toBe(shipmentId);
+  expect(secondKey).toBe(shipmentId);
+  expect(secondSerialized).toBe(firstSerialized);
+});

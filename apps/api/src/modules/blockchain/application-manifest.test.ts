@@ -2,7 +2,7 @@ import {
   companyApplicationContentAuthorizationMessage,
   type CompanyApplicationContentAuthorization,
 } from '@tracechain/shared';
-import { Wallet, ZeroHash, decodeBase64, sha256 } from 'ethers';
+import { Wallet, ZeroHash, decodeBase64, id, sha256 } from 'ethers';
 import { describe, expect, it } from 'vitest';
 
 import type {
@@ -47,7 +47,7 @@ describe('encrypted company application manifests', () => {
     });
     expect(await freshBackend.readDocuments(applications[0]!)).toHaveLength(3);
     expect((await freshBackend.readLogo(applications[0]!)).bytes.length).toBeGreaterThan(20);
-    expect(storage.values.size).toBe(5); // three documents, logo and manifest
+    expect(storage.values.size).toBe(1); // bundled documents, logo and manifest in one encrypted object
   });
 
   it('reuses the authoritative manifest after a confirmed transaction instead of uploading again', async () => {
@@ -152,6 +152,115 @@ describe('encrypted company application manifests', () => {
     const missing = { ...legacy, encryptedProfileCid: `ipfs://b${'a'.repeat(50)}` };
     await expect(reader.resolve(missing)).rejects.toMatchObject({
       code: 'APPLICATION_CONTENT_UNAVAILABLE',
+    });
+  });
+
+  it('still resolves and reads legacy manifests whose documents and logo use external encryptedCid references', async () => {
+    const storage = memoryContentStore();
+    const wallet = Wallet.createRandom();
+    const applications: ChainApplicationRecord[] = [];
+    const input = await signedInput(wallet, { logo: pngLogo() });
+    const manifestService = service(storage, applications);
+
+    const externalRefs = await Promise.all(
+      input.documents.map(async (doc) => {
+        const bytes = Buffer.from(doc.data, 'base64');
+        const docHash = sha256(bytes);
+        const stored = await storage.encryptAndStore(
+          JSON.stringify({
+            contentHash: docHash,
+            data: bytes.toString('base64'),
+            fileName: doc.fileName,
+            kind: doc.kind,
+            mimeType: doc.mimeType,
+            version: 1,
+          }),
+          doc.kind,
+        );
+        return {
+          contentHash: docHash,
+          encryptedCid: `ipfs://${stored.cid}`,
+          fileName: doc.fileName,
+          kind: doc.kind,
+          mimeType: doc.mimeType,
+          size: bytes.length,
+        };
+      }),
+    );
+    const logoBytes = Buffer.from(input.logo!.data, 'base64');
+    const logoHash = sha256(logoBytes);
+    const storedLogo = await storage.encryptAndStore(
+      JSON.stringify({
+        contentHash: logoHash,
+        data: logoBytes.toString('base64'),
+        fileName: input.logo!.fileName,
+        kind: 'companyLogo',
+        mimeType: input.logo!.mimeType,
+        version: 1,
+      }),
+      'companyLogo',
+    );
+    const created = await manifestService.create(input);
+    const bundledCid = created.encryptedProfileCid.replace(/^ipfs:\/\//, '');
+    const parsedManifest = JSON.parse(storage.values.get(bundledCid)!);
+    parsedManifest.documents = externalRefs;
+    parsedManifest.logo = {
+      contentHash: logoHash,
+      encryptedCid: `ipfs://${storedLogo.cid}`,
+      fileName: input.logo!.fileName,
+      kind: 'companyLogo',
+      mimeType: input.logo!.mimeType,
+      size: logoBytes.length,
+    };
+    const legacySerialized = JSON.stringify(parsedManifest);
+    const legacyStored = await storage.encryptAndStore(legacySerialized, 'legacy-manifest');
+    const legacyRecord: ChainApplicationRecord = {
+      applicant: wallet.address,
+      encryptedProfileCid: `ipfs://${legacyStored.cid}`,
+      id: input.applicationId,
+      previousApplicationId: input.previousApplicationId,
+      profileHash: id(legacySerialized),
+      requestedRole: 'Manufacturer',
+      status: 'pending',
+      submittedAt: 1700000000,
+      updatedAt: 1700000000,
+    };
+    applications.push(legacyRecord);
+
+    const resolved = await manifestService.resolve(legacyRecord);
+    expect(resolved.manifest.company.companyName).toBe('Cross Device Manufacturing');
+    expect(await manifestService.readDocuments(legacyRecord)).toHaveLength(3);
+    expect((await manifestService.readLogo(legacyRecord)).fileName).toBe('logo.png');
+  });
+
+  it('rejects tampered inlineData inside a bundled manifest with APPLICATION_ATTACHMENT_INTEGRITY_MISMATCH', async () => {
+    const storage = memoryContentStore();
+    const wallet = Wallet.createRandom();
+    const applications: ChainApplicationRecord[] = [];
+    const manifestService = service(storage, applications);
+    const input = await signedInput(wallet);
+    const prepared = await manifestService.create(input);
+    const cidKey = prepared.encryptedProfileCid.replace(/^ipfs:\/\//, '');
+    const parsed = JSON.parse(storage.values.get(cidKey)!);
+    parsed.documents[0].inlineData = Buffer.from('tampered-bytes').toString('base64');
+    const tamperedSerialized = JSON.stringify(parsed);
+    const tamperedStored = await storage.encryptAndStore(tamperedSerialized, 'tampered');
+    const record: ChainApplicationRecord = {
+      applicant: wallet.address,
+      encryptedProfileCid: `ipfs://${tamperedStored.cid}`,
+      id: input.applicationId,
+      previousApplicationId: input.previousApplicationId,
+      profileHash: id(tamperedSerialized),
+      requestedRole: 'Manufacturer',
+      status: 'pending',
+      submittedAt: 1700000000,
+      updatedAt: 1700000000,
+    };
+    applications.push(record);
+
+    await expect(manifestService.readDocuments(record)).rejects.toMatchObject({
+      code: 'APPLICATION_ATTACHMENT_INTEGRITY_MISMATCH',
+      status: 409,
     });
   });
 });

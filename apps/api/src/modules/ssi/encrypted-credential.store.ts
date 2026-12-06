@@ -49,16 +49,22 @@ export const ENVELOPE_CACHE_LIMITS = {
   bytes: 64 * 1024 * 1024,
   entryBytes: 16 * 1024 * 1024,
 } as const;
+export const UPLOAD_DEDUP_LIMITS = {
+  ttlMs: 30 * 60 * 1000,
+  entries: 256,
+} as const;
 
 type DownloadState = {
   active: number;
   queue: Array<() => void>;
   pending: Map<string, Promise<EncryptedCredentialPayload>>;
+  uploads: Map<string, { value: Promise<StoredEncryptedCredential>; until: number }>;
   cooldowns: Map<string, number>;
   metrics: {
     downloads: number;
     hits: number;
     deduplicated: number;
+    uploadDeduplicated: number;
     quotaBlocked: number;
     evictions: number;
   };
@@ -73,8 +79,16 @@ function downloadState(cache: EncryptedEnvelopeCache) {
       active: 0,
       queue: [],
       pending: new Map(),
+      uploads: new Map(),
       cooldowns: new Map(),
-      metrics: { downloads: 0, hits: 0, deduplicated: 0, quotaBlocked: 0, evictions: 0 },
+      metrics: {
+        downloads: 0,
+        hits: 0,
+        deduplicated: 0,
+        uploadDeduplicated: 0,
+        quotaBlocked: 0,
+        evictions: 0,
+      },
     };
     downloadStates.set(cache, state);
   }
@@ -305,39 +319,74 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
   }
 
   async encryptAndStore(serializedCredential: string, credentialId: string) {
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', this.encryptionKey, iv);
-    const ciphertext = Buffer.concat([cipher.update(serializedCredential, 'utf8'), cipher.final()]);
-    const payload: EncryptedCredentialPayload = {
-      algorithm: 'aes-256-gcm',
-      authTag: cipher.getAuthTag().toString('base64'),
-      ciphertext: ciphertext.toString('base64'),
-      iv: iv.toString('base64'),
-      version: 1,
-    };
-    if (this.filebase) {
-      const cid = await uploadFilebaseEnvelope(JSON.stringify(payload), this.filebase);
-      return { cid, payload };
+    const dedupKey = createHash('sha256')
+      .update(this.cacheScope)
+      .update('\0')
+      .update(serializedCredential)
+      .digest('hex');
+    const now = Date.now();
+    const existing = this.downloads.uploads.get(dedupKey);
+    if (existing) {
+      if (existing.until > now) {
+        this.downloads.metrics.uploadDeduplicated++;
+        return existing.value;
+      }
+      this.downloads.uploads.delete(dedupKey);
     }
-    const form = new FormData();
-    form.append(
-      'file',
-      new Blob([JSON.stringify(payload)], { type: 'application/json' }),
-      `${credentialId.replace(/[^a-zA-Z0-9_-]/g, '_')}.encrypted.json`,
-    );
-    const response = await fetch(this.pinningApiUrl, {
-      signal: AbortSignal.timeout(60000),
-      body: form,
-      headers: { Authorization: `Bearer ${this.pinningToken}` },
-      method: 'POST',
+
+    const work = (async (): Promise<StoredEncryptedCredential> => {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', this.encryptionKey, iv);
+      const ciphertext = Buffer.concat([
+        cipher.update(serializedCredential, 'utf8'),
+        cipher.final(),
+      ]);
+      const payload: EncryptedCredentialPayload = {
+        algorithm: 'aes-256-gcm',
+        authTag: cipher.getAuthTag().toString('base64'),
+        ciphertext: ciphertext.toString('base64'),
+        iv: iv.toString('base64'),
+        version: 1,
+      };
+      if (this.filebase) {
+        const cid = await uploadFilebaseEnvelope(JSON.stringify(payload), this.filebase);
+        return { cid, payload };
+      }
+      const form = new FormData();
+      form.append(
+        'file',
+        new Blob([JSON.stringify(payload)], { type: 'application/json' }),
+        `${credentialId.replace(/[^a-zA-Z0-9_-]/g, '_')}.encrypted.json`,
+      );
+      const response = await fetch(this.pinningApiUrl, {
+        signal: AbortSignal.timeout(60000),
+        body: form,
+        headers: { Authorization: `Bearer ${this.pinningToken}` },
+        method: 'POST',
+      });
+      if (!response.ok)
+        throw new Error(`Encrypted credential pinning failed with HTTP ${response.status}.`);
+      const result = (await response.json()) as Record<string, unknown>;
+      const cid = result.IpfsHash ?? result.cid ?? result.Hash;
+      if (typeof cid !== 'string' || !cid)
+        throw new Error('The pinning provider did not return an IPFS CID.');
+      return { cid, payload };
+    })();
+
+    const pending = work.catch((error) => {
+      const current = this.downloads.uploads.get(dedupKey);
+      if (current?.value === pending) this.downloads.uploads.delete(dedupKey);
+      throw error;
     });
-    if (!response.ok)
-      throw new Error(`Encrypted credential pinning failed with HTTP ${response.status}.`);
-    const result = (await response.json()) as Record<string, unknown>;
-    const cid = result.IpfsHash ?? result.cid ?? result.Hash;
-    if (typeof cid !== 'string' || !cid)
-      throw new Error('The pinning provider did not return an IPFS CID.');
-    return { cid, payload };
+    this.downloads.uploads.set(dedupKey, {
+      value: pending,
+      until: now + UPLOAD_DEDUP_LIMITS.ttlMs,
+    });
+    if (this.downloads.uploads.size > UPLOAD_DEDUP_LIMITS.entries) {
+      const oldest = this.downloads.uploads.keys().next().value;
+      if (oldest) this.downloads.uploads.delete(oldest);
+    }
+    return pending;
   }
 
   async decrypt(payload: EncryptedCredentialPayload) {

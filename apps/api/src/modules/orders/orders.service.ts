@@ -955,7 +955,7 @@ export class OrdersService {
             'Confirm the complete expected product quantity here; use the existing reconciliation workflow for discrepancies.',
           );
         }
-        const receipt = await this.privateRecord(key, session.address, {
+        const receipt = await this.privateRecord(input.shipmentId, session.address, {
           shipmentId: input.shipmentId,
           quantity: input.quantity,
           occurredAt: input.occurredAt,

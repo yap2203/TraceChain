@@ -176,3 +176,55 @@ it('uploads only the unchanged AES-GCM envelope and still downloads, authenticat
   expect(await store().retrieveAndDecrypt(stored.cid)).toBe('fixture private evidence');
   expect(download).toHaveBeenCalledOnce();
 });
+
+it('deduplicates repeated and concurrent identical uploads across store instances without faking readback or poisoning failed retries', async () => {
+  let putCalls = 0;
+  let shouldFail = true;
+  let lastBody = '';
+  vi.spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any) => {
+    if (command instanceof PutObjectCommand) {
+      putCalls++;
+      if (shouldFail) {
+        throw Object.assign(new Error('transient error'), { $metadata: { httpStatusCode: 503 } });
+      }
+      lastBody = Buffer.from(command.input.Body as Uint8Array).toString('utf8');
+    }
+    return { $metadata: {}, Metadata: { cid } };
+  });
+  const download = vi.fn(async () => new Response(lastBody));
+  vi.stubGlobal('fetch', download);
+  const cache = new Map();
+  const makeStore = (key = Buffer.alloc(32, 9), cfg = configuration) =>
+    new IpfsEncryptedCredentialStore(key, '', '', 'https://ipfs.filebase.io/ipfs', cache, cfg);
+
+  // 1. Failed upload is NOT cached; retry succeeds
+  await expect(makeStore().encryptAndStore('same-payload', 'rec-1')).rejects.toMatchObject({
+    code: 'FILEBASE_UPLOAD_UNAVAILABLE',
+  });
+  shouldFail = false;
+
+  // 2. Concurrent & sequential identical uploads across separate store instances hit 1 PutObjectCommand
+  const [first, second] = await Promise.all([
+    makeStore().encryptAndStore('same-payload', 'rec-1'),
+    makeStore().encryptAndStore('same-payload', 'rec-2'),
+  ]);
+  const third = await makeStore().encryptAndStore('same-payload', 'rec-3');
+  expect(putCalls).toBe(2); // 1 failed + 1 succeeded
+  expect(first).toEqual(second);
+  expect(third).toEqual(first);
+  expect(makeStore().retrievalMetrics().uploadDeduplicated).toBe(2);
+
+  // 3. Different plaintext or different encryption key / bucket are NOT deduplicated
+  await makeStore().encryptAndStore('different-payload', 'rec-4');
+  await makeStore(Buffer.alloc(32, 7)).encryptAndStore('same-payload', 'rec-5');
+  await makeStore(Buffer.alloc(32, 9), {
+    ...configuration,
+    bucket: 'other-bucket',
+  }).encryptAndStore('same-payload', 'rec-6');
+  expect(putCalls).toBe(5);
+
+  // 4. Readback verification still performs a real gateway download
+  expect(download).not.toHaveBeenCalled();
+  expect(await makeStore().retrieveAndDecrypt(first.cid)).toBe('same-payload');
+  expect(download).toHaveBeenCalledOnce();
+});
