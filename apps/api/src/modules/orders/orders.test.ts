@@ -1521,7 +1521,8 @@ describe('Supplier inventory read scope', () => {
 
 describe('order API and private metadata', () => {
   function remoteProduct(failure?: 'missing' | 'tampered' | 'wrong-batch') {
-    const f = fixture(buyer, true, CompanyRole.RETAILER);
+    const nowSec = Math.floor(Date.now() / 1000);
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
     const events = f.gateway.events.getMockImplementation()!;
     f.gateway.events.mockImplementation(async (contract, event) =>
       event === 'ProductCreated' ? [{ batchId, manufacturer: seller }] : events(contract, event),
@@ -1727,7 +1728,8 @@ describe('order API and private metadata', () => {
   });
 
   it('publishes real product availability, recorded origin and traceability status to Retailers', async () => {
-    const f = fixture(buyer, true, CompanyRole.RETAILER);
+    const nowSec = Math.floor(Date.now() / 1000);
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
     const metadata = JSON.stringify({
       batchReference: 'batch',
       origin: 'Malaysia',
@@ -4107,6 +4109,7 @@ it('finds a product transfer panel through the real shipment view for the VP gat
 
 it('logs safe diagnostics without secrets when POST /logistics/prepare hits an unexpected 503', async () => {
   vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
+  const nowSec = Math.floor(Date.now() / 1000);
   const f = fixture(buyer, true, CompanyRole.RETAILER);
   const shipmentId = id('product-503-log');
   const qrPayload = encodeShipmentQr({
@@ -4161,6 +4164,7 @@ it('logs safe diagnostics without secrets when POST /logistics/prepare hits an u
 
 it('rejects product shipment-receive cleanly on already-received, wrong-recipient, and missing transfers without uploading private records', async () => {
   vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
+  const nowSec = Math.floor(Date.now() / 1000);
   const f = fixture(buyer, true, CompanyRole.RETAILER);
   const shipmentId = id('product-state-check');
   const qrPayload = encodeShipmentQr({
@@ -4225,6 +4229,7 @@ it('rejects product shipment-receive cleanly on already-received, wrong-recipien
 });
 
 it('keeps Retailer post-confirmation shipment refresh working even when unrelated credential/VP enrichment fails', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
   const f = fixture(buyer, true, CompanyRole.RETAILER);
   const transferId = id('retailer-confirmed-product');
   const read = f.gateway.read.getMockImplementation()!;
@@ -4294,6 +4299,7 @@ it('keeps Retailer post-confirmation shipment refresh working even when unrelate
 
 it('uses stable shipmentId record binding for product shipment-receive retries so identical receipts deduplicate uploads', async () => {
   vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
+  const nowSec = Math.floor(Date.now() / 1000);
   const f = fixture(buyer, true, CompanyRole.RETAILER);
   const shipmentId = id('product-dedup-retry');
   const qrPayload = encodeShipmentQr({
@@ -4352,4 +4358,96 @@ it('accepts CUSTODY_TRANSFER and PRODUCT_BATCH query filters on GET /api/orders/
     )
     .expect(200);
   expect(response.body).toEqual({ requests: [] });
+});
+
+it('includes item-level product credentialPanel for Retailer browse when no custody positions exist', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  (f.service as any).custodyCredentialVp = {
+    listForActor: vi.fn().mockResolvedValue([]),
+  };
+  const productBatchId = id('retailer-browse-product-batch');
+  const productItemId = id('retailer-browse-product-item');
+  const originalEvents = f.gateway.events.bind(f.gateway);
+  f.gateway.events = vi.fn(async (contract: string, event: string, indexed?: unknown[]) => {
+    if (contract === 'orders' && event === 'ItemListed') {
+      return [
+        {
+          itemId: productItemId,
+          batchId: productBatchId,
+          seller,
+          kind: 2,
+          name: 'Artisan Dark Chocolate',
+          unit: encodeBytes32String('each'),
+          proposedBatch: productBatchId,
+          active: true,
+        },
+      ];
+    }
+    return originalEvents(contract, event, indexed);
+  });
+  const originalRead = f.gateway.read.bind(f.gateway);
+  f.gateway.read = vi.fn(async (contract: string, method: string, args: unknown[] = []) => {
+    if (contract === 'orders' && method === 'getItem' && args[0] === productItemId) {
+      return {
+        itemId: productItemId,
+        seller,
+        kind: 2,
+        name: 'Artisan Dark Chocolate',
+        unit: encodeBytes32String('each'),
+        proposedBatch: productBatchId,
+        active: true,
+      };
+    }
+    if (contract === 'products' && method === 'getProduct' && args[0] === productBatchId) {
+      return {
+        batchId: productBatchId,
+        manufacturer: seller,
+        totalQuantity: 310n,
+        unit: encodeBytes32String('each'),
+        producedAt: BigInt(nowSec - 3600),
+        expiresAt: BigInt(nowSec + 86_400 * 30),
+        status: 1,
+        metadataHash: ZeroHash,
+        publicCid: '',
+      };
+    }
+    if (contract === 'products' && method === 'availableQuantity' && args[0] === productBatchId) {
+      return 310n;
+    }
+    if (contract === 'products' && method === 'productionRecordedAt' && args[0] === productBatchId) {
+      return BigInt(nowSec - 3600);
+    }
+    if (contract === 'products' && method === 'productionLocation' && args[0] === productBatchId) {
+      return ZeroHash;
+    }
+    if (contract === 'products' && method === 'getProductIngredients' && args[0] === productBatchId) {
+      return [];
+    }
+    if (contract === 'productCredentials' && method === 'getByBatch' && args[0] === productBatchId) {
+      return {
+        credentialId: id('prod-cred-1'),
+        issuer: seller,
+        status: 1,
+        issuedAt: BigInt(nowSec - 3600),
+        expiresAt: BigInt(nowSec + 86_400 * 30),
+      };
+    }
+    return originalRead(contract, method, args);
+  });
+
+  const state = (await f.service.state('valid', 'browse')) as any;
+  const item = state.catalogue.find((entry: any) => entry.itemId === productItemId);
+  expect(item).toBeTruthy();
+  expect(item.credentialPanelResourceId).toBe(productBatchId);
+  expect(item.credentialPanel?.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        credentialKind: 'PRODUCT_BATCH',
+        holderRole: 'MANUFACTURER',
+        holderWallet: seller,
+        canRequestVp: true,
+      }),
+    ]),
+  );
 });

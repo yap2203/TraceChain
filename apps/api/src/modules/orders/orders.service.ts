@@ -1617,7 +1617,13 @@ export class OrdersService {
       true,
     )) as unknown as {
       orders?: PanelRecord[];
-      catalogue?: Array<{ custodyPositions?: PanelRecord[]; storageLocations?: PanelRecord[] }>;
+      catalogue?: Array<{
+        batches?: string[];
+        credentialPanel?: CredentialPanelData;
+        credentialPanelResourceId?: string;
+        custodyPositions?: PanelRecord[];
+        storageLocations?: PanelRecord[];
+      }>;
       logistics?: Partial<Record<'positions' | 'productPositions' | 'shipments', PanelRecord[]>>;
     };
     const [key, records] = shipment
@@ -1632,6 +1638,14 @@ export class OrdersService {
               ...(state.catalogue ?? []).flatMap((item) => [
                 ...(item.custodyPositions ?? []),
                 ...(item.storageLocations ?? []),
+                ...(item.credentialPanel
+                  ? [
+                      {
+                        positionId: item.credentialPanelResourceId ?? item.batches?.[0],
+                        credentialPanel: item.credentialPanel,
+                      },
+                    ]
+                  : []),
               ]),
             ],
           ] as const);
@@ -4659,75 +4673,8 @@ export class OrdersService {
               )
             );
           })
-          .map(async (item) => ({
-            ...item,
-            custodyPositions:
-              warehouseSupported && Number(item.kind) === 1
-                ? await Promise.all(
-                    (logistics?.positions ?? [])
-                      .filter(
-                        (position) =>
-                          item.batches.some((batch: string) => same(batch, position.batchId)) &&
-                          (session.role !== CompanyRole.DISTRIBUTOR ||
-                            same(position.distributor, actor)) &&
-                          (session.role !== CompanyRole.SUPPLIER || same(position.supplier, actor)),
-                      )
-                      .map(async (position) => {
-                        const base = {
-                          ...cataloguePosition(position),
-                          distributorName: name(position.distributor),
-                          supplierName: name(position.supplier),
-                        };
-                        if (
-                          !this.custodyCredentialVp ||
-                          session.role !== CompanyRole.MANUFACTURER
-                        ) {
-                          return base;
-                        }
-                        const [companyCredentials, ingredientCredential] = await Promise.all([
-                          this.attachedCompanyCredentials(
-                            position.positionId,
-                            [
-                              { wallet: position.supplier, roleLabel: 'Supplier' },
-                              { wallet: position.distributor, roleLabel: 'Distributor' },
-                            ],
-                            companyCredentialResolver,
-                            positionFallbackCredentials(position),
-                          ),
-                          resolveBatchIngredientCredential(position.batchId),
-                        ]);
-                        const fullPanel = buildCredentialPanel({
-                          resourceType: 'CUSTODY_POSITION',
-                          resourceId: position.positionId,
-                          batchId: position.batchId,
-                          supplierWallet: position.supplier,
-                          actorRole: session.role,
-                          ingredientCredential,
-                          companyCredentials,
-                          vpRequests,
-                        });
-                        const items = fullPanel.items.filter(
-                          (entry) => entry.credentialKind === 'INGREDIENT_BATCH' || entry.attached,
-                        );
-                        return {
-                          ...base,
-                          credentialPanel: {
-                            counts: {
-                              attached: items.filter((entry) => entry.attached).length,
-                              pendingVp: items.filter(
-                                (entry) =>
-                                  entry.vpStatus === 'REQUESTED' || entry.vpStatus === 'SUBMITTED',
-                              ).length,
-                              verified: items.filter((entry) => entry.vpStatus === 'VERIFIED')
-                                .length,
-                            },
-                            items,
-                          },
-                        };
-                      }),
-                  )
-                : undefined,
-            storageLocations:
+          .map(async (item) => {
+            const storageLocations =
               Number(item.kind) === 2
                 ? await Promise.all(
                     (logistics?.productPositions ?? [])
@@ -4802,13 +4749,130 @@ export class OrdersService {
                         };
                       }),
                   )
+                : undefined;
+            let fallbackCredentialPanel:
+              | { credentialPanel: CredentialPanelData; credentialPanelResourceId: string }
+              | undefined;
+            const primaryBatchId = item.batches?.[0];
+            if (
+              Number(item.kind) === 2 &&
+              session.role === CompanyRole.RETAILER &&
+              this.custodyCredentialVp &&
+              primaryBatchId &&
+              !storageLocations?.some((entry) => 'credentialPanel' in entry && entry.credentialPanel)
+            ) {
+              const [companyCredentials, productCredential] = await Promise.all([
+                this.attachedCompanyCredentials(
+                  primaryBatchId,
+                  [{ wallet: item.seller, roleLabel: 'Manufacturer' }],
+                  companyCredentialResolver,
+                ),
+                resolveBatchProductCredential(primaryBatchId),
+              ]);
+              const fullPanel = buildCredentialPanel({
+                resourceType: 'CUSTODY_POSITION',
+                resourceId: primaryBatchId,
+                batchId: primaryBatchId,
+                manufacturerWallet: item.seller,
+                actorRole: session.role,
+                ...(productCredential ? { productCredential } : {}),
+                companyCredentials,
+                vpRequests,
+              });
+              const items = fullPanel.items.filter(
+                (entry) => entry.credentialKind === 'PRODUCT_BATCH' || entry.attached,
+              );
+              fallbackCredentialPanel = {
+                credentialPanelResourceId: primaryBatchId,
+                credentialPanel: {
+                  counts: {
+                    attached: items.filter((entry) => entry.attached).length,
+                    pendingVp: items.filter(
+                      (entry) => entry.vpStatus === 'REQUESTED' || entry.vpStatus === 'SUBMITTED',
+                    ).length,
+                    verified: items.filter((entry) => entry.vpStatus === 'VERIFIED').length,
+                  },
+                  items,
+                },
+              };
+            }
+            return {
+              ...item,
+              custodyPositions:
+                warehouseSupported && Number(item.kind) === 1
+                  ? await Promise.all(
+                      (logistics?.positions ?? [])
+                        .filter(
+                          (position) =>
+                            item.batches.some((batch: string) => same(batch, position.batchId)) &&
+                            (session.role !== CompanyRole.DISTRIBUTOR ||
+                              same(position.distributor, actor)) &&
+                            (session.role !== CompanyRole.SUPPLIER || same(position.supplier, actor)),
+                        )
+                        .map(async (position) => {
+                          const base = {
+                            ...cataloguePosition(position),
+                            distributorName: name(position.distributor),
+                            supplierName: name(position.supplier),
+                          };
+                          if (
+                            !this.custodyCredentialVp ||
+                            session.role !== CompanyRole.MANUFACTURER
+                          ) {
+                            return base;
+                          }
+                          const [companyCredentials, ingredientCredential] = await Promise.all([
+                            this.attachedCompanyCredentials(
+                              position.positionId,
+                              [
+                                { wallet: position.supplier, roleLabel: 'Supplier' },
+                                { wallet: position.distributor, roleLabel: 'Distributor' },
+                              ],
+                              companyCredentialResolver,
+                              positionFallbackCredentials(position),
+                            ),
+                            resolveBatchIngredientCredential(position.batchId),
+                          ]);
+                          const fullPanel = buildCredentialPanel({
+                            resourceType: 'CUSTODY_POSITION',
+                            resourceId: position.positionId,
+                            batchId: position.batchId,
+                            supplierWallet: position.supplier,
+                            actorRole: session.role,
+                            ingredientCredential,
+                            companyCredentials,
+                            vpRequests,
+                          });
+                          const items = fullPanel.items.filter(
+                            (entry) => entry.credentialKind === 'INGREDIENT_BATCH' || entry.attached,
+                          );
+                          return {
+                            ...base,
+                            credentialPanel: {
+                              counts: {
+                                attached: items.filter((entry) => entry.attached).length,
+                                pendingVp: items.filter(
+                                  (entry) =>
+                                    entry.vpStatus === 'REQUESTED' || entry.vpStatus === 'SUBMITTED',
+                                ).length,
+                                verified: items.filter((entry) => entry.vpStatus === 'VERIFIED')
+                                  .length,
+                              },
+                              items,
+                            },
+                          };
+                        }),
+                    )
+                  : undefined,
+              storageLocations,
+              ...(fallbackCredentialPanel ?? {}),
+              sellerName: name(item.seller),
+              sellerRole: role(item.seller),
+              sellerLogoPath: logoWallets.has(item.seller.toLowerCase())
+                ? `/branding/${getAddress(item.seller)}/logo`
                 : undefined,
-            sellerName: name(item.seller),
-            sellerRole: role(item.seller),
-            sellerLogoPath: logoWallets.has(item.seller.toLowerCase())
-              ? `/branding/${getAddress(item.seller)}/logo`
-              : undefined,
-          })),
+            };
+          }),
       ),
       orders: await Promise.all(
         orders.map(async (order) => {
