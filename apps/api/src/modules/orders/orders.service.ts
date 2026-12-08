@@ -1842,23 +1842,44 @@ export class OrdersService {
           await this.gateway.read('orders', 'locationOwner', [event.location]),
           session.address,
         );
-        const details = await this.readOptionalPrivateRecord({
-          cid: event.detailsCid,
-          contentHash: event.detailsHash,
-          id: event.location,
-          owner: session.address,
-        });
-        const registeredLabel =
-          typeof details?.label === 'string' ? details.label : 'Registered location';
+        let registeredLabel = 'Registered location';
+        let address: string | undefined;
+        let detailsUnavailable = false;
+        try {
+          const details = await this.readOptionalPrivateRecord({
+            cid: event.detailsCid,
+            contentHash: event.detailsHash,
+            id: event.location,
+            owner: session.address,
+          });
+          if (typeof details?.label === 'string') registeredLabel = details.label;
+          address = await this.locationAddress(event.location, session.address, event.detailsHash);
+        } catch (error) {
+          if (error instanceof OrdersError && error.code === 'ENCRYPTED_RECORD_UNAVAILABLE') {
+            detailsUnavailable = true;
+            registeredLabel = 'Location details unavailable';
+          } else {
+            throw error;
+          }
+        }
         const warehouse = custodyEnabled
           ? await this.gateway.read('delivery', 'warehouses', [event.location])
           : undefined;
+        let label = registeredLabel;
+        try {
+          label = (await this.locationAlias(event.location, session.address)) ?? registeredLabel;
+        } catch (error) {
+          if (!(error instanceof OrdersError && error.code === 'ENCRYPTED_RECORD_UNAVAILABLE')) {
+            throw error;
+          }
+        }
         return {
           location: event.location,
           registeredLabel,
-          address: await this.locationAddress(event.location, session.address, event.detailsHash),
-          label: (await this.locationAlias(event.location, session.address)) ?? registeredLabel,
+          address,
+          label,
           warehouse: same(warehouse?.distributor, session.address),
+          ...(detailsUnavailable ? { detailsUnavailable: true } : {}),
         };
       }),
     );
@@ -4116,22 +4137,44 @@ export class OrdersService {
           !shipments.some((s) => [s.fromLocation, s.toLocation].includes(location.location))
         )
           return { location: location.location, company: location.company };
-        const locationDetails = await this.readOptionalPrivateRecord({
-          cid: location.detailsCid,
-          contentHash: location.detailsHash,
-          id: location.location,
-          owner: location.company,
-        });
-        const label = locationDetails?.label ?? 'Location label unavailable';
-        return {
-          location: location.location,
-          company: location.company,
-          address: await this.locationAddress(
+        let label = 'Location label unavailable';
+        let address: string | undefined;
+        let detailsUnavailable = false;
+        try {
+          const locationDetails = await this.readOptionalPrivateRecord({
+            cid: location.detailsCid,
+            contentHash: location.detailsHash,
+            id: location.location,
+            owner: location.company,
+          });
+          if (typeof locationDetails?.label === 'string') label = locationDetails.label;
+          address = await this.locationAddress(
             location.location,
             location.company,
             location.detailsHash,
-          ),
-          label: (await this.locationAlias(location.location, location.company)) ?? label,
+          );
+        } catch (error) {
+          if (error instanceof OrdersError && error.code === 'ENCRYPTED_RECORD_UNAVAILABLE') {
+            detailsUnavailable = true;
+            label = 'Location details unavailable';
+          } else {
+            throw error;
+          }
+        }
+        let resolvedLabel = label;
+        try {
+          resolvedLabel = (await this.locationAlias(location.location, location.company)) ?? label;
+        } catch (error) {
+          if (!(error instanceof OrdersError && error.code === 'ENCRYPTED_RECORD_UNAVAILABLE')) {
+            throw error;
+          }
+        }
+        return {
+          location: location.location,
+          company: location.company,
+          address,
+          label: resolvedLabel,
+          ...(detailsUnavailable ? { detailsUnavailable: true } : {}),
         };
       }),
     );

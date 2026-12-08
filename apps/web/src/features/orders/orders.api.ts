@@ -210,6 +210,7 @@ export interface CompanyLocation {
   address?: string;
   label: string;
   warehouse: boolean;
+  detailsUnavailable?: boolean;
 }
 export interface CompanyProfile {
   chainId?: number;

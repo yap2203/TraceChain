@@ -34,6 +34,7 @@ import {
 import { registeredIngredientQuantity, ingredientUnitOptions } from './ingredient-quantities';
 import { shortChainId } from '../../shared/operational-format';
 import {
+  getCompanyProfile,
   getOrders,
   imageFilePayload,
   uploadProductCatalogueImage,
@@ -113,7 +114,7 @@ export function CreateProductBatch({
   const [stockConfirmed, setStockConfirmed] = useState(false);
   const [confirmedStock, setConfirmedStock] = useState<ProductionIngredient[]>([]);
   const [locations, setLocations] = useState<
-    { location: string; label: string; address?: string }[]
+    { location: string; label: string; address?: string; detailsUnavailable?: boolean }[]
   >([]);
   const [productionLocation, setProductionLocation] = useState('');
   const [productName, setProductName] = useState('');
@@ -171,7 +172,27 @@ export function CreateProductBatch({
     let active = true;
     setLocationsLoading(true);
     setLocationsError('');
-    void getOrders()
+    void getCompanyProfile()
+      .then((profile) => {
+        if (!active) return;
+        setLocations(
+          profile.locations.map((location) => ({
+            location: location.location,
+            label:
+              location.label ??
+              (location.detailsUnavailable ? 'Location details unavailable' : location.location),
+            address: location.address,
+            detailsUnavailable: location.detailsUnavailable,
+          })),
+        );
+      })
+      .catch(() => {
+        if (active) setLocationsError('Locations could not be loaded.');
+      })
+      .finally(() => {
+        if (active) setLocationsLoading(false);
+      });
+    void getOrders('catalogue')
       .then((result) => {
         if (!active) return;
         setNames(
@@ -181,22 +202,8 @@ export function CreateProductBatch({
             ),
           ),
         );
-        setLocations(
-          result.locations
-            .filter((location) => location.company.toLowerCase() === result.actor.toLowerCase())
-            .map((location) => ({
-              location: location.location,
-              label: location.label ?? location.location,
-              address: location.address,
-            })),
-        );
       })
-      .catch(() => {
-        if (active) setLocationsError('Locations could not be loaded.');
-      })
-      .finally(() => {
-        if (active) setLocationsLoading(false);
-      });
+      .catch(() => undefined);
     return () => {
       active = false;
     };

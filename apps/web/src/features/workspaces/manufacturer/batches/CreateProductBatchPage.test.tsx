@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   ingredients: vi.fn(),
   orders: vi.fn(),
+  profile: vi.fn(),
   prepare: vi.fn(),
   complete: vi.fn(),
   submitTx: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('../../../production-flow/production-flow.transaction', async (importOri
   submitProductionTransaction: mocks.submitTx,
 }));
 vi.mock('../../../orders/orders.api', () => ({
+  getCompanyProfile: mocks.profile,
   getOrders: mocks.orders,
   imageFilePayload: mocks.imagePayload,
   uploadProductCatalogueImage: mocks.uploadImage,
@@ -37,6 +39,11 @@ import { CreateProductBatch } from './CreateProductBatchPage';
 import { WorkflowRefreshPendingError } from '../../../production-flow/production-flow.transaction';
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.profile.mockResolvedValue({
+    wallet: 'maker',
+    role: 'MANUFACTURER',
+    locations: [{ location: 'factory', registeredLabel: 'Factory', label: 'Factory', warehouse: false }],
+  });
   mocks.orders.mockResolvedValue({
     actor: 'maker',
     locations: [{ company: 'maker', location: 'factory', label: 'Factory' }],
@@ -85,7 +92,7 @@ afterEach(() => {
 describe('multi-ingredient production', () => {
   it('shows loading and failed locations, retries without losing product fields and never advances unresolved data', async () => {
     let fail!: (cause: Error) => void;
-    mocks.orders.mockImplementationOnce(
+    mocks.profile.mockImplementationOnce(
       () =>
         new Promise((_resolve, reject) => {
           fail = reject;
@@ -530,6 +537,51 @@ describe('multi-ingredient production', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create product batch' }));
     await waitFor(() => expect(mocks.prepare).toHaveBeenCalled());
     expect(mocks.uploadImage).not.toHaveBeenCalled();
+  });
+
+  it('loads production locations from company profile even when getOrders fails and keeps healthy locations when one is unavailable', async () => {
+    mocks.orders.mockRejectedValue(
+      Object.assign(new Error('The IPFS gateway is unreachable or timed out.'), {
+        status: 503,
+        code: 'ENCRYPTED_RECORD_UNAVAILABLE',
+      }),
+    );
+    mocks.profile.mockResolvedValue({
+      wallet: 'maker',
+      role: 'MANUFACTURER',
+      locations: [
+        {
+          location: 'factory',
+          registeredLabel: 'Factory',
+          label: 'Factory',
+          address: 'Lot 10, Shah Alam',
+          warehouse: false,
+        },
+        {
+          location: '0x2222222222222222222222222222222222222222222222222222222222222222',
+          registeredLabel: 'Location details unavailable',
+          label: 'Location details unavailable',
+          address: undefined,
+          warehouse: false,
+          detailsUnavailable: true,
+        },
+      ],
+    });
+
+    render(<CreateProductBatch onBack={mocks.back} onViewProduct={mocks.view} />);
+    await waitFor(() => expect(mocks.profile).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('Locations could not be loaded.')).toBeNull();
+    for (const [label, value] of [
+      ['Product name', 'Resilient Chocolate'],
+      ['Product batch reference', 'RES-1'],
+      ['Quantity produced', '10'],
+      ['Production date', '2026-01-01'],
+      ['Expiry date', '2099-01-01'],
+    ])
+      fireEvent.change(screen.getByLabelText(new RegExp('^' + label)), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('option', { name: /Factory/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /Location details unavailable/ })).toBeTruthy();
   });
 });
 

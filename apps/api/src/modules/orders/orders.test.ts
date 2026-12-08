@@ -4451,3 +4451,82 @@ it('includes item-level product credentialPanel for Retailer browse when no cust
     ]),
   );
 });
+
+it('isolates unavailable location details in companyProfile without hiding healthy locations or ignoring integrity mismatches', async () => {
+  const f = fixture(seller, true, CompanyRole.MANUFACTURER);
+  const healthyLoc = id('healthy-location');
+  const missingLoc = id('missing-location');
+  const healthyCid = 'QmHealthyLocationCid1111111111111111111111111111';
+  const missingCid = 'QmMissingLocationCid1111111111111111111111111111';
+  const healthyPayload = JSON.stringify({
+    label: 'Shah Alam Plant',
+    address: 'Lot 10, Shah Alam',
+    tracechainBinding: {
+      chainId: f.gateway.chainId,
+      contractAddress: f.gateway.address.toLowerCase(),
+      owner: seller,
+      recordId: healthyLoc.toLowerCase(),
+      version: 1,
+    },
+  });
+  const healthyHash = `0x${createHash('sha256').update(healthyPayload).digest('hex')}`;
+  const missingHash = id('missing-location-hash');
+
+  const originalEvents = f.gateway.events.bind(f.gateway);
+  f.gateway.events = vi.fn(async (contract: string, event: string, indexed?: unknown[]) => {
+    if (contract === 'orders' && event === 'LocationRegistered') {
+      return [
+        {
+          location: healthyLoc,
+          company: seller,
+          detailsCid: healthyCid,
+          detailsHash: healthyHash,
+        },
+        {
+          location: missingLoc,
+          company: seller,
+          detailsCid: missingCid,
+          detailsHash: missingHash,
+        },
+      ];
+    }
+    if (contract === 'orders' && event === 'OrderRequested') {
+      return [{ orderId: id('unrelated-missing-order') }];
+    }
+    return originalEvents(contract, event, indexed);
+  });
+  const originalRead = f.gateway.read.bind(f.gateway);
+  f.gateway.read = vi.fn(async (contract: string, method: string, args: unknown[] = []) => {
+    if (contract === 'orders' && method === 'locationOwner') return seller;
+    return originalRead(contract, method, args);
+  });
+  f.store.retrieveAndDecrypt = vi.fn(async (cid: string) => {
+    if (cid === healthyCid) return healthyPayload;
+    throw new CredentialRetrievalError(
+      'IPFS_NETWORK_UNAVAILABLE',
+      'The IPFS gateway is unreachable or timed out.',
+    );
+  });
+
+  const profile = await f.service.companyProfile('valid');
+  expect(profile.locations).toHaveLength(2);
+  expect(profile.locations[0]).toMatchObject({
+    location: healthyLoc,
+    registeredLabel: 'Shah Alam Plant',
+    label: 'Shah Alam Plant',
+    address: 'Lot 10, Shah Alam',
+  });
+  expect(profile.locations[1]).toMatchObject({
+    location: missingLoc,
+    registeredLabel: 'Location details unavailable',
+    label: 'Location details unavailable',
+    address: undefined,
+    detailsUnavailable: true,
+  });
+
+  // Integrity mismatches must still fail closed rather than being masked as unavailable.
+  f.store.retrieveAndDecrypt = vi.fn(async () => JSON.stringify({ label: 'Tampered' }));
+  await expect(f.service.companyProfile('valid')).rejects.toMatchObject({
+    code: 'ENCRYPTED_RECORD_INTEGRITY_MISMATCH',
+  });
+});
