@@ -8,33 +8,6 @@ const time = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const base = { operationId: z.string().uuid() };
 export const orderActionSchema = z.discriminatedUnion('action', [
   z
-    .object({ ...base, action: z.literal('delivery-assign'), orderId: hash, distributor: wallet })
-    .strict(),
-  z
-    .object({ ...base, action: z.literal('delivery-respond'), orderId: hash, accept: z.boolean() })
-    .strict(),
-  z
-    .object({
-      ...base,
-      action: z.literal('delivery-pickup'),
-      orderId: hash,
-      occurredAt: time,
-      qrPayload: z.string().min(1).max(1024),
-    })
-    .strict(),
-  z.object({ ...base, action: z.literal('delivery-expire'), orderId: hash }).strict(),
-  z
-    .object({
-      ...base,
-      action: z.literal('approved-receipt'),
-      qrPayload: z.string().max(1024).optional(),
-      orderId: hash,
-      quantity,
-      location: hash,
-      occurredAt: time,
-    })
-    .strict(),
-  z
     .object({
       ...base,
       action: z.literal('ingredient-update'),
@@ -70,8 +43,6 @@ export const orderActionSchema = z.discriminatedUnion('action', [
       orderId: hash,
       decision: z.union([z.literal(1), z.literal(2)]),
       reason: z.string().trim().min(1).max(1000),
-      /** Also return the delivery release, to be sent in the same wallet batch. */
-      withRelease: z.boolean().optional(),
     })
     .strict(),
   z
@@ -124,24 +95,8 @@ export const orderActionSchema = z.discriminatedUnion('action', [
       note: z.string().trim().max(500),
     })
     .strict(),
-  z
-    .object({ ...base, action: z.literal('propose'), orderId: hash, batchId: hash, location: hash })
-    .strict(),
-  z.object({ ...base, action: z.literal('allocate'), orderId: hash, quantity }).strict(),
   z.object({ ...base, action: z.literal('close'), orderId: hash }).strict(),
   z.object({ ...base, action: z.literal('evidence'), orderId: hash, evidenceId: hash }).strict(),
-  z
-    .object({
-      ...base,
-      action: z.literal('dispatch'),
-      orderId: hash,
-      quantity,
-      occurredAt: time,
-      distributor: wallet.optional(),
-      transitLocation: hash.optional(),
-      expectedAt: time,
-    })
-    .strict(),
   z
     .object({
       ...base,
@@ -152,19 +107,7 @@ export const orderActionSchema = z.discriminatedUnion('action', [
       rejected: count,
       missing: count,
       occurredAt: time,
-      product: z.boolean().default(false),
-    })
-    .strict(),
-  z
-    .object({
-      ...base,
-      action: z.literal('forward'),
-      shipmentId: hash,
-      quantity,
-      expectedAt: time,
-      occurredAt: time,
-      fromLocation: hash,
-      toLocation: hash,
+      product: z.literal(true),
     })
     .strict(),
   z
@@ -201,6 +144,7 @@ export const catalogueImageSchema = z
 
 export const organisationProfileSchema = z
   .object({
+    expectedHash: hash,
     displayName: z.string().trim().min(1).max(200),
     logo: catalogueImageSchema.nullable().optional(),
   })

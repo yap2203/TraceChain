@@ -44,8 +44,6 @@ const selectors = new Set(
     'custody()',
     'evidence()',
     'supplyOrders()',
-    'approvedReceiptPolicy()',
-    'ingredientDeliveryPolicy()',
     'productDeliveryPolicy()',
     'catalogueUnitPolicy()',
     'requestDecision(bytes32)',
@@ -67,7 +65,14 @@ const selectors = new Set(
     'ingredientDelivery()',
     'productDelivery()',
     'locationOwner(bytes32)',
+    'locationDetailsHash(bytes32)',
+    'locationDetailsCid(bytes32)',
     'locationStock(bytes32,bytes32)',
+    'getOffer(bytes32)',
+    'shipmentToOffer(bytes32)',
+    'getRoadShipment(bytes32)',
+    'locationTracked(bytes32)',
+    'isValidTraceabilitySource(bytes32)',
   ].map((signature) => id(signature).slice(0, 10)),
 );
 
@@ -126,6 +131,18 @@ export class MulticallReads {
     return result;
   }
 
+  private async readEach(group: Pending[]) {
+    await Promise.all(
+      group.map(async (entry) => {
+        try {
+          entry.resolve(await this.single(entry.payload));
+        } catch (error) {
+          entry.reject(error);
+        }
+      }),
+    );
+  }
+
   private async verified() {
     if (!this.verification) {
       const verification = this.single({
@@ -161,15 +178,7 @@ export class MulticallReads {
         const group = sameBlockQueue.slice(start, start + 32);
         try {
           if (group.length === 1 || !(await this.verified())) {
-            await Promise.all(
-              group.map(async (entry) => {
-                try {
-                  entry.resolve(await this.single(entry.payload));
-                } catch (error) {
-                  entry.reject(error);
-                }
-              }),
-            );
+            await this.readEach(group);
             continue;
           }
           const calls = group.map((entry) => {
@@ -190,6 +199,12 @@ export class MulticallReads {
           });
           const raw = response as unknown as Record<string, unknown>;
           if ('error' in raw) {
+            // Provider cannot execute aggregate3 (-32603): stop batching and read each call directly.
+            if ((raw.error as { code?: number } | undefined)?.code === -32603) {
+              this.verification = Promise.resolve(false);
+              await this.readEach(group);
+              continue;
+            }
             for (const entry of group)
               entry.resolve({ ...raw, id: entry.payload.id } as unknown as JsonRpcResult);
             continue;

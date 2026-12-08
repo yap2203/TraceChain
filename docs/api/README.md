@@ -38,83 +38,61 @@ Profile responses also include public `chainId` and `contractAddress` for deploy
   entry and the original bound issuance record. Registry/content failures return a safe 503, never
   an incomplete status. The exact saved expiry is returned for retries. Completed issuance can be
   recognised without a local journal by verifying its encrypted credential and application binding.
-- `GET /api/orders/organisation`: returns `{ actorWallet, branding: { companyName, logoPath?, role } }`.
-- `PUT /api/orders/organisation`: accepts `{ displayName, logo? }`; logo uses the existing catalogue
+- `GET /api/orders/organisation`: returns `{ actorWallet, contentHash, branding: { companyName, logoPath?, role } }`.
+- `PUT /api/orders/organisation`: accepts `{ expectedHash, displayName, logo? }`; logo uses the existing catalogue
   image fields `{ fileName, mimeType, data }` (PNG/JPEG/WebP, up to 2 MB, validated bytes).
   Omit `logo` to preserve it, or send `null` to remove it. Unknown identity/permission fields are rejected.
 - `GET /api/orders/organisation/logo`: authenticated administrator-only image, with no-store headers.
 
 Organisation reads/writes verify the active authorized session and deployed administrator wallet.
-The profile is encrypted using the existing workflow repository and bound to owner/deployment.
-It needs persistent API data/backups; no new on-chain pointer or cross-device recovery is claimed.
-Display-name/logo changes do not change credentials, authority DID, ecosystem ID or permissions.
-No wallet transaction is needed for this presentation profile.
+Preparation returns `{ actorWallet, state: "TRANSACTION_REQUIRED", transaction }`, or `COMPLETE`
+when the exact content is already confirmed. The client signs once and rechecks confirmation before
+reloading/publishing branding. The reference is `StakeholderRegistry.getCompanyBranding(admin)`;
+content is encrypted IPFS and bound to owner/record/deployment. No organisation JSON is read/written.
+Use the GET `contentHash` as the save's `expectedHash`. Stale edits return409
+`ORGANISATION_PROFILE_CHANGED` before upload, and the contract atomically rejects competing writes.
+A failed post-confirmation refresh is refresh-only; it must not initiate another transaction.
+Omitting a logo preserves the confirmed one; `null` removes it only after confirmation.
+The display name/logo does not change credentials, authority DID, ecosystem ID or permissions.
 
-## Product Credentials
+## Product Batch Credentials attached to orders
 
-`orderId` is a 32-byte hex product order. POST requests take no body. Callers other than the order's
-buyer and seller receive 404. Errors use `{ "error": { "code", "message" } }`.
+`GET /api/product-credentials/:orderId` reads the original Manufacturer-held Batch VC for a
+32-byte Product order ID. Only the actual buyer and seller may read the order evidence; other
+callers receive 404. Responses are not cached and never return an SD-JWT or wallet signing material.
 
-`POST /api/product-credentials/:orderId/prepare` (Manufacturer) is safe to retry. It returns
-`{ state: "REGISTRATION_REQUIRED", credentialId, transaction: { chainId, to, data, value } }`, or
-`{ state: "REGISTERED" | "SUSPENDED" | "REVOKED", credentialId }`. After the wallet transaction is mined, call this
-or the GET to confirm.
+The response includes `model: "batch-v1"`, `status`, `credentialId`, `validUntil`, `expired`,
+`orderDead`, `attached`, `attachmentPending`, `orderedQuantity`, `issuerWallet`, `holderWallet`,
+`batchValid`, `verification: { verified, checks }` and permitted `credential: { claims }`.
+Issuer and original holder remain the Manufacturer. Retailer details contain only name, batch
+reference, batch quantity/unit, dates and category; private quality/certifications/location and
+source links require a holder-selected, signed VP. Invalid evidence is withheld from buyers.
 
-`GET /api/product-credentials/:orderId` returns
-`{ orderId, supported, status, credentialId?, orderDead, revocationRequired, verification, credential? }`.
-`status` is `NOT_ISSUED`, `PENDING`, `REGISTERED`, `SUSPENDED` or `REVOKED`. `verification` is `null` until
-registered, otherwise `{ verified, checks: { hashMatches, credentialValid, signedClaimsValid,
-orderActive } }`. `credential: { claims }` is returned to the order's Manufacturer and Retailer;
-the display response never includes an SD-JWT. `validUntil` and `expired` describe validity separately
-from registration. See [Product evidence workflow](../PRODUCT_CREDENTIAL_WORKFLOW.md) for API versus
-contract enforcement, access grants and compatibility limits.
+Order approval attaches existing evidence and atomically reserves custody delivery stock. Physical
+dispatch and receipt are separate. Batch registration is performed from batch details. Per-order
+`POST /api/product-credentials/:orderId/prepare` and `/:orderId/revoke/prepare` are removed (404),
+as are replacement issuance and the per-order credential repository. Closing an order does not
+revoke the shared Batch VC. Access Grants are removed. See the
+[Product evidence workflow](../PRODUCT_CREDENTIAL_WORKFLOW.md) for enforcement and deployment limits.
 
-`POST /api/product-credentials/:orderId/revoke/prepare` (Manufacturer) returns
-`{ state: "REVOCATION_REQUIRED", credentialId, transaction }` or `{ state: "REVOKED", credentialId }`.
-
-| Status  | Codes                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400     | `INVALID_REQUEST`                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| 401/403 | `AUTHORIZATION_REQUIRED`, `MANUFACTURER_REQUIRED`, `PRODUCT_CREDENTIAL_PERMISSION_REQUIRED` and session errors                                                                                                                                                                                                                                                                                                                          |
-| 404     | `PRODUCT_CREDENTIAL_NOT_FOUND`                                                                                                                                                                                                                                                                                                                                                                                                          |
-| 409     | `PRODUCT_CREDENTIAL_UPGRADE_REQUIRED`, `ORDER_NOT_APPROVED`, `ORDER_DEAD`, `BUYER_NOT_ACTIVE`, `PRODUCT_EXPIRED`, `PRODUCT_CREDENTIAL_CONFLICT`, `CREDENTIAL_ID_CONFLICT`, `PRODUCT_CREDENTIAL_TRANSACTION_REJECTED`, `PRODUCT_METADATA_INCOMPLETE`, `PRODUCT_NOT_TRANSFERABLE`, `ORDER_STILL_ACTIVE`, `PRODUCT_CREDENTIAL_NOT_REGISTERED`, `PRODUCT_CREDENTIAL_REVOKED_BY_ADMINISTRATOR`, `PRODUCT_CREDENTIAL_ADMINISTRATOR_SUSPENDED` |
-| 503     | `ECOSYSTEM_NOT_CONFIGURED`, `PRODUCT_METADATA_UNAVAILABLE`, `ENCRYPTED_STORAGE_UNAVAILABLE`, `ISSUER_SERVICE_UNAVAILABLE`, `PRODUCT_CREDENTIAL_UNREADABLE`, `PRODUCT_CREDENTIAL_UNAVAILABLE`                                                                                                                                                                                                                                            |
-
-`GET /api/orders` rows (list, detail and workspace) carry `productCredential: { status }` for the
-buyer and seller once a local record exists. It is the last observed state, not a verification.
-`product-order-dispatch` returns 409 `PRODUCT_CREDENTIAL_REQUIRED` until registration and while the
-credential is suspended or invalid. On suites with Product Credentials, `POST /api/orders/prepare`
-also refuses a product `request` without `requestOnly` (409 `PRODUCT_REQUEST_ONLY_REQUIRED`) and the
-older product-order `dispatch` (409 `PRODUCT_ORDER_DISPATCH_UNSUPPORTED`).
-
-The detail response also has `productStatus` (`ACTIVE`, `SUSPENDED`, `RECALLED`, `NONE`) and
-`productTransferable`, which are not part of `verification.verified`. Credential `status` may also be
-`SUSPENDED`; a suspended credential is not reissued.
-
-If the registered credential is `REVOKED` and the order is not dead, `prepare` signs a replacement with
-a new `credentialId` (response `REGISTRATION_REQUIRED`); dispatch stays blocked until it registers. The
-detail response then has `replacementAvailable: true` (offer "Issue replacement"; `prepare` still
-enforces every precondition). A dead order stays `REVOKED`.
-
-A credential the administrator revoked is never replaced: `prepare` returns 409
-`PRODUCT_CREDENTIAL_REVOKED_BY_ADMINISTRATOR` and `replacementAvailable` is false. A credential the
-administrator suspended can only be revoked by the administrator: `revoke/prepare` returns 409
-`PRODUCT_CREDENTIAL_ADMINISTRATOR_SUSPENDED` and `revocationRequired` is false.
+Errors use `{ error: { code, message } }`. Missing batch evidence or an unfinished attachment fails
+with `BATCH_EVIDENCE_REQUIRED` or `BATCH_ATTACHMENT_SYNCING`; invalid signatures, references or
+bindings fail closed. RPC, encrypted storage and issuer resolution outages return safe errors.
 
 ### Presenting Product Credential fields
 
 Uses the unchanged `CompanyProofRegistry`. Base path `/api/product-credentials/presentation-requests`;
-session and origin rules as above. Any active company may ask an active Retailer.
+Session and origin rules apply. An involved process participant may request a VP from the original Manufacturer holder. The encrypted request binds its exact Product process order; recurring reads recheck order kind, batch, Manufacturer and the current party/carrier without scanning history.
 
-| Method and path            | Caller    | Body and result                                                                                                                                                                                         |
-| -------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /`                   | Requester | `{ retailerWallet, productBatchId, requiredClaims, optionalClaims, purpose?, expiresAt? }` returns `{ requestId, expiresAt, transaction }`. Deadline in Unix seconds, default 24 hours, at most 7 days. |
-| `GET /:requestId`          | Both      | `{ requestId, status, productBatchId, retailerWallet, requesterWallet, purpose, requiredClaims, optionalClaims, expiresAt }`                                                                            |
-| `GET /:requestId/material` | Retailer  | The same plus `credentials: [{ orderId, credentialId, sdJwt, claims, walletContext }]`                                                                                                                  |
-| `POST /:requestId/present` | Retailer  | `{ presentation }` (EIP-712 wallet presentation, 64 KB limit) returns `{ state: "TRANSACTION_REQUIRED", transaction }` or `{ state: "COMPLETE" }`                                                       |
-| `POST /:requestId/verify`  | Requester | Status fields, `verified`, `checks`, `productStatus`, `productTransferable`, and `claims` and the accept `transaction` only when verified                                                               |
-| `POST /:requestId/decline` | Retailer  | `{ transaction }`                                                                                                                                                                                       |
-| `POST /:requestId/reject`  | Requester | `{ reason }` returns `{ transaction }`                                                                                                                                                                  |
+| Method and path            | Caller    | Body and result                                                                                                                                                                                          |
+| -------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /`                   | Requester | `{ presenterWallet, productBatchId, requiredClaims, optionalClaims, purpose?, expiresAt? }` returns `{ requestId, expiresAt, transaction }`. Deadline in Unix seconds, default 24 hours, at most 7 days. |
+| `GET /:requestId`          | Both      | `{ requestId, status, productBatchId, presenterWallet, requesterWallet, purpose, requiredClaims, optionalClaims, expiresAt }`                                                                            |
+| `GET /:requestId/material` | Holder    | The same plus `credentials: [{ orderId, credentialId, sdJwt, claims, walletContext }]`                                                                                                                   |
+| `POST /:requestId/present` | Holder    | `{ presentation }` (EIP-712 wallet presentation, 64 KB limit) returns `{ state: "TRANSACTION_REQUIRED", transaction }` or `{ state: "COMPLETE" }`                                                        |
+| `POST /:requestId/verify`  | Requester | Status fields, `verified`, `checks`, `productStatus`, `productTransferable`, and `claims` and the accept `transaction` only when verified                                                                |
+| `POST /:requestId/decline` | Retailer  | `{ transaction }`                                                                                                                                                                                        |
+| `POST /:requestId/reject`  | Requester | `{ reason }` returns `{ transaction }`                                                                                                                                                                   |
 
 `status` is `REQUESTED`, `PRESENTED`, `VERIFIED` (accepted), `DECLINED`, `REJECTED` or `EXPIRED`.
 `checks` has `signedClaimsValid`, `credentialCurrent`, `matchesRegisteredCopy`, `credentialValid` and
@@ -150,70 +128,31 @@ Product creation accepts an optional `quality: { status, tests }` (at most 10 te
 UUID, `laboratoryName`, `reportNumber`, `testDate`, `sampleReference`, `testedBatchReference`,
 `results`; no documents; the serialized object at most 24,000 UTF-8 bytes). It leaves the API only inside the Product Credential.
 
-## Per-order Ingredient Credentials
+## Ingredient Batch Credentials attached to orders
 
-The Supplier (order seller) issues one SD-JWT (`urn:tracechain:credential:ingredient-order:sd-jwt:v1`)
-to the Manufacturer (order buyer) for each approved ingredient order. The batch Ingredient Credential
-is unchanged. There is no presentation to third parties. Requests take no body (any field is 400).
+`GET /api/ingredient-credentials/:orderId` reads participant-scoped original Supplier-held Batch VC
+evidence with the same batch attachment/status fields as Product orders. Approval checks current
+batch registration and cryptographic bindings; it never issues a Manufacturer-bound per-order VC.
+Normal details expose the permitted ingredient summary, without private origin, document references,
+full disclosure bundles or signing material. Additional evidence uses the existing holder VP flow.
 
-`POST /api/ingredient-credentials/:orderId/prepare` (Supplier) is retry-safe. Call it only after the
-approval transaction is confirmed. It returns `{ state: "REGISTRATION_REQUIRED", credentialId,
-transaction: { chainId, to, data, value } }`, or `{ state: "REGISTERED" | "SUSPENDED" | "REVOKED",
-credentialId }`.
-
-On suites without Product Credentials the detail response has `supported: false` and omits the batch fields (`productStatus`, `productTransferable`, `ingredientSourceValid`).
-
-`GET /api/ingredient-credentials/:orderId` (seller or buyer) returns `{ orderId, supported, status,
-credentialId?, orderDead, revocationRequired, ingredientSourceValid, replacementAvailable,
-replacementBlockedReason, verification, credential? }`. `status` is `NOT_ISSUED`, `PENDING`,
-`REGISTERED`, `SUSPENDED` or `REVOKED`. `verification` is `null` or `{ verified, checks: {
-hashMatches, credentialValid, signedClaimsValid, orderActive } }`. `credential` is `{ sdJwt, claims }`
-and goes to the Manufacturer only, never when revoked. `replacementBlockedReason` is `null`,
-`ADMINISTRATOR_REVOKED`, `ORDER_DEAD`, `ORDER_NOT_APPROVED`, `INGREDIENT_NOT_USABLE` or `UNAVAILABLE`.
-
-`POST /api/ingredient-credentials/:orderId/revoke/prepare` (Supplier) returns
-`{ state: "REVOCATION_REQUIRED", credentialId, transaction }` or `{ state: "REVOKED", credentialId }`.
-
-Claims: only `credentialId` and `ecosystemId` are always visible, with `iss`, `vct`, `cnf`, `iat`,
-`exp`. Selectively disclosable: `orderId`, `batchId`, `supplierWallet` (full verification here still
-requires all three and matches them to the chain), `batchCredentialId`, `batchReference`,
-`ingredientName`, `category?`, `manufacturerWallet`, `allocatedQuantity`, `unit`, `origin`,
-`productionDate`, `expiryDate`, `certificationEntries?` (without documents),
-`certificationDetails?`, `quality?`.
-
-Errors use `{ error: { code, message } }`: 403 `AUTHORIZATION_REQUIRED`, `SUPPLIER_REQUIRED`,
-`INGREDIENT_CREDENTIAL_PERMISSION_REQUIRED`; 404 `INGREDIENT_CREDENTIAL_NOT_FOUND`; 409
-`INGREDIENT_CREDENTIAL_UPGRADE_REQUIRED`, `ORDER_NOT_APPROVED`, `ORDER_DEAD`, `BUYER_NOT_ACTIVE`,
-`INGREDIENT_NOT_USABLE`, `INGREDIENT_EXPIRED`, `INGREDIENT_METADATA_INCOMPLETE`,
-`INGREDIENT_CREDENTIAL_CONFLICT`, `CREDENTIAL_ID_CONFLICT`, `ORDER_STILL_ACTIVE`,
-`INGREDIENT_CREDENTIAL_NOT_REGISTERED`, `INGREDIENT_CREDENTIAL_REVOKED_BY_ADMINISTRATOR`,
-`INGREDIENT_CREDENTIAL_ADMINISTRATOR_SUSPENDED`, `INGREDIENT_CREDENTIAL_TRANSACTION_REJECTED`; 503
-`INGREDIENT_METADATA_UNAVAILABLE` (retry), `ECOSYSTEM_NOT_CONFIGURED`,
-`ENCRYPTED_STORAGE_UNAVAILABLE`, `ISSUER_SERVICE_UNAVAILABLE`, `INGREDIENT_CREDENTIAL_UNREADABLE`,
-`INGREDIENT_CREDENTIAL_UNAVAILABLE`.
-
-Only on suites reporting `productCredentialPolicy()`: `delivery-pickup`,
-`approved-receipt` without delivery (`POST /api/orders/prepare`) and `order-dispatch`
-(`POST /api/orders/logistics/prepare`) return 409 `INGREDIENT_CREDENTIAL_REQUIRED` until a valid
-credential is registered, and an ingredient `request` that is neither request-only nor a custody
-stock order returns 409 `INGREDIENT_REQUEST_ONLY_REQUIRED`. Older suites are unchanged. Order lists
-add `ingredientCredential: { status }` for the buyer and seller once a record exists.
+Per-order Ingredient issuance, its SSI format, local repository, replacement/revocation controls and
+`POST /api/ingredient-credentials/:orderId/prepare` and `/:orderId/revoke/prepare` are removed (404).
+Closing one order never revokes shared batch evidence. A matching clean development deployment is
+required; old business formats are unsupported. No existing user files are deleted or migrated.
 
 ## Retailer product-order delivery
 
 `GET /api/orders` reports `productDeliverySupported`, participant-scoped `productDelivery` and
 `productDeliveryQr` records. The gateway discovers the ProductDelivery child from CustodyTransfer.
-Assigned direct carriers are included in the operational shipment projection. Buyer/seller private
-notes are not exposed to carriers. Manufacturer custody projections contain only its own products.
+Buyer/seller private notes are not exposed to carriers. Manufacturer custody projections contain only its own products. Manufacturer approval reserves Distributor custody stock atomically; standalone Product selection and carrier-response actions have been removed.
 
 `POST /api/orders/logistics/prepare` accepts these unsigned-transaction actions:
 
-| Action                   | Fields besides operationId/orderId                                     | Authorized actor                                                      |
-| ------------------------ | ---------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `product-order-select`   | mode 1/2, distributor, fromLocation, toLocation                        | Original Manufacturer                                                 |
-| `product-order-respond`  | accept                                                                 | Assigned direct Distributor                                           |
-| `product-order-dispatch` | vehicle, occurredAt, expectedAt; qrPayload mandatory for direct pickup | Assigned Distributor                                                  |
-| `product-order-close`    | none                                                                   | Manufacturer before dispatch; actual participants for expired cleanup |
+| Action                   | Fields besides operationId/orderId | Authorized actor                                                      |
+| ------------------------ | ---------------------------------- | --------------------------------------------------------------------- |
+| `product-order-dispatch` | vehicle, occurredAt, expectedAt    | Assigned Distributor                                                  |
+| `product-order-close`    | none                               | Manufacturer before dispatch; actual participants for expired cleanup |
 
 Existing product shipment receipt preparation remains recipient-only, uses the final shipment QR
 and completes the coordinator through CustodyTransfer. Existing delivery company-proof endpoints
@@ -221,24 +160,11 @@ resolve either ingredient or product coordinators from the exact context; they d
 all seller credentials are Supplier credentials. Requested Manufacturer proof is verified separately
 and its on-chain attestation gates pickup/dispatch. No new login prerequisite is added.
 
-## Supplier-selected ingredient fulfilment
+## Ingredient custody fulfilment
 
-Normal ingredient `request` preparation no longer requires `positionId`. The Manufacturer supplies
-its own receiving `location`; the Supplier approves/rejects and then chooses delivery. Explicit old
-`positionId` requests still prepare `placeCustodyOrder`. Supported ingredient delivery preparation
-uses `requestIngredientDelivery` even with `requestOnly: true`, preserving the delivery-required flag.
+The Manufacturer chooses received Distributor warehouse stock and its receiving location when placing an Ingredient order. Placement checks exact batch, sufficient available quantity, parties and location ownership and reserves the requested amount. Supplier approval authorizes delivery immediately; Distributor dispatch and Manufacturer QR receipt remain separate physical actions.
 
-`GET /api/orders` includes `fulfilmentSupported`, true only for child policy 2. Supplier selects
-custody through `POST /api/orders/logistics/prepare` with `action: "arrange-from-custody"`,
-`operationId`, `orderId`, `positionId` and `receivingLocation`. Preflight verifies ownership,
-approval/selection state, exact batch, sufficient live availability and the buyer's location. It
-returns unsigned `arrangeFromCustody` calldata; MetaMask confirmation is required. Existing
-`delivery-assign` / `delivery-respond` / `delivery-pickup` actions remain the direct path.
-
-Actual direct carrier participants receive `deliveryReceivingLocation`, validated against the
-buyer's registered locations and sourced from the hashed encrypted request metadata. They do not
-receive buyer/seller private notes. Direct receiving location is recorded by the existing on-chain
-receipt action; this metadata projection is not described as an earlier on-chain location field.
+The standalone `arrange-from-custody` action and `arrangeFromCustody` contract method are removed. Rejection or request expiry releases unshipped reservations. Other legacy direct-carrier APIs remain scheduled for removal in `tasks/plan.md` and are not the custody workflow.
 
 ## Custody ownership and company proof inbox
 
@@ -348,6 +274,8 @@ The Express API defaults to `http://localhost:3000`. It accepts credentialed bro
   ]
 }
 ```
+
+Company names come from confirmed signed application manifests, cross-checked against current registry authorization; no issuance JSON is read. A failed source listing returns 503 `STAKEHOLDER_DIRECTORY_UNAVAILABLE` with retry guidance.
 
 Company registration numbers, raw credentials, encrypted payloads, private profile data, and keys are never returned by this endpoint. Wallet addresses remain the authoritative identifiers for authorization and transactions; company names are verified presentation data.
 
@@ -521,7 +449,7 @@ Requires a blockchain-authorized System Admin session whose wallet is also the d
 
 Requires an authenticated session with a cryptographically verified Supplier Company Role Credential, active matching on-chain Supplier status, and both `ISSUE_INGREDIENT_CREDENTIAL` and `REGISTER_INGREDIENT` permissions. The wallet and Supplier issuer DID are derived server-side; the client cannot select either.
 
-The request contains the batch reference, ingredient name, category, origin, production/expiry dates, positive integer quantity, unit, allergen information, and certification names. The service issues a typed JWT `IngredientCredential`, verifies its signature and wallet/issuer binding, deterministically hashes the canonical credential, encrypts the complete VC plus private metadata with AES-256-GCM, and pins only the encrypted envelope to IPFS. It then returns one of:
+The request contains the batch reference, ingredient name, category, origin, production/expiry dates, positive integer quantity, unit, allergen information, and certification names. The service issues a signed Ingredient Credential, verifies its signature and wallet/issuer binding, deterministically hashes the credential, encrypts the credential plus private metadata with AES-256-GCM, and pins only the encrypted envelope to IPFS. It then returns one of:
 
 - `CREDENTIAL_REGISTRATION_REQUIRED` with unsigned `CredentialRegistry.registerCredential` calldata;
 - `BATCH_REGISTRATION_REQUIRED` with unsigned `IngredientRegistry.registerBatch` calldata, only after the credential record is re-read and matched;
@@ -533,7 +461,7 @@ batch metadata covered by the on-chain metadata hash, is not part of the batch c
 signed only into per-order Ingredient Credentials. A retry must send the same value; draft recovery
 returns it.
 
-Retries reuse the persisted workflow under `.tracechain/issuance/ingredient-batches.json` and resume from the first incomplete on-chain stage. The API never signs or broadcasts either transaction and never returns the full credential, encryption key, or plaintext private metadata.
+Retries and credential-only drafts are discovered from confirmed Credential Registry events and reconstructed from the registered encrypted CID after signature, wallet, status and metadata checks. The local JSON file is a rebuildable cache; corrupt bytes are backed up before rebuilding. The separate attachment journal can contain pending uploads, so it remains fail-closed after backup rather than being reset. The API never signs or broadcasts either transaction and never returns the full credential, encryption key, or plaintext private metadata.
 
 ### `POST /api/ingredients/extract-document`
 
@@ -556,7 +484,7 @@ to prepare a transaction. TraceChain does not certify that the Supplier document
 
 ### `GET /api/ingredient-batches`
 
-Requires the same Supplier authorization. The API obtains batch IDs from `IngredientBatchRegistered` events, re-reads each batch with `getBatch`, filters by the authenticated Supplier wallet, and merges authorized private metadata from the encrypted local workflow envelope. It does not accept a Supplier wallet query parameter.
+Requires the same Supplier authorization. The API obtains batch IDs from `IngredientBatchRegistered` events, re-reads each batch with `getBatch`, and retrieves authorized private metadata from the batch encrypted IPFS CID. It filters by the authenticated Supplier wallet and does not accept a Supplier wallet query parameter.
 
 ### Production flow endpoints
 
@@ -774,8 +702,11 @@ See [storage and recovery](../STORAGE_AND_RECOVERY.md).
   trace roots and safe linked batch/event stages. Unrelated roots are not available. The response is
   not a credential-signature verification result and contains no private proof or stock payloads.
 - `GET /api/orders/profile` returns only the session company's locations and optional initial draft.
-  `PATCH /api/orders/profile/locations/:location` accepts `{label}` for an owner-only display alias;
-  original location IDs and registered names stay fixed.
+  Each current location includes `contentHash`. `PATCH /api/orders/profile/locations/:location`
+  accepts `{expectedHash,label,address?}` and returns unsigned preparation/confirmation state.
+  Owners confirm one MetaMask update; stale versions return409 `LOCATION_DETAILS_CHANGED`.
+  The current encrypted reference uses `locationDetailsHash`/`locationDetailsCid`; local aliases are
+  not read. Original location IDs, registration events, ownership and inventory stay fixed.
 - `GET|PUT /api/orders/:referenceId/pickup` reads/saves `{pickupAt}` for accepted direct carriers.
   Only actual participants may read and only the accepted Distributor may arrange pickup.
 - `GET|POST /api/orders/custody-offers` lists participant offers/creates an owned-stock offer.
@@ -786,8 +717,8 @@ See [storage and recovery](../STORAGE_AND_RECOVERY.md).
 - Custody sender proof reuses `POST /api/orders/:referenceId/delivery/identity`, bound to the offer,
   batch and parties. No on-chain proof attestation is fabricated for the off-chain offer.
 
-Offer decisions, schedules and location aliases use existing encrypted content and atomic JSON
-workflow storage. The API can decrypt them. They are not on-chain reservations or receipts; signed
+Location edits now use confirmed chain/IPFS references. Remaining older coordination consumers use
+existing encrypted workflow storage and are tracked for cleanup. The API can decrypt them. They are not on-chain reservations or receipts; signed
 dispatch and exact-QR physical receipt remain authoritative. All these routes return `no-store`.
 
 Nonce and session storage is accessed through repository interfaces, but the current implementations are in memory. Data does not survive a process restart and cannot be shared by multiple API instances. Nonces are wallet-bound, expire after five minutes, and are atomically single-use in the supported single-process model. Nonce creation and verification are rate-limited per wallet, expired records are cleaned opportunistically, and state-changing browser requests with an unexpected `Origin` are rejected. Cookies are HttpOnly and explicitly expiring; production cookies are SameSite=None and Secure for cross-site frontend/API origins, while local/test cookies use SameSite=Lax. Production deployment still requires shared atomic repositories, trusted proxy configuration, HTTPS, monitoring, and stronger distributed rate limiting.
@@ -952,27 +883,9 @@ New phone labels require an absolute, non-localhost HTTPS frontend origin. Local
 issued remain decodable for development, but the label UI now refuses to generate new localhost or
 HTTP labels. Missing/invalid public configuration displays a QR error without hiding product details.
 
-## Product access grants
+## Retired Product access grants
 
-Base path `/api/product-credentials/:orderId`, session cookie.
-
-| Method and path             | Caller               | Response                               |
-| --------------------------- | -------------------- | -------------------------------------- |
-| `GET /access-grant`         | Manufacturer         | `{ available, grant }`                 |
-| `POST /access-grant`        | Manufacturer         | Body `{ claims }`; creates or replaces |
-| `POST /access-grant/revoke` | Manufacturer         | `{ available, grant }`                 |
-| `GET /shared`               | Assigned Distributor | Status, checks and granted claims only |
-
-`grant` is `null` or `{ grantId, distributorWallet, claims, active, revokedAt, credentialExpired, accessUntil }`
-(timestamps in Unix seconds; `accessUntil` is null before delivery). The view also includes
-`assignedDistributorWallet` when currently assigned.
-`quantity` and `unit` are always added. `status` on `/shared` is the credential status. A revoked
-credential returns failed checks and no `credential`. No SD-JWT is sent in this display response.
-
-Errors: `ACCESS_NOT_SHARED` (404), `ACCESS_ENDED` (403), `DISTRIBUTOR_REQUIRED` (403),
-`ACCESS_DISCLOSURE_FAILED` (503), `DISTRIBUTOR_NOT_ASSIGNED`, `DISTRIBUTOR_NOT_AUTHORIZED`,
-`ASSIGNMENT_NOT_CONFIRMED` (409, retry after confirmations), `ACCESS_GRANT_NOT_FOUND` (404). An
-unreadable event log returns 503 and shares nothing.
+Access Grant and carrier shared-credential routes have been removed and return 404. Process participants request selective VPs from the original Manufacturer holder instead. Attachment does not grant a reusable disclosure bundle.
 
 ## Company credential v3 and proof v4
 
@@ -980,3 +893,5 @@ Issuance can return `ECOSYSTEM_NOT_CONFIGURED` (503) or `BUSINESS_ADDRESS_REQUIR
 proof material adds `lockedClaims` and, for v4, `ecosystemId`; presenting without name or role
 returns `REQUIRED_IDENTITY_CLAIM_MISSING`. Company proof endpoints can also return
 `ECOSYSTEM_NOT_CONFIGURED`.
+
+Product presentation requests use `presenterWallet` for the original Manufacturer holder. The API rechecks process participation when creating and loading a request. Retailer-bound issuance and delegated Retailer presentation of Manufacturer-held Batch VCs are not supported.

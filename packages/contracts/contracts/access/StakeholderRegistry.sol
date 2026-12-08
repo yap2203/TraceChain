@@ -146,8 +146,11 @@ contract StakeholderRegistry is IStakeholderRegistry {
     );
     event CompanyBrandingUpdated(address indexed account, bytes32 contentHash, string encryptedCid);
 
-    function updateCompanyBranding(bytes32 contentHash, string calldata encryptedCid) external {
+    function companyBrandingPolicy() external pure returns (uint8) { return 2; }
+
+    function updateCompanyBranding(bytes32 expectedHash, bytes32 contentHash, string calldata encryptedCid) external {
         if (!isActive(msg.sender) || contentHash == bytes32(0) || bytes(encryptedCid).length == 0) revert InvalidInput();
+        if (branding[msg.sender].contentHash != expectedHash) revert InvalidInput();
         branding[msg.sender] = ContentReference(contentHash, encryptedCid, uint64(block.timestamp));
         emit CompanyBrandingUpdated(msg.sender, contentHash, encryptedCid);
     }

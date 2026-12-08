@@ -1,12 +1,14 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readJsonCache, withJsonFileWrite, writeJsonAtomically } from '../storage/json-cache.js';
 import { EventLog, Log, type BaseContract, type Provider } from 'ethers';
 import { countRead, measureRead } from './read-timing.js';
-import { isRpcLogRangeError } from './rpc-provider.js';
+import { isRpcInternalError, isRpcLogRangeError } from './rpc-provider.js';
 
 const DEFAULT_PAGE_SIZE = 5_000;
 const deploymentBlocks = new WeakMap<Provider, Map<string, Promise<number>>>();
 const scanners = new WeakMap<Provider, ProviderScanner>();
+const warnedUnsetStartBlock = new Set<string>();
 /** Read-only confirmed watermark of the existing verified indexes; never starts an RPC call. */
 export function confirmedEventIndexBlock(provider: Provider): number | undefined {
   const indexes = [...(scanners.get(provider)?.indexes.values() ?? [])];
@@ -60,6 +62,36 @@ export interface EventIndexUpdate {
   logs: readonly StoredLog[];
 }
 const indexListeners = new Set<(update: EventIndexUpdate) => void>();
+
+/** bytes32 words and 20-byte addresses named by logs, for targeted cache invalidation. */
+export function extractLogIdentifiers(
+  logs: ReadonlyArray<{ topics?: readonly string[]; data?: string }>,
+) {
+  const words = new Set<string>();
+  const addresses = new Set<string>();
+  for (const log of logs) {
+    for (const topic of log.topics ?? []) {
+      const clean = topic.toLowerCase();
+      if (/^0x[0-9a-f]{64}$/.test(clean)) {
+        words.add(clean);
+        if (clean.startsWith('0x000000000000000000000000')) {
+          addresses.add(`0x${clean.slice(26)}`);
+        }
+      }
+    }
+    if (typeof log.data === 'string' && /^0x[0-9a-f]{64,}$/i.test(log.data)) {
+      const hex = log.data.slice(2).toLowerCase();
+      for (let offset = 0; offset + 64 <= hex.length; offset += 64) {
+        const word = `0x${hex.slice(offset, offset + 64)}`;
+        words.add(word);
+        if (word.startsWith('0x000000000000000000000000')) {
+          addresses.add(`0x${word.slice(26)}`);
+        }
+      }
+    }
+  }
+  return { words, addresses };
+}
 
 /** Lets read caches drop entries that newly confirmed events touch. */
 export function onEventIndexUpdate(listener: (update: EventIndexUpdate) => void) {
@@ -143,7 +175,14 @@ async function registerIndexes(
   const indexes = await Promise.all(
     addresses.map(async (rawAddress) => {
       const address = rawAddress.toLowerCase();
-      const fromBlock = await eventStartBlock(provider, address, rawHead, confirmedHead, local);
+      const fromBlock = await eventStartBlock(
+        provider,
+        network.chainId,
+        address,
+        rawHead,
+        confirmedHead,
+        local,
+      );
       const key = `${network.chainId}-${address}-${fromBlock}`;
       let index = scanner.indexes.get(key);
       if (!index) {
@@ -277,7 +316,7 @@ async function scanAll(provider: Provider, scanner: ProviderScanner, confirmedHe
         index.lastProcessedBlock = to;
         index.checkpointHash = checkpoint?.hash ?? `local:${to}`;
         notifyIndex({ key: index.key, kind: 'scan', block: to, logs: additions });
-        if (!index.local && storeDirectory) persistIndex(index, index.key, storeDirectory);
+        if (!index.local && storeDirectory) await persistIndex(index, index.key, storeDirectory);
       }
     }
   }
@@ -301,6 +340,13 @@ async function readLogRange(
     );
     return page.map(storedLog);
   } catch (cause) {
+    if (addresses.length > 1 && isRpcInternalError(cause)) {
+      const combined: StoredLog[] = [];
+      for (const address of addresses) {
+        combined.push(...(await readLogRange(provider, [address], from, to)));
+      }
+      return deduplicateLogs(combined);
+    }
     if (to <= from || !isRpcLogRangeError(cause)) throw cause;
     const middle = Math.floor((from + to) / 2);
     return [
@@ -364,56 +410,105 @@ function matchingEvents(
     });
 }
 
-async function restoreIndex(index: ContractIndex, key: string, directory: string) {
-  try {
-    const saved = JSON.parse(await readFile(indexFile(directory, key), 'utf8')) as Partial<
-      ContractIndex & { version: number }
-    >;
-    if (
-      saved.version !== 1 ||
-      saved.fromBlock !== index.fromBlock ||
-      !Number.isSafeInteger(saved.lastProcessedBlock) ||
-      typeof saved.checkpointHash !== 'string' ||
-      !Array.isArray(saved.logs)
-    )
-      return;
-    // The checkpoint is re-verified against the chain before the next scan; a reorg rebuilds.
-    index.lastProcessedBlock = saved.lastProcessedBlock!;
-    index.checkpointHash = saved.checkpointHash;
-    index.verified = false;
-    index.logs = saved.logs;
-    notifyIndex({ key, kind: 'restore', block: index.lastProcessedBlock, logs: index.logs });
-  } catch {
-    // Missing or unreadable files rebuild from the chain.
-  }
+interface PersistedContractIndex {
+  version: 1;
+  fromBlock: number;
+  lastProcessedBlock: number;
+  checkpointHash: string;
+  logs: StoredLog[];
 }
 
-function persistIndex(index: ContractIndex, key: string, directory: string) {
-  const snapshot = JSON.stringify({
+async function restoreIndex(index: ContractIndex, key: string, directory: string) {
+  const saved = await readJsonCache<PersistedContractIndex | undefined>(
+    indexFile(directory, key),
+    () => undefined,
+    (value): value is PersistedContractIndex =>
+      isPersistedContractIndex(value) && value.fromBlock === index.fromBlock,
+    { recoverCorrupt: true },
+  );
+  if (!saved) return;
+  // The checkpoint is re-verified against the chain before the next scan; a reorg rebuilds.
+  index.lastProcessedBlock = saved.lastProcessedBlock;
+  index.checkpointHash = saved.checkpointHash;
+  index.verified = false;
+  index.logs = saved.logs;
+  notifyIndex({ key, kind: 'restore', block: index.lastProcessedBlock, logs: index.logs });
+}
+
+function isPersistedContractIndex(value: unknown): value is PersistedContractIndex {
+  return (
+    isRecord(value) &&
+    value.version === 1 &&
+    typeof value.fromBlock === 'number' &&
+    Number.isSafeInteger(value.fromBlock) &&
+    typeof value.lastProcessedBlock === 'number' &&
+    Number.isSafeInteger(value.lastProcessedBlock) &&
+    value.lastProcessedBlock >= value.fromBlock - 1 &&
+    typeof value.checkpointHash === 'string' &&
+    Array.isArray(value.logs) &&
+    value.logs.every(isStoredLog)
+  );
+}
+
+function isStoredLog(value: unknown): value is StoredLog {
+  return (
+    isRecord(value) &&
+    typeof value.address === 'string' &&
+    Number.isSafeInteger(value.blockNumber) &&
+    typeof value.blockHash === 'string' &&
+    typeof value.transactionHash === 'string' &&
+    Number.isSafeInteger(value.transactionIndex) &&
+    Number.isSafeInteger(value.index) &&
+    typeof value.data === 'string' &&
+    Array.isArray(value.topics) &&
+    value.topics.every((topic) => typeof topic === 'string') &&
+    typeof value.removed === 'boolean'
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+async function persistIndex(index: ContractIndex, key: string, directory: string) {
+  const file = indexFile(directory, key);
+  const snapshot = {
     version: 1,
     fromBlock: index.fromBlock,
     lastProcessedBlock: index.lastProcessedBlock,
     checkpointHash: index.checkpointHash,
     logs: index.logs,
-  });
-  index.saving = (index.saving ?? Promise.resolve())
-    .then(async () => {
-      const file = indexFile(directory, key);
-      await mkdir(join(directory, 'event-index'), { recursive: true });
-      await writeFile(`${file}.tmp`, snapshot);
-      await rename(`${file}.tmp`, file);
-    })
-    .catch(() => {
-      // A failed save only costs a rescan after the next restart.
-    });
+  };
+  const previous = index.saving ?? Promise.resolve();
+  const saving = previous
+    .catch(() => undefined)
+    .then(() => withJsonFileWrite(file, () => writeJsonAtomically(file, snapshot)));
+  index.saving = saving;
+  await saving;
 }
 
 function indexFile(directory: string, key: string) {
   return join(directory, 'event-index', `${key}.json`);
 }
 
+async function findPersistedStartBlock(directory: string, chainId: bigint, address: string) {
+  const prefix = `${chainId}-${address}-`;
+  try {
+    const files = await readdir(join(directory, 'event-index'));
+    for (const file of files) {
+      if (!file.startsWith(prefix) || !file.endsWith('.json')) continue;
+      const blockText = file.slice(prefix.length, -'.json'.length);
+      if (/^\d+$/.test(blockText)) return Number(blockText);
+    }
+  } catch {
+    // No persisted event-index directory yet.
+  }
+  return undefined;
+}
+
 async function eventStartBlock(
   provider: Provider,
+  chainId: bigint,
   address: string,
   rawHead: number,
   confirmedHead: number,
@@ -429,8 +524,21 @@ async function eventStartBlock(
       );
     return from;
   }
+  if (storeDirectory) {
+    const persisted = await findPersistedStartBlock(storeDirectory, chainId, address);
+    if (persisted !== undefined && persisted <= rawHead) return persisted;
+  }
   let cache = deploymentBlocks.get(provider);
   if (!cache) deploymentBlocks.set(provider, (cache = new Map()));
+  if (!process.env.VITEST) {
+    const key = address.toLowerCase();
+    if (!warnedUnsetStartBlock.has(key)) {
+      warnedUnsetStartBlock.add(key);
+      console.warn(
+        `[contract-events] CHAIN_EVENT_START_BLOCK is unset; discovering deployment block for ${key} via binary search. Set CHAIN_EVENT_START_BLOCK to speed up cold starts.`,
+      );
+    }
+  }
   let lookup = cache.get(address);
   if (!lookup) {
     lookup = findDeploymentBlock(provider, address, confirmedHead);

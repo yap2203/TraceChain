@@ -1,7 +1,8 @@
 /** Read-only chain verification followed by an atomic root .env update. No wallet/key needed. */
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { Contract, JsonRpcProvider, ZeroAddress, getAddress } from 'ethers';
+import { resolve } from 'node:path';
+import { Contract, JsonRpcProvider, ZeroAddress, getAddress, type ContractRunner } from 'ethers';
 import { parse } from 'dotenv';
 
 class ConfigurationError extends Error {}
@@ -10,7 +11,7 @@ const environmentPath = fileURLToPath(new URL('.env', root));
 // The default matches the ID in the package's deploy:sepolia script.
 const deploymentId =
   process.argv.find((value) => value.startsWith('--deployment-id='))?.split('=')[1] ??
-  'tracechain-v3';
+  'tracechain-v4';
 if (!/^[\w-]+$/.test(deploymentId)) throw new Error('Invalid deployment ID.');
 const deploymentFile = (name: string) =>
   fileURLToPath(new URL(`../ignition/deployments/${deploymentId}/${name}`, import.meta.url));
@@ -19,12 +20,51 @@ const journalPath = deploymentFile('journal.jsonl');
 const contracts = {
   StakeholderRegistry: 'STAKEHOLDER_REGISTRY_ADDRESS',
   CredentialRegistry: 'CREDENTIAL_REGISTRY_ADDRESS',
+  CompanyProofRegistry: 'COMPANY_PROOF_REGISTRY_ADDRESS',
   EvidenceRegistry: 'EVIDENCE_REGISTRY_ADDRESS',
   IngredientRegistry: 'INGREDIENT_REGISTRY_ADDRESS',
   ProductRegistry: 'PRODUCT_REGISTRY_ADDRESS',
   CustodyTransfer: 'CUSTODY_TRANSFER_ADDRESS',
   SupplyChainOrders: 'SUPPLY_ORDERS_ADDRESS',
 } as const;
+
+/** Reject the old two-step approval suite before any environment file is written. */
+export async function verifyApprovalPolicy(provider: ContractRunner, ordersAddress: string) {
+  const orders = new Contract(
+    ordersAddress,
+    ['function supplierManagementPolicy() view returns(uint8)'],
+    provider,
+  );
+  if (Number(await orders.supplierManagementPolicy()) !== 2)
+    throw new ConfigurationError(
+      'SupplyChainOrders requires atomic seller approval policy 2. Configure the complete current deployment.',
+    );
+}
+
+export async function verifyMetadataPolicies(
+  provider: ContractRunner,
+  ordersAddress: string,
+  stakeholderAddress: string,
+) {
+  const orders = new Contract(
+    ordersAddress,
+    ['function locationMetadataPolicy() view returns(uint8)'],
+    provider,
+  );
+  const stakeholders = new Contract(
+    stakeholderAddress,
+    ['function companyBrandingPolicy() view returns(uint8)'],
+    provider,
+  );
+  const [locations, branding] = await Promise.all([
+    orders.locationMetadataPolicy(),
+    stakeholders.companyBrandingPolicy(),
+  ]);
+  if (Number(locations) !== 1 || Number(branding) !== 2)
+    throw new ConfigurationError(
+      'The suite does not support confirmed location/profile metadata with atomic version checks. Deploy the current complete suite.',
+    );
+}
 
 async function main() {
   const original = await readFile(environmentPath, 'utf8');
@@ -75,6 +115,7 @@ async function main() {
     const checks = [
       () => check('StakeholderRegistry', 'credentialRegistry', 'CredentialRegistry'),
       () => check('CredentialRegistry', 'stakeholderRegistry', 'StakeholderRegistry'),
+      () => check('CompanyProofRegistry', 'stakeholders', 'StakeholderRegistry'),
       () => check('EvidenceRegistry', 'stakeholders', 'StakeholderRegistry'),
       () => check('EvidenceRegistry', 'credentials', 'CredentialRegistry'),
       () => check('EvidenceRegistry', 'ingredients', 'IngredientRegistry'),
@@ -95,6 +136,46 @@ async function main() {
       () => check('SupplyChainOrders', 'custody', 'CustodyTransfer'),
     ];
     for (const verify of checks) await verify();
+    const offerRegistryCandidate =
+      deployed['CustodyOfferRegistry#CustodyOfferRegistry'] ??
+      environment.CUSTODY_OFFER_REGISTRY_ADDRESS;
+    if (offerRegistryCandidate && offerRegistryCandidate !== ZeroAddress) {
+      const offerRegistryAddress = getAddress(offerRegistryCandidate);
+      if ((await provider.getCode(offerRegistryAddress)) === '0x') {
+        throw new ConfigurationError(
+          'No Sepolia contract code exists at the CustodyOfferRegistry address.',
+        );
+      }
+      const offerContract = new Contract(
+        offerRegistryAddress,
+        [
+          'function supplyOrders() view returns (address)',
+          'function custodyTransfer() view returns (address)',
+          'function stakeholders() view returns (address)',
+        ],
+        provider,
+      );
+      const [offerOrders, offerCustody, offerStakeholders] = await Promise.all([
+        offerContract.supplyOrders(),
+        offerContract.custodyTransfer(),
+        offerContract.stakeholders(),
+      ]);
+      if (
+        getAddress(offerOrders) !== addresses.SupplyChainOrders ||
+        getAddress(offerCustody) !== addresses.CustodyTransfer ||
+        getAddress(offerStakeholders) !== addresses.StakeholderRegistry
+      ) {
+        throw new ConfigurationError(
+          'The CustodyOfferRegistry references do not match this deployment.',
+        );
+      }
+    }
+    await verifyApprovalPolicy(provider, addresses.SupplyChainOrders);
+    await verifyMetadataPolicies(
+      provider,
+      addresses.SupplyChainOrders,
+      addresses.StakeholderRegistry,
+    );
     const phaseTwoReads = [
       {
         contract: 'StakeholderRegistry' as const,
@@ -142,12 +223,6 @@ async function main() {
     const administrator = getAddress(await registry.administrator());
     if (administrator === ZeroAddress)
       throw new ConfigurationError('The deployed registry has no administrator.');
-    const companyProofAddress = deployed['TraceChain#CompanyProofRegistry'];
-    if (companyProofAddress) {
-      const proofs = new Contract(getAddress(companyProofAddress), ['function stakeholders() view returns(address)'], provider);
-      if (getAddress(await proofs.stakeholders()) !== addresses.StakeholderRegistry)
-        throw new ConfigurationError('CompanyProofRegistry belongs to a different StakeholderRegistry.');
-    }
     const journal = (await readFile(journalPath, 'utf8'))
       .trim()
       .split(/\r?\n/)
@@ -174,9 +249,7 @@ async function main() {
       CHAIN_RPC_URL: rpc,
       CHAIN_CURRENCY_SYMBOL: 'ETH',
       CHAIN_EVENT_START_BLOCK: String(receipt.blockNumber),
-      TRACECHAIN_DATA_DIR: '.tracechain',
       BOOTSTRAP_ADMIN_WALLET: administrator,
-      COMPANY_PROOF_REGISTRY_ADDRESS: companyProofAddress ? getAddress(companyProofAddress) : '',
     };
     for (const [name, key] of Object.entries(contracts))
       updates[key] = addresses[name as keyof typeof contracts];
@@ -203,12 +276,13 @@ async function main() {
     provider.destroy();
   }
 }
-main().catch((error) => {
-  console.error(
-    'Sepolia configuration was not changed. ' +
-      (error instanceof ConfigurationError
-        ? error.message
-        : 'Deployment verification failed; check the RPC and completed Ignition deployment.'),
-  );
-  process.exitCode = 1;
-});
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]))
+  main().catch((error) => {
+    console.error(
+      'Sepolia configuration was not changed. ' +
+        (error instanceof ConfigurationError
+          ? error.message
+          : 'Deployment verification failed; check the RPC and completed Ignition deployment.'),
+    );
+    process.exitCode = 1;
+  });

@@ -22,11 +22,13 @@ export function CountryField({
   value,
   onChange,
   required = false,
+  readOnly = false,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   required?: boolean;
+  readOnly?: boolean;
 }) {
   return (
     <div className="grid min-w-0 gap-2">
@@ -38,6 +40,7 @@ export function CountryField({
         aria-label={label}
         value={(value || undefined) as Country | undefined}
         options={options}
+        readOnly={readOnly}
         onChange={(country) => onChange(country ?? '')}
         iconComponent={Flag}
       />

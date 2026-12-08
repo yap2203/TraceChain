@@ -1,6 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readJsonCache, withJsonFileWrite, writeJsonAtomically } from '../storage/json-cache.js';
 
 import type { EncryptedCredentialPayload } from '../ssi/encrypted-credential.store.js';
 
@@ -10,7 +8,7 @@ export interface ReceiptWorkflowRecord {
   contentHash: string;
   createdAt: string;
   kind: 'DISCREPANCY' | 'RECEIPT' | 'REJECTION';
-  payload: EncryptedCredentialPayload;
+  payload?: EncryptedCredentialPayload;
   schemaVersion: 1 | 2;
   transferId: string;
 }
@@ -31,14 +29,12 @@ export interface ReceiptWorkflowRepository {
 export class ReceiptWorkflowPersistenceError extends Error {
   readonly code = 'RECEIPT_PERSISTENCE_UNAVAILABLE';
 
-  constructor() {
-    super('The persisted receipt workflow is unavailable or corrupted.');
+  constructor(cause?: unknown) {
+    super('The persisted receipt workflow is unavailable or corrupted.', { cause });
   }
 }
 
 export class JsonReceiptWorkflowRepository implements ReceiptWorkflowRepository {
-  private writeQueue = Promise.resolve();
-
   constructor(private readonly filePath: string) {}
 
   async find(reference: ReceiptWorkflowReference) {
@@ -50,37 +46,71 @@ export class JsonReceiptWorkflowRepository implements ReceiptWorkflowRepository 
   }
 
   async save(record: ReceiptWorkflowRecord) {
-    this.writeQueue = this.writeQueue.then(async () => {
+    await withJsonFileWrite(this.filePath, async () => {
       const state = await this.read();
       state[recordKey(record)] = record;
-      await mkdir(dirname(this.filePath), { recursive: true });
-      const temporary = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
-      await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
-      await rename(temporary, this.filePath);
+      await writeJsonAtomically(this.filePath, state);
     });
-    await this.writeQueue;
   }
 
   private async read(): Promise<Record<string, ReceiptWorkflowRecord>> {
     try {
-      const parsed = JSON.parse(await readFile(this.filePath, 'utf8')) as Record<
-        string,
-        Omit<ReceiptWorkflowRecord, 'schemaVersion'> & { schemaVersion?: 1 | 2 }
-      >;
+      const parsed = await readJsonCache<
+        Record<string, Omit<ReceiptWorkflowRecord, 'schemaVersion'> & { schemaVersion?: 1 | 2 }>
+      >(this.filePath, () => ({}), isReceiptState);
       return Object.fromEntries(
         Object.entries(parsed).map(([key, record]) => [
           key,
           { ...record, schemaVersion: record.schemaVersion === 2 ? 2 : 1 },
         ]),
       );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-      throw new ReceiptWorkflowPersistenceError();
+    } catch (cause) {
+      throw new ReceiptWorkflowPersistenceError(cause);
     }
   }
+}
+
+type StoredReceipt = Omit<ReceiptWorkflowRecord, 'schemaVersion'> & { schemaVersion?: 1 | 2 };
+
+function isReceiptState(value: unknown): value is Record<string, StoredReceipt> {
+  return (
+    isRecord(value) &&
+    Object.values(value).every(
+      (record) =>
+        isRecord(record) &&
+        isString(record.actor) &&
+        isString(record.cid) &&
+        isString(record.contentHash) &&
+        isString(record.createdAt) &&
+        (record.kind === 'DISCREPANCY' ||
+          record.kind === 'RECEIPT' ||
+          record.kind === 'REJECTION') &&
+        (record.payload === undefined || isEncryptedPayload(record.payload)) &&
+        (record.schemaVersion === undefined ||
+          record.schemaVersion === 1 ||
+          record.schemaVersion === 2) &&
+        isString(record.transferId),
+    )
+  );
+}
+
+function isEncryptedPayload(value: unknown): value is EncryptedCredentialPayload {
+  return (
+    isRecord(value) &&
+    value.algorithm === 'aes-256-gcm' &&
+    isString(value.authTag) &&
+    isString(value.ciphertext) &&
+    isString(value.iv) &&
+    value.version === 1
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
 }
 
 export class InMemoryReceiptWorkflowRepository implements ReceiptWorkflowRepository {

@@ -156,6 +156,92 @@ describe('production flow service', () => {
     service = createService(gateway, repository, manufacturerAuth(), encryptedWrites);
   });
 
+  it('signals that shared request discovery is unavailable without the proof registry', async () => {
+    expect(await service.listSharedCompanyRequests('session')).toBeUndefined();
+  });
+
+  it('does not use a local Ingredient Credential when its chain record has no CID', async () => {
+    const dependencies = (service as any).dependencies;
+    dependencies.contentStore.retrieveEnvelope = vi.fn();
+    dependencies.ingredientRepository.find = vi.fn().mockResolvedValue({ batchId: BATCH_ID });
+    vi.mocked(gateway.getCredential).mockResolvedValue(null);
+    expect(await (service as any).ingredientRecord(BATCH_ID)).toBeUndefined();
+    expect(dependencies.ingredientRepository.find).not.toHaveBeenCalled();
+  });
+
+  it('does not use a local Company Role Credential when its chain content reference is missing', async () => {
+    gateway.companyCredential = vi.fn().mockResolvedValue(undefined);
+    const dependencies = (service as any).dependencies;
+    dependencies.companyRoleRepository = { list: vi.fn().mockResolvedValue([{}]) };
+    await expect((service as any).companySource(MANUFACTURER, id('role'))).rejects.toMatchObject({
+      code: 'ON_CHAIN_RECORD_MISMATCH',
+    });
+    expect(dependencies.companyRoleRepository.list).not.toHaveBeenCalled();
+  });
+
+  it('reads evidence request and response content from their CIDs instead of local copies', async () => {
+    const prepared = await service.prepareEvidenceRequest('session', requestInput());
+    const record = evidence.get(prepared.requestId!.toLowerCase())!;
+    const dependencies = (service as any).dependencies;
+    dependencies.contentStore.decrypt = vi.fn().mockResolvedValue('stale local content');
+    expect(await (service as any).requestContent(record)).toBe(encryptedWrites[0]);
+
+    const presentation = 'signed presentation';
+    encryptedWrites.push(presentation);
+    const responded = {
+      ...record,
+      response: {
+        credentialId: CREDENTIAL_ID,
+        presentationCid: `bafy-${encryptedWrites.length}`,
+        presentationHash: `0x${createHash('sha256').update(presentation).digest('hex')}`,
+        presentationExpiresAt: 1_900_000_000,
+        presentationPayload: PAYLOAD,
+      },
+    };
+    expect(await (service as any).responseContent(responded)).toBe(presentation);
+    expect(dependencies.contentStore.decrypt).not.toHaveBeenCalled();
+
+    encryptedWrites[0] = '';
+    await expect((service as any).requestContent(record)).rejects.toMatchObject({
+      code: 'ENCRYPTED_RECORD_UNAVAILABLE',
+    });
+  });
+
+  it('prepares modern evidence without a local journal and recovers confirmation from the chain CID', async () => {
+    const dependencies = (service as any).dependencies;
+    dependencies.walletCompanyExchange = true;
+    repository.findEvidenceByOperation = vi
+      .fn()
+      .mockRejectedValue(new Error('local journal unreadable'));
+    repository.findEvidence = vi.fn().mockRejectedValue(new Error('local journal unreadable'));
+    repository.saveEvidence = vi.fn().mockRejectedValue(new Error('local journal unreadable'));
+    const input = requestInput();
+    const prepared = await service.prepareEvidenceRequest('session', input);
+    expect(prepared.state).toBe('TRANSACTION_REQUIRED');
+    expect(repository.findEvidenceByOperation).not.toHaveBeenCalled();
+    expect(repository.saveEvidence).not.toHaveBeenCalled();
+
+    const anchored = vi.mocked(gateway.prepareEvidenceRequest).mock.calls.at(-1)![0];
+    vi.mocked(gateway.getEvidenceRequest).mockResolvedValue({
+      requester: MANUFACTURER,
+      supplier: SUPPLIER,
+      ingredientBatchId: anchored.batchId,
+      challengeHash: anchored.challengeHash,
+      claimsHash: anchored.claimsHash,
+      requestCid: anchored.requestCid,
+      dueAt: anchored.dueAt,
+      status: 1,
+      updatedAt: 0,
+      presentationCid: '',
+      presentationHash: id('none'),
+      presentationExpiresAt: 0,
+    });
+    const confirmed = await service.prepareEvidenceRequest('session', input);
+    expect(confirmed.state).toBe('COMPLETE');
+    expect(confirmed.requestId).toBe(prepared.requestId);
+    expect(repository.saveEvidence).not.toHaveBeenCalled();
+  });
+
   it.each(['decryption', 'integrity'])(
     'evicts rejected remote Ingredient Credential ciphertext after %s failure',
     async (failure) => {
@@ -196,6 +282,7 @@ describe('production flow service', () => {
             if (failure === 'decryption') throw new Error('Authentication failed');
             return JSON.stringify({ credential: { credentialSubject: {} }, metadata: {} });
           }),
+          retrieveAndDecrypt: vi.fn(async () => encryptedWrites[0]!),
           encryptAndStore: vi.fn(),
         },
       });
@@ -401,6 +488,70 @@ describe('production flow service', () => {
       availableQuantity: '875',
       unit: 'g',
       accepted: true,
+    });
+  });
+  it('lists Retailer source evidence from confirmed Product and Ingredient CIDs', async () => {
+    const productBatchId = id('retailer-source-product');
+    const ingredientBatchId = id('retailer-source-ingredient');
+    const product = JSON.stringify({
+      batchReference: 'retailer-source-product',
+      productName: 'Bar',
+    });
+    const ingredientMetadata = { batchId: 'retailer-source-ingredient', ingredientName: 'Cocoa' };
+    encryptedWrites.push(product, JSON.stringify({ metadata: ingredientMetadata }));
+    vi.mocked(gateway.listReceivedProductBatchIds).mockResolvedValue([productBatchId]);
+    vi.mocked(gateway.getProduct).mockResolvedValue({
+      expiresAt: 1_900_000_000,
+      manufacturer: MANUFACTURER,
+      metadataHash: `0x${createHash('sha256').update(product).digest('hex')}`,
+      producedAt: 1_790_000_000,
+      publicCid: 'bafy-1',
+      status: 1,
+      totalQuantity: '100',
+      unit: encodeBytes32String('each'),
+    });
+    vi.mocked(gateway.getProductLinks).mockResolvedValue([
+      { batchId: ingredientBatchId, quantity: '25' },
+    ]);
+    vi.mocked(gateway.getIngredient).mockResolvedValue({
+      ...(await gateway.getIngredient(BATCH_ID))!,
+      encryptedCid: 'bafy-2',
+      metadataHash: `0x${createHash('sha256').update(JSON.stringify(ingredientMetadata)).digest('hex')}`,
+    });
+    const retailer = createService(gateway, repository, retailerAuth(), encryptedWrites);
+    expect((await retailer.listRetailerEvidenceOptions('session')).options).toMatchObject([
+      {
+        ingredientBatchId,
+        ingredientBatchReference: 'retailer-source-ingredient',
+        ingredientName: 'Cocoa',
+        productBatchId,
+        productBatchReference: 'retailer-source-product',
+        productName: 'Bar',
+      },
+    ]);
+    const registeredIngredient = await gateway.getIngredient(ingredientBatchId);
+    let active = 0;
+    let peak = 0;
+    vi.mocked(gateway.getProductLinks).mockResolvedValue(
+      Array.from({ length: 5 }, () => ({ batchId: ingredientBatchId, quantity: '5' })),
+    );
+    vi.mocked(gateway.getIngredient).mockImplementation(async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      active--;
+      return registeredIngredient;
+    });
+    await retailer.listRetailerEvidenceOptions('session');
+    expect(peak).toBe(2);
+    vi.mocked(gateway.getProductLinks).mockResolvedValue([
+      { batchId: ingredientBatchId, quantity: '25' },
+    ]);
+    encryptedWrites[1] = JSON.stringify({
+      metadata: { ...ingredientMetadata, ingredientName: 'Tampered' },
+    });
+    await expect(retailer.listRetailerEvidenceOptions('session')).rejects.toMatchObject({
+      code: 'ON_CHAIN_RECORD_MISMATCH',
     });
   });
   it('rejects duplicate ingredient IDs and checks each received balance independently', async () => {
@@ -884,7 +1035,11 @@ describe('production flow service', () => {
       clock: () => NOW,
       gateway,
       repository,
-      contentStore: { decrypt, encryptAndStore: vi.fn() },
+      contentStore: {
+        decrypt,
+        retrieveAndDecrypt: vi.fn(async () => JSON.stringify({ claims: ['countryOfOrigin'] })),
+        encryptAndStore: vi.fn(),
+      },
       ingredientRepository: { find, listForSupplier: vi.fn(), save: vi.fn() },
     };
     const requesterDetails = await new ProductionFlowService(dependencies).getEvidenceDetails(
@@ -935,7 +1090,11 @@ describe('production flow service', () => {
       clock: () => NOW,
       gateway,
       repository,
-      contentStore: { decrypt, encryptAndStore: vi.fn() },
+      contentStore: {
+        decrypt,
+        retrieveAndDecrypt: vi.fn(async () => decrypt(undefined as never)),
+        encryptAndStore: vi.fn(),
+      },
       ingredientRepository: { find: vi.fn(), listForSupplier: vi.fn(), save: vi.fn() },
     });
     vi.mocked(gateway.listEvidenceRequestIds).mockResolvedValue([record.requestId]);
@@ -958,19 +1117,6 @@ describe('production flow service', () => {
     });
     expect(JSON.stringify(result)).not.toContain('private-challenge');
     expect(JSON.stringify(result)).not.toContain('not-for-inbox');
-  });
-
-  it('rejects another Manufacturer product before storing a transfer', async () => {
-    vi.mocked(gateway.getProduct).mockResolvedValue({
-      manufacturer: RETAILER,
-      status: 1,
-      totalQuantity: '100',
-    } as any);
-    await expect(service.prepareTransfer('session', transferInput())).rejects.toMatchObject({
-      code: 'PRODUCT_NOT_TRANSFERABLE',
-    });
-    expect(encryptedWrites).toEqual([]);
-    expect(gateway.prepareTransfer).not.toHaveBeenCalled();
   });
 
   it('keeps the legacy no-receipt-ledger evidence gate for older integrations', async () => {
@@ -1147,33 +1293,15 @@ describe('production flow service', () => {
     ).rejects.toMatchObject({ code: 'OPTIONAL_EVIDENCE_DEPLOYMENT_REQUIRED' });
   });
 
-  it('validates Distributor role and effective Manufacturer inventory before transfer preparation', async () => {
-    vi.mocked(gateway.getProduct).mockResolvedValue({
-      expiresAt: 1_900_000_000,
-      manufacturer: MANUFACTURER,
-      metadataHash: `0x${'88'.repeat(32)}`,
-      producedAt: 1_790_000_000,
-      publicCid: 'bafy-product',
-      status: 1,
-      totalQuantity: '500',
-      unit: `0x${'00'.repeat(32)}`,
-    });
-    const result = await service.prepareTransfer('session', transferInput());
-    expect(result.state).toBe('TRANSACTION_REQUIRED');
-    expect(result.transferId).toMatch(/^0x[0-9a-f]{64}$/i);
-    vi.mocked(gateway.isRoleAuthorized).mockResolvedValue(false);
-    await expect(service.prepareTransfer('session', transferInput())).rejects.toMatchObject({
-      code: 'INVALID_DISTRIBUTOR',
-      status: 409,
-    });
-  });
-
   it('returns only positive Distributor inventory and resolves active Retailer company names', async () => {
-    vi.mocked(gateway.listReceivedProductBatchIds).mockResolvedValue([PRODUCT_ID, BATCH_ID]);
+    const reference = 'DISTRIBUTOR-INVENTORY-PRODUCT';
+    const productId = id(reference);
+    const metadata = JSON.stringify({ batchReference: reference, productName: 'Cocoa bar' });
+    vi.mocked(gateway.listReceivedProductBatchIds).mockResolvedValue([productId, BATCH_ID]);
     vi.mocked(gateway.getProduct).mockResolvedValue({
       expiresAt: 1_900_000_000,
       manufacturer: MANUFACTURER,
-      metadataHash: `0x${'88'.repeat(32)}`,
+      metadataHash: `0x${createHash('sha256').update(metadata).digest('hex')}`,
       producedAt: 1_790_000_000,
       publicCid: 'bafy-product',
       status: 1,
@@ -1181,7 +1309,7 @@ describe('production flow service', () => {
       unit: `0x${'00'.repeat(32)}`,
     });
     vi.mocked(gateway.getInventory).mockImplementation(async (batchId) => ({
-      available: batchId === PRODUCT_ID ? '25' : '0',
+      available: batchId === productId ? '25' : '0',
       initialized: true,
       reserved: '5',
     }));
@@ -1192,8 +1320,11 @@ describe('production flow service', () => {
       encryptedWrites,
       retailerDirectory(),
     );
+    Object.assign((distributorService as any).dependencies.contentStore, {
+      retrieveAndDecrypt: async () => metadata,
+    });
     await expect(distributorService.listDistributorInventory('session')).resolves.toMatchObject({
-      products: [{ availableQuantity: '25', productBatchId: PRODUCT_ID }],
+      products: [{ availableQuantity: '25', productBatchId: productId }],
     });
     await expect(distributorService.listRetailers('session')).resolves.toEqual({
       retailers: [
@@ -1207,114 +1338,15 @@ describe('production flow service', () => {
     });
   });
 
-  it('rejects the wrong role, inactive Retailers, and insufficient Distributor inventory', async () => {
-    const wrongRole = createService(
-      gateway,
-      repository,
-      manufacturerAuth(),
-      encryptedWrites,
-      retailerDirectory(),
-    );
-    await expect(
-      wrongRole.prepareDistributorTransfer('session', distributorTransferInput()),
-    ).rejects.toMatchObject({ code: 'ROLE_AUTHORIZATION_REQUIRED', status: 403 });
-
-    const distributorService = createService(
-      gateway,
-      repository,
-      distributorAuth(),
-      encryptedWrites,
-      retailerDirectory(),
-    );
-    vi.mocked(gateway.listActiveRetailers).mockResolvedValueOnce([]);
-    await expect(
-      distributorService.prepareDistributorTransfer('session', distributorTransferInput()),
-    ).rejects.toMatchObject({ code: 'INVALID_RETAILER', status: 409 });
-
-    vi.mocked(gateway.getProduct).mockResolvedValue({
-      expiresAt: 1_900_000_000,
-      manufacturer: MANUFACTURER,
-      metadataHash: `0x${'88'.repeat(32)}`,
-      producedAt: 1_790_000_000,
-      publicCid: 'bafy-product',
-      status: 1,
-      totalQuantity: '500',
-      unit: `0x${'00'.repeat(32)}`,
-    });
-    vi.mocked(gateway.getInventory).mockResolvedValue({
-      available: '10',
-      initialized: true,
-      reserved: '0',
-    });
-    await expect(
-      distributorService.prepareDistributorTransfer('session', distributorTransferInput()),
-    ).rejects.toMatchObject({ code: 'INSUFFICIENT_INVENTORY', status: 409 });
-  });
-
-  it('prepares an idempotent Retailer transfer and verifies the mined record', async () => {
-    const privateRecords = new Map<
-      string,
-      Awaited<ReturnType<ProductionFlowRepository['findPrivate']>>
-    >();
-    repository.findPrivate = vi.fn(async (_kind, key) => privateRecords.get(key.toLowerCase()));
-    repository.savePrivate = vi.fn(async (_kind, record) => {
-      privateRecords.set(record.id.toLowerCase(), record);
-    });
-    vi.mocked(gateway.getProduct).mockResolvedValue({
-      expiresAt: 1_900_000_000,
-      manufacturer: MANUFACTURER,
-      metadataHash: `0x${'88'.repeat(32)}`,
-      producedAt: 1_790_000_000,
-      publicCid: 'bafy-product',
-      status: 1,
-      totalQuantity: '500',
-      unit: `0x${'00'.repeat(32)}`,
-    });
-    vi.mocked(gateway.getInventory).mockResolvedValue({
-      available: '100',
-      initialized: true,
-      reserved: '0',
-    });
-    const distributorService = createService(
-      gateway,
-      repository,
-      distributorAuth(),
-      encryptedWrites,
-      retailerDirectory(),
-    );
-    const input = distributorTransferInput();
-    const prepared = await distributorService.prepareDistributorTransfer('session', input);
-    expect(prepared.state).toBe('TRANSACTION_REQUIRED');
-    expect(gateway.prepareTransfer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        productBatchId: PRODUCT_ID,
-        quantity: '25',
-        recipient: RETAILER,
-        transferId: prepared.transferId,
-      }),
-    );
-    expect(encryptedWrites[0]).toContain('Keep chilled');
-
-    const tx = vi.mocked(gateway.prepareTransfer).mock.calls.at(-1)![0];
-    vi.mocked(gateway.getTransfer).mockResolvedValue({
-      expectedAt: tx.expectedAt,
-      productBatchId: PRODUCT_ID,
-      quantity: '25',
-      recipient: RETAILER,
-      sender: DISTRIBUTOR,
-      shipmentCid: tx.shipmentCid,
-      shipmentHash: tx.shipmentHash,
-      status: 1,
-      transferId: tx.transferId,
-    });
-    vi.mocked(gateway.getInventory).mockResolvedValue({
-      available: '0',
-      initialized: true,
-      reserved: '25',
-    });
-    await expect(
-      distributorService.prepareDistributorTransfer('session', input),
-    ).resolves.toMatchObject({ state: 'COMPLETE', transferId: prepared.transferId });
+  it('does not mount retired standalone transfer preparation routes', async () => {
+    const { createProductionFlowRouter } = await import('./production-flow.routes.js');
+    const { ProductionFlowController } = await import('./production-flow.controller.js');
+    const router = createProductionFlowRouter(new ProductionFlowController(service));
+    const paths = router.stack
+      .map((layer: { route?: { path?: string } }) => layer.route?.path)
+      .filter(Boolean);
+    expect(paths).not.toContain('/transfers/prepare');
+    expect(paths).not.toContain('/distributor/transfers/prepare');
   });
 });
 
@@ -1383,9 +1415,11 @@ describe('production calldata', () => {
 
       await writeFile(filePath, '{corrupted-json', 'utf8');
       const restarted = new JsonProductionFlowRepository(filePath);
-      await expect(restarted.findEvidence(record.requestId)).rejects.toBeInstanceOf(
-        ProductionFlowPersistenceError,
-      );
+      const error = await restarted.findEvidence(record.requestId).catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(ProductionFlowPersistenceError);
+      const corruption = (error as Error & { cause?: { backupPath?: string } }).cause;
+      expect(corruption?.backupPath).toBeDefined();
+      await expect(readFile(corruption!.backupPath!, 'utf8')).resolves.toBe('{corrupted-json');
       expect(await readFile(filePath, 'utf8')).toBe('{corrupted-json');
     } finally {
       await rm(directory, { force: true, recursive: true });
@@ -1439,6 +1473,11 @@ function createService(
     clock: () => NOW,
     contentStore: {
       decrypt: vi.fn(),
+      retrieveAndDecrypt: async (cid: string) => {
+        const value = encryptedWrites[Number(cid.slice('bafy-'.length)) - 1];
+        if (!value) throw new Error('Encrypted transfer unavailable');
+        return value;
+      },
       encryptAndStore: async (value) => {
         encryptedWrites.push(value);
         return { cid: `bafy-${encryptedWrites.length}`, payload: PAYLOAD };

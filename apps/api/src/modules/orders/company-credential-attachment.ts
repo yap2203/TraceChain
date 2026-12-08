@@ -1,7 +1,4 @@
-import type {
-  AttachedCompanyCredentialView,
-  AttachedCredentialStatus,
-} from '@tracechain/shared';
+import type { AttachedCompanyCredentialView, AttachedCredentialStatus } from '@tracechain/shared';
 import { getAddress, ZeroHash } from 'ethers';
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
 import type { OrdersGateway } from './orders.gateway.js';
@@ -74,7 +71,8 @@ export function createCompanyCredentialResolver(
 
         const issuer = typeof record.issuer === 'string' ? record.issuer : undefined;
         const issuedAt = issuedAtNum > 0 ? new Date(issuedAtNum * 1000).toISOString() : undefined;
-        const expiresAt = expiresAtNum > 0 ? new Date(expiresAtNum * 1000).toISOString() : undefined;
+        const expiresAt =
+          expiresAtNum > 0 ? new Date(expiresAtNum * 1000).toISOString() : undefined;
 
         return {
           wallet: normalizedWallet,

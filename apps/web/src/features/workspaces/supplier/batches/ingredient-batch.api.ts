@@ -7,6 +7,7 @@ import type {
 } from '@tracechain/shared';
 import type { PreparedTransaction } from '../../../blockchain/blockchain.api';
 import { authRequestScope } from '../../../auth/auth-request-scope';
+import { deduplicatedRead, invalidateReadCache } from '../../shared/read-cache';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(
   /\/$/,
@@ -114,23 +115,49 @@ export function prepareIngredientBatch(input: IngredientBatchInput) {
   });
 }
 
+export interface IngredientBatchPagination {
+  page: number;
+  pageSize: number;
+  total: number;
+}
+
 let batchList:
-  { scope: string; value: Promise<{ batches: RegisteredIngredientBatch[] }> } | undefined;
-export function getIngredientBatches() {
+  | {
+      scope: string;
+      value: Promise<{
+        batches: RegisteredIngredientBatch[];
+        pagination?: IngredientBatchPagination;
+      }>;
+    }
+  | undefined;
+export function getIngredientBatches(options?: {
+  page?: number;
+  pageSize?: number;
+  refresh?: boolean;
+}) {
   const scope = authRequestScope();
-  if (batchList?.scope === scope) return batchList.value;
-  const value = ingredientBatchRequest<{ batches: RegisteredIngredientBatch[] }>('/').then(
-    (result) => {
-      if (scope !== authRequestScope())
-        throw new Error('The wallet session changed. Reload your ingredient batches.');
-      return result;
-    },
-  );
-  batchList = { scope, value };
-  const clear = () => {
-    if (batchList?.value === value) batchList = undefined;
-  };
-  void value.then(clear, clear);
+  const params = new URLSearchParams();
+  if (options?.page !== undefined) params.set('page', String(options.page));
+  if (options?.pageSize !== undefined) params.set('pageSize', String(options.pageSize));
+  if (options?.refresh) params.set('refresh', '1');
+  const query = params.toString();
+  const path = query ? `/?${query}` : '/';
+  if (!query && batchList?.scope === scope) return batchList.value;
+  const value = ingredientBatchRequest<{
+    batches: RegisteredIngredientBatch[];
+    pagination?: IngredientBatchPagination;
+  }>(path).then((result) => {
+    if (scope !== authRequestScope())
+      throw new Error('The wallet session changed. Reload your ingredient batches.');
+    return result;
+  });
+  if (!query) {
+    batchList = { scope, value };
+    const clear = () => {
+      if (batchList?.value === value) batchList = undefined;
+    };
+    void value.then(clear, clear);
+  }
   return value;
 }
 export function uploadCertificationDocument(
@@ -204,20 +231,27 @@ export async function extractIngredientDocument(file: File) {
 }
 
 async function ingredientBatchRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}/api/ingredient-batches${path}`, {
-    ...init,
-    credentials: 'include',
-    headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
-  });
-  if (!response.ok) {
-    const body = (await response.json().catch(() => ({}))) as {
-      error?: { code?: string; message?: string };
-    };
-    throw new IngredientBatchRequestError(
-      body.error?.code ?? 'INGREDIENT_BATCH_REQUEST_FAILED',
-      apiErrorMessage(body.error?.message, 'The ingredient batch request failed.'),
-      response.status,
-    );
-  }
-  return response.json() as Promise<T>;
+  const scope = authRequestScope();
+  const isGet = !init?.method || init.method === 'GET';
+  if (!isGet) invalidateReadCache(scope);
+  const execute = async () => {
+    const response = await fetch(`${API_BASE_URL}/api/ingredient-batches${path}`, {
+      ...init,
+      credentials: 'include',
+      headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
+    });
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as {
+        error?: { code?: string; message?: string };
+      };
+      throw new IngredientBatchRequestError(
+        body.error?.code ?? 'INGREDIENT_BATCH_REQUEST_FAILED',
+        apiErrorMessage(body.error?.message, 'The ingredient batch request failed.'),
+        response.status,
+      );
+    }
+    return response.json() as Promise<T>;
+  };
+  if (!isGet || init?.signal) return execute();
+  return deduplicatedRead<T>(scope, `ingredient-batches:${path}`, execute);
 }

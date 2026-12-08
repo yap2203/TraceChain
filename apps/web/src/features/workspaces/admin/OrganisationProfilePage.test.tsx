@@ -20,6 +20,7 @@ import { WorkspaceLayout } from '../WorkspaceLayout';
 const wallet = '0x1000000000000000000000000000000000000001';
 const profile = {
   actorWallet: wallet,
+  contentHash: '0x' + '11'.repeat(32),
   branding: {
     companyName: 'Authority office',
     logoPath: '/organisation/logo',
@@ -83,9 +84,10 @@ it('loads persisted presentation fields and updates header and profile avatars a
     target: { files: [new File(['logo'], 'new.png', { type: 'image/png' })] },
   });
   await screen.findByAltText('Selected organisation logo');
-  fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save with MetaMask' }));
   await screen.findByText('Organisation profile saved.');
   expect(api.save).toHaveBeenCalledWith({
+    expectedHash: profile.contentHash,
     displayName: 'Updated office',
     logo: { fileName: 'new.png', mimeType: 'image/png', data: 'selected-logo' },
   });
@@ -98,13 +100,22 @@ it('loads persisted presentation fields and updates header and profile avatars a
 it('keeps logo on name-only saves, and removes it only on explicit removal', async () => {
   show();
   await screen.findByLabelText(/Organisation display name/);
-  fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
-  await waitFor(() => expect(api.save).toHaveBeenCalledWith({ displayName: 'Authority office' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save with MetaMask' }));
+  await waitFor(() =>
+    expect(api.save).toHaveBeenCalledWith({
+      expectedHash: profile.contentHash,
+      displayName: 'Authority office',
+    }),
+  );
   await screen.findByText('Organisation profile saved.');
   fireEvent.click(screen.getByRole('button', { name: 'Remove logo' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save with MetaMask' }));
   await waitFor(() =>
-    expect(api.save).toHaveBeenLastCalledWith({ displayName: 'Authority office', logo: null }),
+    expect(api.save).toHaveBeenLastCalledWith({
+      expectedHash: profile.contentHash,
+      displayName: 'Authority office',
+      logo: null,
+    }),
   );
 });
 it('shows recoverable read/validation errors and does not save an invalid file', async () => {
@@ -124,8 +135,38 @@ it('prevents duplicate saves while persistence is pending', async () => {
   api.save.mockImplementation(() => new Promise(() => {}));
   show();
   await screen.findByLabelText(/Organisation display name/);
-  const save = screen.getByRole('button', { name: 'Save profile' });
+  const save = screen.getByRole('button', { name: 'Save with MetaMask' });
   fireEvent.click(save);
   fireEvent.click(save);
   expect(api.save).toHaveBeenCalledTimes(1);
+});
+
+it('keeps confirmed branding when the wallet rejects or confirmation is still indexing', async () => {
+  api.save.mockRejectedValueOnce(new Error('Wallet request rejected'));
+  show();
+  const input = await screen.findByLabelText(/Organisation display name/);
+  fireEvent.change(input, { target: { value: 'Unconfirmed name' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save with MetaMask' }));
+  await screen.findByText('Wallet request rejected');
+  expect(selectCompanyBranding(wallet).branding?.companyName).toBe('Authority office');
+  api.save.mockRejectedValueOnce(
+    Object.assign(new Error('Confirmed, still updating'), { confirmationSucceeded: true }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Save with MetaMask' }));
+  const retry = await screen.findByRole('button', { name: 'Retry loading' });
+  expect(
+    (screen.getByRole('button', { name: 'Save with MetaMask' }) as HTMLButtonElement).disabled,
+  ).toBe(true);
+  expect(selectCompanyBranding(wallet).branding?.companyName).toBe('Authority office');
+  api.get.mockResolvedValueOnce({
+    ...profile,
+    branding: { ...profile.branding, companyName: 'Confirmed name' },
+  });
+  fireEvent.click(retry);
+  await waitFor(() =>
+    expect((screen.getByLabelText(/Organisation display name/) as HTMLInputElement).value).toBe(
+      'Confirmed name',
+    ),
+  );
+  expect(api.save).toHaveBeenCalledTimes(2);
 });

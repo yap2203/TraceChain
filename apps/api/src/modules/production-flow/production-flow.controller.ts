@@ -3,6 +3,8 @@ import { ZodError, z } from 'zod';
 
 import { AuthError } from '../auth/auth.service.js';
 import { OrderCredentialError } from '../order-credentials/order-credential.service.js';
+import { JsonCacheCorruptionError, JsonCacheStorageError } from '../storage/json-cache.js';
+import { ProductionFlowPersistenceError } from './production-flow.repository.js';
 import {
   distributorTransferRequestSchema,
   companyIdentityPresentationSchema,
@@ -37,7 +39,24 @@ export class ProductionFlowController {
     const query = productionIngredientsQuerySchema.parse(request.query);
     return this.service.listIngredients(this.session(request), query.location, query.purpose);
   });
-  listEvidence = this.action((request) => this.service.listEvidence(this.session(request)));
+  listEvidence = this.action((request) => {
+    const pageRaw = request.query.page ? Number(request.query.page) : undefined;
+    const pageSizeRaw = request.query.pageSize ? Number(request.query.pageSize) : undefined;
+    const hasPagination =
+      (pageRaw !== undefined && Number.isFinite(pageRaw)) ||
+      (pageSizeRaw !== undefined && Number.isFinite(pageSizeRaw));
+    return this.service.listEvidence(
+      this.session(request),
+      hasPagination
+        ? {
+            ...(pageRaw !== undefined && Number.isFinite(pageRaw) ? { page: pageRaw } : {}),
+            ...(pageSizeRaw !== undefined && Number.isFinite(pageSizeRaw)
+              ? { pageSize: pageSizeRaw }
+              : {}),
+          }
+        : undefined,
+    );
+  });
   listRetailerEvidenceOptions = this.action((request) =>
     this.service.listRetailerEvidenceOptions(this.session(request)),
   );
@@ -144,15 +163,6 @@ export class ProductionFlowController {
   prepareProduct = this.action((request) =>
     this.service.prepareProduct(this.session(request), productRequestSchema.parse(request.body)),
   );
-  prepareTransfer = this.action((request) =>
-    this.service.prepareTransfer(this.session(request), transferRequestSchema.parse(request.body)),
-  );
-  prepareDistributorTransfer = this.action((request) =>
-    this.service.prepareDistributorTransfer(
-      this.session(request),
-      distributorTransferRequestSchema.parse(request.body),
-    ),
-  );
 
   private session(request: Request) {
     return request.cookies?.[this.sessionCookieName] as string | undefined;
@@ -169,6 +179,16 @@ export class ProductionFlowController {
               code: 'INVALID_REQUEST',
               message: error.issues[0]?.message ?? 'Invalid request.',
             },
+          });
+          return;
+        }
+        if (
+          error instanceof ProductionFlowPersistenceError ||
+          error instanceof JsonCacheCorruptionError ||
+          error instanceof JsonCacheStorageError
+        ) {
+          response.status(503).json({
+            error: { code: error.code, message: error.message },
           });
           return;
         }

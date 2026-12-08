@@ -73,12 +73,56 @@ async function setup(extra: Record<string, unknown> = {}) {
   const save = vi.fn(async () => undefined);
   const applicationExists = vi.fn(async () => false);
   const retrieve = vi.spyOn(store, 'retrieveAndDecrypt' as never);
+  const find = vi.fn(async () => undefined);
+  const listApplications = vi.fn(async () => [
+    {
+      id: content.applicationId,
+      applicant: wallet.address,
+      requestedRole: 'Manufacturer',
+      profileHash: prepared.profileHash,
+      encryptedProfileCid: prepared.encryptedProfileCid,
+      previousApplicationId: ZeroHash,
+      status: 'pending',
+      submittedAt: 1,
+      updatedAt: 1,
+    },
+  ]);
+  const issuanceList = vi.fn(async () => {
+    throw new Error('Retired issuance cache is corrupt');
+  });
+  const credentialHash = '0x' + '34'.repeat(32);
+  const getCredential = vi.fn(async () => ({
+    credentialHash,
+    subject: wallet.address,
+    issuer: registry,
+    credentialType: 1,
+    status: 1,
+    expiresAt: 2_000_000_000,
+    issuedAt: 1,
+    updatedAt: 1,
+    encryptedCid: 'ipfs://credential',
+  }));
+  const listApplicationsForApplicant = vi.fn(async () => []);
+  const getStakeholder = vi.fn(async () => ({
+    credentialHash,
+    role: 0,
+    status: 0,
+    updatedAt: 1,
+  }));
   const controller = new BlockchainController(
-    { prepareApplication, applicationExists } as never,
+    {
+      prepareApplication,
+      applicationExists,
+      listApplications,
+      listApplicationsForApplicant,
+      getCredential,
+      getCredentialState: async () => ({ credentialId: '0x' + '56'.repeat(32) }),
+      getStakeholder,
+    } as never,
     {} as never,
     'session',
-    { find: async () => undefined, save },
-    {} as never,
+    { find, save },
+    { list: issuanceList } as never,
     undefined,
     undefined,
     undefined,
@@ -96,15 +140,88 @@ async function setup(extra: Record<string, unknown> = {}) {
     profileHash: prepared.profileHash,
     requestedRole: 3,
   };
-  return { app, body, wallet, prepared, prepareApplication, save, applicationExists, retrieve };
+  return {
+    app,
+    body,
+    wallet,
+    prepared,
+    prepareApplication,
+    save,
+    applicationExists,
+    retrieve,
+    find,
+    controller,
+    manifests,
+    issuanceList,
+    listApplications,
+    listApplicationsForApplicant,
+    getCredential,
+    getStakeholder,
+  };
 }
 
 describe('preparing an encrypted company application', () => {
+  it('rebuilds Company Role views from confirmed chain references and signed manifests without an issuance journal', async () => {
+    const f = await setup();
+    f.getStakeholder.mockResolvedValue({
+      credentialHash: '0x' + '34'.repeat(32),
+      role: 3,
+      status: 1,
+      updatedAt: 1,
+    });
+    const applications = await f.listApplications();
+    applications[0]!.status = 'approved';
+    f.listApplications.mockResolvedValue(applications);
+    vi.spyOn(f.controller as never, 'requireAdministrator').mockResolvedValue(undefined as never);
+    vi.spyOn(f.controller as never, 'requireAuthorizedStakeholder').mockResolvedValue({
+      address: f.wallet.address,
+      role: 'MANUFACTURER',
+    } as never);
+    const list = await request(f.app).get('/credentials').expect(200);
+    expect(list.body.credentials).toHaveLength(1);
+    expect(list.body.credentials[0]).toMatchObject({
+      companyName: 'Signed Company',
+      subject: f.wallet.address,
+    });
+    const own = await request(f.app).get('/credentials/me').expect(200);
+    expect(own.body.credential).toMatchObject({
+      companyName: 'Signed Company',
+      subject: f.wallet.address,
+    });
+    expect(f.issuanceList).not.toHaveBeenCalled();
+  });
+  it('rejects a Company Role view whose retrieved registration belongs to another wallet', async () => {
+    const f = await setup();
+    vi.spyOn(f.controller as never, 'requireAuthorizedStakeholder').mockResolvedValue({
+      address: f.wallet.address,
+      role: 'MANUFACTURER',
+    } as never);
+    f.getCredential.mockResolvedValue({
+      ...(await f.getCredential()),
+      subject: Wallet.createRandom().address,
+    });
+    const response = await request(f.app).get('/credentials/me').expect(403);
+    expect(response.body.error.code).toBe('CREDENTIAL_CONTEXT_MISMATCH');
+    expect(f.issuanceList).not.toHaveBeenCalled();
+  });
+  it('lists confirmed manifest data once without reading a corrupt local metadata journal', async () => {
+    const f = await setup();
+    vi.spyOn(f.controller as never, 'requireAdministrator').mockResolvedValue(undefined as never);
+    f.find.mockRejectedValue(new Error('Corrupt retired local journal'));
+    const resolve = vi.spyOn(f.manifests, 'resolve');
+    const result = await request(f.app).get('/applications').expect(200);
+    expect(result.body.applications[0]).toMatchObject({
+      companyName: 'Signed Company',
+      contentStatus: 'available',
+    });
+    expect(f.find).not.toHaveBeenCalled();
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
   it('relies on the signed manifest, without a second applicant signature', async () => {
     const f = await setup();
     await request(f.app).post(path).send(f.body).expect(200);
     expect(f.prepareApplication).toHaveBeenCalledOnce();
-    expect(f.save).toHaveBeenCalledWith(expect.objectContaining({ companyName: 'Signed Company' }));
+    expect(f.save).not.toHaveBeenCalled();
   });
 
   it('refuses an already submitted application before reading any encrypted content', async () => {
@@ -160,5 +277,58 @@ describe('preparing an encrypted company application', () => {
       .send({ ...f.body, encryptedProfileCid: 'urn:tracechain:application:test' })
       .expect(400);
     expect(response.body.error.code).toBe('APPLICANT_SIGNATURE_REQUIRED');
+  });
+
+  it('restricts same-wallet registration unless the latest application was rejected', async () => {
+    const f = await setup();
+    const pendingApp = {
+      id: `0x${'a1'.repeat(32)}`,
+      applicant: f.wallet.address,
+      requestedRole: 'Manufacturer',
+      status: 'pending',
+      profileHash: `0x${'1'.repeat(64)}`,
+      encryptedProfileCid: 'ipfs://pending',
+      previousApplicationId: `0x${'0'.repeat(64)}`,
+      submittedAt: 100,
+      updatedAt: 100,
+    };
+    const rejectedApp = { ...pendingApp, id: `0x${'b2'.repeat(32)}`, status: 'rejected' };
+
+    f.listApplicationsForApplicant.mockResolvedValueOnce([pendingApp] as never);
+    const eligPending = await request(f.app)
+      .get(`/applications/eligibility/${f.wallet.address}`)
+      .expect(200);
+    expect(eligPending.body).toMatchObject({
+      eligible: false,
+      code: 'WALLET_APPLICATION_PENDING',
+    });
+
+    f.listApplicationsForApplicant.mockResolvedValueOnce([pendingApp] as never);
+    await request(f.app).post(path).send(f.body).expect(409);
+
+    // Rejected application -> eligible with previousApplicationId.
+    f.listApplicationsForApplicant.mockResolvedValueOnce([rejectedApp] as never);
+    const eligRejected = await request(f.app)
+      .get(`/applications/eligibility/${f.wallet.address}`)
+      .expect(200);
+    expect(eligRejected.body).toMatchObject({
+      eligible: true,
+      previousApplicationId: rejectedApp.id,
+    });
+
+    // Already registered stakeholder -> ineligible.
+    f.getStakeholder.mockResolvedValueOnce({
+      role: 3,
+      status: 1,
+      credentialHash: `0x${'2'.repeat(64)}`,
+      updatedAt: 200,
+    });
+    const eligRegistered = await request(f.app)
+      .get(`/applications/eligibility/${f.wallet.address}`)
+      .expect(200);
+    expect(eligRegistered.body).toMatchObject({
+      eligible: false,
+      code: 'WALLET_ALREADY_REGISTERED',
+    });
   });
 });

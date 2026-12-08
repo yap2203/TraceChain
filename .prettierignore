@@ -4,3 +4,6 @@ coverage/
 artifacts/
 cache/
 package-lock.json
+*.sol
+packages/contracts/types/
+tasks/*-audit.md

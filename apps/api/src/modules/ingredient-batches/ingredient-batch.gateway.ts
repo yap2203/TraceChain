@@ -1,5 +1,6 @@
-import { blockchainProvider } from '../blockchain/rpc-provider.js';
-import { queryContractEvents } from '../blockchain/contract-events.js';
+import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rpc-provider.js';
+import { queryContractEvents, syncContractEvents } from '../blockchain/contract-events.js';
+import { registerDisplayEventSync, cachedDisplayRead } from '../blockchain/display-read-cache.js';
 import { Contract, Interface, JsonRpcProvider, encodeBytes32String, getAddress, id } from 'ethers';
 
 import type { PreparedTransaction } from '../blockchain/blockchain-gateway.service.js';
@@ -14,6 +15,7 @@ const credentialAbi = [
   'function effectiveStatus(bytes32) view returns (uint8)',
   'function getCredential(bytes32) view returns (tuple(bytes32 credentialHash,string encryptedCid,address issuer,address subject,uint8 credentialType,uint8 status,uint64 issuedAt,uint64 expiresAt,uint64 updatedAt))',
   'function registerCredential(bytes32 credentialId, bytes32 credentialHash, string encryptedCid, address subject, uint8 credentialType, uint64 expiresAt)',
+  'event CredentialRegistered(bytes32 indexed credentialId,bytes32 indexed credentialHash,address indexed subject,address issuer,uint8 credentialType,string encryptedCid,uint64 expiresAt)',
 ] as const;
 const ingredientAbi = [
   'error InvalidInput()',
@@ -42,6 +44,7 @@ export interface IngredientBatchGateway {
     status: number;
   }>;
   listBatchIds(supplierWallet: string): Promise<string[]>;
+  listIngredientCredentialIds(supplierWallet: string): Promise<string[]>;
   prepareBatchRegistration(input: {
     batchId: string;
     credentialId: string;
@@ -101,6 +104,14 @@ export class EthersIngredientBatchGateway implements IngredientBatchGateway {
     this.stakeholders = new Contract(stakeholderAddress, stakeholderAbi, this.provider);
     this.credentials = new Contract(credentialAddress, credentialAbi, this.provider);
     this.ingredients = new Contract(ingredientAddress, ingredientAbi, this.provider);
+    for (const target of [stakeholderAddress, credentialAddress, ingredientAddress]) {
+      registerRpcMulticallTarget(this.provider, target);
+    }
+    for (const [address, contract] of [
+      [credentialAddress, this.credentials],
+      [ingredientAddress, this.ingredients],
+    ] as const)
+      registerDisplayEventSync(`${chainId}:${address}:`, () => syncContractEvents(contract));
   }
 
   async assertDeployment() {
@@ -116,9 +127,14 @@ export class EthersIngredientBatchGateway implements IngredientBatchGateway {
     if ([stakeholderCode, credentialCode, ingredientCode].includes('0x')) {
       throw new Error('A configured ingredient workflow contract is not deployed.');
     }
-    const [stakeholders, credentials] = await Promise.all([this.ingredients.stakeholders(),this.ingredients.credentials()]);
-    if (getAddress(stakeholders) !== getAddress(this.stakeholderAddress) ||
-      getAddress(credentials) !== getAddress(this.credentialAddress)) {
+    const [stakeholders, credentials] = await Promise.all([
+      this.ingredients.stakeholders(),
+      this.ingredients.credentials(),
+    ]);
+    if (
+      getAddress(stakeholders) !== getAddress(this.stakeholderAddress) ||
+      getAddress(credentials) !== getAddress(this.credentialAddress)
+    ) {
       throw new Error('The configured ingredient contracts do not belong to one deployment.');
     }
   }
@@ -126,7 +142,8 @@ export class EthersIngredientBatchGateway implements IngredientBatchGateway {
   async getSupplierAccess(wallet: string, companyRoleCredentialHash: string) {
     const expectedHash = `0x${companyRoleCredentialHash.replace(/^0x/, '')}`;
     const [stakeholder, credentialId] = await Promise.all([
-      this.stakeholders.getStakeholder(wallet), this.credentials.credentialIdByHash(expectedHash),
+      this.stakeholders.getStakeholder(wallet),
+      this.credentials.credentialIdByHash(expectedHash),
     ]);
     const [credentialStatus, issuePermission, registerPermission] = await Promise.all([
       /^0x0{64}$/i.test(String(credentialId))
@@ -147,42 +164,71 @@ export class EthersIngredientBatchGateway implements IngredientBatchGateway {
   }
 
   async getCredential(credentialId: string) {
-    try {
-      const record = await this.credentials.getCredential(credentialId);
-      return {
-        credentialHash: String(record.credentialHash),
-        credentialType: Number(record.credentialType),
-        encryptedCid: String(record.encryptedCid),
-        expiresAt: Number(record.expiresAt),
-        issuer: getAddress(String(record.issuer)),
-        status: Number(record.status),
-        subject: getAddress(String(record.subject)),
-      };
-    } catch (error) {
-      if (isMissing(error, credentialInterface)) return null;
-      throw error;
-    }
+    return cachedDisplayRead(
+      `${this.chainId}:${this.credentialAddress.toLowerCase()}:getCredential:${credentialId.toLowerCase()}`,
+      async () => {
+        try {
+          const record = await this.credentials.getCredential(credentialId);
+          return {
+            credentialHash: String(record.credentialHash),
+            credentialType: Number(record.credentialType),
+            encryptedCid: String(record.encryptedCid),
+            expiresAt: Number(record.expiresAt),
+            issuer: getAddress(String(record.issuer)),
+            status: Number(record.status),
+            subject: getAddress(String(record.subject)),
+          };
+        } catch (error) {
+          if (isMissing(error, credentialInterface)) return null;
+          throw error;
+        }
+      },
+    );
   }
 
   async getBatch(batchId: string) {
-    try {
-      const record = await this.ingredients.getBatch(batchId);
-      return {
-        availableQuantity: BigInt(record.availableQuantity).toString(),
-        credentialId: String(record.credentialId),
-        encryptedCid: String(record.encryptedCid),
-        expiresAt: Number(record.expiresAt),
-        metadataHash: String(record.metadataHash),
-        producedAt: Number(record.producedAt),
-        status: Number(record.status),
-        supplier: getAddress(String(record.supplier)),
-        totalQuantity: BigInt(record.totalQuantity).toString(),
-        unit: String(record.unit),
-      };
-    } catch (error) {
-      if (isMissing(error, ingredientInterface)) return null;
-      throw error;
-    }
+    return cachedDisplayRead(
+      `${this.chainId}:${this.ingredientAddress.toLowerCase()}:getBatch:${batchId.toLowerCase()}`,
+      async () => {
+        try {
+          const record = await this.ingredients.getBatch(batchId);
+          return {
+            availableQuantity: BigInt(record.availableQuantity).toString(),
+            credentialId: String(record.credentialId),
+            encryptedCid: String(record.encryptedCid),
+            expiresAt: Number(record.expiresAt),
+            metadataHash: String(record.metadataHash),
+            producedAt: Number(record.producedAt),
+            status: Number(record.status),
+            supplier: getAddress(String(record.supplier)),
+            totalQuantity: BigInt(record.totalQuantity).toString(),
+            unit: String(record.unit),
+          };
+        } catch (error) {
+          if (isMissing(error, ingredientInterface)) return null;
+          throw error;
+        }
+      },
+    );
+  }
+
+  async listIngredientCredentialIds(supplierWallet: string) {
+    const filter = this.credentials.filters.CredentialRegistered(null, null, supplierWallet);
+    const logs = await queryContractEvents(this.credentials, filter);
+    return [
+      ...new Set(
+        logs
+          .filter(
+            (log) =>
+              Number(
+                (log as unknown as { args: { credentialType: number } }).args.credentialType,
+              ) === 2,
+          )
+          .map((log) =>
+            String((log as unknown as { args: { credentialId: string } }).args.credentialId),
+          ),
+      ),
+    ];
   }
 
   async listBatchIds(supplierWallet: string) {

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   onEventIndexUpdate,
@@ -19,6 +20,11 @@ const MAX_AGE_MS = 10 * 60_000;
 const SYNC_INTERVAL_MS = 5_000;
 const FORCED_SYNC_MIN_INTERVAL_MS = 1_000;
 const SAVE_DELAY_MS = 1_000;
+
+export const READ_MODEL_LIMITS = {
+  maxAgeMs: MAX_AGE_MS,
+  maxEntries: 15_000,
+} as const;
 
 interface Entry {
   value: unknown;
@@ -40,23 +46,125 @@ onEventIndexUpdate(applyIndexUpdate);
 
 /** Loads the saved read model; call once at startup, before any event index is opened. */
 export function configureReadModelStore(directory: string | undefined) {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+  }
   storeFile = directory ? join(directory, 'read-model', 'orders.json') : undefined;
   if (!storeFile) return;
+  let bytes: Buffer;
   try {
-    const saved = JSON.parse(readFileSync(storeFile, 'utf8'));
-    if (saved.version !== 1 || typeof saved.scope !== 'string') return;
-    scope = saved.scope;
-    Object.assign(indexBlocks, saved.indexBlocks);
-    for (const [key, entry] of saved.entries) entries.set(key, entry);
+    bytes = readFileSync(storeFile);
   } catch {
-    // Missing or unreadable files rebuild from the chain.
+    // Missing files rebuild from the chain.
+    return;
   }
+  if (bytes.length === 0 || bytes.toString('utf8').trim().length === 0) {
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    preserveCorruptReadModel(storeFile, bytes);
+    return;
+  }
+  if (!isPersistedReadModel(parsed)) {
+    preserveCorruptReadModel(storeFile, bytes);
+    return;
+  }
+  scope = parsed.scope;
+  Object.assign(indexBlocks, parsed.indexBlocks);
+  for (const [key, entry] of parsed.entries) entries.set(key, entry);
+  if (pruneEntries()) scheduleSave();
+}
+
+function preserveCorruptReadModel(filePath: string, bytes: Buffer) {
+  const backupPath = `${filePath}.corrupt-${Date.now()}-${randomUUID()}.bak`;
+  const temporary = `${backupPath}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, bytes, { flag: 'wx', flush: true, mode: 0o600 });
+    renameSync(temporary, backupPath);
+  } catch {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // Best-effort cleanup of temp file.
+    }
+  }
+}
+
+interface PersistedReadModel {
+  version: 1;
+  scope: string;
+  indexBlocks: Record<string, number>;
+  entries: [string, Entry][];
+}
+
+function isPersistedReadModel(value: unknown): value is PersistedReadModel {
+  if (!isRecord(value) || value.version !== 1 || typeof value.scope !== 'string') return false;
+  if (!isRecord(value.indexBlocks)) return false;
+  if (
+    !Object.values(value.indexBlocks).every(
+      (block) => typeof block === 'number' && Number.isSafeInteger(block),
+    )
+  )
+    return false;
+  if (!Array.isArray(value.entries)) return false;
+  return value.entries.every(
+    (item) =>
+      Array.isArray(item) &&
+      item.length === 2 &&
+      typeof item[0] === 'string' &&
+      isReadModelEntry(item[1]),
+  );
+}
+
+function isReadModelEntry(value: unknown): value is Entry {
+  return (
+    isRecord(value) &&
+    typeof value.at === 'number' &&
+    Number.isFinite(value.at) &&
+    Array.isArray(value.args) &&
+    value.args.every((arg) => typeof arg === 'string') &&
+    Array.isArray(value.results) &&
+    value.results.every((res) => typeof res === 'string')
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function pruneReadModel(now = Date.now()) {
+  return pruneEntries(now);
+}
+
+function pruneEntries(now = Date.now()) {
+  let removed = false;
+  for (const [key, entry] of entries) {
+    if (now - entry.at >= READ_MODEL_LIMITS.maxAgeMs) {
+      entries.delete(key);
+      removed = true;
+    }
+  }
+  while (entries.size > READ_MODEL_LIMITS.maxEntries) {
+    const oldestKey = entries.keys().next().value;
+    if (oldestKey === undefined) break;
+    entries.delete(oldestKey);
+    removed = true;
+  }
+  return removed;
 }
 
 export function clearReadModel() {
   entries.clear();
   for (const key of Object.keys(indexBlocks)) delete indexBlocks[key];
   epoch++;
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+  }
   scheduleSave();
 }
 
@@ -108,14 +216,22 @@ function scheduleSave() {
   saveTimer = setTimeout(() => {
     saveTimer = undefined;
     const file = storeFile!;
+    const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
     try {
+      pruneEntries();
       mkdirSync(join(file, '..'), { recursive: true });
       writeFileSync(
-        `${file}.tmp`,
+        temporary,
         JSON.stringify({ version: 1, scope, indexBlocks, entries: [...entries] }),
+        { encoding: 'utf8', flush: true, mode: 0o600 },
       );
-      renameSync(`${file}.tmp`, file);
+      renameSync(temporary, file);
     } catch {
+      try {
+        unlinkSync(temporary);
+      } catch {
+        // Best-effort cleanup of temp file.
+      }
       // A failed save only costs re-reading after the next restart.
     }
   }, SAVE_DELAY_MS);
@@ -168,6 +284,14 @@ export class ReadModelGateway implements OrdersGateway {
   hasContract(name: string) {
     return this.inner.hasContract?.(name) ?? false;
   }
+  actionIndexBlock() {
+    return this.inner.actionIndexBlock?.();
+  }
+  receiptEvent(contract: string, event: string, transactionHash: string) {
+    return (
+      this.inner.receiptEvent?.(contract, event, transactionHash) ?? Promise.resolve(undefined)
+    );
+  }
   events(contract: string, event: string, indexed?: unknown[]): Promise<ChainRecord[]> {
     return indexed
       ? this.inner.events(contract, event, indexed)
@@ -219,19 +343,28 @@ export class ReadModelGateway implements OrdersGateway {
       typeof value === 'bigint' ? value.toString() : value,
     )}`;
     const entry = entries.get(key);
-    if (mode === 'cached' && entry && Date.now() - entry.at < MAX_AGE_MS)
-      return structuredClone(entry.value);
+    if (mode === 'cached' && entry) {
+      if (Date.now() - entry.at < READ_MODEL_LIMITS.maxAgeMs) {
+        // Refresh LRU recency so actively used entries survive size-cap eviction.
+        entries.delete(key);
+        entries.set(key, entry);
+        return structuredClone(entry.value);
+      }
+      entries.delete(key);
+    }
     let pending = mode === 'cached' ? this.inflight.get(key) : undefined;
     if (!pending) {
       const started = epoch;
       const read = this.inner.read(contract, method, args).then((value) => {
         if (started === epoch) {
+          entries.delete(key);
           entries.set(key, {
             value,
             at: Date.now(),
             args: args.map(identifier).filter((word): word is string => !!word),
             results: [...resultIdentifiers(value)],
           });
+          pruneEntries();
           scheduleSave();
         }
         return value;

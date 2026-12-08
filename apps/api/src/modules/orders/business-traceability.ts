@@ -154,27 +154,6 @@ export async function readBusinessTraceability(
         records.filter((record) => ingredientIds.some((id) => same(id, record.batchId))),
       )
     : [];
-  for (const event of await gateway.events('orders', 'ApprovedIngredientReceived')) {
-    const batchId = event.batchId;
-    if (!ingredientIds.some((id) => same(id, batchId))) continue;
-    const order = await gateway.read('orders', 'getOrder', [event.orderId]);
-    const direct = state.ingredientDeliverySupported
-      ? await gateway.read('delivery', 'get', [event.orderId])
-      : undefined;
-    ingredientTransfers.push({
-      batchId,
-      shipmentId: event.receiptId ?? event.orderId,
-      sender: order.seller,
-      recipient: order.buyer,
-      carrier: direct?.distributor,
-      quantity: event.quantity,
-      status: 3,
-      leg: 2,
-      receivedAt: Number(event.occurredAt),
-      recordedAt: Number(event.recordedAt),
-      received: event.quantity,
-    });
-  }
   const identities = await names(
     unique([
       ...ingredients.map((entry) => entry.batch.supplier),

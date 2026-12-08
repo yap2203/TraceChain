@@ -16,9 +16,9 @@ export type OrderCredentialHandler = (
 
 type Operation = (session: string | undefined, orderId: string) => Promise<unknown>;
 
-/** GET /:orderId, POST /:orderId/prepare and POST /:orderId/revoke/prepare. */
+/** Read existing batch evidence attached to the order. */
 export function createOrderCredentialRouter(
-  resolve: () => Record<'detail' | 'prepare' | 'prepareRevocation', Operation>,
+  resolve: () => Record<'detail', Operation>,
   cookieName: string,
   unavailable: { code: string; message: string },
   /** Routes registered ahead of the /:orderId ones. */
@@ -47,7 +47,7 @@ export function createOrderCredentialRouter(
       response.status(503).json({ error: unavailable });
     }
   };
-  const order = (operation: 'detail' | 'prepare' | 'prepareRevocation') =>
+  const order = (operation: 'detail') =>
     handle((request, session) => {
       // These actions take no body; any submitted value is refused.
       noBody.parse(request.body ?? {});
@@ -55,7 +55,5 @@ export function createOrderCredentialRouter(
     });
   extend?.(router, handle);
   router.get('/:orderId', order('detail'));
-  router.post('/:orderId/prepare', order('prepare'));
-  router.post('/:orderId/revoke/prepare', order('prepareRevocation'));
   return router;
 }

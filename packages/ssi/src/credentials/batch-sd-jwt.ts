@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { getAddress } from 'ethers';
 import { BATCH_DISPLAY_FIELDS, WALLET_HOLDER_BINDING } from '@tracechain/shared';
 import type { TraceChainAgent } from '../agent/tracechain-agent.js';
-import { productQualitySchema, certificationWithoutDocuments } from './product-sd-jwt.js';
+import { productQualitySchema, certificationWithoutDocuments } from './product-details.js';
 import { selectivePresentationFrame, signSdJwt, verifierInstance } from './sd-jwt-core.js';
 
 export { BATCH_DISPLAY_FIELDS };

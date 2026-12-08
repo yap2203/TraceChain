@@ -208,7 +208,7 @@ describe('Company Role Credential presentation API', () => {
     expect(response.body.error.code).toBe('ADMIN_AUTHORIZATION_REQUIRED');
   });
 
-  it('persists and resumes one verified credential across partial completion and restart', async () => {
+  it('resumes a verified credential from its approved chain CID across partial completion and restart', async () => {
     const administrator = Wallet.createRandom();
     const applicant = Wallet.createRandom();
     const applicationId = `0x${'34'.repeat(32)}`;
@@ -298,17 +298,12 @@ describe('Company Role Credential presentation API', () => {
     };
 
     const service = new CompanyRoleSsiService(dependencies);
-    for (const corruptJournal of ['', JSON.stringify({ [applicationId]: null })]) {
-      await writeFile(journalPath, corruptJournal);
-      await expect(
-        service.issueCredentialForApplication('admin-session', input),
-      ).rejects.toMatchObject({
-        code: 'ISSUANCE_JOURNAL_UNAVAILABLE',
-      });
-      expect(await readFile(journalPath, 'utf8')).toBe(corruptJournal);
-    }
-    expect(pinCount).toBe(0);
-    await rm(journalPath);
+    await writeFile(journalPath, 'corrupt local journal');
+    const journalError = await repository.list().catch((cause: unknown) => cause);
+    expect(journalError).toMatchObject({ code: 'ISSUANCE_JOURNAL_UNAVAILABLE' });
+    const corruption = (journalError as Error & { cause?: { backupPath?: string } }).cause;
+    expect(corruption?.backupPath).toBeDefined();
+    await expect(readFile(corruption!.backupPath!, 'utf8')).resolves.toBe('corrupt local journal');
 
     // Version 3 fails closed: no silent downgrade when a signed claim is unavailable.
     await expect(
@@ -335,7 +330,7 @@ describe('Company Role Credential presentation API', () => {
     ).rejects.toMatchObject({ code: 'ISSUANCE_REGISTRY_UNAVAILABLE', status: 503 });
     const first = await service.issueCredentialForApplication('admin-session', input);
     // The approval may be cancelled: nothing is journalled and the values can change.
-    expect(await repository.list()).toEqual([]);
+    expect(await readFile(journalPath, 'utf8')).toBe('corrupt local journal');
     const duplicate = await new CompanyRoleSsiService({
       ...dependencies,
       issuanceRepository: new JsonCompanyRoleIssuanceRepository(journalPath),
@@ -345,7 +340,7 @@ describe('Company Role Credential presentation API', () => {
     });
     expect(duplicate.credential.expirationDate).toContain('2031');
     expect(pinCount).toBe(3);
-    expect(await repository.list()).toEqual([]);
+    expect(await readFile(journalPath, 'utf8')).toBe('corrupt local journal');
     // The first attempt is the one confirmed below.
     encryptedSerialized = JSON.stringify(first.credential);
     expect(first.credential.credentialSchema.id).toBe('urn:tracechain:schema:company-role:v3');
@@ -368,6 +363,17 @@ describe('Company Role Credential presentation API', () => {
       updatedAt: 1,
     });
     contentStore.retrieveEnvelope = async () => payload;
+    const confirmedStakeholder = gateway.getStakeholder;
+    gateway.getStakeholder = async (wallet) => ({
+      ...(await confirmedStakeholder!(wallet)),
+      credentialExpiresAt: input.expirationDate.getTime() / 1000 + 1,
+    });
+    await expect(
+      service.issueCredentialForApplication('admin-session', input),
+    ).rejects.toMatchObject({
+      code: 'ISSUANCE_STATUS_UNAVAILABLE',
+    });
+    gateway.getStakeholder = confirmedStakeholder;
     const profile = await dependencies.applicationProfile();
     for (const changed of [
       { ecosystemId: () => 'other-ecosystem' },
@@ -395,7 +401,12 @@ describe('Company Role Credential presentation API', () => {
     expect(active.issuanceState).toBe('CREDENTIAL_ACTIVE');
     expect(active.approvalTransaction).toBeUndefined();
     expect(active.credentialRegistrationTransaction).toBeUndefined();
-    const saved = (await repository.find(applicationId))!;
+    const saved = {
+      credentialId: active.credentialId,
+      credentialHash: `0x${hashCompanyRoleCredential(first.credential)}`,
+      encryptedCredentialCid: first.encryptedCredentialCid,
+      expiresAt: input.expirationDate.getTime() / 1000,
+    };
     gateway.getCredentialState = async () => ({ credentialId: saved.credentialId, status: 1 });
     gateway.getStakeholder = async () => ({
       credentialHash: saved.credentialHash,
@@ -421,16 +432,21 @@ describe('Company Role Credential presentation API', () => {
     );
     const secondApi = new CompanyRoleSsiService({
       ...dependencies,
-      issuanceRepository: emptyJournal,
+      issuanceRepository: undefined,
       credentialContentStore: contentStore,
     });
     expect(
       await secondApi.applicationCredentialStatus('admin-session', applicationId),
     ).toMatchObject({ state: 'ACTIVE' });
-    // Rebuilt from the confirmed chain reference.
-    expect(await emptyJournal.find(applicationId)).toMatchObject({
-      credentialId: saved.credentialId,
-      credentialHash: saved.credentialHash,
+    expect(await emptyJournal.find(applicationId)).toBeUndefined();
+    const afterExpiry = new CompanyRoleSsiService({
+      ...dependencies,
+      clock: () => new Date('2031-01-01T00:00:00.000Z'),
+      issuanceRepository: undefined,
+    });
+    expect(await afterExpiry.applicationCredentialStatus('admin-session', applicationId)).toEqual({
+      state: 'INACTIVE',
+      expirationDate: input.expirationDate.toISOString(),
     });
   });
 
@@ -461,7 +477,7 @@ describe('Company Role Credential presentation API', () => {
       companyRegistrationNumber: 'REG-V2',
       registrationCountry: 'MY',
       credentialHash: `0x${issued.credentialHash}`,
-      credentialId: `0x${'6'.repeat(64)}`,
+      credentialId: issued.credentialId,
       encryptedCredentialCid: 'bafy-pending-v2',
       encryptedPayload: {} as CompanyRoleIssuanceRecord['encryptedPayload'],
       expiresAt: expirationDate.getTime() / 1_000,
@@ -499,6 +515,7 @@ describe('Company Role Credential presentation API', () => {
         encryptAndStore: async () => {
           throw new Error('must not reissue');
         },
+        retrieveEnvelope: async () => record.encryptedPayload,
       },
       issuanceRepository: {
         find: async () => record,
@@ -519,8 +536,110 @@ describe('Company Role Credential presentation API', () => {
       registrationCountry: 'MY',
       expirationDate,
     });
-    expect(retried.credentialId).toBe(record.credentialId);
+    expect(retried.credentialId).toMatch(/^0x[0-9a-f]{64}$/);
     expect(retried.credential.credentialSchema.id).toBe('urn:tracechain:schema:company-role:v2');
+  });
+
+  it('allows Admin-verified registrationCountry when an existing signedProfile omitted it, while rejecting mismatches when signed', async () => {
+    const administrator = Wallet.createRandom();
+    const applicant = Wallet.createRandom();
+    const applicationId = `0x${'c'.repeat(64)}`;
+    let signedCountry: string | undefined;
+    const saved: CompanyRoleIssuanceRecord[] = [];
+    const service = new CompanyRoleSsiService({
+      agentProvider: async () => agent,
+      authService: {
+        requireSession: async () => ({
+          address: administrator.address,
+          onChainAuthorization: { status: 'AUTHORIZED', role: CompanyRole.SYSTEM_ADMIN },
+        }),
+      } as unknown as AuthService,
+      authorityDidAlias: AUTHORITY_ALIAS,
+      applicationProfile: async () => ({
+        applicantWallet: applicant.address,
+        businessAddress: '1 Example Road',
+        companyName: 'No Country Co',
+        companyRegistrationNumber: 'REG-NC-1',
+        registrationCountry: signedCountry,
+      }),
+      blockchainGateway: {
+        getAdministrator: async () => administrator.address,
+        getApplicationForIssuance: async () => ({
+          applicant: applicant.address,
+          encryptedProfileCid: 'bafy-nc',
+          id: applicationId,
+          profileHash: `0x${'d'.repeat(64)}`,
+          requestedRole: 2,
+          status: 1,
+        }),
+        getStakeholder: async () => undefined,
+        getCredentialState: async () => ({ status: 0 }),
+        prepareApplicationApproval: () => ({
+          chainId: CHAIN_ID,
+          data: '0x01',
+          to: administrator.address,
+          value: '0x0',
+        }),
+        prepareCredentialRegistration: () => ({
+          chainId: CHAIN_ID,
+          data: '0x02',
+          to: administrator.address,
+          value: '0x0',
+        }),
+      } as unknown as BlockchainGateway,
+      chainId: CHAIN_ID,
+      clock: () => new Date(NOW),
+      credentialContentStore: {
+        decrypt: async () => '',
+        encryptAndStore: async () => ({
+          cid: 'bafy-stored-nc',
+          payload: {
+            algorithm: 'aes-256-gcm',
+            authTag: 'tag',
+            ciphertext: 'ciphertext',
+            iv: 'iv',
+            version: 1,
+          },
+        }),
+        retrieveEnvelope: async () => ({
+          algorithm: 'aes-256-gcm',
+          authTag: 'tag',
+          ciphertext: 'ciphertext',
+          iv: 'iv',
+          version: 1,
+        }),
+      },
+      issuanceRepository: {
+        find: async () => undefined,
+        list: async () => saved,
+        save: async (record) => {
+          saved.push(record);
+        },
+      },
+      ecosystemId: () => 'tracechain-test',
+    });
+
+    const issued = await service.issueCredentialForApplication('admin', {
+      applicationId,
+      approvedRole: 2,
+      companyName: 'No Country Co',
+      companyRegistrationNumber: 'REG-NC-1',
+      registrationCountry: 'MY',
+      expirationDate: new Date(NOW.getTime() + 86_400_000),
+    });
+    expect(issued.credential.credentialSubject.registrationCountry).toBe('MY');
+
+    signedCountry = 'SG';
+    await expect(
+      service.issueCredentialForApplication('admin', {
+        applicationId,
+        approvedRole: 2,
+        companyName: 'No Country Co',
+        companyRegistrationNumber: 'REG-NC-1',
+        registrationCountry: 'MY',
+        expirationDate: new Date(NOW.getTime() + 86_400_000),
+      }),
+    ).rejects.toMatchObject({ code: 'APPLICATION_PROFILE_MISMATCH', status: 409 });
   });
 
   it('returns and verifies only the authenticated wallet company identity', async () => {
@@ -611,6 +730,7 @@ describe('Company Role Credential presentation API', () => {
         encryptAndStore: async () => {
           throw new Error('not used');
         },
+        retrieveAndDecrypt: async () => JSON.stringify(issued.credential),
       },
       issuanceRepository: {
         find: async () => record,
@@ -706,13 +826,7 @@ describe('Company Role Credential presentation API', () => {
           authService: browserAuth,
           blockchainGateway: remoteGateway,
           credentialContentStore: store,
-          issuanceRepository: {
-            list: async () => [],
-            find: async () => undefined,
-            save: async () => {
-              throw new Error('must not reissue');
-            },
-          },
+          issuanceRepository: undefined,
         });
         const restored = await freshService.verifyMyCompanyIdentity(login.sessionId);
         expect(restored.identity.credentialId).toBe(issued.credential.id);

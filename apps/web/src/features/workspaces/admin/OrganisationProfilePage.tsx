@@ -26,6 +26,7 @@ export function OrganisationProfilePage() {
   const [preview, setPreview] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [refreshPending, setRefreshPending] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [validating, setValidating] = useState(false);
@@ -46,6 +47,9 @@ export function OrganisationProfilePage() {
       if (!active.current || version !== loads.current || scope !== authRequestScope()) return;
       setProfile(result);
       setName(result.branding.companyName);
+      setRefreshPending(false);
+      setSelected(undefined);
+      setRemoved(false);
     } catch {
       if (active.current && version === loads.current)
         setError('Organisation profile unavailable. Retry loading.');
@@ -96,7 +100,7 @@ export function OrganisationProfilePage() {
     }
   };
   const save = async () => {
-    if (pending.current || validating || !profile || !name.trim()) return;
+    if (pending.current || validating || refreshPending || !profile || !name.trim()) return;
     pending.current = true;
     setBusy(true);
     setError('');
@@ -104,6 +108,7 @@ export function OrganisationProfilePage() {
     const scope = authRequestScope();
     try {
       const result = await saveOrganisationProfile({
+        expectedHash: profile.contentHash,
         displayName: name.trim(),
         ...(removed ? { logo: null } : selected ? { logo: selected.payload } : {}),
       });
@@ -118,7 +123,13 @@ export function OrganisationProfilePage() {
       if (picker.current) picker.current.value = '';
       setNotice('Organisation profile saved.');
     } catch (cause) {
-      if (active.current)
+      if (
+        active.current &&
+        scope === authRequestScope() &&
+        (cause as { confirmationSucceeded?: boolean }).confirmationSucceeded
+      )
+        setRefreshPending(true);
+      if (active.current && scope === authRequestScope())
         setError(
           readableError(
             cause instanceof Error ? cause.message : 'Profile could not be saved. Retry.',
@@ -138,7 +149,7 @@ export function OrganisationProfilePage() {
       />
       {loading && <LoadingIndicator label="Loading organisation profile…" />}
       {error && <Alert type="error" message={error} />}
-      {!loading && !profile && (
+      {!loading && (!profile || refreshPending) && (
         <Btn variant="outline" onClick={() => void load()}>
           Retry loading
         </Btn>
@@ -207,8 +218,8 @@ export function OrganisationProfilePage() {
                   Remove logo
                 </Btn>
               )}
-              <Btn type="submit" disabled={busy || validating || !name.trim()}>
-                {busy ? 'Saving…' : validating ? 'Checking image…' : 'Save profile'}
+              <Btn type="submit" disabled={refreshPending || busy || validating || !name.trim()}>
+                {busy ? 'Saving…' : validating ? 'Checking image…' : 'Save with MetaMask'}
               </Btn>
             </div>
             <p>

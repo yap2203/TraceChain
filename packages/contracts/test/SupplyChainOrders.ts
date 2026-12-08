@@ -1,3 +1,4 @@
+import { rejects } from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,11 @@ const { ethers, networkHelpers } = await network.create();
 function signed<T extends BaseContract>(contract: T, actor: ContractRunner): T {
   return contract.connect(actor) as unknown as T;
 }
+async function gasUsed(transaction: { wait(): Promise<{ gasUsed: bigint } | null> }) {
+  const receipt = await transaction.wait();
+  if (!receipt) throw new Error('Local gas measurement transaction was not mined');
+  return receipt.gasUsed;
+}
 
 // OrdersService only accepts retrieved metadata that matches the on-chain hash and batch binding.
 const sha256 = (value: string) => `0x${createHash('sha256').update(value).digest('hex')}`;
@@ -19,11 +25,24 @@ const productPayload = JSON.stringify({
 });
 
 describe('Orders, physical ingredient inventory and downstream recall links', function () {
-  // Metadata is served as local records; other private records stay unmigrated placeholders.
-  function localMetadata(supplierWallet: string, manufacturerWallet: string) {
+  // Metadata is served from the confirmed CID; unrelated private records are fixture placeholders.
+  function localMetadata(
+    supplierWallet: string,
+    manufacturerWallet: string,
+    privateContents: Map<string, string>,
+  ) {
     const ingredient = JSON.stringify({ metadata: ingredientMetadata(supplierWallet) });
     return {
-      store: { decrypt: async (payload: string) => payload },
+      store: {
+        decrypt: async (payload: string) => payload,
+        retrieveAndDecrypt: async (cid: string) =>
+          privateContents.get(cid) ??
+          (cid === 'encrypted-ingredient-metadata'
+            ? ingredient
+            : cid === 'encrypted-product-metadata'
+              ? productPayload
+              : undefined),
+      },
       repository: {
         findPrivate: async (_kind: string, recordId: string) =>
           recordId === ethers.id('finished-product')
@@ -32,17 +51,6 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
                 contentHash: sha256(productPayload),
                 cid: 'encrypted-product-metadata',
                 payload: productPayload,
-              }
-            : undefined,
-      },
-      ingredientRecords: {
-        find: async (batchId: string) =>
-          batchId === ethers.id('ingredient-grams')
-            ? {
-                supplierWallet,
-                metadataHash: sha256(JSON.stringify(ingredientMetadata(supplierWallet))),
-                encryptedCid: 'encrypted-ingredient-metadata',
-                encryptedPayload: ingredient,
               }
             : undefined,
       },
@@ -83,6 +91,88 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       );
     return { ...f, delivery, shipmentId, road, positionId: shipment.positionId, place };
   }
+  it('makes a custody ingredient order dispatchable with only Supplier approval', async function () {
+    const f = await networkHelpers.loadFixture(warehouseFixture);
+    const gas: bigint[] = [];
+    gas.push(
+      await gasUsed(
+        await signed(f.delivery, f.distributor).decideWarehouseShipment(f.shipmentId, 1),
+      ),
+    );
+    gas.push(
+      await gasUsed(
+        await signed(f.delivery, f.distributor).receiveRoadShipmentWithVehicle(
+          ethers.id('atomic-intake'),
+          f.shipmentId,
+          100,
+          await networkHelpers.time.latest(),
+          '',
+        ),
+      ),
+    );
+    gas.push(await gasUsed(await f.place('atomic-ingredient-approval', 60)));
+    const orderId = ethers.id('atomic-ingredient-approval');
+    const tx = await signed(f.orders, f.supplier).decideRequest(
+      orderId,
+      1,
+      ethers.id('approve'),
+      'encrypted',
+    );
+    const approval = await tx.wait();
+    if (!approval) throw new Error('Ingredient approval was not mined');
+    gas.push(approval.gasUsed);
+    expect(await f.delivery.deliveryArranged(orderId)).to.equal(true);
+    expect((await f.delivery.getPosition(f.positionId)).reserved).to.equal(60n);
+    await expect(
+      signed(f.orders, f.supplier).decideRequest(orderId, 1, ethers.id('approve'), 'encrypted'),
+    ).to.revert(ethers);
+    gas.push(
+      await gasUsed(
+        await signed(f.delivery, f.distributor).dispatchCustodyOrder({
+          ...f.road,
+          shipmentId: ethers.id('atomic-dispatch'),
+          referenceId: orderId,
+          quantity: 60,
+          fromLocation: f.transit,
+          toLocation: f.destination,
+          occurredAt: await networkHelpers.time.latest(),
+        }),
+      ),
+    );
+    expect((await f.delivery.getPosition(f.positionId)).position.quantity).to.equal(40n);
+    expect(await f.ingredients.manufacturerUsable(f.batchId, f.manufacturer.address)).to.equal(0n);
+    gas.push(
+      await gasUsed(
+        await signed(f.delivery, f.manufacturer).receiveRoadShipmentWithVehicle(
+          ethers.id('atomic-delivery-receipt'),
+          ethers.id('atomic-dispatch'),
+          60,
+          await networkHelpers.time.latest(),
+          '',
+        ),
+      ),
+    );
+    console.info(`Ingredient approval with delivery authorization gas: ${approval.gasUsed}`);
+    console.info(
+      `Ingredient custody-order legs: 6 transactions, ${gas.reduce((sum, used) => sum + used, 0n)} gas`,
+    );
+  });
+  it('rejects a direct Ingredient delivery request outside custody placement', async function () {
+    const f = await networkHelpers.loadFixture(warehouseFixture);
+    await expect(
+      signed(f.orders, f.manufacturer).requestIngredientDelivery(
+        ethers.id('direct-delivery'),
+        f.batchId,
+        10,
+        f.expiry - 1,
+        ethers.id('direct-details'),
+        'encrypted',
+      ),
+    ).to.be.revertedWithCustomError(f.orders, 'Unauthorized');
+    expect((await f.orders.getOrder(ethers.id('direct-delivery'))).buyer).to.equal(
+      ethers.ZeroAddress,
+    );
+  });
   it('credits warehouse stock only after recipient receipt and rejects forged road metadata', async function () {
     const f = await networkHelpers.loadFixture(warehouseFixture);
     expect((await f.ingredients.getBatch(f.batchId)).availableQuantity).to.equal(199900n);
@@ -92,11 +182,12 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       'InvalidState',
     );
     await expect(
-      signed(f.delivery, f.manufacturer).receiveRoadShipment(
+      signed(f.delivery, f.manufacturer).receiveRoadShipmentWithVehicle(
         ethers.id('wrong'),
         f.shipmentId,
         100,
         await networkHelpers.time.latest(),
+        '',
       ),
     ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
     for (const changes of [
@@ -115,19 +206,21 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     }
     const receiptId = ethers.id('warehouse-receipt');
     await signed(f.delivery, f.distributor).decideWarehouseShipment(f.shipmentId, 1);
-    await signed(f.delivery, f.distributor).receiveRoadShipment(
+    await signed(f.delivery, f.distributor).receiveRoadShipmentWithVehicle(
       receiptId,
       f.shipmentId,
       100,
       await networkHelpers.time.latest(),
+      '',
     );
     expect((await f.delivery.getPosition(f.positionId)).available).to.equal(100n);
     await expect(
-      signed(f.delivery, f.distributor).receiveRoadShipment(
+      signed(f.delivery, f.distributor).receiveRoadShipmentWithVehicle(
         receiptId,
         f.shipmentId,
         1,
         await networkHelpers.time.latest(),
+        '',
       ),
     ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
     const record = await f.delivery.getRoadShipment(f.shipmentId);
@@ -136,47 +229,41 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     expect(record.unit).to.equal(ethers.encodeBytes32String('g'));
     expect(record.recordedAt).to.be.greaterThanOrEqual(record.dispatchedAt);
   });
-  async function twoModeFixture() {
+  async function approvedCustodyFixture() {
     const f = await warehouseFixture();
     await signed(f.delivery, f.distributor).decideWarehouseShipment(f.shipmentId, 1);
-    await signed(f.delivery, f.distributor).receiveRoadShipment(
+    await signed(f.delivery, f.distributor).receiveRoadShipmentWithVehicle(
       ethers.id('intake'),
       f.shipmentId,
       100,
       await networkHelpers.time.latest(),
+      '',
     );
     const requestId = ethers.id('supplier-selects-fulfilment');
-    await signed(f.orders, f.manufacturer).requestIngredientDelivery(
+    await f.place('supplier-selects-fulfilment', 10);
+    await signed(f.orders, f.supplier).decideRequest(
       requestId,
-      f.batchId,
-      10,
-      f.expiry - 1,
-      ethers.id('request'),
-      'encrypted',
-    );
-    await signed(f.orders, f.supplier).approveIngredientDelivery(
-      requestId,
+      1,
       ethers.id('approved'),
       'encrypted',
     );
     return { ...f, requestId };
   }
-  it('lets the Supplier select sufficient custody after approval, reserve atomically and fulfil exactly once', async function () {
-    const f = await networkHelpers.loadFixture(twoModeFixture);
+  it('uses custody selected at placement with one approval and fulfils exactly once', async function () {
+    const f = await networkHelpers.loadFixture(approvedCustodyFixture);
     expect(await f.delivery.fulfilmentPolicy()).to.equal(2n);
-    expect((await f.delivery.getPosition(f.positionId)).available).to.equal(100n);
-    await signed(f.delivery, f.supplier).arrangeFromCustody(
-      f.requestId,
-      f.positionId,
-      f.destination,
-    );
     expect((await f.delivery.getPosition(f.positionId)).available).to.equal(90n);
     expect((await f.delivery.custodyOrders(f.requestId)).quantity).to.equal(10n);
     expect(await f.delivery.deliveryArranged(f.requestId)).to.equal(true);
     expect((await f.delivery.get(f.requestId)).stage).to.equal(3n);
     expect((await f.ingredients.getBatch(f.batchId)).availableQuantity).to.equal(199900n);
     await expect(
-      signed(f.delivery, f.supplier).arrangeFromCustody(f.requestId, f.positionId, f.destination),
+      f.supplier.sendTransaction({
+        to: f.delivery.target,
+        data: new ethers.Interface([
+          'function arrangeFromCustody(bytes32,bytes32,bytes32)',
+        ]).encodeFunctionData('arrangeFromCustody', [f.requestId, f.positionId, f.destination]),
+      }),
     ).to.revert(ethers);
     await expect(
       signed(f.delivery, f.distributor).act(
@@ -203,93 +290,61 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       occurredAt: await networkHelpers.time.latest(),
       expectedAt: f.expiry - 1,
     });
-    await signed(f.delivery, f.manufacturer).receiveRoadShipment(
+    await signed(f.delivery, f.manufacturer).receiveRoadShipmentWithVehicle(
       ethers.id('factory-receipt'),
       shipmentId,
       10,
       await networkHelpers.time.latest(),
+      '',
     );
     expect(await f.ingredients.manufacturerUsable(f.batchId, f.manufacturer.address)).to.equal(10n);
     expect((await f.delivery.getPosition(f.positionId)).position.quantity).to.equal(90n);
     expect((await f.ingredients.getBatch(f.batchId)).availableQuantity).to.equal(199900n);
+    expect(f.orders.interface.hasFunction('confirmApprovedIngredientReceipt')).to.equal(false);
+  });
+  it('rejects custody shortage and wrong parties/locations at order placement', async function () {
+    const f = await networkHelpers.loadFixture(approvedCustodyFixture);
+    await expect(f.place('oversubscribed', 95)).to.revert(ethers);
     await expect(
-      signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-        ethers.id('bypass'),
-        f.requestId,
+      signed(f.delivery, f.supplier).placeCustodyOrder(
+        ethers.id('foreign'),
+        f.positionId,
         1,
         f.destination,
-        await networkHelpers.time.latest(),
+        f.expiry - 1,
+        ethers.id('details'),
+        'encrypted',
       ),
     ).to.revert(ethers);
-  });
-  it('rejects custody shortage, wrong parties/locations and switching after a direct carrier request', async function () {
-    const f = await networkHelpers.loadFixture(twoModeFixture);
     await expect(
-      signed(f.delivery, f.manufacturer).arrangeFromCustody(
-        f.requestId,
+      signed(f.delivery, f.manufacturer).placeCustodyOrder(
+        ethers.id('bad-location'),
         f.positionId,
-        f.destination,
+        1,
+        f.source,
+        f.expiry - 1,
+        ethers.id('details'),
+        'encrypted',
       ),
     ).to.revert(ethers);
-    await expect(
-      signed(f.delivery, f.supplier).arrangeFromCustody(f.requestId, f.positionId, f.source),
-    ).to.revert(ethers);
-    await f.place('competing-reservation', 95);
-    await expect(
-      signed(f.delivery, f.supplier).arrangeFromCustody(f.requestId, f.positionId, f.destination),
-    ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
-    expect((await f.delivery.get(f.requestId)).stage).to.equal(1n);
-    await signed(f.orders, f.manufacturer).closeOrder(ethers.id('competing-reservation'));
-    await signed(f.delivery, f.supplier).act(
-      1,
-      f.supplier.address,
-      f.requestId,
-      f.distributor.address,
-      ethers.ZeroHash,
-      0,
-      ethers.ZeroHash,
-      ethers.ZeroHash,
-      0,
-      '',
-    );
-    await expect(
-      signed(f.delivery, f.supplier).arrangeFromCustody(f.requestId, f.positionId, f.destination),
-    ).to.revert(ethers);
-    await signed(f.delivery, f.distributor).act(
-      3,
-      f.distributor.address,
-      f.requestId,
-      ethers.ZeroAddress,
-      ethers.ZeroHash,
-      0,
-      ethers.ZeroHash,
-      ethers.ZeroHash,
-      0,
-      '',
-    );
-    await signed(f.delivery, f.supplier).arrangeFromCustody(
-      f.requestId,
-      f.positionId,
-      f.destination,
-    );
     expect((await f.delivery.getPosition(f.positionId)).available).to.equal(90n);
+    expect((await f.delivery.get(f.requestId)).stage).to.equal(3n);
   });
-  it('rejects custody selection after the approval assignment deadline', async function () {
-    const f = await networkHelpers.loadFixture(twoModeFixture);
-    await networkHelpers.time.increaseTo((await f.delivery.get(f.requestId)).assignmentDeadline);
-    await expect(
-      signed(f.delivery, f.supplier).arrangeFromCustody(f.requestId, f.positionId, f.destination),
-    ).to.revert(ethers);
+  it('releases unshipped custody reservations at request expiry without another seller step', async function () {
+    const f = await networkHelpers.loadFixture(approvedCustodyFixture);
+    await networkHelpers.time.increaseTo(f.expiry - 1);
+    expect((await f.delivery.get(f.requestId)).stage).to.equal(6n);
     expect((await f.delivery.getPosition(f.positionId)).available).to.equal(100n);
   });
   it('lets only the Distributor accept or reject custody and restores Supplier stock only after confirmed return', async function () {
     const f = await networkHelpers.loadFixture(warehouseFixture);
     await expect(
-      signed(f.delivery, f.distributor).receiveRoadShipment(
+      signed(f.delivery, f.distributor).receiveRoadShipmentWithVehicle(
         ethers.id('early'),
         f.shipmentId,
         100,
         await networkHelpers.time.latest(),
+        '',
       ),
     ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
     await expect(
@@ -303,11 +358,12 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       signed(f.delivery, f.distributor).decideWarehouseShipment(f.shipmentId, 1),
     ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
     await expect(
-      signed(f.delivery, f.distributor).receiveRoadShipment(
+      signed(f.delivery, f.distributor).receiveRoadShipmentWithVehicle(
         ethers.id('rejected'),
         f.shipmentId,
         100,
         await networkHelpers.time.latest(),
+        '',
       ),
     ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
     await expect(
@@ -361,22 +417,24 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     expect((await f.delivery.getPosition(f.positionId)).available).to.equal(0n);
     await networkHelpers.time.increaseTo(until);
     await expect(
-      signed(f.delivery, f.distributor).receiveRoadShipment(
+      signed(f.delivery, f.distributor).receiveRoadShipmentWithVehicle(
         ethers.id('stale-proof'),
         f.shipmentId,
         100,
         await networkHelpers.time.latest(),
+        '',
       ),
     ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
   });
   it('reserves atomically at order placement, prevents overselling and releases rejection and expiry', async function () {
     const f = await networkHelpers.loadFixture(warehouseFixture);
     await signed(f.delivery, f.distributor).decideWarehouseShipment(f.shipmentId, 1);
-    await signed(f.delivery, f.distributor).receiveRoadShipment(
+    await signed(f.delivery, f.distributor).receiveRoadShipmentWithVehicle(
       ethers.id('warehouse-receipt'),
       f.shipmentId,
       100,
       await networkHelpers.time.latest(),
+      '',
     );
     await f.place('first-custody-order', 60);
     expect((await f.delivery.getPosition(f.positionId)).reserved).to.equal(60n);
@@ -403,11 +461,12 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
   it('requires seller approval, separate Distributor dispatch and Manufacturer receipt without double debiting Supplier', async function () {
     const f = await networkHelpers.loadFixture(warehouseFixture);
     await signed(f.delivery, f.distributor).decideWarehouseShipment(f.shipmentId, 1);
-    await signed(f.delivery, f.distributor).receiveRoadShipment(
+    await signed(f.delivery, f.distributor).receiveRoadShipmentWithVehicle(
       ethers.id('warehouse-receipt'),
       f.shipmentId,
       100,
       await networkHelpers.time.latest(),
+      '',
     );
     await f.place('custody-fulfilment', 60);
     const orderId = ethers.id('custody-fulfilment');
@@ -423,28 +482,7 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     await expect(
       signed(f.delivery, f.distributor).dispatchCustodyOrder(dispatch),
     ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
-    await expect(
-      signed(f.delivery, f.supplier).arrangeDelivery(orderId),
-    ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
-    await signed(f.orders, f.supplier).approveIngredientDelivery(
-      orderId,
-      ethers.id('approve'),
-      'encrypted',
-    );
-    dispatch.occurredAt = await networkHelpers.time.latest();
-    await expect(
-      signed(f.delivery, f.distributor).dispatchCustodyOrder(dispatch),
-    ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
-    await expect(
-      signed(f.delivery, f.distributor).arrangeDelivery(orderId),
-    ).to.be.revertedWithCustomError(f.delivery, 'Unauthorized');
-    await signed(f.delivery, f.supplier).arrangeDelivery(orderId);
-    await expect(
-      signed(f.delivery, f.supplier).arrangeDelivery(orderId),
-    ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
-    await expect(
-      signed(f.delivery, f.distributor).dispatchCustodyOrder(dispatch),
-    ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
+    await signed(f.orders, f.supplier).decideRequest(orderId, 1, ethers.id('approve'), 'encrypted');
     dispatch.occurredAt = await networkHelpers.time.latest();
     await expect(
       signed(f.delivery, f.supplier).dispatchCustodyOrder(dispatch),
@@ -453,27 +491,20 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     expect((await f.delivery.getPosition(f.positionId)).position.quantity).to.equal(40n);
     expect((await f.delivery.getPosition(f.positionId)).reserved).to.equal(0n);
     expect(await f.ingredients.manufacturerUsable(f.batchId, f.manufacturer.address)).to.equal(0n);
-    await expect(
-      signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-        ethers.id('bypass'),
-        orderId,
-        60,
-        f.destination,
-        await networkHelpers.time.latest(),
-      ),
-    ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
-    await signed(f.delivery, f.manufacturer).receiveRoadShipment(
+    await signed(f.delivery, f.manufacturer).receiveRoadShipmentWithVehicle(
       ethers.id('partial'),
       dispatch.shipmentId,
       20,
       await networkHelpers.time.latest(),
+      '',
     );
     expect(await f.ingredients.manufacturerUsable(f.batchId, f.manufacturer.address)).to.equal(20n);
-    await signed(f.delivery, f.manufacturer).receiveRoadShipment(
+    await signed(f.delivery, f.manufacturer).receiveRoadShipmentWithVehicle(
       ethers.id('remaining'),
       dispatch.shipmentId,
       40,
       await networkHelpers.time.latest(),
+      '',
     );
     expect(await f.ingredients.manufacturerUsable(f.batchId, f.manufacturer.address)).to.equal(60n);
     expect((await f.orders.getOrder(orderId)).status).to.equal(3n);
@@ -548,541 +579,149 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       10n,
     );
   });
-  async function deliveryFixture() {
-    const f = await buildFixture(7 * 86400);
-    const delivery = await ethers.getContractAt(
-      'IngredientDelivery',
-      await f.orders.ingredientDelivery(),
-    );
-    const deliveryOrder = ethers.id('distributor-ingredient-order');
-    await signed(f.orders, f.manufacturer).requestIngredientDelivery(
-      deliveryOrder,
-      f.batchId,
-      10,
-      f.expiry - 1,
-      ethers.id('request'),
-      'encrypted',
-    );
-    await signed(f.orders, f.supplier).approveIngredientDelivery(
-      deliveryOrder,
-      ethers.id('approved'),
-      'encrypted',
-    );
-    const act = (
-      actor: typeof f.supplier,
-      action: number,
-      fields: {
-        distributor?: string;
-        challenge?: string;
-        at?: number;
-        credentialHash?: string;
-        presentationHash?: string;
-        until?: number;
-        presentationCid?: string;
-      } = {},
-    ) =>
-      signed(delivery, actor).act(
-        action,
-        actor.address,
-        deliveryOrder,
-        fields.distributor ?? ethers.ZeroAddress,
-        fields.challenge ?? ethers.ZeroHash,
-        fields.at ?? 0,
-        fields.credentialHash ?? ethers.ZeroHash,
-        fields.presentationHash ?? ethers.ZeroHash,
-        fields.until ?? 0,
-        fields.presentationCid ?? (action === 5 ? 'encrypted-presentation' : ''),
-      );
-    return { ...f, delivery, deliveryOrder, act };
-  }
-  it('keeps Orders and its delivery module deployable under the actual Ethereum size limit', async function () {
-    const f = await networkHelpers.loadFixture(deliveryFixture);
-    for (const contract of [
-      f.orders,
-      f.delivery,
-      f.custody,
-      await ethers.getContractAt('ProductDelivery', await f.custody.productDelivery()),
-    ]) {
-      expect(
-        ((await ethers.provider.getCode(await contract.getAddress())).length - 2) / 2,
-      ).to.be.at.most(24576);
-    }
-    expect(await f.delivery.orders()).to.equal(await f.orders.getAddress());
-    expect((await f.delivery.get(f.deliveryOrder)).assignmentDeadline).to.equal(
-      BigInt(await networkHelpers.time.latest()) + 48n * 3600n,
-    );
-    expect((await f.ingredients.getBatch(f.batchId)).availableQuantity).to.equal(200000n);
-  });
-  it('requires the assigned Distributor pickup and credits only Manufacturer-confirmed quantities without double debits', async function () {
-    const f = await networkHelpers.loadFixture(deliveryFixture);
-    const receive = (name: string, quantity: number) =>
-      signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-        ethers.id(name),
-        f.deliveryOrder,
-        quantity,
-        f.destination,
-        Math.floor(Date.now() / 1000),
-      );
-    await expect(receive('too-early', 10)).to.be.revertedWithCustomError(f.orders, 'InvalidState');
-    await f.act(f.supplier, 1, { distributor: f.distributor.address });
-    await expect(f.act(f.stranger, 2)).to.be.revertedWithCustomError(f.delivery, 'Unauthorized');
+  it('updates encrypted location references atomically without changing owner or registration history', async function () {
+    const f = await networkHelpers.loadFixture(warehouseFixture);
+    const original = await f.orders.locationDetailsHash(f.source);
+    const changed = ethers.id('updated-private-location');
+    const previous = await f.orders.queryFilter(f.orders.filters.LocationRegistered(f.source));
     await expect(
-      signed(f.delivery, f.stranger).act(
-        2,
-        f.distributor.address,
-        f.deliveryOrder,
-        ethers.ZeroAddress,
-        ethers.ZeroHash,
-        0,
-        ethers.ZeroHash,
-        ethers.ZeroHash,
-        0,
-        '',
-      ),
-    ).to.be.revertedWithCustomError(f.delivery, 'Unauthorized');
-    await f.act(f.distributor, 2);
-    await f.act(f.distributor, 6, { at: await networkHelpers.time.latest() });
-    expect((await f.ingredients.getBatch(f.batchId)).availableQuantity).to.equal(199990n);
-    expect(await f.ingredients.manufacturerUsable(f.batchId, f.manufacturer.address)).to.equal(0n);
-    await expect(
-      f.act(f.distributor, 6, { at: await networkHelpers.time.latest() }),
-    ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
-    for (const [receipt, quantity] of [
-      ['part-one', 4],
-      ['part-two', 6],
-    ] as const) {
-      await signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-        ethers.id(receipt),
-        f.deliveryOrder,
-        quantity,
-        f.destination,
-        await networkHelpers.time.latest(),
-      );
-    }
-    expect((await f.delivery.get(f.deliveryOrder)).stage).to.equal(5n);
-    expect((await f.ingredients.getBatch(f.batchId)).availableQuantity).to.equal(199990n);
-    expect(await f.ingredients.manufacturerUsable(f.batchId, f.manufacturer.address)).to.equal(10n);
-    await expect(receive('duplicate', 1)).to.be.revertedWithCustomError(f.orders, 'InvalidState');
-  });
-  it('cancels at the 48-hour assignment boundary without requiring a timer transaction', async function () {
-    const f = await networkHelpers.loadFixture(deliveryFixture);
-    const deadline = (await f.delivery.get(f.deliveryOrder)).assignmentDeadline;
-    await networkHelpers.time.increaseTo(deadline);
-    expect((await f.delivery.get(f.deliveryOrder)).stage).to.equal(6n);
-    await expect(
-      f.act(f.supplier, 1, { distributor: f.distributor.address }),
-    ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
-    await f.act(f.stranger, 7);
-    expect((await f.orders.getOrder(f.deliveryOrder)).status).to.equal(3n);
-    expect((await f.ingredients.getBatch(f.batchId)).availableQuantity).to.equal(200000n);
-  });
-  it('preserves the original assignment deadline after a Distributor declines', async function () {
-    const f = await networkHelpers.loadFixture(deliveryFixture);
-    const deadline = (await f.delivery.get(f.deliveryOrder)).assignmentDeadline;
-    await f.act(f.supplier, 1, { distributor: f.distributor.address });
-    await f.act(f.distributor, 3);
-    expect((await f.delivery.get(f.deliveryOrder)).stage).to.equal(1n);
-    expect((await f.delivery.get(f.deliveryOrder)).assignmentDeadline).to.equal(deadline);
-  });
-  it('caps assignment at request expiry and cannot bypass delivery with the older decision entry point', async function () {
-    const f = await networkHelpers.loadFixture(deliveryFixture),
-      order = ethers.id('short-delivery-request');
-    const expiry = (await networkHelpers.time.latest()) + 600;
-    await signed(f.orders, f.manufacturer).requestIngredientDelivery(
-      order,
-      f.batchId,
-      10,
-      expiry,
-      ethers.id('details'),
-      'encrypted',
-    );
-    await signed(f.orders, f.supplier).decideRequest(order, 1, ethers.id('approved'), 'encrypted');
-    expect((await f.delivery.get(order)).assignmentDeadline).to.equal(BigInt(expiry));
-    expect((await f.delivery.get(order)).stage).to.equal(1n);
-    await expect(
-      signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-        ethers.id('bypass'),
-        order,
-        10,
-        f.destination,
-        await networkHelpers.time.latest(),
-      ),
-    ).to.be.revertedWithCustomError(f.orders, 'InvalidState');
-  });
-  it('blocks pickup when requested company evidence expires even after a prior verification attestation', async function () {
-    const f = await networkHelpers.loadFixture(deliveryFixture);
-    await f.act(f.supplier, 1, { distributor: f.distributor.address });
-    await f.act(f.distributor, 2);
-    const proof = {
-      challenge: ethers.id('expiring-proof'),
-      until: (await networkHelpers.time.latest()) + 60,
-      credentialHash: await f.stakeholders.credentialHashOf(f.supplier.address),
-      presentationHash: ethers.id('verified'),
-    };
-    await f.act(f.distributor, 4, proof);
-    await f.act(f.distributor, 5, proof);
-    await networkHelpers.time.increaseTo(proof.until);
-    await expect(
-      f.act(f.distributor, 6, { at: await networkHelpers.time.latest() }),
-    ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
-  });
-  it('requires requested Supplier proof before pickup and rejects wrong hashes, proof replay and revoked carriers', async function () {
-    const f = await networkHelpers.loadFixture(deliveryFixture);
-    await f.act(f.supplier, 1, { distributor: f.distributor.address });
-    await f.act(f.distributor, 2);
-    const challenge = ethers.id('delivery-proof'),
-      until = (await networkHelpers.time.latest()) + 600;
-    await f.act(f.distributor, 4, { challenge, until });
-    await expect(
-      f.act(f.distributor, 6, { at: await networkHelpers.time.latest() }),
-    ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
-    const proof = {
-      challenge,
-      until,
-      presentationHash: ethers.id('holder-signed-proof'),
-      credentialHash: await f.stakeholders.credentialHashOf(f.supplier.address),
-    };
-    await expect(
-      f.act(f.distributor, 5, { ...proof, credentialHash: ethers.id('wrong-company') }),
-    ).to.be.revertedWithCustomError(f.delivery, 'InvalidState');
-    await f.act(f.distributor, 5, proof);
-    await expect(f.act(f.distributor, 5, proof)).to.be.revertedWithCustomError(
-      f.delivery,
-      'InvalidState',
-    );
-    await f.stakeholders.suspendStakeholder(f.distributor.address, ethers.id('suspended'));
-    await expect(
-      f.act(f.distributor, 6, { at: await networkHelpers.time.latest() }),
-    ).to.be.revertedWithCustomError(f.delivery, 'Unauthorized');
-  });
-  it('prepares an actual receipt after the latest block using pending state without mining or rewriting its time', async function () {
-    const f = await networkHelpers.loadFixture(fixture),
-      order = ethers.id('idle-chain-approved-order');
-    await signed(f.orders, f.manufacturer).requestInterest(
-      order,
-      1,
-      f.batchId,
-      10,
-      f.expiry - 1,
-      ethers.id('details'),
-      'encrypted',
-    );
-    await signed(f.orders, f.supplier).decideRequest(order, 1, ethers.id('approved'), 'encrypted');
-    const latest = await networkHelpers.time.latest(),
-      receiptTime = latest + 60;
-    await networkHelpers.time.setNextBlockTimestamp(receiptTime);
-    const receiptId = ethers.id('idle-chain-receipt');
-    const args: [string, string, string, string, number] = [
-      receiptId,
-      order,
-      '10',
-      f.destination,
-      receiptTime,
-    ];
-    await expect(
-      signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt.staticCall(...args, {
-        blockTag: 'latest',
-      }),
-    ).to.be.revertedWithCustomError(f.orders, 'InvalidInput');
-    const { EthersOrdersGateway } = await import(
-      new URL('../../../apps/api/src/modules/orders/orders.gateway.ts', import.meta.url).href
-    );
-    const gateway = new EthersOrdersGateway(
-      31337,
-      await f.orders.getAddress(),
-      'http://127.0.0.1:1',
-      {
-        ingredients: await f.ingredients.getAddress(),
-        products: await f.products.getAddress(),
-        custody: await f.custody.getAddress(),
-        evidence: await f.evidence.getAddress(),
-        stakeholders: await f.stakeholders.getAddress(),
-        credentials: await f.credentials.getAddress(),
-      },
-    );
-    Object.defineProperty(gateway, 'provider', { value: ethers.provider });
-    const prepared = await gateway.prepare(
-      f.manufacturer.address,
-      'orders',
-      'confirmApprovedIngredientReceipt',
-      args,
-    );
-    const decoded = f.orders.interface.decodeFunctionData(
-      'confirmApprovedIngredientReceipt',
-      prepared.data,
-    );
-    expect(decoded[4]).to.equal(BigInt(receiptTime));
-    expect(await networkHelpers.time.latest()).to.equal(latest);
-    expect(await f.orders.approvedReceivedQuantity(order)).to.equal(0n);
-    expect(await f.ingredients.manufacturerUsable(f.batchId, f.manufacturer.address)).to.equal(0n);
-  });
-  it('produces from confirmed received stock without any ingredient evidence request', async function () {
-    const f = await networkHelpers.loadFixture(fixture),
-      batch = ethers.id('no-evidence-batch'),
-      order = ethers.id('no-evidence-order');
-    await signed(f.ingredients, f.supplier).registerBatch(
-      batch,
-      ethers.id('metadata'),
-      'encrypted',
-      f.credentialId,
-      10,
-      ethers.encodeBytes32String('kg'),
-      f.time,
-      f.expiry,
-    );
-    expect(await f.evidence.acceptedForManufacturer(batch, f.manufacturer.address)).to.equal(false);
-    const create = (product: string, quantity: number) =>
-      signed(f.products, f.manufacturer).createProductAt(
-        ethers.id(product),
-        ethers.id('meta'),
-        'encrypted',
-        5,
-        ethers.encodeBytes32String('each'),
-        f.time,
-        f.expiry,
-        [batch],
-        [quantity],
-        f.destination,
-      );
-    await expect(create('before-receipt', 2)).to.be.revertedWithCustomError(
-      f.ingredients,
-      'InvalidState',
-    );
-    await signed(f.orders, f.manufacturer).requestInterest(
-      order,
-      1,
-      batch,
-      10,
-      f.expiry - 1,
-      ethers.id('details'),
-      'encrypted',
-    );
-    await signed(f.orders, f.supplier).decideRequest(order, 1, ethers.id('approved'), 'encrypted');
-    await expect(create('approved-only', 2)).to.be.revertedWithCustomError(
-      f.ingredients,
-      'InvalidState',
-    );
-    await signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-      ethers.id('physical-receipt'),
-      order,
-      10,
-      f.destination,
-      await networkHelpers.time.latest(),
-    );
-    await create('without-evidence', 2);
-    expect(
-      (await f.ingredients.getReceivedStock(batch, f.manufacturer.address, f.destination)).usable,
-    ).to.equal(8n);
-    expect(await f.evidence.acceptedForManufacturer(batch, f.manufacturer.address)).to.equal(false);
-    await expect(create('excess-no-evidence', 9)).to.be.revertedWithCustomError(
-      f.ingredients,
-      'InvalidState',
-    );
-    await signed(f.ingredients, f.supplier).setStatus(
-      batch,
-      3,
-      ethers.id('recall'),
-      'encrypted-recall',
-    );
-    await expect(create('recalled-no-evidence', 1)).to.be.revertedWithCustomError(
-      f.products,
-      'InvalidState',
-    );
-  });
-  it('credits only Manufacturer-confirmed approved receipts and consumes multiple ingredients atomically', async function () {
-    const f = await networkHelpers.loadFixture(fixture);
-    const second = ethers.id('second-received-ingredient');
-    await signed(f.ingredients, f.supplier).registerBatch(
-      second,
-      ethers.id('second-meta'),
-      'encrypted',
-      f.credentialId,
-      3000,
-      ethers.encodeBytes32String('ml'),
-      f.time,
-      f.expiry,
-    );
-    const proof = ethers.id('second-evidence');
-    await signed(f.evidence, f.manufacturer).requestEvidence(
-      proof,
-      f.supplier.address,
-      second,
-      ethers.id('claims'),
-      ethers.id('challenge-2'),
-      'encrypted',
-      f.expiry - 1,
-    );
-    await signed(f.evidence, f.supplier).respond(
-      proof,
-      ethers.id('vp-2'),
-      'encrypted',
-      f.expiry - 1,
-    );
-    await signed(f.evidence, f.manufacturer).accept(proof, f.credentialId);
-    const firstOrder = ethers.id('approved-first'),
-      secondOrder = ethers.id('approved-second');
-    for (const [order, batch, quantity] of [
-      [firstOrder, f.batchId, 5000],
-      [secondOrder, second, 3000],
-    ] as const) {
-      await signed(f.orders, f.manufacturer).requestInterest(
-        order,
-        1,
-        batch,
-        quantity,
-        f.expiry - 1,
-        ethers.id('private'),
-        'encrypted',
-      );
-      const before = (await f.ingredients.getBatch(batch)).availableQuantity;
-      await signed(f.orders, f.supplier).decideRequest(
-        order,
-        1,
-        ethers.id('approved'),
-        'encrypted',
-      );
-      expect(await f.ingredients.manufacturerUsable(batch, f.manufacturer.address)).to.equal(0n);
-      expect((await f.ingredients.getBatch(batch)).availableQuantity).to.equal(before);
-      const receipt = ethers.id(`receipt:${order}`);
-      await expect(
-        signed(f.orders, f.supplier).confirmApprovedIngredientReceipt(
-          receipt,
-          order,
-          quantity,
-          f.destination,
-          await networkHelpers.time.latest(),
-        ),
-      ).to.be.revertedWithCustomError(f.orders, 'Unauthorized');
-      await signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-        receipt,
-        order,
-        quantity,
-        f.destination,
-        await networkHelpers.time.latest(),
-      );
-      expect((await f.ingredients.getBatch(batch)).availableQuantity).to.equal(
-        before - BigInt(quantity),
-      );
-      expect(await f.ingredients.manufacturerUsable(batch, f.manufacturer.address)).to.equal(
-        BigInt(quantity),
-      );
-      await expect(
-        signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-          receipt,
-          order,
-          quantity,
-          f.destination,
-          await networkHelpers.time.latest(),
-        ),
-      ).to.be.revertedWithCustomError(f.orders, 'InvalidState');
-    }
-    const product = ethers.id('mixed-product');
-    await signed(f.products, f.manufacturer).createProductAt(
-      product,
-      ethers.id('product-meta'),
-      'encrypted',
-      50,
-      ethers.encodeBytes32String('each'),
-      await networkHelpers.time.latest(),
-      f.expiry,
-      [f.batchId, second],
-      [1250, 500],
-      f.destination,
-    );
-    expect((await f.products.getIngredientLinks(product)).length).to.equal(2);
-    expect(
-      (await f.ingredients.getReceivedStock(f.batchId, f.manufacturer.address, f.destination))
-        .usable,
-    ).to.equal(3750n);
-    expect(
-      (await f.ingredients.getReceivedStock(second, f.manufacturer.address, f.destination)).usable,
-    ).to.equal(2500n);
-    await expect(
-      signed(f.products, f.manufacturer).createProductAt(
-        ethers.id('overspend'),
-        ethers.id('meta'),
-        'encrypted',
-        1,
-        ethers.encodeBytes32String('each'),
-        await networkHelpers.time.latest(),
-        f.expiry,
-        [f.batchId, second],
-        [1, 2501],
-        f.destination,
-      ),
-    ).to.be.revertedWithCustomError(f.ingredients, 'InvalidState');
-    expect(
-      (await f.ingredients.getReceivedStock(f.batchId, f.manufacturer.address, f.destination))
-        .usable,
-    ).to.equal(3750n);
-  });
-  it('rejects unapproved, excessive, wrong-location and repeated receipt credit', async function () {
-    const f = await networkHelpers.loadFixture(fixture),
-      order = ethers.id('partial-approved');
-    await signed(f.orders, f.manufacturer).requestInterest(
-      order,
-      1,
-      f.batchId,
-      10,
-      f.expiry - 1,
-      ethers.id('details'),
-      'encrypted',
-    );
-    await expect(
-      signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-        ethers.id('r0'),
-        order,
-        1,
-        f.destination,
-        await networkHelpers.time.latest(),
-      ),
-    ).to.be.revertedWithCustomError(f.orders, 'InvalidState');
-    await signed(f.orders, f.supplier).decideRequest(order, 1, ethers.id('approved'), 'encrypted');
-    await expect(
-      signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-        ethers.id('r1'),
-        order,
-        11,
-        f.destination,
-        await networkHelpers.time.latest(),
-      ),
-    ).to.be.revertedWithCustomError(f.orders, 'InvalidInput');
-    await expect(
-      signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-        ethers.id('r2'),
-        order,
-        1,
+      signed(f.orders, f.stranger).updateLocation(
         f.source,
-        await networkHelpers.time.latest(),
+        original,
+        changed,
+        'encrypted-location',
       ),
-    ).to.be.revertedWithCustomError(f.orders, 'InvalidInput');
-    const first = ethers.id('first-receipt');
-    await signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-      first,
-      order,
-      4,
-      f.destination,
-      await networkHelpers.time.latest(),
-    );
+    ).to.be.revertedWithCustomError(f.orders, 'Unauthorized');
     await expect(
-      signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-        first,
-        order,
-        4,
-        f.destination,
-        await networkHelpers.time.latest(),
+      signed(f.orders, f.supplier).updateLocation(
+        f.source,
+        ethers.ZeroHash,
+        changed,
+        'encrypted-location',
       ),
     ).to.be.revertedWithCustomError(f.orders, 'InvalidInput');
-    expect(await f.orders.approvedReceivedQuantity(order)).to.equal(4n);
-    await signed(f.orders, f.manufacturer).confirmApprovedIngredientReceipt(
-      ethers.id('second-receipt'),
-      order,
-      6,
-      f.destination,
-      await networkHelpers.time.latest(),
+    const updateTx = await signed(f.orders, f.supplier).updateLocation(
+      f.source,
+      original,
+      changed,
+      'encrypted-location',
     );
-    expect(await f.orders.approvedReceivedQuantity(order)).to.equal(10n);
-    expect((await f.orders.getOrder(order)).status).to.equal(3n);
+    await expect(updateTx).to.emit(f.orders, 'LocationUpdated').withArgs(f.source, changed);
+    const updateReceipt = await updateTx.wait();
+    console.info(`updateLocation gas: ${updateReceipt?.gasUsed.toString()}`);
+    expect(await f.orders.locationOwner(f.source)).to.equal(f.supplier.address);
+    expect(await f.orders.locationDetailsHash(f.source)).to.equal(changed);
+    expect(await f.orders.locationDetailsCid(f.source)).to.equal('encrypted-location');
+    await expect(
+      signed(f.orders, f.supplier).updateLocation(
+        f.source,
+        original,
+        ethers.id('competing'),
+        'stale',
+      ),
+    ).to.be.revertedWithCustomError(f.orders, 'InvalidInput');
+    const history = await f.orders.queryFilter(f.orders.filters.LocationRegistered(f.source));
+    expect(history.length).to.equal(previous.length);
+    expect(history[0].args.detailsHash).to.equal(original);
+  });
+  it('anchors private branding with compare-and-set so a competing edit cannot overwrite confirmation', async function () {
+    const [admin, other] = await ethers.getSigners();
+    const registry = await ethers.deployContract('StakeholderRegistry', [admin.address]);
+    const current = ethers.id('first-profile'),
+      next = ethers.id('next-profile');
+    await registry.updateCompanyBranding(ethers.ZeroHash, current, 'encrypted-profile-cid');
+    expect((await registry.getCompanyBranding(admin.address)).contentHash).to.equal(current);
+    await expect(
+      registry.updateCompanyBranding(ethers.ZeroHash, next, 'stale-cid'),
+    ).to.be.revertedWithCustomError(registry, 'InvalidInput');
+    await expect(
+      signed(registry, other).updateCompanyBranding(ethers.ZeroHash, next, 'foreign-cid'),
+    ).to.revert(ethers);
+    await registry.updateCompanyBranding(current, next, 'encrypted-next-cid');
+    expect((await registry.getCompanyBranding(admin.address)).encryptedCid).to.equal(
+      'encrypted-next-cid',
+    );
+    expect((await registry.getCompanyBranding(other.address)).contentHash).to.equal(
+      ethers.ZeroHash,
+    );
+  });
+  it('accepts the deployed atomic-approval policy and rejects old or unavailable configuration before writes', async function () {
+    const f = await networkHelpers.loadFixture(warehouseFixture);
+    const { verifyApprovalPolicy, verifyMetadataPolicies } =
+      await import('../scripts/configure-sepolia.js');
+    await verifyMetadataPolicies(
+      ethers.provider,
+      await f.orders.getAddress(),
+      await f.stakeholders.getAddress(),
+    );
+    await rejects(
+      verifyMetadataPolicies(
+        {
+          provider: null,
+          call: async () => ethers.AbiCoder.defaultAbiCoder().encode(['uint8'], [0]),
+        },
+        await f.orders.getAddress(),
+        await f.stakeholders.getAddress(),
+      ),
+      /does not support confirmed location/,
+    );
+    await verifyApprovalPolicy(ethers.provider, await f.orders.getAddress());
+    const abi = new ethers.Interface(['function supplierManagementPolicy() view returns(uint8)']);
+    await rejects(
+      verifyApprovalPolicy(
+        {
+          provider: null,
+          call: async () => abi.encodeFunctionResult('supplierManagementPolicy', [1]),
+        },
+        await f.orders.getAddress(),
+      ),
+      /requires atomic seller approval policy 2/,
+    );
+    await rejects(
+      verifyApprovalPolicy(
+        {
+          provider: null,
+          call: async () => {
+            throw new Error('RPC unavailable');
+          },
+        },
+        await f.orders.getAddress(),
+      ),
+      /RPC unavailable/,
+    );
+  });
+  it('keeps Orders and its delivery module deployable under the actual Ethereum size limit', async function () {
+    const f = await networkHelpers.loadFixture(warehouseFixture);
+    expect(f.delivery.interface.hasFunction('receiveRoadShipment')).to.equal(false);
+    expect(f.delivery.interface.hasFunction('receiveRoadShipmentWithVehicle')).to.equal(true);
+    for (const retired of [
+      'propose',
+      'allocate',
+      'dispatch',
+      'receiveIngredient',
+      'getShipment',
+      'getOrderShipments',
+    ]) {
+      expect(f.orders.interface.hasFunction(retired)).to.equal(false);
+    }
+    const sizes: Record<string, number> = {};
+    for (const [label, contract] of [
+      ['SupplyChainOrders', f.orders],
+      ['IngredientDelivery', f.delivery],
+      ['CustodyTransfer', f.custody],
+      [
+        'ProductDelivery',
+        await ethers.getContractAt('ProductDelivery', await f.custody.productDelivery()),
+      ],
+    ] as const) {
+      const runtimeBytes =
+        ((await ethers.provider.getCode(await contract.getAddress())).length - 2) / 2;
+      sizes[label] = runtimeBytes;
+      expect(runtimeBytes).to.be.at.most(24576);
+    }
+    console.info('Deployed runtime bytes:', JSON.stringify(sizes));
+    expect(await f.delivery.orders()).to.equal(await f.orders.getAddress());
+    expect((await f.ingredients.getBatch(f.batchId)).availableQuantity).to.equal(199900n);
   });
   it('allows Supplier listing edits and reversible archive without altering signed claims or history', async function () {
     const f = await networkHelpers.loadFixture(fixture);
@@ -1196,26 +835,9 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     expect(record.allocated).to.equal(0n);
     expect(record.dispatched).to.equal(0n);
     expect((await f.ingredients.getBatch(f.batchId)).availableQuantity).to.equal(before);
-    await expect(
-      signed(f.orders, f.supplier).propose(request, f.batchId, f.source),
-    ).to.be.revertedWithCustomError(f.orders, 'InvalidState');
-    await expect(signed(f.orders, f.supplier).allocate(request, 12)).to.be.revertedWithCustomError(
-      f.orders,
-      'InvalidState',
-    );
-    await expect(
-      signed(f.orders, f.supplier).dispatch(
-        request,
-        ethers.id('no-dispatch'),
-        12,
-        f.time,
-        ethers.ZeroAddress,
-        ethers.ZeroHash,
-        f.expiry,
-        ethers.id('details'),
-        'encrypted',
-      ),
-    ).to.be.revertedWithCustomError(f.orders, 'InvalidState');
+    expect(f.orders.interface.hasFunction('propose')).to.equal(false);
+    expect(f.orders.interface.hasFunction('allocate')).to.equal(false);
+    expect(f.orders.interface.hasFunction('dispatch')).to.equal(false);
     await signed(f.orders, f.supplier).requestIdentity(
       request,
       ethers.id('challenge'),
@@ -1251,14 +873,25 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     );
     expect(await f.orders.batchItem(fresh)).to.equal(ethers.ZeroHash);
     const request = ethers.id('direct-batch-request');
-    await signed(f.orders, f.manufacturer).requestBatch(
+    await expect(
+      signed(f.orders, f.manufacturer).requestBatch(
+        request,
+        1,
+        fresh,
+        100,
+        f.destination,
+        f.expiry - 1,
+        false,
+        ethers.id('request-details'),
+        'encrypted',
+      ),
+    ).to.be.revertedWithCustomError(f.orders, 'InvalidState');
+    await signed(f.orders, f.manufacturer).requestInterest(
       request,
       1,
       fresh,
       100,
-      f.destination,
       f.expiry - 1,
-      false,
       ethers.id('request-details'),
       'encrypted',
     );
@@ -1281,8 +914,50 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
         'encrypted',
       ),
     ).to.be.revert(ethers);
-    await signed(f.orders, f.supplier).propose(request, fresh, f.source);
-    await signed(f.orders, f.supplier).allocate(request, 100);
+    const delivery = await ethers.getContractAt(
+      'IngredientDelivery',
+      await f.orders.ingredientDelivery(),
+    );
+    const warehouseLoc = ethers.id('fresh-warehouse-loc');
+    const intakeId = ethers.id('fresh-intake-ship');
+    const custodyOrder = ethers.id('fresh-custody-order');
+    const locRef = f.privateReference(warehouseLoc, f.distributor.address);
+    await signed(f.orders, f.distributor).registerLocation(warehouseLoc, locRef.hash, locRef.cid);
+    await signed(delivery, f.distributor).registerWarehouse(warehouseLoc, 'Fresh WH');
+    await signed(delivery, f.supplier).dispatchToWarehouse({
+      referenceId: fresh,
+      shipmentId: intakeId,
+      quantity: 100,
+      fromLocation: f.source,
+      toLocation: warehouseLoc,
+      vehicle: 'VAB 1001',
+      occurredAt: await networkHelpers.time.latest(),
+      expectedAt: f.expiry - 1,
+    });
+    await signed(delivery, f.distributor).decideWarehouseShipment(intakeId, 1);
+    await signed(delivery, f.distributor).receiveRoadShipmentWithVehicle(
+      ethers.id('fresh-intake-rcpt'),
+      intakeId,
+      100,
+      await networkHelpers.time.latest(),
+      '',
+    );
+    const posId = ethers.keccak256(
+      ethers.AbiCoder.defaultAbiCoder().encode(
+        ['bytes32', 'address', 'bytes32'],
+        [fresh, f.distributor.address, warehouseLoc],
+      ),
+    );
+    await signed(delivery, f.manufacturer).placeCustodyOrder(
+      custodyOrder,
+      posId,
+      100,
+      f.destination,
+      f.expiry - 1,
+      ethers.id('details'),
+      'encrypted',
+    );
+    expect((await delivery.getPosition(posId)).available).to.equal(0n);
     expect((await f.ingredients.getBatch(fresh)).availableQuantity).to.equal(400n);
   });
   async function fixture() {
@@ -1305,12 +980,6 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       ethers.id('request'),
       'encrypted',
     );
-    await signed(f.orders, f.manufacturer).decideRequest(
-      orderId,
-      1,
-      ethers.id('approved'),
-      'encrypted',
-    );
     const transport = async (name: string) => ({
       transferId: ethers.id(name),
       occurredAt: await networkHelpers.time.latest(),
@@ -1321,21 +990,77 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     });
     return { ...f, productId, delivery, orderId, transport };
   }
-  it('rejects Direct Delivery (mode == 1) on ProductDelivery.select while preserving historical readback', async function () {
+  it('binds a Retailer evidence request to the original Product order batch', async function () {
     const f = await networkHelpers.loadFixture(productDeliveryFixture);
+    const evidenceId = ethers.id('retailer-product-process-evidence');
+    await signed(f.evidence, f.retailer).requestEvidence(
+      evidenceId,
+      f.supplier.address,
+      f.batchId,
+      ethers.id('product-claims'),
+      ethers.id('product-challenge'),
+      'encrypted',
+      f.expiry - 1,
+    );
+    await signed(f.orders, f.retailer).bindEvidenceRequest(f.orderId, evidenceId);
+    expect(await f.orders.evidenceOrder(evidenceId)).to.equal(f.orderId);
+    await signed(f.evidence, f.supplier).respond(
+      evidenceId,
+      ethers.id('product-process-vp'),
+      'encrypted',
+      f.expiry - 1,
+    );
+    await signed(f.evidence, f.retailer).accept(evidenceId, f.credentialId);
+    await signed(f.orders, f.retailer).linkEvidence(f.orderId, evidenceId);
+    expect(await f.orders.getOrderEvidence(f.orderId)).to.deep.equal([evidenceId]);
+  });
+  it('atomically approves Product custody delivery and rolls back failed reservation', async function () {
+    const f = await networkHelpers.loadFixture(productDeliveryFixture);
+    const orderId = ethers.id('atomic-product-approval');
+    await signed(f.orders, f.retailer).requestInterest(
+      orderId,
+      2,
+      f.productId,
+      10,
+      f.expiry - 1,
+      ethers.id('request'),
+      'encrypted',
+    );
+    const args = [
+      orderId,
+      ethers.id('approved'),
+      'encrypted',
+      f.distributor.address,
+      f.transit,
+      f.shop,
+    ] as const;
     await expect(
-      signed(f.delivery, f.manufacturer).select(
-        f.orderId,
+      signed(f.orders, f.manufacturer).decideRequest(
+        orderId,
         1,
-        f.distributor.address,
-        f.destination,
-        f.shop,
+        ethers.id('approved'),
+        'encrypted',
       ),
     ).to.revert(ethers);
-  });
-  it('prepares product dispatch only after the Product Credential is registered and verified', async function () {
-    const f = await networkHelpers.loadFixture(productDeliveryFixture);
-    const intake = ethers.id('credential-intake');
+    await expect(
+      f.manufacturer.sendTransaction({
+        to: f.orders.target,
+        data: new ethers.Interface([
+          'function approveIngredientDelivery(bytes32,bytes32,string)',
+        ]).encodeFunctionData('approveIngredientDelivery', [
+          orderId,
+          ethers.id('approved'),
+          'encrypted',
+        ]),
+      }),
+    ).to.revert(ethers);
+    await expect(signed(f.orders, f.retailer).approveProductDelivery(...args)).to.revert(ethers);
+    await expect(signed(f.orders, f.manufacturer).approveProductDelivery(...args)).to.revert(
+      ethers,
+    );
+    expect((await f.orders.requestDecision(orderId)).status).to.equal(0n);
+    expect((await f.delivery.get(orderId)).stage).to.equal(0n);
+    const intake = ethers.id('atomic-product-intake');
     await signed(f.custody, f.manufacturer).createRoadTransfer(
       intake,
       f.productId,
@@ -1356,27 +1081,80 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       0,
       0,
       await networkHelpers.time.latest(),
-      ethers.id('intake-receipt'),
+      ethers.id('receipt'),
       '',
     );
-    await signed(f.delivery, f.manufacturer).select(
-      f.orderId,
-      2,
-      f.distributor.address,
-      f.transit,
-      f.shop,
+    await expect(
+      signed(f.delivery, f.manufacturer).selectApproved(
+        orderId,
+        f.distributor.address,
+        f.transit,
+        f.shop,
+      ),
+    ).to.be.revertedWithCustomError(f.delivery, 'Unauthorized');
+    await expect(
+      signed(f.orders, f.manufacturer).approveProductDelivery(
+        orderId,
+        ethers.id('approved'),
+        'encrypted',
+        f.distributor.address,
+        f.transit,
+        f.destination,
+      ),
+    ).to.revert(ethers);
+    expect((await f.orders.requestDecision(orderId)).status).to.equal(0n);
+    expect((await f.custody.getInventory(f.productId, f.distributor.address)).reserved).to.equal(
+      0n,
     );
+    const snapshot = await networkHelpers.takeSnapshot();
+    const approval = await (
+      await signed(f.orders, f.manufacturer).approveProductDelivery(...args)
+    ).wait();
+    if (!approval) throw new Error('Product approval was not mined');
+    expect((await f.orders.requestDecision(orderId)).status).to.equal(1n);
+    expect((await f.delivery.get(orderId)).stage).to.equal(3n);
+    expect((await f.custody.getInventory(f.productId, f.distributor.address)).reserved).to.equal(
+      10n,
+    );
+    await expect(signed(f.orders, f.manufacturer).approveProductDelivery(...args)).to.revert(
+      ethers,
+    );
+    const transport = await f.transport('atomic-product-dispatch');
+    await signed(f.delivery, f.distributor).dispatch(orderId, transport);
+    expect((await f.delivery.get(orderId)).stage).to.equal(4n);
+    expect((await f.custody.getInventory(f.productId, f.retailer.address)).available).to.equal(0n);
+    await snapshot.restore();
+    expect(approval.gasUsed).to.be.lessThan(746967n); // Measured pre-refactor two-transaction baseline.
+    console.info(`Product approval gas: atomic=${approval.gasUsed}, historical separate=746967`);
+  });
+  it('rejects Direct Delivery (mode == 1) on ProductDelivery.select while preserving historical readback', async function () {
+    const f = await networkHelpers.loadFixture(productDeliveryFixture);
+    await expect(
+      f.manufacturer.sendTransaction({
+        to: f.delivery.target,
+        data: new ethers.Interface([
+          'function select(bytes32,uint8,address,bytes32,bytes32)',
+        ]).encodeFunctionData('select', [
+          f.orderId,
+          1,
+          f.distributor.address,
+          f.destination,
+          f.shop,
+        ]),
+      }),
+    ).to.revert(ethers);
+  });
+  it('prepares actual Product dispatch only after its original batch credential is registered and verified', async function () {
+    const f = await networkHelpers.loadFixture(productDeliveryFixture);
     const load = (path: string) => import(new URL(`../../../${path}`, import.meta.url).href);
     const { EthersOrdersGateway } = await load('apps/api/src/modules/orders/orders.gateway.ts');
     const { OrdersService } = await load('apps/api/src/modules/orders/orders.service.ts');
     const { ProductCredentialService } = await load(
       'apps/api/src/modules/product-credentials/product-credential.service.ts',
     );
-    const { ProductCredentialGateway } = await load(
-      'apps/api/src/modules/product-credentials/product-credential.gateway.ts',
-    );
-    const { JsonProductCredentialRepository } = await load(
-      'apps/api/src/modules/product-credentials/product-credential.repository.ts',
+    const { BatchRuntime } = await load('apps/api/src/modules/order-credentials/batch-runtime.ts');
+    const { JsonProductionFlowRepository } = await load(
+      'apps/api/src/modules/production-flow/production-flow.repository.ts',
     );
     const { createTraceChainAgent } = await load('packages/ssi/dist/index.js');
     const gateway = new EthersOrdersGateway(
@@ -1393,26 +1171,20 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       },
     );
     Object.defineProperty(gateway, 'provider', { value: ethers.provider });
+    // Real mined logs, isolated from any developer's persisted display index and start block.
+    gateway.events = async (name: string, event: string, indexed: unknown[] = []) => {
+      const contracts: Record<string, any> = { orders: f.orders, productDelivery: f.delivery };
+      const logs = await contracts[name].queryFilter(contracts[name].filters[event](...indexed));
+      return logs.map((log: any) => ({
+        ...log.args.toObject(),
+        transactionHash: log.transactionHash,
+      }));
+    };
     expect(await gateway.credentialRegistryLinked()).to.equal(true);
-    // An address without code answers 0x like an older registry, and must not count as one.
-    const misconfigured = new EthersOrdersGateway(
-      31337,
-      await f.orders.getAddress(),
-      'http://127.0.0.1:1',
-      { credentials: f.stranger.address, stakeholders: await f.stakeholders.getAddress() },
-    );
-    Object.defineProperty(misconfigured, 'provider', { value: ethers.provider });
-    expect(await misconfigured.credentialRegistryLinked()).to.equal(false);
-    const unconfirmed = await new ProductCredentialGateway(misconfigured).supported().then(
-      () => 'ungated',
-      () => 'refused',
-    );
-    expect(unconfirmed).to.equal('refused');
-    const registry = new ProductCredentialGateway(gateway);
-    expect(await registry.administratorRevoked(ethers.id('none'))).to.equal(false);
-    expect(await registry.administratorSuspended(ethers.id('none'))).to.equal(false);
-    const directory = await mkdtemp(join(tmpdir(), 'tc-product-vc-chain-'));
+    const directory = await mkdtemp(join(tmpdir(), 'tc-product-batch-chain-'));
     const wallNow = Date.now;
+    let clock = await networkHelpers.time.latest();
+    Date.now = () => clock * 1000;
     try {
       const agent = await createTraceChainAgent({
         chainId: 11155111,
@@ -1430,41 +1202,125 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
               : sessionId === 'retailer'
                 ? [f.retailer, CompanyRole.RETAILER]
                 : [f.distributor, CompanyRole.DISTRIBUTOR];
-          return {
-            authenticated: true,
-            authorizationReady: true,
-            address: actor.address,
-            role,
-          };
+          return { authenticated: true, authorizationReady: true, address: actor.address, role };
         },
-      } as any;
-      const metadata = localMetadata(f.supplier.address, f.manufacturer.address);
-      const store = {
-        ...metadata.store,
-        encryptAndStore: async (payload: string) => ({ cid: 'encrypted-product-vc', payload }),
       };
-      // Hardhat block time runs ahead of the wall clock after many automined blocks.
-      const chainNow = (await networkHelpers.time.latest()) + 1;
-      Date.now = () => chainNow * 1000;
-      const productCredentials = new ProductCredentialService({
+      const pins = new Map<string, string>();
+      const store = {
+        encryptAndStore: async (value: string) => {
+          const cid = 'test:' + sha256(value);
+          pins.set(cid, value);
+          return { cid, payload: value };
+        },
+        retrieveAndDecrypt: async (cid: string) => {
+          const value = pins.get(cid);
+          if (!value) throw new Error('Missing pin');
+          return value;
+        },
+        decrypt: async (value: string) => value,
+      };
+      const repository = new JsonProductionFlowRepository(join(directory, 'unused-business.json'));
+      const runtime = new BatchRuntime({
+        gateway: () => gateway,
         agentProvider: async () => agent,
         authService: auth,
         contentStore: store,
+        repository,
         ecosystemId: () => 'test-ecosystem',
-        gateway: () => new ProductCredentialGateway(gateway),
-        products: metadata.repository,
-        repository: new JsonProductCredentialRepository(join(directory, 'records.json')),
-        clock: () => new Date(chainNow * 1000),
+        clock: () => clock,
       });
+      const batchReference = 'verified-product-batch',
+        productId = ethers.id(batchReference);
+      const batchCredential = await runtime.prepareProductDraft(f.manufacturer.address, {
+        batchId: productId,
+        batchReference,
+        productName: 'Verified product',
+        quantity: '20',
+        unit: 'each',
+        producedAt: clock,
+        expiresAt: f.expiry - 2,
+        ingredientLinks: [{ batchId: f.batchId, quantity: '1' }],
+      });
+      const metadata = JSON.stringify({
+        batchReference,
+        productName: 'Verified product',
+        batchCredential,
+      });
+      const metadataPin = await store.encryptAndStore(metadata);
+      await signed(f.products, f.manufacturer).createProductAt(
+        productId,
+        sha256(metadata),
+        metadataPin.cid,
+        20,
+        ethers.encodeBytes32String('each'),
+        clock,
+        f.expiry - 2,
+        [f.batchId],
+        [1],
+        f.destination,
+      );
+      const prodCredId = ethers.id(`prod-cred-${productId}`);
+      await signed(f.credentials, f.manufacturer).registerCredential(
+        prodCredId,
+        ethers.id(`prod-cred-hash-${productId}`),
+        'ipfs://prod-cred',
+        f.manufacturer.address,
+        4,
+        f.expiry - 2,
+      );
+      await signed(f.products, f.manufacturer).registerProductCredential(productId, prodCredId);
+      const intake = ethers.id('verified-product-intake');
+      await signed(f.custody, f.manufacturer).createRoadTransfer(
+        intake,
+        productId,
+        f.distributor.address,
+        20,
+        f.expiry - 2,
+        ethers.id('intake'),
+        '',
+        f.destination,
+        f.transit,
+        await networkHelpers.time.latest(),
+        'VAB 1234',
+      );
+      await signed(f.custody, f.distributor).confirmReceiptWithMissing(
+        intake,
+        20,
+        0,
+        0,
+        0,
+        await networkHelpers.time.latest(),
+        ethers.id('receipt'),
+        '',
+      );
+      const orderId = ethers.id('verified-product-order');
+      await signed(f.orders, f.retailer).requestInterest(
+        orderId,
+        2,
+        productId,
+        10,
+        f.expiry - 2,
+        ethers.id('request'),
+        'encrypted',
+      );
+      await signed(f.orders, f.manufacturer).approveProductDelivery(
+        orderId,
+        ethers.id('approve'),
+        'encrypted',
+        f.distributor.address,
+        f.transit,
+        f.shop,
+      );
+      clock = await networkHelpers.time.latest();
+      const productCredentials = new ProductCredentialService(runtime);
       const orders = new OrdersService(
         auth,
         gateway,
-        store as any,
-        metadata.repository as any,
+        store,
+        repository,
         undefined,
         undefined,
         undefined,
-        metadata.ingredientRecords as any,
         undefined,
         undefined,
         productCredentials,
@@ -1472,43 +1328,54 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       const dispatchInput = {
         action: 'product-order-dispatch',
         operationId: '00000000-0000-4000-8000-000000000009',
-        orderId: f.orderId,
-        occurredAt: chainNow,
-        expectedAt: f.expiry - 1,
+        orderId,
+        occurredAt: clock,
+        expectedAt: f.expiry - 2,
         vehicle: 'VAB 1234',
       };
-      const refused = () =>
-        orders.prepareLogistics('distributor', dispatchInput).then(
-          () => undefined,
-          (error: { code: string }) => error.code,
-        );
-      expect(await refused()).to.equal('PRODUCT_CREDENTIAL_REQUIRED');
-
-      const prepared = await productCredentials.prepare('manufacturer', f.orderId);
+      await rejects(
+        orders.prepareLogistics('distributor', dispatchInput),
+        /The Manufacturer must register a valid Product Credential/,
+      );
+      const prepared = await runtime.registerProduct('manufacturer', productId);
       expect(prepared.state).to.equal('REGISTRATION_REQUIRED');
-      // Saved but not yet registered is still blocked.
-      expect(await refused()).to.equal('PRODUCT_CREDENTIAL_REQUIRED');
+      await rejects(
+        orders.prepareLogistics('distributor', dispatchInput),
+        /The Manufacturer must register a valid Product Credential/,
+      );
       await f.manufacturer.sendTransaction({
         to: prepared.transaction.to,
         data: prepared.transaction.data,
       });
-
-      const verified = await productCredentials.detail('retailer', f.orderId);
+      clock = await networkHelpers.time.latest();
+      const verified = await productCredentials.detail('retailer', orderId);
       expect(verified.verification.verified).to.equal(true);
-      expect(verified.credential.claims.ingredientBatchIds).to.deep.equal([f.batchId]);
-      expect(verified.credential.claims.quantity).to.equal('10');
-      const state = await orders.state('manufacturer');
-      expect(
-        state.orders.find((o: any) => o.orderId === f.orderId).productCredential,
-      ).to.deep.equal({ status: 'REGISTERED' });
-
-      const allowed = await orders.prepareLogistics('distributor', dispatchInput);
+      expect(verified.holderWallet).to.equal(f.manufacturer.address);
+      expect(verified.credential.claims.totalRegisteredQuantity).to.equal('20');
+      expect(verified.orderedQuantity).to.equal('10');
+      await productCredentials.attachmentReady('manufacturer', orderId);
+      const second = new ProductCredentialService(
+        new BatchRuntime({
+          gateway: () => gateway,
+          agentProvider: async () => agent,
+          authService: auth,
+          contentStore: store,
+          repository: new JsonProductionFlowRepository(join(directory, 'fresh-backend.json')),
+          ecosystemId: () => 'test-ecosystem',
+          clock: () => clock,
+        }),
+      );
+      expect((await second.detail('retailer', orderId)).verification.verified).to.equal(true);
+      const allowed = await orders.prepareLogistics('distributor', {
+        ...dispatchInput,
+        occurredAt: clock,
+      });
       await f.distributor.sendTransaction({
         to: allowed.transaction.to,
         data: allowed.transaction.data,
       });
-      expect((await f.delivery.get(f.orderId)).stage).to.equal(4n);
-      expect((await productCredentials.detail('retailer', f.orderId)).orderDead).to.equal(false);
+      expect((await f.delivery.get(orderId)).stage).to.equal(4n);
+      expect((await second.detail('retailer', orderId)).orderDead).to.equal(false);
     } finally {
       Date.now = wallNow;
       await rm(directory, { recursive: true, force: true });
@@ -1517,44 +1384,59 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
   it('reserves received product custody at Manufacturer selection and settles Retailer receipt without double deduction', async function () {
     const f = await networkHelpers.loadFixture(productDeliveryFixture);
     const intake = ethers.id('product-custody');
-    await signed(f.custody, f.manufacturer).createRoadTransfer(
-      intake,
-      f.productId,
-      f.distributor.address,
-      20,
-      f.expiry - 1,
-      ethers.id('intake'),
-      '',
-      f.destination,
-      f.transit,
-      await networkHelpers.time.latest(),
-      'VAB 1234',
+    const gas: bigint[] = [];
+    gas.push(
+      await gasUsed(
+        await signed(f.custody, f.manufacturer).createRoadTransfer(
+          intake,
+          f.productId,
+          f.distributor.address,
+          20,
+          f.expiry - 1,
+          ethers.id('intake'),
+          '',
+          f.destination,
+          f.transit,
+          await networkHelpers.time.latest(),
+          'VAB 1234',
+        ),
+      ),
     );
     await expect(
-      signed(f.delivery, f.manufacturer).select(
+      signed(f.orders, f.manufacturer).approveProductDelivery(
         f.orderId,
-        2,
+        ethers.id('approved'),
+        'encrypted',
         f.distributor.address,
         f.transit,
         f.shop,
       ),
     ).to.revert(ethers);
-    await signed(f.custody, f.distributor).confirmReceiptWithMissing(
-      intake,
-      20,
-      0,
-      0,
-      0,
-      await networkHelpers.time.latest(),
-      ethers.id('intake-receipt'),
-      '',
+    gas.push(
+      await gasUsed(
+        await signed(f.custody, f.distributor).confirmReceiptWithMissing(
+          intake,
+          20,
+          0,
+          0,
+          0,
+          await networkHelpers.time.latest(),
+          ethers.id('intake-receipt'),
+          '',
+        ),
+      ),
     );
-    await signed(f.delivery, f.manufacturer).select(
-      f.orderId,
-      2,
-      f.distributor.address,
-      f.transit,
-      f.shop,
+    gas.push(
+      await gasUsed(
+        await signed(f.orders, f.manufacturer).approveProductDelivery(
+          f.orderId,
+          ethers.id('approved'),
+          'encrypted',
+          f.distributor.address,
+          f.transit,
+          f.shop,
+        ),
+      ),
     );
     expect((await f.custody.getInventory(f.productId, f.distributor.address)).available).to.equal(
       10n,
@@ -1563,25 +1445,34 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       10n,
     );
     await expect(
-      signed(f.delivery, f.manufacturer).select(
-        f.orderId,
-        1,
-        f.distributor.address,
-        f.destination,
-        f.shop,
-      ),
+      f.manufacturer.sendTransaction({
+        to: f.delivery.target,
+        data: new ethers.Interface([
+          'function select(bytes32,uint8,address,bytes32,bytes32)',
+        ]).encodeFunctionData('select', [
+          f.orderId,
+          1,
+          f.distributor.address,
+          f.destination,
+          f.shop,
+        ]),
+      }),
     ).to.revert(ethers);
     const t = await f.transport('warehouse-product-shipment');
-    await signed(f.delivery, f.distributor).dispatch(f.orderId, t);
-    await signed(f.custody, f.retailer).confirmReceiptWithMissing(
-      t.transferId,
-      10,
-      0,
-      0,
-      0,
-      await networkHelpers.time.latest(),
-      ethers.id('retail-receipt'),
-      '',
+    gas.push(await gasUsed(await signed(f.delivery, f.distributor).dispatch(f.orderId, t)));
+    gas.push(
+      await gasUsed(
+        await signed(f.custody, f.retailer).confirmReceiptWithMissing(
+          t.transferId,
+          10,
+          0,
+          0,
+          0,
+          await networkHelpers.time.latest(),
+          ethers.id('retail-receipt'),
+          '',
+        ),
+      ),
     );
     expect((await f.custody.getInventory(f.productId, f.manufacturer.address)).available).to.equal(
       40n,
@@ -1590,6 +1481,9 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       10n,
     );
     expect((await f.custody.getInventory(f.productId, f.retailer.address)).available).to.equal(10n);
+    console.info(
+      `Product custody-order legs: 5 transactions, ${gas.reduce((sum, used) => sum + used, 0n)} gas`,
+    );
   });
   it('blocks product route substitution and expired requested Manufacturer proof', async function () {
     const f = await networkHelpers.loadFixture(productDeliveryFixture);
@@ -1618,20 +1512,29 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       '',
     );
     await expect(
-      signed(f.delivery, f.stranger).select(f.orderId, 2, f.distributor.address, f.transit, f.shop),
+      signed(f.orders, f.stranger).approveProductDelivery(
+        f.orderId,
+        ethers.id('approved'),
+        'encrypted',
+        f.distributor.address,
+        f.transit,
+        f.shop,
+      ),
     ).to.revert(ethers);
     await expect(
-      signed(f.delivery, f.manufacturer).select(
+      signed(f.orders, f.manufacturer).approveProductDelivery(
         f.orderId,
-        2,
+        ethers.id('approved'),
+        'encrypted',
         f.distributor.address,
         f.destination,
         f.shop,
       ),
     ).to.revert(ethers);
-    await signed(f.delivery, f.manufacturer).select(
+    await signed(f.orders, f.manufacturer).approveProductDelivery(
       f.orderId,
-      2,
+      ethers.id('approved'),
+      'encrypted',
       f.distributor.address,
       f.transit,
       f.shop,
@@ -1695,9 +1598,10 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       ethers.id('receipt'),
       '',
     );
-    await signed(f.delivery, f.manufacturer).select(
+    await signed(f.orders, f.manufacturer).approveProductDelivery(
       f.orderId,
-      2,
+      ethers.id('approved'),
+      'encrypted',
       f.distributor.address,
       f.transit,
       f.shop,
@@ -1740,9 +1644,10 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       ethers.id('receipt'),
       '',
     );
-    await signed(f.delivery, f.manufacturer).select(
+    await signed(f.orders, f.manufacturer).approveProductDelivery(
       f.orderId,
-      2,
+      ethers.id('approved'),
+      'encrypted',
       f.distributor.address,
       f.transit,
       f.shop,
@@ -1786,6 +1691,27 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     ]);
     await ingredients.configureSupplyOrders(orders);
     await custody.configureSupplyOrders(orders);
+    const privateContents = new Map<string, string>();
+    const privateReference = (
+      recordId: string,
+      owner: string,
+      value: Record<string, unknown> = {},
+    ) => {
+      const serialized = JSON.stringify({
+        ...value,
+        tracechainBinding: {
+          chainId: 31337,
+          contractAddress: String(orders.target).toLowerCase(),
+          owner,
+          recordId: recordId.toLowerCase(),
+          version: 1,
+        },
+      });
+      const hash = sha256(serialized);
+      const cid = `fixture:${hash}`;
+      privateContents.set(cid, serialized);
+      return { hash, cid };
+    };
     const time = await networkHelpers.time.latest();
     const expiry = time + lifetime;
     for (const [actor, role] of [
@@ -1822,12 +1748,13 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       [manufacturer, destination],
       [distributor, transit],
       [retailer, shop],
-    ] as const)
-      await signed(orders, actor).registerLocation(
-        location,
-        ethers.id('encrypted-location-label'),
-        'encrypted-location-label',
-      );
+    ] as const) {
+      const reference = privateReference(location, actor.address, {
+        label: 'Registered location',
+        address: 'Registered address',
+      });
+      await signed(orders, actor).registerLocation(location, reference.hash, reference.cid);
+    }
     const batchId = ethers.id('ingredient-grams'),
       credentialId = ethers.id('ingredient-credential'),
       itemId = ethers.id('ingredient-item');
@@ -1857,18 +1784,16 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       ethers.id('metadata'),
     );
     const orderId = ethers.id('100-kg-request');
-    await signed(orders, manufacturer).requestOrder(
+    const orderContent = privateReference(orderId, manufacturer.address);
+    await signed(orders, manufacturer).requestInterest(
       orderId,
-      itemId,
+      1,
+      batchId,
       100000,
-      ethers.encodeBytes32String('g'),
-      destination,
       expiry - 1,
-      true,
-      ethers.id('private-order'),
-      'encrypted',
+      orderContent.hash,
+      orderContent.cid,
     );
-    await signed(orders, supplier).propose(orderId, batchId, source);
     const evidenceId = ethers.id('exact-batch-evidence');
     await signed(evidence, manufacturer).requestEvidence(
       evidenceId,
@@ -1914,26 +1839,100 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       evidenceId,
       time,
       expiry,
+      privateContents,
+      privateReference,
     };
   }
-  async function dispatch(
+  async function custodyReceiveIngredient(
     system: Awaited<ReturnType<typeof fixture>>,
-    quantity = 100000,
-    name = 'shipment',
+    batchId: string,
+    quantity: number,
+    accepted: number,
+    _damaged: number,
+    _rejected: number,
+    _missing: number,
+    tag = 'default',
   ) {
-    const shipmentId = ethers.id(name);
-    await signed(system.orders, system.supplier).dispatch(
-      system.orderId,
-      shipmentId,
+    const delivery = await ethers.getContractAt(
+      'IngredientDelivery',
+      await system.orders.ingredientDelivery(),
+    );
+    const warehouseLoc = ethers.id(`wh-loc:${tag}`);
+    const intakeId = ethers.id(`intake:${tag}`);
+    const custodyOrderId = ethers.id(`custody-order:${tag}`);
+    const shipmentId = ethers.id(`custody-shipment:${tag}`);
+    const locRef = system.privateReference(warehouseLoc, system.distributor.address, {
+      label: 'Registered location',
+      address: 'Registered address',
+    });
+    await signed(system.orders, system.distributor).registerLocation(
+      warehouseLoc,
+      locRef.hash,
+      locRef.cid,
+    );
+    await signed(delivery, system.distributor).registerWarehouse(warehouseLoc, 'Custody WH');
+    await signed(delivery, system.supplier).dispatchToWarehouse({
+      referenceId: batchId,
+      shipmentId: intakeId,
+      quantity,
+      fromLocation: system.source,
+      toLocation: warehouseLoc,
+      vehicle: 'VAB 1234',
+      occurredAt: await networkHelpers.time.latest(),
+      expectedAt: system.expiry - 1,
+    });
+    await signed(delivery, system.distributor).decideWarehouseShipment(intakeId, 1);
+    await signed(delivery, system.distributor).receiveRoadShipmentWithVehicle(
+      ethers.id(`intake-rcpt:${tag}`),
+      intakeId,
       quantity,
       await networkHelpers.time.latest(),
-      ethers.ZeroAddress,
-      ethers.ZeroHash,
-      system.expiry - 1,
-      ethers.id('shipment'),
-      'encrypted',
+      '',
     );
-    return shipmentId;
+    const posId = ethers.keccak256(
+      ethers.AbiCoder.defaultAbiCoder().encode(
+        ['bytes32', 'address', 'bytes32'],
+        [batchId, system.distributor.address, warehouseLoc],
+      ),
+    );
+    const orderRef = system.privateReference(custodyOrderId, system.manufacturer.address);
+    const approveRef = system.privateReference(
+      ethers.id(`request-decision:${custodyOrderId.toLowerCase()}`),
+      system.supplier.address,
+    );
+    await signed(delivery, system.manufacturer).placeCustodyOrder(
+      custodyOrderId,
+      posId,
+      quantity,
+      system.destination,
+      system.expiry - 1,
+      orderRef.hash,
+      orderRef.cid,
+    );
+    await signed(system.orders, system.supplier).decideRequest(
+      custodyOrderId,
+      1,
+      approveRef.hash,
+      approveRef.cid,
+    );
+    await signed(delivery, system.distributor).dispatchCustodyOrder({
+      referenceId: custodyOrderId,
+      shipmentId,
+      quantity,
+      fromLocation: warehouseLoc,
+      toLocation: system.destination,
+      vehicle: 'VAB 5678',
+      occurredAt: await networkHelpers.time.latest(),
+      expectedAt: system.expiry - 1,
+    });
+    await signed(delivery, system.manufacturer).receiveRoadShipmentWithVehicle(
+      ethers.id(`rcpt:${tag}`),
+      shipmentId,
+      accepted,
+      await networkHelpers.time.latest(),
+      '',
+    );
+    return { delivery, shipmentId, custodyOrderId };
   }
   it('requires a non-empty encrypted reference when registering a location', async function () {
     const system = await networkHelpers.loadFixture(fixture);
@@ -1979,52 +1978,48 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
   });
   it('requires a non-empty encrypted reference when dispatching a shipment', async function () {
     const system = await networkHelpers.loadFixture(fixture);
+    const { productId } = await produced(system);
     const shipmentId = ethers.id('cid-required-shipment');
     const shipmentHash = ethers.id('cid-required-shipment-details');
-    await signed(system.orders, system.supplier).allocate(system.orderId, 100000);
+    const dispatchAt = await networkHelpers.time.latest();
     await expect(
-      signed(system.orders, system.supplier).dispatch(
-        system.orderId,
+      signed(system.custody, system.manufacturer).createRoadTransfer(
         shipmentId,
-        100000,
-        await networkHelpers.time.latest(),
-        ethers.ZeroAddress,
-        ethers.ZeroHash,
+        productId,
+        system.distributor.address,
+        10,
         system.expiry - 1,
-        shipmentHash,
+        ethers.ZeroHash,
         '',
+        system.destination,
+        system.transit,
+        dispatchAt,
+        'VAB 1234',
       ),
-    ).to.be.revertedWithCustomError(system.orders, 'InvalidInput');
+    ).to.be.revertedWithCustomError(system.custody, 'InvalidInput');
 
     await expect(
-      signed(system.orders, system.supplier).dispatch(
-        system.orderId,
+      signed(system.custody, system.manufacturer).createRoadTransfer(
         shipmentId,
-        100000,
-        await networkHelpers.time.latest(),
-        ethers.ZeroAddress,
-        ethers.ZeroHash,
+        productId,
+        system.distributor.address,
+        10,
         system.expiry - 1,
         shipmentHash,
         'ipfs://shipment-details',
+        system.destination,
+        system.transit,
+        dispatchAt,
+        'VAB 1234',
       ),
-    )
-      .to.emit(system.orders, 'ShipmentDispatched')
-      .withArgs(
-        shipmentId,
-        system.orderId,
-        system.batchId,
-        shipmentHash,
-        'ipfs://shipment-details',
-      );
+    ).to.emit(system.custody, 'TransferCreated');
   });
   for (const unit of ['kg', 'litre', 'unit']) {
     it(`preserves ${unit} quantities through listing, ordering, dispatch and receipt`, async function () {
       const system = await networkHelpers.loadFixture(fixture);
       const batchId = ethers.id(`registered-batch:${unit}`),
         itemId = ethers.id(`registered-item:${unit}`),
-        orderId = ethers.id(`registered-order:${unit}`),
-        shipmentId = ethers.id(`registered-shipment:${unit}`);
+        orderId = ethers.id(`registered-order:${unit}`);
       const encodedUnit = ethers.encodeBytes32String(unit);
       await signed(system.ingredients, system.supplier).registerBatch(
         batchId,
@@ -2056,40 +2051,18 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
           ethers.id('details'),
           'encrypted',
         ),
-      ).to.be.revertedWithCustomError(system.orders, 'InvalidInput');
-      await signed(system.orders, system.manufacturer).requestOrder(
-        orderId,
-        itemId,
+      ).to.be.revertedWithCustomError(system.orders, 'InvalidState');
+      const { custodyOrderId } = await custodyReceiveIngredient(
+        system,
+        batchId,
         100000,
-        encodedUnit,
-        system.destination,
-        system.expiry - 1,
-        false,
-        ethers.id('details'),
-        'encrypted',
-      );
-      await signed(system.orders, system.supplier).propose(orderId, batchId, system.source);
-      await signed(system.orders, system.supplier).allocate(orderId, 100000);
-      await signed(system.orders, system.supplier).dispatch(
-        orderId,
-        shipmentId,
-        100000,
-        await networkHelpers.time.latest(),
-        ethers.ZeroAddress,
-        ethers.ZeroHash,
-        system.expiry - 1,
-        ethers.id('shipment'),
-        'encrypted',
-      );
-      await signed(system.orders, system.manufacturer).receiveIngredient(
-        shipmentId,
         95000,
         3000,
         0,
         2000,
-        await networkHelpers.time.latest(),
+        `unit-${unit}`,
       );
-      expect((await system.orders.getOrder(orderId)).requested).to.equal(100000n);
+      expect((await system.orders.getOrder(custodyOrderId)).requested).to.equal(100000n);
       expect((await system.ingredients.getBatch(batchId)).availableQuantity).to.equal(100000n);
       expect(
         await system.ingredients.manufacturerUsable(batchId, system.manufacturer.address),
@@ -2097,15 +2070,15 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     });
   }
   async function received(system: Awaited<ReturnType<typeof fixture>>) {
-    await signed(system.orders, system.supplier).allocate(system.orderId, 100000);
-    const shipmentId = await dispatch(system);
-    await signed(system.orders, system.manufacturer).receiveIngredient(
-      shipmentId,
+    const { shipmentId } = await custodyReceiveIngredient(
+      system,
+      system.batchId,
+      100000,
       95000,
       3000,
       0,
       2000,
-      await networkHelpers.time.latest(),
+      'received-default',
     );
     return shipmentId;
   }
@@ -2124,6 +2097,19 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       [60000],
       system.destination,
     );
+    const prodCredId = ethers.id(`prod-cred-${productId}`);
+    await signed(system.credentials, system.manufacturer).registerCredential(
+      prodCredId,
+      ethers.id(`prod-cred-hash-${productId}`),
+      'ipfs://prod-cred',
+      system.manufacturer.address,
+      4,
+      system.expiry - 1,
+    );
+    await signed(system.products, system.manufacturer).registerProductCredential(
+      productId,
+      prodCredId,
+    );
     return { shipmentId, productId };
   }
   it('keeps usable stock zero after evidence acceptance and enforces the 100/95/60/35 kg workflow', async function () {
@@ -2138,8 +2124,6 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       system.destination,
     );
     expect(stock.usable).to.equal(35000n);
-    expect(stock.damaged).to.equal(3000n);
-    expect(stock.missing).to.equal(2000n);
     expect(stock.consumed).to.equal(60000n);
     expect((await system.ingredients.getBatch(system.batchId)).availableQuantity).to.equal(100000n);
   });
@@ -2160,6 +2144,30 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       [95000],
       system.destination,
     );
+    const prodCredId = ethers.id(`prod-cred-${productId}`);
+    await signed(system.credentials, system.manufacturer).registerCredential(
+      prodCredId,
+      ethers.id(`prod-cred-hash-${productId}`),
+      'ipfs://prod-cred',
+      system.manufacturer.address,
+      4,
+      system.expiry - 1,
+    );
+    await signed(system.products, system.manufacturer).registerProductCredential(
+      productId,
+      prodCredId,
+    );
+    await expect(
+      signed(system.custody, system.manufacturer).createTransfer(
+        ethers.id('blocked-standalone-transfer'),
+        productId,
+        system.distributor.address,
+        1,
+        system.expiry - 2,
+        ethers.id('standalone-ship'),
+        'ipfs://standalone',
+      ),
+    ).to.be.revertedWithCustomError(system.custody, 'InvalidState');
 
     const stock = await system.ingredients.getReceivedStock(
       system.batchId,
@@ -2175,83 +2183,6 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     expect(links).to.have.length(1);
     expect(links[0].batchId).to.equal(system.batchId);
     expect(links[0].quantity).to.equal(95000n);
-  });
-  it('rejects competing reservations and releases only undispatched stock on cancellation', async function () {
-    const system = await networkHelpers.loadFixture(fixture);
-    await signed(system.orders, system.supplier).allocate(system.orderId, 100000);
-    const competing = ethers.id('competing');
-    await signed(system.orders, system.manufacturer).requestOrder(
-      competing,
-      system.itemId,
-      150000,
-      ethers.encodeBytes32String('g'),
-      system.destination,
-      system.expiry - 1,
-      false,
-      ethers.id('order'),
-      'encrypted',
-    );
-    await signed(system.orders, system.supplier).propose(competing, system.batchId, system.source);
-    await expect(
-      signed(system.orders, system.supplier).allocate(competing, 150000),
-    ).to.be.revertedWithCustomError(system.ingredients, 'InvalidState');
-    const shipmentId = await dispatch(system, 40000);
-    await signed(system.orders, system.manufacturer).closeOrder(system.orderId);
-    expect((await system.ingredients.getBatch(system.batchId)).availableQuantity).to.equal(160000n);
-    await signed(system.orders, system.manufacturer).receiveIngredient(
-      shipmentId,
-      40000,
-      0,
-      0,
-      0,
-      await networkHelpers.time.latest(),
-    );
-    expect(
-      await system.ingredients.manufacturerUsable(system.batchId, system.manufacturer.address),
-    ).to.equal(40000n);
-  });
-  it('rejects duplicate and unbalanced receipts, unauthorized participants, and production above accepted stock', async function () {
-    const system = await networkHelpers.loadFixture(fixture);
-    await signed(system.orders, system.supplier).allocate(system.orderId, 100000);
-    const shipmentId = await dispatch(system);
-    await expect(
-      signed(system.orders, system.stranger).receiveIngredient(
-        shipmentId,
-        100000,
-        0,
-        0,
-        0,
-        await networkHelpers.time.latest(),
-      ),
-    ).to.be.revertedWithCustomError(system.orders, 'Unauthorized');
-    await expect(
-      signed(system.orders, system.manufacturer).receiveIngredient(
-        shipmentId,
-        95000,
-        3000,
-        0,
-        3000,
-        await networkHelpers.time.latest(),
-      ),
-    ).to.be.revertedWithCustomError(system.orders, 'InvalidState');
-    await signed(system.orders, system.manufacturer).receiveIngredient(
-      shipmentId,
-      95000,
-      3000,
-      0,
-      2000,
-      await networkHelpers.time.latest(),
-    );
-    await expect(
-      signed(system.orders, system.manufacturer).receiveIngredient(
-        shipmentId,
-        95000,
-        3000,
-        0,
-        2000,
-        await networkHelpers.time.latest(),
-      ),
-    ).to.be.revertedWithCustomError(system.orders, 'InvalidState');
     await expect(
       signed(system.products, system.manufacturer).createProductAt(
         ethers.id('too-much'),
@@ -2267,210 +2198,30 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       ),
     ).to.be.revertedWithCustomError(system.ingredients, 'InvalidState');
   });
-  it('requires fresh evidence after replacing a proposal and blocks dispatch while mandatory identity is pending', async function () {
-    const system = await networkHelpers.loadFixture(fixture);
-    await signed(system.orders, system.supplier).propose(
-      system.orderId,
-      system.batchId,
-      system.source,
-    );
-    await signed(system.orders, system.supplier).allocate(system.orderId, 100000);
-    await expect(
-      signed(system.orders, system.supplier).dispatch(
-        system.orderId,
-        ethers.id('blocked'),
-        100000,
-        system.time,
-        ethers.ZeroAddress,
-        ethers.ZeroHash,
-        system.expiry - 1,
-        ethers.id('shipment'),
-        'encrypted',
-      ),
-    ).to.be.revertedWithCustomError(system.orders, 'InvalidState');
-    await expect(
-      signed(system.orders, system.manufacturer).linkEvidence(system.orderId, system.evidenceId),
-    ).to.be.revertedWithCustomError(system.orders, 'InvalidState');
-    const replacementProof = ethers.id('replacement-proposal-proof');
-    await signed(system.evidence, system.manufacturer).requestEvidence(
-      replacementProof,
-      system.supplier.address,
-      system.batchId,
-      ethers.id('claims'),
-      ethers.id('replacement-challenge'),
-      'encrypted',
-      system.expiry - 1,
-    );
-    await signed(system.orders, system.manufacturer).bindEvidenceRequest(
-      system.orderId,
-      replacementProof,
-    );
-    await signed(system.evidence, system.supplier).respond(
-      replacementProof,
-      ethers.id('new-vp'),
-      'encrypted',
-      system.expiry - 1,
-    );
-    await signed(system.evidence, system.manufacturer).accept(
-      replacementProof,
-      system.credentialId,
-    );
-    await signed(system.orders, system.manufacturer).linkEvidence(system.orderId, replacementProof);
-    await signed(system.orders, system.supplier).requestIdentity(
-      system.orderId,
-      ethers.id('nonce'),
-      ethers.id('purpose'),
-      ethers.id('claims'),
-      system.expiry - 1,
-      true,
-    );
-    await expect(
-      signed(system.orders, system.supplier).dispatch(
-        system.orderId,
-        ethers.id('blocked'),
-        100000,
-        system.time,
-        ethers.ZeroAddress,
-        ethers.ZeroHash,
-        system.expiry - 1,
-        ethers.id('shipment'),
-        'encrypted',
-      ),
-    ).to.be.revertedWithCustomError(system.orders, 'InvalidState');
-  });
-  it('expires allocations safely and never credits usable stock on dispatch', async function () {
-    const system = await networkHelpers.loadFixture(fixture);
-    await signed(system.orders, system.supplier).allocate(system.orderId, 100000);
-    await networkHelpers.time.increaseTo(system.expiry);
-    await system.orders.closeOrder(system.orderId);
-    expect((await system.ingredients.getBatch(system.batchId)).availableQuantity).to.equal(200000n);
-    expect(
-      await system.ingredients.manufacturerUsable(system.batchId, system.manufacturer.address),
-    ).to.equal(0n);
-  });
-  it('fulfils remaining quantities from a replacement batch only after fresh exact-batch evidence', async function () {
-    const system = await networkHelpers.loadFixture(fixture);
-    await signed(system.orders, system.supplier).allocate(system.orderId, 100000);
-    const first = await dispatch(system, 40000, 'partial-first-batch');
-    const secondBatch = ethers.id('second-ingredient-batch'),
-      freshProof = ethers.id('second-batch-proof');
-    await signed(system.ingredients, system.supplier).registerBatch(
-      secondBatch,
-      ethers.id('metadata'),
-      'encrypted',
-      system.credentialId,
-      100000,
-      ethers.encodeBytes32String('g'),
-      system.time,
-      system.expiry,
-    );
-    await signed(system.orders, system.supplier).listItem(
-      system.itemId,
-      'Ingredient',
-      1,
-      secondBatch,
-      ethers.id('metadata'),
-    );
-    await signed(system.evidence, system.manufacturer).requestEvidence(
-      freshProof,
-      system.supplier.address,
-      secondBatch,
-      ethers.id('claims'),
-      ethers.id('second-batch-fresh-challenge'),
-      'encrypted',
-      system.expiry - 1,
-    );
-    await expect(
-      signed(system.orders, system.manufacturer).bindEvidenceRequest(system.orderId, freshProof),
-    ).to.be.revertedWithCustomError(system.orders, 'InvalidState');
-    await signed(system.orders, system.supplier).propose(
-      system.orderId,
-      secondBatch,
-      system.source,
-    );
-    expect((await system.ingredients.getBatch(system.batchId)).availableQuantity).to.equal(160000n);
-    await signed(system.orders, system.supplier).allocate(system.orderId, 60000);
-    await signed(system.orders, system.manufacturer).bindEvidenceRequest(
-      system.orderId,
-      freshProof,
-    );
-    await signed(system.evidence, system.supplier).respond(
-      freshProof,
-      ethers.id('signed-second-proof'),
-      'encrypted',
-      system.expiry - 1,
-    );
-    await signed(system.evidence, system.manufacturer).accept(freshProof, system.credentialId);
-    await signed(system.orders, system.manufacturer).linkEvidence(system.orderId, freshProof);
-    const second = await dispatch(system, 60000, 'partial-second-batch');
-    await signed(system.orders, system.manufacturer).receiveIngredient(
-      first,
-      40000,
-      0,
-      0,
-      0,
-      await networkHelpers.time.latest(),
-    );
-    await signed(system.orders, system.manufacturer).receiveIngredient(
-      second,
-      60000,
-      0,
-      0,
-      0,
-      await networkHelpers.time.latest(),
-    );
-    expect((await system.orders.getShipment(first)).batchId).to.equal(system.batchId);
-    expect((await system.orders.getShipment(second)).batchId).to.equal(secondBatch);
-    expect((await system.orders.getOrder(system.orderId)).dispatched).to.equal(100000n);
-    expect(
-      await system.ingredients.manufacturerUsable(secondBatch, system.manufacturer.address),
-    ).to.equal(60000n);
-  });
   it('preserves product links through distributor and retailer shipments without a direct manufacturer-retailer route', async function () {
     const system = await networkHelpers.loadFixture(fixture);
     const { productId } = await produced(system);
-    const finishedItem = ethers.id('finished-item'),
-      orderId = ethers.id('retail-order'),
+    const delivery = await ethers.getContractAt(
+      'ProductDelivery',
+      await system.custody.productDelivery(),
+    );
+    const orderId = ethers.id('retail-order'),
       firstLeg = ethers.id('first-leg');
+    const retailDetails = system.privateReference(orderId, system.retailer.address);
+    const firstLegDetails = system.privateReference(firstLeg, system.manufacturer.address);
     expect(await system.orders.batchItem(productId)).to.equal(ethers.ZeroHash);
-    await signed(system.orders, system.retailer).requestBatch(
-      orderId,
-      2,
-      productId,
-      60,
-      system.shop,
-      system.expiry - 1,
-      false,
-      ethers.id('private'),
-      'encrypted',
-    );
-    await signed(system.orders, system.manufacturer).propose(
-      orderId,
-      productId,
-      system.destination,
-    );
-    await signed(system.orders, system.manufacturer).allocate(orderId, 60);
-    await expect(
-      signed(system.custody, system.manufacturer).createTransfer(
-        ethers.id('steal-reserved'),
-        productId,
-        system.distributor.address,
-        1,
-        system.expiry - 1,
-        ethers.id('shipment'),
-        'encrypted',
-      ),
-    ).to.be.revertedWithCustomError(system.custody, 'InsufficientInventory');
-    await signed(system.orders, system.manufacturer).dispatch(
-      orderId,
+    await signed(system.custody, system.manufacturer).createRoadTransfer(
       firstLeg,
-      60,
-      await networkHelpers.time.latest(),
+      productId,
       system.distributor.address,
-      system.transit,
+      60,
       system.expiry - 1,
-      ethers.id('shipment'),
-      'encrypted',
+      firstLegDetails.hash,
+      firstLegDetails.cid,
+      system.destination,
+      system.transit,
+      await networkHelpers.time.latest(),
+      'VAB 1111',
     );
     await signed(system.custody, system.distributor).confirmReceiptWithMissing(
       firstLeg,
@@ -2482,18 +2233,36 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       ethers.id('receipt'),
       'encrypted',
     );
-    const secondLeg = ethers.id('second-leg');
-    await signed(system.custody, system.distributor).forwardOrderAt(
-      firstLeg,
-      secondLeg,
+    await signed(system.orders, system.retailer).requestInterest(
+      orderId,
+      2,
+      productId,
       60,
       system.expiry - 1,
-      ethers.id('shipment'),
-      'encrypted',
+      retailDetails.hash,
+      retailDetails.cid,
+    );
+    const approveDetails = system.privateReference(
+      ethers.id(`request-decision:${orderId.toLowerCase()}`),
+      system.manufacturer.address,
+    );
+    await signed(system.orders, system.manufacturer).approveProductDelivery(
+      orderId,
+      approveDetails.hash,
+      approveDetails.cid,
+      system.distributor.address,
       system.transit,
       system.shop,
-      await networkHelpers.time.latest(),
     );
+    const secondLeg = ethers.id('second-leg');
+    await signed(delivery, system.distributor).dispatch(orderId, {
+      transferId: secondLeg,
+      occurredAt: await networkHelpers.time.latest(),
+      expectedAt: system.expiry - 1,
+      vehicle: 'VAB 2222',
+      detailsHash: ethers.id('shipment'),
+      cid: 'encrypted',
+    });
     await signed(system.custody, system.retailer).confirmReceiptWithMissing(
       secondLeg,
       59,
@@ -2542,7 +2311,11 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       },
     );
     Object.defineProperty(gateway, 'provider', { value: ethers.provider });
-    const metadata = localMetadata(system.supplier.address, system.manufacturer.address);
+    const metadata = localMetadata(
+      system.supplier.address,
+      system.manufacturer.address,
+      system.privateContents,
+    );
     const service = new OrdersService(
       {
         getSession: async () => ({
@@ -2558,7 +2331,6 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
       undefined,
       undefined,
       undefined,
-      metadata.ingredientRecords as any,
     );
     const traced = (await service.recall('supplier', system.batchId)) as {
       products: Array<{ productBatchId: string }>;
@@ -2596,7 +2368,11 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
         )
       ).usable,
     ).to.equal(34000n);
-    expect((await system.orders.getShipment(shipmentId)).accepted).to.equal(95000n);
+    const delivery = await ethers.getContractAt(
+      'IngredientDelivery',
+      await system.orders.ingredientDelivery(),
+    );
+    expect((await delivery.getRoadShipment(shipmentId)).received).to.equal(95000n);
     expect(
       (
         await system.ingredients.getReceivedStock(
@@ -2635,14 +2411,12 @@ describe('Orders, physical ingredient inventory and downstream recall links', fu
     // 1. Order starts with no VC attached (bytes32(0))
     const orderId = ethers.id('opt-vc-order');
     const expiry = (await networkHelpers.time.latest()) + 3600;
-    await signed(f.orders, f.manufacturer).requestBatch(
+    await signed(f.orders, f.manufacturer).requestInterest(
       orderId,
       1,
       f.batchId,
       10,
-      f.destination,
       expiry,
-      false,
       ethers.id('req-details'),
       'cid-req',
     );

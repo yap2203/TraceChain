@@ -1,5 +1,6 @@
 import { beginNavigationData, observeNavigationData } from '../workspaces/action-counts';
 import { authRequestScope } from '../auth/auth-request-scope';
+import { deduplicatedRead, invalidateReadCache } from '../workspaces/shared/read-cache';
 import { invalidateNavigationActions } from '../workspaces/action-counts';
 import { apiErrorMessage } from '../../components/ui/feedback';
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(
@@ -23,26 +24,42 @@ interface ApiErrorBody {
 
 async function blockchainRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const countScope = authRequestScope();
-  if (!init?.method || init.method === 'GET') beginNavigationData(path, countScope);
-  const response = await fetch(`${API_BASE_URL}/api/blockchain${path}`, {
-    ...init,
-    credentials: 'include',
-    headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
-  }).catch((cause) => {
-    observeNavigationData(path, undefined, countScope, true);
-    throw cause;
-  });
-  if (!response.ok) {
-    observeNavigationData(path, undefined, countScope, true);
-    const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
-    throw new Error(apiErrorMessage(body.error?.message, 'The blockchain request failed.'));
+  const isGet = !init?.method || init.method === 'GET';
+  if (!isGet) {
+    const response = await fetch(`${API_BASE_URL}/api/blockchain${path}`, {
+      ...init,
+      credentials: 'include',
+      headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
+    });
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
+      throw new Error(apiErrorMessage(body.error?.message, 'The blockchain request failed.'));
+    }
+    invalidateReadCache('blockchain');
+    return (await response.json()) as T;
   }
-  const result = await response.json().catch((cause) => {
-    observeNavigationData(path, undefined, countScope, true);
-    throw cause;
+  return deduplicatedRead('blockchain', `${countScope}:${path}`, async () => {
+    beginNavigationData(path, countScope);
+    const response = await fetch(`${API_BASE_URL}/api/blockchain${path}`, {
+      ...init,
+      credentials: 'include',
+      headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
+    }).catch((cause) => {
+      observeNavigationData(path, undefined, countScope, true);
+      throw cause;
+    });
+    if (!response.ok) {
+      observeNavigationData(path, undefined, countScope, true);
+      const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
+      throw new Error(apiErrorMessage(body.error?.message, 'The blockchain request failed.'));
+    }
+    const result = await response.json().catch((cause) => {
+      observeNavigationData(path, undefined, countScope, true);
+      throw cause;
+    });
+    observeNavigationData(path, result, countScope);
+    return result as T;
   });
-  if (!init?.method || init.method === 'GET') observeNavigationData(path, result, countScope);
-  return result as T;
 }
 
 export function getApplications<T>() {
@@ -392,6 +409,27 @@ async function sendWalletAction(signer: JsonRpcSigner, prepared: PreparedTransac
       );
     }
   }
+}
+
+export interface WalletRegistrationEligibility {
+  eligible: boolean;
+  code?: string;
+  reason?: string;
+  previousApplicationId?: string;
+}
+
+export async function checkCompanyRegistrationEligibility(
+  wallet: string,
+): Promise<WalletRegistrationEligibility> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/blockchain/applications/eligibility/${encodeURIComponent(wallet)}`,
+    { cache: 'no-store', credentials: 'include' },
+  );
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
+    throw new Error(apiErrorMessage(body.error?.message, 'The wallet eligibility check failed.'));
+  }
+  return response.json() as Promise<WalletRegistrationEligibility>;
 }
 
 function isNonceTooHigh(error: unknown) {

@@ -12,10 +12,20 @@ import {
   warmContractEventIndexes,
 } from './modules/blockchain/contract-events.js';
 import { dataDirectory } from './config/data-directory.js';
+import {
+  configureIpfsEnvelopeCacheStore,
+  flushIpfsEnvelopeCache,
+} from './modules/ssi/encrypted-credential.store.js';
 import { configureReadModelStore } from './modules/orders/read-model.js';
+import {
+  configureDisplayReadCacheStore,
+  flushDisplayReadCache,
+} from './modules/blockchain/display-read-cache.js';
 
 try {
   configureReadModelStore(dataDirectory());
+  configureDisplayReadCacheStore(dataDirectory());
+  configureIpfsEnvelopeCacheStore(dataDirectory());
   configureEventIndexStore(dataDirectory());
   await openExistingIssuer();
   loadCredentialStoragePublicEnvironment();
@@ -32,13 +42,22 @@ try {
     ),
   ];
   await validateBlockchainRpcStartup(blockchain.CHAIN_RPC_URL, env.CHAIN_ID, configuredContracts);
-  app.listen(env.PORT, () => {
+  const server = app.listen(env.PORT, () => {
     console.log(`TraceChain API listening on port ${env.PORT}`);
     void warmContractEventIndexes(
       blockchainProvider(blockchain.CHAIN_RPC_URL, env.CHAIN_ID),
       configuredContracts,
     ).catch(() => undefined);
   });
+  // Persist the debounced ciphertext cache so a restart keeps the latest IPFS envelopes.
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, () => {
+      server.close();
+      void Promise.all([flushIpfsEnvelopeCache(), flushDisplayReadCache()]).finally(() =>
+        process.exit(0),
+      );
+    });
+  }
 } catch (error) {
   const message = error instanceof Error ? error.message : '';
   console.error(

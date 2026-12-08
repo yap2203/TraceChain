@@ -6,16 +6,8 @@ const m = vi.hoisted(() => ({ prepare: vi.fn(), sign: vi.fn(), decode: vi.fn() }
 vi.mock('./orders.api', () => ({
   prepareLogistics: m.prepare,
   deliveryIdentity: vi.fn(async () => ({ status: 'NOT_REQUESTED' })),
-  getPickupPlan: vi.fn(async () => ({
-    plan: {
-      pickupAt: Math.floor(Date.now() / 1000) + 300,
-      arrangedAt: new Date().toISOString(),
-      distributor: 'test-distributor',
-    },
-  })),
-  savePickupPlan: vi.fn(),
 }));
-vi.mock('./ProductAccessGrant', () => ({ SharedProductDetails: () => null }));
+
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: m.sign,
 }));
@@ -75,7 +67,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 describe('Manufacturer Distributor Retailer product delivery', () => {
-  it('embeds arrangement controls without a second summary or timeline and never signs on mount', () => {
+  it('embeds pending delivery readback without another seller action or signing on mount', () => {
     render(
       <ProductDeliveryPanel
         embedded
@@ -86,116 +78,42 @@ describe('Manufacturer Distributor Retailer product delivery', () => {
       />,
     );
     expect(screen.queryByRole('list', { name: /progress/i })).toBeNull();
-    expect(screen.getByLabelText('Received product custody location')).toBeTruthy();
+    expect(screen.queryByLabelText('Received product custody location')).toBeNull();
+    expect(screen.getByText(/Approval authorizes delivery/)).toBeTruthy();
     expect(screen.queryByLabelText('Product delivery mode')).toBeNull();
     expect(m.prepare).not.toHaveBeenCalled();
     expect(m.sign).not.toHaveBeenCalled();
   });
-  it('arranges only from received Distributor stock', async () => {
-    const props = { data: base, order, onChanged: vi.fn().mockResolvedValue(undefined) };
-    const item = { kind: 2, name: 'Actual product', unit: 'each', batches: ['product'] };
-    const view = render(
-      <ProductDeliveryPanel {...props} item={{ ...item, storageLocations: [] }} />,
-    );
-    fireEvent.change(screen.getByLabelText('Delivery Distributor'), {
-      target: { value: distributor },
-    });
-    expect(screen.getByText(/No selected Distributor warehouse has enough/)).toBeTruthy();
-    expect(
-      (screen.getByRole('button', { name: 'Arrange delivery' }) as HTMLButtonElement).disabled,
-    ).toBe(true);
-    view.rerender(
-      <ProductDeliveryPanel
-        {...props}
-        item={{
-          ...item,
-          storageLocations: [
-            { batchId: 'product', distributor, location: 'warehouse', available: '1000' },
-          ],
-        }}
-      />,
-    );
-    fireEvent.change(screen.getByLabelText('Received product custody location'), {
-      target: { value: 'warehouse' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Arrange delivery' }));
-    await waitFor(() =>
-      expect(m.prepare).toHaveBeenCalledWith(
-        expect.objectContaining({
-          action: 'product-order-select',
-          mode: 2,
-          orderId,
-          distributor,
-          fromLocation: 'warehouse',
-          toLocation: 'shop',
-        }),
-      ),
-    );
-    await waitFor(() =>
-      expect(screen.getByRole('status').textContent).toBe('Delivery arrangement confirmed'),
-    );
-  });
-  it('gives only the assigned carrier accept/decline actions and no Manufacturer controls', async () => {
-    const r = { ...order, productDelivery: { stage: 2, mode: 1, distributor } };
+  it('keeps approved custody source immutable and never asks for a release signature', () => {
     render(
       <ProductDeliveryPanel
-        data={{ ...base, actor: distributor, role: 'DISTRIBUTOR' }}
-        order={r}
+        data={base}
+        order={{
+          ...order,
+          details: { ...order.details, custodySource: { distributor, location: 'warehouse' } },
+        }}
         onChanged={vi.fn().mockResolvedValue(undefined)}
       />,
     );
-    expect(screen.queryByLabelText('Product delivery mode')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Decline product delivery' }));
-    await waitFor(() =>
-      expect(m.prepare).toHaveBeenCalledWith(
-        expect.objectContaining({ action: 'product-order-respond', accept: false }),
-      ),
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Request Manufacturer company evidence' }));
-    expect(await screen.findByRole('dialog', { name: /Request company evidence/ })).toBeTruthy();
+    expect(screen.queryByLabelText('Delivery Distributor')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Arrange delivery' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Release delivery to Distributor' })).toBeNull();
+    expect(m.prepare).not.toHaveBeenCalled();
+    expect(m.sign).not.toHaveBeenCalled();
   });
-  it.each([true, false])(
-    'unlocks direct pickup only after scanning the exact QR image and explicit physical confirmation (configured origin: %s)',
-    async (configured) => {
-      const publicAppUrl = configured ? 'http://localhost:5173' : window.location.origin;
-      if (!configured) vi.stubEnv('VITE_PUBLIC_APP_URL', undefined);
-      const qr = encodeShipmentQr({
-        shipmentId: orderId,
-        kind: 'product',
-        chainId: 31337,
-        ordersAddress: manufacturer,
-        publicAppUrl,
-      });
-      m.decode.mockResolvedValue(qr);
-      render(
-        <ProductDeliveryPanel
-          data={{ ...base, actor: distributor, role: 'DISTRIBUTOR' }}
-          order={{ ...order, productDelivery: { stage: 3, mode: 1, distributor } }}
-          onChanged={vi.fn().mockResolvedValue(undefined)}
-        />,
-      );
-      const button = (await screen.findByRole('button', {
-        name: 'Confirm product pickup & dispatch',
-      })) as HTMLButtonElement;
-      fireEvent.change(screen.getByLabelText(/Vehicle registration/), {
-        target: { value: 'VAB 1234' },
-      });
-      fireEvent.click(screen.getByRole('checkbox'));
-      expect(button.disabled).toBe(true);
-      fireEvent.change(screen.getByLabelText('Upload product pickup QR image'), {
-        target: { files: [new File(['qr'], 'qr.png', { type: 'image/png' })] },
-      });
-      await screen.findByText('Correct product-order label scanned.');
-      fireEvent.click(screen.getByRole('checkbox'));
-      expect(button.disabled).toBe(false);
-      fireEvent.click(button);
-      await waitFor(() =>
-        expect(m.prepare).toHaveBeenCalledWith(
-          expect.objectContaining({ action: 'product-order-dispatch', qrPayload: qr }),
-        ),
-      );
-    },
-  );
+  it('does not offer retired carrier acceptance or direct pickup controls', () => {
+    render(
+      <ProductDeliveryPanel
+        data={{ ...base, actor: distributor, role: 'DISTRIBUTOR' }}
+        order={{ ...order, productDelivery: { stage: 3, mode: 2, distributor } }}
+        onChanged={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Accept product delivery' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Decline product delivery' })).toBeNull();
+    expect(screen.queryByLabelText('Upload product pickup QR image')).toBeNull();
+    expect(m.prepare).not.toHaveBeenCalled();
+  });
 });
 
 it('marks approval complete and arrangement current even when the delivery struct still has stage zero', async () => {
@@ -206,21 +124,21 @@ it('marks approval complete and arrangement current even when the delivery struc
       onChanged={vi.fn()}
     />,
   );
-  const current = screen.getAllByText('Arrange delivery').find((node) => node.closest('li'))!;
+  const current = screen.getByText('Distributor delivers');
   expect(current.closest('li')?.getAttribute('aria-current')).toBe('step');
   expect(
     screen.getByText('Manufacturer approves').closest('li')?.classList.contains('is-complete'),
   ).toBe(true);
-  expect(screen.getByRole('button', { name: 'Arrange delivery' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Arrange delivery' })).toBeNull();
   rerender(
     <ProductDeliveryPanel
       data={base}
-      order={{ ...order, productDelivery: { stage: 2, distributor, mode: 1 } }}
+      order={{ ...order, productDelivery: { stage: 3, distributor, mode: 2 } }}
       onChanged={vi.fn()}
     />,
   );
   expect(screen.queryByRole('button', { name: 'Arrange delivery' })).toBeNull();
-  expect(screen.getByText('Distributor reviewing request')).toBeTruthy();
+  expect(screen.getByText('Ready for physical dispatch')).toBeTruthy();
   expect(m.prepare).not.toHaveBeenCalled();
   expect(m.sign).not.toHaveBeenCalled();
 });
@@ -266,16 +184,21 @@ it('shows immediate confirmed-syncing feedback with tx hash, blocks duplicate su
   render(
     <ProductDeliveryPanel
       data={{ ...base, actor: distributor, role: 'DISTRIBUTOR' }}
-      order={{ ...order, productDelivery: { stage: 2, mode: 1, distributor } }}
+      order={{ ...order, productDelivery: { stage: 3, mode: 2, distributor } }}
       onChanged={onChanged}
       reconcile={reconcile}
     />,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'Accept product delivery' }));
+  fireEvent.change(screen.getByLabelText(/Vehicle registration/), {
+    target: { value: 'VAB 1234' },
+  });
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm product pickup & dispatch' }));
   expect(await screen.findByText('Confirmed. Updating your order…')).toBeTruthy();
   expect(screen.getByText(/0xcdcdcdcd/)).toBeTruthy();
   expect(
-    (screen.getByRole('button', { name: 'Accept product delivery' }) as HTMLButtonElement).disabled,
+    (screen.getByRole('button', { name: 'Confirm product pickup & dispatch' }) as HTMLButtonElement)
+      .disabled,
   ).toBe(true);
   expect(m.sign).toHaveBeenCalledTimes(1);
 
@@ -299,12 +222,16 @@ it('keeps confirm action disabled after mining even when stage has not advanced 
   render(
     <ProductDeliveryPanel
       data={{ ...base, actor: distributor, role: 'DISTRIBUTOR' }}
-      order={{ ...order, productDelivery: { stage: 2, mode: 1, distributor } }}
+      order={{ ...order, productDelivery: { stage: 3, mode: 2, distributor } }}
       onChanged={onChanged}
     />,
   );
+  fireEvent.change(screen.getByLabelText(/Vehicle registration/), {
+    target: { value: 'VAB 1234' },
+  });
+  fireEvent.click(screen.getByRole('checkbox'));
   const accept = screen.getByRole('button', {
-    name: 'Accept product delivery',
+    name: 'Confirm product pickup & dispatch',
   }) as HTMLButtonElement;
   fireEvent.click(accept);
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
@@ -313,7 +240,7 @@ it('keeps confirm action disabled after mining even when stage has not advanced 
   expect(m.sign).toHaveBeenCalledTimes(1);
 });
 
-it('hides Arrange delivery dropdowns for custody-source orders and only offers Release delivery to Distributor', async () => {
+it('hides arrangement and release controls while approved custody delivery readback is pending', async () => {
   render(
     <ProductDeliveryPanel
       embedded
@@ -340,19 +267,7 @@ it('hides Arrange delivery dropdowns for custody-source orders and only offers R
   expect(screen.queryByRole('heading', { name: 'Arrange delivery' })).toBeNull();
   expect(screen.queryByLabelText('Delivery Distributor')).toBeNull();
   expect(screen.queryByLabelText('Received product custody location')).toBeNull();
-  const release = screen.getByRole('button', { name: 'Release delivery to Distributor' });
-  expect(release).toBeTruthy();
-  fireEvent.click(release);
-  await waitFor(() =>
-    expect(m.prepare).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: 'product-order-select',
-        mode: 2,
-        orderId,
-        distributor,
-        fromLocation: 'warehouse',
-        toLocation: 'shop',
-      }),
-    ),
-  );
+  expect(screen.queryByRole('button', { name: 'Release delivery to Distributor' })).toBeNull();
+  expect(m.prepare).not.toHaveBeenCalled();
+  expect(m.sign).not.toHaveBeenCalled();
 });

@@ -88,10 +88,10 @@ All company roles also have **Company identity** (your credential), **Profile & 
 2. Each company adds its locations in its profile page.
 3. Supplier registers an ingredient batch.
 4. Supplier sends stock to a Distributor warehouse. Distributor accepts, collects and confirms arrival.
-5. Manufacturer requests that ingredient. Supplier chooses Approve and attach VC, reusing its registered Ingredient Batch VC, then separately chooses to release the delivery. Approval does not automatically open either of those wallet requests.
+5. Manufacturer requests that ingredient. Supplier chooses Approve and attach VC, reusing its registered Ingredient Batch VC, and authorizes Distributor delivery in the same approval transaction. No separate release action is required.
 6. Distributor delivers. Manufacturer scans and confirms receipt.
 7. Manufacturer creates a product batch from the received stock and prints its product QR code.
-8. Retailer requests the product from Distributor warehouse stock. Manufacturer chooses Approve and attach VC, reusing the registered Product Batch VC, then separately arranges delivery. These remain separate actions.
+8. Retailer requests the product from Distributor warehouse stock. Manufacturer chooses Approve and attach VC, reusing the registered Product Batch VC, and authorizes Distributor delivery with custody reservation in the same transaction. Distributor dispatch remains separate.
 9. Distributor dispatches. Retailer scans and confirms receipt.
 10. Anyone scans the product QR code to see the history.
 
@@ -125,3 +125,13 @@ All company roles also have **Company identity** (your credential), **Profile & 
 ## Reusable batch evidence
 
 New product batches require explicit Batch VC registration after product creation. Use Continue to register Batch VC; rejection retries registration only. The batch detail page provides the same recovery control. An already-submitted registration offers Retry loading instead of another transaction. Approval of each order attaches the same batch credential ID after the confirmed decision is indexed. Total batch quantity and this order quantity are different values. Cancellation ends that order access; it does not revoke evidence used by other orders. Older batches without the new signed deployment bindings require an approved upgrade; new per-order credentials are not issued as a fallback.
+
+### Saving organisation and location details
+
+The administrator's Organisation profile and company location edits now save through MetaMask.
+Review the edited name/logo or location label/address, confirm the one wallet transaction, then wait
+for confirmed records to reload. A rejected transaction leaves the old details intact. If confirmation
+succeeds but loading is delayed, use Retry loading/Refresh saved location instead of saving again.
+If another edit changed the record, reload its latest version before editing. Updating location
+metadata does not move stock or alter its original registration. Initial-site prefills require an
+available signed approved application; otherwise enter the site explicitly.

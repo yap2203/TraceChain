@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Interface, zeroPadValue, type BaseContract, type EventLog } from 'ethers';
@@ -346,6 +346,23 @@ describe('Persisted contract event index', () => {
     ).saving;
     expect(restarted.queryFilter.mock.calls[0]).toEqual(['*', 12_000, 16_999]);
   });
+  it('backs up a corrupt event index before rebuilding it from chain logs', async () => {
+    await mkdir(join(directory, 'event-index'), { recursive: true });
+    await writeFile(savedFile(), '{truncated');
+    const restarted = fixture();
+    const logs = (await queryContractEvents(restarted.contract, supplierAFilter)) as EventLog[];
+
+    expect(logs).toHaveLength(3);
+    expect(restarted.queryFilter).toHaveBeenCalled();
+    const files = await readdir(join(directory, 'event-index'));
+    const backup = files.find((name) => name.endsWith('.bak'));
+    expect(backup).toBeDefined();
+    await expect(readFile(join(directory, 'event-index', backup!))).resolves.toEqual(
+      Buffer.from('{truncated'),
+    );
+    expect(JSON.parse(await readFile(savedFile(), 'utf8')).version).toBe(1);
+  });
+
   it('never persists local development chains', async () => {
     await queryContractEvents(fixture(12_000, 31337n).contract, supplierAFilter);
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -392,6 +409,62 @@ describe('Persisted contract event index', () => {
     expect(eventIndexReadiness(f.provider as any)).toMatchObject({
       ready: true,
       syncing: false,
+      indexedContracts: 2,
+      confirmedBlock: 24_005,
+    });
+  });
+
+  it('restores non-local index from disk with 0 getCode calls and scans only new blocks incrementally', async () => {
+    vi.stubEnv('CHAIN_EVENT_START_BLOCK', '');
+    const first = fixture(12_000, 11155111n);
+    const initialLogs = (await queryContractEvents(first.contract, supplierAFilter)) as EventLog[];
+    expect(initialLogs).toHaveLength(3);
+    const getCodeCallsBeforeRestart = first.provider.getCode.mock.calls.length;
+    expect(getCodeCallsBeforeRestart).toBeGreaterThan(0);
+
+    // Wait for background disk save to settle.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // Simulate process restart at a slightly higher block head: should restore from disk with 0 getCode calls.
+    const restarted = fixture(12_000, 11155111n);
+    restarted.provider.getBlockNumber.mockResolvedValue(24_012);
+    const restoredLogs = (await queryContractEvents(
+      restarted.contract,
+      supplierAFilter,
+    )) as EventLog[];
+    expect(restoredLogs).toHaveLength(4);
+    expect(restarted.provider.getCode).not.toHaveBeenCalled();
+    // Only the newly confirmed tail range should be queried (not from block 12_000).
+    for (const call of restarted.queryFilter.mock.calls) {
+      expect(call[1]).toBeGreaterThan(24_000);
+    }
+  });
+
+  it('falls back from multi-address getLogs to per-address getLogs on -32603 internal error', async () => {
+    const f = fixture(12_000);
+    const addr1 = '0x00000000000000000000000000000000000000aa';
+    const addr2 = '0x00000000000000000000000000000000000000bb';
+    const origGetLogs = f.provider.getLogs;
+    const addressArgs: Array<string | string[] | undefined> = [];
+    f.provider.getLogs = vi.fn(async (filter: { address?: string | string[] }) => {
+      addressArgs.push(filter.address);
+      if (Array.isArray(filter.address)) {
+        throw Object.assign(new Error('could not coalesce error'), {
+          code: 'UNKNOWN_ERROR',
+          error: { code: -32603, message: 'Internal error' },
+        });
+      }
+      return origGetLogs(filter as any);
+    }) as any;
+
+    const warmed = await warmContractEventIndexes(f.provider as any, [addr1, addr2]);
+    await Promise.all(warmed.map((index) => index.saving));
+
+    expect(addressArgs[0]).toEqual([addr1, addr2]);
+    expect(addressArgs).toContain(addr1);
+    expect(addressArgs).toContain(addr2);
+    expect(eventIndexReadiness(f.provider as any)).toMatchObject({
+      ready: true,
       indexedContracts: 2,
       confirmedBlock: 24_005,
     });

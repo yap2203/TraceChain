@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
 import {IStakeholderRegistry} from '../interfaces/IStakeholderRegistry.sol';
+import {ICredentialRegistry} from '../interfaces/ICredentialRegistry.sol';
 import {IIngredientRegistry} from '../interfaces/IIngredientRegistry.sol';
 import {IProductRegistry} from '../interfaces/IProductRegistry.sol';
 import {EvidenceRegistry} from './EvidenceRegistry.sol';
-interface ILocationDirectory { function locationOwner(bytes32 location) external view returns (address); }
+interface ILocationDirectory {
+    function locationOwner(bytes32 location) external view returns (address);
+}
 
 contract ProductRegistry is IProductRegistry {
-    struct ContentReference { bytes32 contentHash; string encryptedCid; uint64 updatedAt; }
-    function receivedProductionPolicy() external pure returns (uint8) { return 1; }
+    struct ContentReference {
+        bytes32 contentHash;
+        string encryptedCid;
+        uint64 updatedAt;
+    }
+    function receivedProductionPolicy() external pure returns (uint8) {
+        return 1;
+    }
     enum Status {
         None,
         Active,
@@ -40,7 +49,14 @@ contract ProductRegistry is IProductRegistry {
     mapping(bytes32 => ContentReference) private media;
     mapping(bytes32 => bytes32) public productionLocation;
     mapping(bytes32 => uint64) public productionRecordedAt;
-    event ProductionRecorded(bytes32 indexed batchId, bytes32 indexed location, uint64 occurredAt, uint64 recordedAt);
+    mapping(bytes32 => bytes32) public productCredential;
+    event ProductionRecorded(
+        bytes32 indexed batchId,
+        bytes32 indexed location,
+        uint64 occurredAt,
+        uint64 recordedAt
+    );
+    event ProductCredentialLinked(bytes32 indexed batchId, bytes32 indexed credentialId);
     event ProductCreated(
         bytes32 indexed batchId,
         address indexed manufacturer,
@@ -55,14 +71,21 @@ contract ProductRegistry is IProductRegistry {
     );
     event ProductStatusChanged(bytes32 indexed batchId, Status status, bytes32 reasonHash);
     event ProductMediaUpdated(bytes32 indexed batchId, bytes32 contentHash, string encryptedCid);
-    function updateMedia(bytes32 batchId, bytes32 contentHash, string calldata encryptedCid) external {
+    function updateMedia(
+        bytes32 batchId,
+        bytes32 contentHash,
+        string calldata encryptedCid
+    ) external {
         Product storage product = products[batchId];
-        if (product.manufacturer != msg.sender || !stakeholders.isAuthorized(msg.sender, 3)) revert Unauthorized(msg.sender);
+        if (product.manufacturer != msg.sender || !stakeholders.isAuthorized(msg.sender, 3))
+            revert Unauthorized(msg.sender);
         if (contentHash == bytes32(0) || bytes(encryptedCid).length == 0) revert InvalidInput();
         media[batchId] = ContentReference(contentHash, encryptedCid, uint64(block.timestamp));
         emit ProductMediaUpdated(batchId, contentHash, encryptedCid);
     }
-    function getMedia(bytes32 batchId) external view returns (ContentReference memory) { return media[batchId]; }
+    function getMedia(bytes32 batchId) external view returns (ContentReference memory) {
+        return media[batchId];
+    }
     constructor(address stakeholderRegistry, address ingredientRegistry, address evidenceRegistry) {
         stakeholders = IStakeholderRegistry(stakeholderRegistry);
         ingredients = IIngredientRegistry(ingredientRegistry);
@@ -81,8 +104,13 @@ contract ProductRegistry is IProductRegistry {
     ) public {
         if (!stakeholders.hasPermission(msg.sender, keccak256('REGISTER_PRODUCT')))
             revert Unauthorized(msg.sender);
-        if (ingredients.supplyOrders() != address(0) &&
-            ILocationDirectory(ingredients.supplyOrders()).locationOwner(productionLocation[batchId]) != msg.sender) revert InvalidInput();
+        if (
+            ingredients.supplyOrders() != address(0) &&
+            ILocationDirectory(ingredients.supplyOrders()).locationOwner(
+                productionLocation[batchId]
+            ) !=
+            msg.sender
+        ) revert InvalidInput();
         if (
             batchId == bytes32(0) ||
             metadataHash == bytes32(0) ||
@@ -107,14 +135,39 @@ contract ProductRegistry is IProductRegistry {
         _linkIngredients(batchId, ingredientIds, quantities);
         emit ProductCreated(batchId, msg.sender, quantity, metadataHash, publicCid);
         productionRecordedAt[batchId] = uint64(block.timestamp);
-        emit ProductionRecorded(batchId, productionLocation[batchId], producedAt, uint64(block.timestamp));
+        emit ProductionRecorded(
+            batchId,
+            productionLocation[batchId],
+            producedAt,
+            uint64(block.timestamp)
+        );
     }
-    function createProductAt(bytes32 batchId, bytes32 metadataHash, string calldata publicCid,
-        uint256 quantity, bytes32 unit, uint64 producedAt, uint64 expiresAt,
-        bytes32[] calldata ingredientIds, uint256[] calldata quantities, bytes32 location) external {
-        if (products[batchId].status != Status.None || location == bytes32(0)) revert InvalidState();
+    function createProductAt(
+        bytes32 batchId,
+        bytes32 metadataHash,
+        string calldata publicCid,
+        uint256 quantity,
+        bytes32 unit,
+        uint64 producedAt,
+        uint64 expiresAt,
+        bytes32[] calldata ingredientIds,
+        uint256[] calldata quantities,
+        bytes32 location
+    ) external {
+        if (products[batchId].status != Status.None || location == bytes32(0))
+            revert InvalidState();
         productionLocation[batchId] = location;
-        createProduct(batchId, metadataHash, publicCid, quantity, unit, producedAt, expiresAt, ingredientIds, quantities);
+        createProduct(
+            batchId,
+            metadataHash,
+            publicCid,
+            quantity,
+            unit,
+            producedAt,
+            expiresAt,
+            ingredientIds,
+            quantities
+        );
     }
     function setStatus(bytes32 batchId, Status status, bytes32 reasonHash) external {
         Product storage product = products[batchId];
@@ -128,12 +181,38 @@ contract ProductRegistry is IProductRegistry {
         product.status = status;
         emit ProductStatusChanged(batchId, status, reasonHash);
     }
+    function registerProductCredential(bytes32 batchId, bytes32 credentialId) external {
+        Product storage product = products[batchId];
+        if (product.manufacturer != msg.sender || !stakeholders.isAuthorized(msg.sender, 3))
+            revert Unauthorized(msg.sender);
+        ICredentialRegistry creds = evidence.credentials();
+        if (
+            product.status != Status.Active ||
+            productCredential[batchId] != bytes32(0) ||
+            credentialId == bytes32(0) ||
+            !creds.isCredentialValid(credentialId) ||
+            creds.credentialTypeOf(credentialId) != 4 ||
+            creds.credentialSubject(credentialId) != msg.sender ||
+            creds.credentialIssuer(credentialId) != msg.sender
+        ) revert InvalidInput();
+        productCredential[batchId] = credentialId;
+        emit ProductCredentialLinked(batchId, credentialId);
+    }
     function isTransferable(bytes32 batchId) external view override returns (bool) {
         Product storage product = products[batchId];
         if (
             product.status != Status.Active ||
             product.expiresAt <= block.timestamp ||
             !stakeholders.isAuthorized(product.manufacturer, 3)
+        ) return false;
+        bytes32 credId = productCredential[batchId];
+        if (credId == bytes32(0)) return false;
+        ICredentialRegistry creds = evidence.credentials();
+        if (
+            !creds.isCredentialValid(credId) ||
+            creds.credentialTypeOf(credId) != 4 ||
+            creds.credentialSubject(credId) != product.manufacturer ||
+            creds.credentialIssuer(credId) != product.manufacturer
         ) return false;
         for (uint256 i; i < links[batchId].length; ++i)
             if (!ingredients.isValidTraceabilitySource(links[batchId][i].batchId)) return false;
@@ -161,12 +240,25 @@ contract ProductRegistry is IProductRegistry {
             bytes32 ingredientId = ingredientIds[i];
             uint256 ingredientQuantity = quantities[i];
             if (
-                !(ingredients.supplyOrders() == address(0) ? ingredients.isUsable(ingredientId) : ingredients.isValidTraceabilitySource(ingredientId)) ||
-                (ingredients.supplyOrders() == address(0) && !evidence.acceptedForManufacturer(ingredientId, msg.sender)) ||
+                !(
+                    ingredients.supplyOrders() == address(0)
+                        ? ingredients.isUsable(ingredientId)
+                        : ingredients.isValidTraceabilitySource(ingredientId)
+                ) ||
+                (ingredients.supplyOrders() == address(0) &&
+                    !evidence.acceptedForManufacturer(ingredientId, msg.sender)) ||
                 ingredientQuantity == 0
             ) revert InvalidState();
-            if (ingredients.supplyOrders() == address(0)) ingredients.consumeIngredient(ingredientId, ingredientQuantity, productBatchId);
-            else ingredients.consumeReceived(ingredientId, ingredientQuantity, productBatchId, msg.sender, productionLocation[productBatchId]);
+            if (ingredients.supplyOrders() == address(0))
+                ingredients.consumeIngredient(ingredientId, ingredientQuantity, productBatchId);
+            else
+                ingredients.consumeReceived(
+                    ingredientId,
+                    ingredientQuantity,
+                    productBatchId,
+                    msg.sender,
+                    productionLocation[productBatchId]
+                );
             links[productBatchId].push(IngredientLink(ingredientId, ingredientQuantity));
             emit IngredientLinked(productBatchId, ingredientId, ingredientQuantity);
         }

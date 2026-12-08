@@ -2,6 +2,8 @@ import { apiErrorMessage } from '../../components/ui/feedback';
 import type { ProductTraceabilityResponse } from './product-traceability.types';
 import { getAddress, ZeroAddress } from 'ethers';
 import type { ProductQrConfiguration } from './product-qr';
+import { authRequestScope } from '../auth/auth-request-scope';
+import { deduplicatedRead } from '../workspaces/shared/read-cache';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(
   /\/$/,
@@ -68,7 +70,14 @@ async function readProductQrConfiguration(): Promise<ProductQrConfiguration> {
   }
 }
 
-export async function resolveProductTraceability(qrPayload: string) {
+/** A resolve is a read (POST only to carry the QR), so repeated scans share one short-lived result. */
+export function resolveProductTraceability(qrPayload: string) {
+  return deduplicatedRead(authRequestScope(), `product-traceability:${qrPayload}`, () =>
+    requestProductTraceability(qrPayload),
+  );
+}
+
+async function requestProductTraceability(qrPayload: string) {
   const response = await fetch(`${API_BASE_URL}/api/product-traceability/resolve`, {
     body: JSON.stringify({ qrPayload }),
     credentials: 'include',

@@ -18,7 +18,6 @@
     "build": "npm run build --workspace @tracechain/shared && npm run build --workspace @tracechain/ssi && npm run build --workspace @tracechain/api && npm run build --workspace @tracechain/web",
     "ssi:bootstrap-admin": "npm run ssi:bootstrap-admin --workspace @tracechain/api",
     "ssi:export-admin-credential": "npm run ssi:export-admin-credential --workspace @tracechain/api",
-    "applications:assess-legacy": "npm run applications:assess-legacy --workspace @tracechain/api",
     "keystore:migrate": "npm run keystore:migrate --workspace @tracechain/api --",
     "test:auth": "npm run build --workspace @tracechain/shared && npm run build --workspace @tracechain/ssi && npm run test:auth --workspace @tracechain/api",
     "test:blockchain": "npm run build --workspace @tracechain/shared && npm run test:blockchain --workspace @tracechain/api",
@@ -40,7 +39,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "deploy:sepolia": "npm run deploy:sepolia --workspace @tracechain/contracts",
-    "configure:sepolia": "npm run configure:sepolia --workspace @tracechain/contracts",
+    "configure:sepolia": "npm run configure:sepolia --workspace @tracechain/contracts --",
     "keys:restore": "npm run keys:restore --workspace @tracechain/api --",
     "test:batch-credentials": "npm run build --workspace @tracechain/shared && npm run build --workspace @tracechain/ssi && npm run test:batch-credentials --workspace @tracechain/api"
   },

@@ -28,11 +28,6 @@ const ReceiveShipmentPage = lazy(() =>
     default: module.ReceiveShipmentPage,
   })),
 );
-const ReceiveIngredientPage = lazy(() =>
-  import('./features/orders/ReceiveIngredientPage').then((module) => ({
-    default: module.ReceiveIngredientPage,
-  })),
-);
 
 function App() {
   return (
@@ -71,14 +66,6 @@ function App() {
           element={
             <Suspense fallback={<LoadingIndicator fullScreen label="Loading shipment…" />}>
               <ReceiveShipmentPage />
-            </Suspense>
-          }
-        />
-        <Route
-          path="/receive/ingredient"
-          element={
-            <Suspense fallback={<LoadingIndicator fullScreen label="Loading delivery…" />}>
-              <ReceiveIngredientPage />
             </Suspense>
           }
         />

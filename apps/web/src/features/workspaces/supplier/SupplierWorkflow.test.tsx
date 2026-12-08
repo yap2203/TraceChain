@@ -91,7 +91,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe('Supplier ingredient and request management', () => {
-  it('lets the Supplier retry releasing an approved custody order that was not released', async () => {
+  it('does not offer a separate release action for an approved custody order', async () => {
     api.getOrders.mockResolvedValue({
       ...state,
       shipmentReviewSupported: true,
@@ -113,20 +113,11 @@ describe('Supplier ingredient and request management', () => {
     });
     Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
     mount(<OrdersPage role="supplier" mode="manage" initialOrderId="order" />);
-    fireEvent.click(
-      await screen.findByRole(
-        'button',
-        { name: 'Release delivery to Distributor' },
-        { timeout: 3_000 },
-      ),
-    );
-    await waitFor(() =>
-      expect(api.prepareLogistics).toHaveBeenCalledWith(
-        expect.objectContaining({ action: 'arrange-delivery', orderId: 'order' }),
-      ),
-    );
+    await screen.findByRole('button', { name: 'View shipments & receipt' });
+    expect(screen.queryByRole('button', { name: 'Release delivery to Distributor' })).toBeNull();
+    expect(api.prepareLogistics).not.toHaveBeenCalled();
   });
-  it('releases a custody delivery as part of approving the request', async () => {
+  it('approves a custody delivery with one transaction and no release call', async () => {
     api.getOrders.mockResolvedValue({
       ...state,
       shipmentReviewSupported: true,
@@ -149,13 +140,12 @@ describe('Supplier ingredient and request management', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }, { timeout: 3_000 }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
     await waitFor(() =>
-      expect(api.prepareLogistics).toHaveBeenCalledWith(
-        expect.objectContaining({ action: 'arrange-delivery', orderId: 'order' }),
+      expect(api.prepareOrder).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'decide-request', decision: 1 }),
       ),
     );
-    expect(api.prepareOrder).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'decide-request', decision: 1 }),
-    );
+    await waitFor(() => expect(api.getOrders.mock.calls.length).toBeGreaterThan(1));
+    expect(api.prepareLogistics).not.toHaveBeenCalled();
   });
   it('shows remaining stock after open requests in both ingredient cards and order details', async () => {
     api.getOrders.mockResolvedValue({

@@ -27,6 +27,7 @@ export async function createWalletPresentation(
   });
   const payload = await instance.getClaims(credential);
   const binding = payload.cnf as { wallet?: string; proof?: string };
+
   if (
     binding?.proof !== WALLET_HOLDER_BINDING ||
     !binding.wallet ||
@@ -71,11 +72,13 @@ export async function createOrderBatchPresentation(
   });
   const payload = await instance.getClaims(credential);
   const binding = payload.cnf as { wallet?: string; proof?: string };
+
   if (
     payload.vct !== 'urn:tracechain:credential:product-batch:sd-jwt:v1' ||
     payload.credentialModel !== 'batch-v1' ||
     binding?.proof !== WALLET_HOLDER_BINDING ||
     !binding.wallet ||
+    getAddress(binding.wallet) !== getAddress(context.holder) ||
     getAddress(binding.wallet) !== getAddress(String(payload.issuerWallet)) ||
     String(payload.batchId).toLowerCase() !== context.batchId.toLowerCase() ||
     Number(payload.chainId) !== context.chainId ||

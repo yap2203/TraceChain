@@ -165,8 +165,8 @@ function formatQualityTestObject(obj: Record<string, unknown>): string | null {
   const report = safeString(obj.reportNumber);
   const status = safeString(obj.status);
   const results = safeString(obj.results) ?? safeString(obj.result);
-  const parts = [name, lab, report ? `#${report}` : null, status, results].filter((p): p is string =>
-    Boolean(p),
+  const parts = [name, lab, report ? `#${report}` : null, status, results].filter(
+    (p): p is string => Boolean(p),
   );
   return parts.length ? parts.join(' · ') : null;
 }
@@ -271,7 +271,9 @@ export function formatStructuredClaimValue(key: string, raw: unknown): string | 
     ) {
       const names = obj.documents
         .map((doc) =>
-          doc && typeof doc === 'object' ? safeString((doc as Record<string, unknown>).fileName) : null,
+          doc && typeof doc === 'object'
+            ? safeString((doc as Record<string, unknown>).fileName)
+            : null,
         )
         .filter((name): name is string => Boolean(name));
       return names.length ? names.join(', ') : null;
@@ -331,9 +333,7 @@ function ClaimGrid({ title, fields }: { title: string; fields: ClaimField[] }) {
         {fields.map((field) => (
           <div key={field.label} className="cred-doc__field">
             <dt className="cred-doc__label">{field.label}</dt>
-            <dd
-              className={`cred-doc__value${field.monospace ? ' cred-doc__value--mono' : ''}`}
-            >
+            <dd className={`cred-doc__value${field.monospace ? ' cred-doc__value--mono' : ''}`}>
               {field.value}
             </dd>
           </div>
@@ -485,7 +485,8 @@ export function CredentialDocumentModal({
     !isCompanyRole && !isProductBatch ? buildIngredientBatchSections(document) : null;
 
   const hasAnyClaims = isCompanyRole
-    ? (companySections?.primaryFields.length ?? 0) + (companySections?.metadataFields.length ?? 0) > 0
+    ? (companySections?.primaryFields.length ?? 0) + (companySections?.metadataFields.length ?? 0) >
+      0
     : isProductBatch
       ? (productSections?.batchFields.length ?? 0) +
           (productSections?.evidenceFields.length ?? 0) +
@@ -562,7 +563,10 @@ export function CredentialDocumentModal({
                 title="Quality, Allergens & Certifications"
                 fields={ingredientSections.complianceFields}
               />
-              <ClaimGrid title="Issuance & Verification" fields={ingredientSections.metadataFields} />
+              <ClaimGrid
+                title="Issuance & Verification"
+                fields={ingredientSections.metadataFields}
+              />
             </>
           )
         )}

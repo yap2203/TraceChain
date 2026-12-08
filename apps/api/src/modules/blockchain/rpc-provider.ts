@@ -281,6 +281,13 @@ export class ApiRpcProvider extends JsonRpcProvider {
           .then(async (results) => {
             const unsupported = results.find(isBatchUnsupported);
             if (unsupported) throw unsupported;
+            if (results.length === payloads.length && results.every(isRpcInternalError)) {
+              this.disableBatching();
+              const individual = await Promise.all(
+                payloads.map((entry) => this.perform(entry, true, bulk, 0)),
+              );
+              return individual.flat();
+            }
             const missing = payloads.filter(
               (entry) => !results.some((result) => result.id === entry.id),
             );
@@ -294,7 +301,7 @@ export class ApiRpcProvider extends JsonRpcProvider {
             return results;
           })
           .catch(async (error) => {
-            if (!isBatchUnsupported(error)) throw error;
+            if (!isBatchUnsupported(error) && !isRpcInternalError(error)) throw error;
             this.disableBatching();
             const individual = await Promise.all(
               payloads.map((entry) => this.perform(entry, true, bulk, 0)),
@@ -654,6 +661,7 @@ interface EndpointState {
 export class MultiRpcProvider extends JsonRpcProvider {
   private readonly ordinary: EndpointState[];
   private readonly logs: EndpointState[];
+  private nextInternalId = 900_000_000;
   private readonly cooldownMs = integerEnvironment(
     'RPC_ENDPOINT_COOLDOWN_MS',
     30_000,
@@ -721,6 +729,7 @@ export class MultiRpcProvider extends JsonRpcProvider {
       return this.ordinary[0].provider._send(payload);
     // Pin to a confirmed block only for page loads. Actions and workflow reads (e.g. right after
     // the user's own transaction) must see the real latest state.
+    const pinnedCallIds = new Set<number | string>();
     if (
       pinsConfirmedReads() &&
       entries.some(
@@ -734,7 +743,7 @@ export class MultiRpcProvider extends JsonRpcProvider {
       if (confirmed === undefined) {
         const headReply = (
           await this.route(
-            [{ jsonrpc: '2.0', id: -9_999_999, method: 'eth_blockNumber', params: [] }],
+            [{ jsonrpc: '2.0', id: ++this.nextInternalId, method: 'eth_blockNumber', params: [] }],
             this.ordinary,
             false,
           )
@@ -752,17 +761,46 @@ export class MultiRpcProvider extends JsonRpcProvider {
       }
       if (confirmed !== undefined) {
         const tag = `0x${confirmed.toString(16)}`;
-        entries = entries.map((entry) =>
-          entry.method === 'eth_call' && Array.isArray(entry.params)
-            ? { ...entry, params: [entry.params[0], tag] }
-            : entry,
-        );
+        entries = entries.map((entry) => {
+          if (
+            entry.method === 'eth_call' &&
+            Array.isArray(entry.params) &&
+            (entry.params.length < 2 || entry.params[1] === 'latest')
+          ) {
+            pinnedCallIds.add(entry.id);
+            return { ...entry, params: [entry.params[0], tag] };
+          }
+          return entry;
+        });
       }
     }
     const ordinary = entries.filter((entry) => entry.method !== 'eth_getLogs');
     const logs = entries.filter((entry) => entry.method === 'eth_getLogs');
+    let ordinaryResults = ordinary.length ? await this.route(ordinary, this.ordinary, false) : [];
+    if (pinnedCallIds.size) {
+      const failedIds = new Set(
+        ordinaryResults
+          .filter(
+            (reply) =>
+              pinnedCallIds.has(reply.id) &&
+              (isRpcInternalError(reply) || isRpcUnavailableError(reply)),
+          )
+          .map((reply) => reply.id),
+      );
+      if (failedIds.size) {
+        const latestRetries = ordinary
+          .filter((entry) => failedIds.has(entry.id))
+          .map((entry) => ({
+            ...entry,
+            params: [(entry.params as unknown[])[0], 'latest'],
+          }));
+        const retried = await this.route(latestRetries, this.ordinary, false);
+        const byId = new Map(retried.map((reply) => [reply.id, reply]));
+        ordinaryResults = ordinaryResults.map((reply) => byId.get(reply.id) ?? reply);
+      }
+    }
     const results = [
-      ...(ordinary.length ? await this.route(ordinary, this.ordinary, false) : []),
+      ...ordinaryResults,
       ...(logs.length ? await this.route(logs, this.logs, true) : []),
     ];
     return entries.map((entry) => {
@@ -818,12 +856,14 @@ export class MultiRpcProvider extends JsonRpcProvider {
     const completed = new Map<number | string, JsonRpcResult>();
     let pending = entries;
     let lastFailure: unknown;
+    let attempted = 0;
     for (let index = 0; index < endpoints.length && pending.length; index++) {
       const endpoint = endpoints[index];
       if (!(await this.available(endpoint))) continue;
       const requiredBlock = requiredReadBlock(pending);
       if (requiredBlock !== undefined && !(await this.hasReached(endpoint, requiredBlock)))
         continue;
+      attempted += 1;
       if (index > 0) {
         metrics.failovers += 1;
         endpointMetrics(endpoint.label).failoverIn += 1;
@@ -849,17 +889,66 @@ export class MultiRpcProvider extends JsonRpcProvider {
           break;
         }
         lastFailure = replies.find(isTransientFailure) ?? new Error('Malformed RPC response.');
-        this.openCircuit(endpoint, lastFailure);
-        endpointMetrics(endpoint.label).failoverOut += 1;
+        if (endpoints.length > 1 && !isRpcInternalError(lastFailure)) {
+          this.openCircuit(endpoint, lastFailure);
+          endpointMetrics(endpoint.label).failoverOut += 1;
+        }
         pending = pending.filter((entry) => retry.has(entry.id));
       } catch (cause) {
         if (!isTransientFailure(cause)) throw cause;
         lastFailure = cause;
-        this.openCircuit(endpoint, cause);
-        endpointMetrics(endpoint.label).failoverOut += 1;
+        if (endpoints.length > 1 && !isRpcInternalError(cause)) {
+          this.openCircuit(endpoint, cause);
+          endpointMetrics(endpoint.label).failoverOut += 1;
+        }
+      }
+    }
+    if (pending.length && attempted === 0 && endpoints.length > 0) {
+      const fallback = [...endpoints].sort(
+        (left, right) => left.unhealthyUntil - right.unhealthyUntil,
+      )[0]!;
+      recordRpcEndpoint(fallback.label, fallback !== endpoints[0]);
+      try {
+        const replies = await this.sendToEndpoint(
+          fallback,
+          pending,
+          logRead && fallback.label === 'logs-fallback',
+        );
+        const remaining: JsonRpcPayload[] = [];
+        for (const request of pending) {
+          const reply = replies.find((candidate) => candidate.id === request.id);
+          if (!reply || isTransientFailure(reply)) {
+            remaining.push(request);
+            lastFailure ??= reply ?? new Error('Malformed RPC response.');
+          } else {
+            completed.set(request.id, reply);
+            this.recordSuccess(fallback, request, reply);
+          }
+        }
+        if (!remaining.length) {
+          fallback.unhealthyUntil = 0;
+          fallback.consecutiveFailures = 0;
+          endpointMetrics(fallback.label).health = 'healthy';
+        }
+        pending = remaining;
+      } catch (cause) {
+        if (!isTransientFailure(cause)) throw cause;
+        lastFailure = cause;
       }
     }
     if (pending.length) {
+      if (process.env.NODE_ENV !== 'test' && isRpcInternalError(lastFailure)) {
+        const sample = pending[0];
+        const firstParam = Array.isArray(sample?.params)
+          ? (sample.params[0] as { data?: unknown; address?: unknown } | undefined)
+          : undefined;
+        console.warn('[rpc-internal-error]', {
+          method: sample?.method,
+          selector: typeof firstParam?.data === 'string' ? firstParam.data.slice(0, 10) : undefined,
+          block: Array.isArray(sample?.params) ? sample.params[1] : undefined,
+          multiAddress: Array.isArray(firstParam?.address),
+        });
+      }
       if (lastFailure instanceof Error) throw lastFailure;
       for (const request of pending)
         completed.set(request.id, {
@@ -975,11 +1064,25 @@ export class MultiRpcProvider extends JsonRpcProvider {
     endpoint.consecutiveFailures += 1;
     if (!decisive && !isImmediatelyDecisive(cause) && endpoint.consecutiveFailures < 2) return;
     const retryAfter = Math.min(60_000, retryAfterDelay(cause));
-    endpoint.unhealthyUntil = Date.now() + Math.max(this.cooldownMs, retryAfter);
+    const cooldownMs = Math.max(this.cooldownMs, retryAfter);
+    endpoint.unhealthyUntil = Date.now() + cooldownMs;
     const observed = endpointMetrics(endpoint.label);
     observed.health = 'open';
     observed.circuitOpens += 1;
     metrics.circuitOpens += 1;
+    if (process.env.NODE_ENV !== 'test') {
+      const details = cause as {
+        code?: unknown;
+        error?: { code?: unknown };
+        info?: { error?: { code?: unknown } };
+      };
+      console.warn('[rpc-circuit-open]', {
+        endpoint: endpoint.label,
+        cooldownMs,
+        code: details?.code,
+        rpcCode: details?.error?.code ?? details?.info?.error?.code,
+      });
+    }
   }
 }
 
@@ -1084,7 +1187,7 @@ export function rpcConfiguration(chainId: number): RpcTransportConfiguration {
   const local = chainId === 31_337;
   const concurrency = integerEnvironment('RPC_READ_CONCURRENCY', local ? 16 : 4, 1, 64);
   return {
-    multicallEnabled: chainId === 11155111 && process.env.RPC_MULTICALL_ENABLED === 'true',
+    multicallEnabled: chainId === 11155111 && process.env.RPC_MULTICALL_ENABLED !== 'false',
     batchMaxCount: integerEnvironment('RPC_BATCH_MAX_COUNT', local ? 50 : 10, 1, 100),
     batchStallTimeMs: integerEnvironment('RPC_BATCH_STALL_TIME_MS', 10, 0, 1_000),
     bulkMinRequestIntervalMs: integerEnvironment(
@@ -1239,6 +1342,29 @@ export function isRpcLogRangeError(value: unknown): boolean {
   );
 }
 
+export function isRpcInternalError(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const error = value as {
+    code?: number | string;
+    message?: string;
+    data?: unknown;
+    error?: unknown;
+    cause?: unknown;
+    info?: { error?: unknown };
+  };
+  const hasRevertData = typeof error.data === 'string' && /^0x[0-9a-f]{8,}$/i.test(error.data);
+  const isExecutionError =
+    /revert|invalid opcode|out of gas|stack underflow|stack overflow|invalid jump/i.test(
+      error.message ?? '',
+    );
+  if (error.code === -32603 && !hasRevertData && !isExecutionError) return true;
+  return (
+    isRpcInternalError(error.error) ||
+    isRpcInternalError(error.cause) ||
+    isRpcInternalError(error.info?.error)
+  );
+}
+
 export function isRpcUnavailableError(value: unknown) {
   return isTransientFailure(value);
 }
@@ -1257,6 +1383,7 @@ function isTimeout(value: unknown): boolean {
 function isTransientFailure(value: unknown): boolean {
   return (
     isThrottled(value) ||
+    isRpcInternalError(value) ||
     value instanceof UncorrelatedBatchError ||
     (!!value &&
       typeof value === 'object' &&

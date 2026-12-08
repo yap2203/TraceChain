@@ -17,7 +17,6 @@ const mocks = vi.hoisted(() => ({
   getSigner: vi.fn(),
   getNetwork: vi.fn(),
   listDistributors: vi.fn(),
-  prepareTransfer: vi.fn(),
   sendPreparedTransaction: vi.fn(),
   rpc: vi.fn(),
 }));
@@ -73,12 +72,10 @@ vi.mock('./production-flow.api', async (importOriginal) => {
   return {
     ...original,
     listDistributors: mocks.listDistributors,
-    prepareTransfer: mocks.prepareTransfer,
   };
 });
 
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
-import { TransferToDistributor } from '../workspaces/manufacturer/transfers/TransferToDistributorPage';
 import {
   completePreparedWorkflow,
   submitProductionTransaction,
@@ -355,49 +352,5 @@ describe('production transaction workflow', () => {
       prepared: expect.objectContaining({ state: 'TRANSACTION_REQUIRED' }),
     });
     expect(prepare).toHaveBeenCalledTimes(2);
-  });
-
-  it('passes the real confirmed transfer ID to the existing QR display and blocks duplicate submits', async () => {
-    mocks.prepareTransfer
-      .mockResolvedValueOnce({
-        actorWallet: MANUFACTURER,
-        state: 'TRANSACTION_REQUIRED',
-        transaction: TRANSACTION,
-        transferId: TRANSFER_ID,
-      })
-      .mockResolvedValueOnce({
-        actorWallet: MANUFACTURER,
-        state: 'COMPLETE',
-        status: 1,
-        transferId: TRANSFER_ID,
-      });
-    render(<TransferToDistributor onBack={vi.fn()} />);
-    await waitFor(() => expect(mocks.listDistributors).toHaveBeenCalledOnce());
-    expect(
-      (
-        await screen.findByRole('option', { name: 'Swift Distribution Sdn. Bhd. — Distributor' })
-      ).getAttribute('value'),
-    ).toBe(DISTRIBUTOR);
-    const [product, distributor] = screen.getAllByRole('combobox');
-    fireEvent.change(product, { target: { value: `0x${'22'.repeat(32)}` } });
-    fireEvent.change(distributor, { target: { value: DISTRIBUTOR } });
-    fireEvent.change(screen.getByLabelText(/Transfer quantity/), { target: { value: '25' } });
-    fireEvent.change(screen.getByLabelText(/Expected arrival/), {
-      target: { value: new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 10) },
-    });
-    fireEvent.change(screen.getByLabelText(/Shipment reference/), {
-      target: { value: 'SHIP-001' },
-    });
-    const submit = screen.getByRole('button', { name: 'Create transfer with MetaMask' });
-    fireEvent.click(submit);
-    fireEvent.click(submit);
-
-    expect((await screen.findByTestId('qr-transfer-id')).textContent).toBe(TRANSFER_ID);
-    expect(mocks.prepareTransfer).toHaveBeenCalledTimes(2);
-    expect(mocks.prepareTransfer).toHaveBeenCalledWith(
-      expect.objectContaining({ recipient: DISTRIBUTOR }),
-    );
-    expect(mocks.sendPreparedTransaction).toHaveBeenCalledOnce();
-    expect(JSON.stringify(mocks.prepareTransfer.mock.calls)).not.toContain('confirmReceipt');
   });
 });

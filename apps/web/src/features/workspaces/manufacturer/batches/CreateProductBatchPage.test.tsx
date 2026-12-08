@@ -257,7 +257,12 @@ describe('multi-ingredient production', () => {
 
   it('registers the Product Batch VC automatically alongside product creation', async () => {
     const actorWallet = '0x1000000000000000000000000000000000000001';
-    const vcTx = { chainId: 11155111, to: '0x2000000000000000000000000000000000000002', data: '0xdeadbeef', value: '0x0' };
+    const vcTx = {
+      chainId: 11155111,
+      to: '0x2000000000000000000000000000000000000002',
+      data: '0xdeadbeef',
+      value: '0x0',
+    };
     mocks.prepare.mockResolvedValueOnce({ batchId: 'product', state: 'COMPLETE', actorWallet });
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -275,7 +280,9 @@ describe('multi-ingredient production', () => {
       ),
     );
     await waitFor(() => expect(mocks.submitTx).toHaveBeenCalledWith(vcTx, actorWallet));
-    expect(await screen.findByText(/Your product batch and Product Batch VC are registered/i)).toBeTruthy();
+    expect(
+      await screen.findByText(/Your product batch and Product Batch VC are registered/i),
+    ).toBeTruthy();
   });
   it('reopens and focuses an invalid earlier field on final validation without signing', async () => {
     await setup();

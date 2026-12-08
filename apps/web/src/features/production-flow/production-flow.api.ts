@@ -1,5 +1,6 @@
 import { beginNavigationData, observeNavigationData } from '../workspaces/action-counts';
 import { authRequestScope } from '../auth/auth-request-scope';
+import { deduplicatedRead, invalidateReadCache } from '../workspaces/shared/read-cache';
 import type { IngredientRequestPolicy, WalletProofContext } from '@tracechain/shared';
 import { apiErrorMessage } from '../../components/ui/feedback';
 import type { CompanyRole } from '@tracechain/shared';
@@ -17,29 +18,35 @@ interface ApiErrorBody {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const countScope = authRequestScope();
-  if (!init?.method || init.method === 'GET') beginNavigationData(path, countScope);
-  const response = await fetch(`${API_BASE_URL}/api/production-flow${path}`, {
-    ...init,
-    credentials: 'include',
-    headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
-  }).catch((cause) => {
-    observeNavigationData(path, undefined, countScope, true);
-    throw cause;
-  });
-  if (!response.ok) {
-    observeNavigationData(path, undefined, countScope, true);
-    const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
-    throw Object.assign(
-      new Error(apiErrorMessage(body.error?.message, 'The production workflow request failed.')),
-      { status: response.status, code: body.error?.code },
-    );
-  }
-  const result = await response.json().catch((cause) => {
-    observeNavigationData(path, undefined, countScope, true);
-    throw cause;
-  });
-  if (!init?.method || init.method === 'GET') observeNavigationData(path, result, countScope);
-  return result as T;
+  const isGet = !init?.method || init.method === 'GET';
+  if (!isGet) invalidateReadCache(countScope);
+  const execute = async () => {
+    if (isGet) beginNavigationData(path, countScope);
+    const response = await fetch(`${API_BASE_URL}/api/production-flow${path}`, {
+      ...init,
+      credentials: 'include',
+      headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
+    }).catch((cause) => {
+      observeNavigationData(path, undefined, countScope, true);
+      throw cause;
+    });
+    if (!response.ok) {
+      observeNavigationData(path, undefined, countScope, true);
+      const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
+      throw Object.assign(
+        new Error(apiErrorMessage(body.error?.message, 'The production workflow request failed.')),
+        { status: response.status, code: body.error?.code },
+      );
+    }
+    const result = await response.json().catch((cause) => {
+      observeNavigationData(path, undefined, countScope, true);
+      throw cause;
+    });
+    if (isGet) observeNavigationData(path, result, countScope);
+    return result as T;
+  };
+  if (!isGet || init?.signal) return execute();
+  return deduplicatedRead<T>(countScope, `production-flow:${path}`, execute);
 }
 
 export interface ProductionIngredient {
@@ -98,14 +105,31 @@ export const listProductionIngredients = (location?: string, purpose?: 'producti
   request<{ batches: ProductionIngredient[] }>(
     `/ingredients${location || purpose ? '?' + new URLSearchParams({ ...(location ? { location } : {}), ...(purpose ? { purpose } : {}) }) : ''}`,
   );
-let evidenceRequestsInFlight: Promise<{ requests: ProductionEvidenceRequest[] }> | undefined;
+let evidenceRequestsInFlight:
+  | Promise<{
+      requests: ProductionEvidenceRequest[];
+      pagination?: { page: number; pageSize: number; total: number };
+    }>
+  | undefined;
 /** Concurrent callers (tab badge, list) share one in-flight request; nothing is cached after it settles. */
-export const listEvidenceRequests = () =>
-  (evidenceRequestsInFlight ??= request<{ requests: ProductionEvidenceRequest[] }>(
-    '/evidence-requests',
-  ).finally(() => {
+export const listEvidenceRequests = (options?: { page?: number; pageSize?: number }) => {
+  const params = new URLSearchParams();
+  if (options?.page !== undefined) params.set('page', String(options.page));
+  if (options?.pageSize !== undefined) params.set('pageSize', String(options.pageSize));
+  const query = params.toString();
+  if (query) {
+    return request<{
+      requests: ProductionEvidenceRequest[];
+      pagination?: { page: number; pageSize: number; total: number };
+    }>(`/evidence-requests?${query}`);
+  }
+  return (evidenceRequestsInFlight ??= request<{
+    requests: ProductionEvidenceRequest[];
+    pagination?: { page: number; pageSize: number; total: number };
+  }>('/evidence-requests').finally(() => {
     evidenceRequestsInFlight = undefined;
   }));
+};
 export interface RetailerEvidenceOption {
   ingredientBatchReference?: string;
   ingredientBatchId: string;
@@ -338,14 +362,6 @@ export const prepareProduct = (input: {
   unit: string;
 }) =>
   request<WorkflowResponse>('/products/prepare', { body: JSON.stringify(input), method: 'POST' });
-export const prepareTransfer = (input: {
-  expectedAt: string;
-  productBatchId: string;
-  quantity: string;
-  recipient: string;
-  shipmentReference: string;
-}) =>
-  request<WorkflowResponse>('/transfers/prepare', { body: JSON.stringify(input), method: 'POST' });
 
 export function getSharedCertificationDocument(requestId: string, documentId: string) {
   return request<{ fileName: string; mimeType: string; data: string }>(

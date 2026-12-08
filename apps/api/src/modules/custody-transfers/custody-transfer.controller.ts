@@ -1,6 +1,8 @@
 import type { NextFunction, Request, Response } from 'express';
 
 import { AuthError } from '../auth/auth.service.js';
+import { JsonCacheCorruptionError, JsonCacheStorageError } from '../storage/json-cache.js';
+import { ReceiptWorkflowPersistenceError } from './custody-transfer.repository.js';
 import { CustodyTransferApiError, CustodyTransferService } from './custody-transfer.service.js';
 
 export class CustodyTransferController {
@@ -74,6 +76,16 @@ export class CustodyTransferController {
     try {
       response.json(await operation());
     } catch (error) {
+      if (
+        error instanceof ReceiptWorkflowPersistenceError ||
+        error instanceof JsonCacheCorruptionError ||
+        error instanceof JsonCacheStorageError
+      ) {
+        response.status(503).json({
+          error: { code: error.code, message: error.message },
+        });
+        return;
+      }
       if (error instanceof AuthError || error instanceof CustodyTransferApiError) {
         response.status(error.status).json({
           error: { code: error.code, message: error.message },

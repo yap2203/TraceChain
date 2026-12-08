@@ -640,42 +640,40 @@ export function InformationRequestsWorkspace({
                 </tr>
               </thead>
               <tbody>
-                {visibleItems
-                  .slice(pagination.start, pagination.end)
-                  .map((item) =>
-                    item.kind === 'company' ? (
-                      <EvidenceRequestRow
-                        key={item.requestId}
-                        row={item.row}
-                        actionable={requestGroup(item.row, direction) === 'action'}
-                        logoPath={
-                          data?.companies?.find(
-                            (company) =>
-                              company.companyName.toLocaleLowerCase() ===
-                              item.row.company.toLocaleLowerCase(),
-                          )?.logoPath
-                        }
-                        onOpen={() =>
-                          setParams({
-                            context: item.row.context,
-                            referenceId: item.row.referenceId,
-                          })
-                        }
-                      />
-                    ) : (
-                      <CustodyVpRequestRow
-                        key={item.requestId}
-                        req={item.req}
-                        role={role}
-                        direction={direction}
-                        actionable={vpRequestGroup(item.req, direction) === 'action'}
-                        companies={data?.companies}
-                        onOpen={() =>
-                          setParams({ context: 'custody-vp', referenceId: item.req.requestId })
-                        }
-                      />
-                    ),
-                  )}
+                {visibleItems.slice(pagination.start, pagination.end).map((item) =>
+                  item.kind === 'company' ? (
+                    <EvidenceRequestRow
+                      key={item.requestId}
+                      row={item.row}
+                      actionable={requestGroup(item.row, direction) === 'action'}
+                      logoPath={
+                        data?.companies?.find(
+                          (company) =>
+                            company.companyName.toLocaleLowerCase() ===
+                            item.row.company.toLocaleLowerCase(),
+                        )?.logoPath
+                      }
+                      onOpen={() =>
+                        setParams({
+                          context: item.row.context,
+                          referenceId: item.row.referenceId,
+                        })
+                      }
+                    />
+                  ) : (
+                    <CustodyVpRequestRow
+                      key={item.requestId}
+                      req={item.req}
+                      role={role}
+                      direction={direction}
+                      actionable={vpRequestGroup(item.req, direction) === 'action'}
+                      companies={data?.companies}
+                      onOpen={() =>
+                        setParams({ context: 'custody-vp', referenceId: item.req.requestId })
+                      }
+                    />
+                  ),
+                )}
               </tbody>
             </table>
           </PaginatedTable>

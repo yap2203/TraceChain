@@ -1,9 +1,5 @@
 export type CredentialVpResourceType =
-  | 'CUSTODY_OFFER'
-  | 'SHIPMENT'
-  | 'CUSTODY_POSITION'
-  | 'ORDER'
-  | 'CUSTODY_TRANSFER';
+  'CUSTODY_OFFER' | 'SHIPMENT' | 'CUSTODY_POSITION' | 'ORDER' | 'CUSTODY_TRANSFER';
 
 export type CredentialVpKind = 'COMPANY_ROLE' | 'INGREDIENT_BATCH' | 'PRODUCT_BATCH';
 
@@ -20,11 +16,7 @@ export type CredentialVpStatus =
 export type CredentialActorRole = 'SUPPLIER' | 'DISTRIBUTOR' | 'MANUFACTURER' | 'RETAILER';
 
 export type AttachedCredentialStatus =
-  | 'ACTIVE'
-  | 'SUSPENDED'
-  | 'REVOKED'
-  | 'EXPIRED'
-  | 'UNAVAILABLE';
+  'ACTIVE' | 'SUSPENDED' | 'REVOKED' | 'EXPIRED' | 'UNAVAILABLE';
 
 export interface AttachedCompanyCredentialView {
   wallet: string;

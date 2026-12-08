@@ -1117,80 +1117,26 @@ describe('browse and request-only UI', () => {
     expect(api.prepareOrder).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Approve' }).hasAttribute('disabled')).toBe(false);
   });
-  it('does not credit approved ingredients until the Manufacturer explicitly confirms a receipt', async () => {
+  it('does not offer direct receipt for an approved request without a custody shipment', async () => {
     api.getOrders.mockResolvedValue({
       ...state,
-      approvedReceiptsSupported: true,
       catalogue: [{ itemId: 'item', name: 'Cocoa', kind: 1, unit: 'g' }],
-      orders: [
-        { ...order, decision: { status: 1 }, isRequestOnly: true, approvedReceivedQuantity: '0' },
-      ],
-      locations: [{ company: actor, location: 'factory', label: 'Factory' }],
-    });
-    api.prepareOrder.mockResolvedValue({
-      transaction: { chainId: 31337, to: actor, data: '0x1234', value: '0x0' },
-    });
-    Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
-    render(
-      <MemoryRouter>
-        <OrdersPage role="manufacturer" mode="manage" initialOrderId="request" />
-      </MemoryRouter>,
-    );
-    await screen.findByText('Confirm ingredient receipt');
-    expect(api.prepareOrder).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText(/Receiving \/ production location/), {
-      target: { value: 'factory' },
-    });
-    fireEvent.change(screen.getByLabelText(/Quantity received/), { target: { value: '12' } });
-    fireEvent.change(screen.getByLabelText(/Actual receipt date and time/), {
-      target: { value: '2026-01-01T10:00:00' },
-    });
-    const confirm = screen.getByRole('button', { name: 'Confirm receipt with MetaMask' });
-    expect(confirm.hasAttribute('disabled')).toBe(true);
-    fireEvent.click(screen.getByLabelText(/I confirm these ingredients physically arrived/));
-    fireEvent.click(confirm);
-    await waitFor(() =>
-      expect(api.prepareOrder).toHaveBeenCalledWith(
-        expect.objectContaining({
-          action: 'approved-receipt',
-          orderId: 'request',
-          location: 'factory',
-          quantity: '12',
-        }),
-      ),
-    );
-  });
-  it('shows why receipt is unavailable on an older deployment and hides unrelated company evidence controls', async () => {
-    api.getOrders.mockResolvedValue({
-      ...state,
-      approvedReceiptsSupported: false,
-      orders: [
-        {
-          ...order,
-          decision: { status: 1, reason: 'Request approved' },
-          identityChallenge: '0x0000',
-        },
-      ],
+      orders: [{ ...order, decision: { status: 1 }, isRequestOnly: true }],
     });
     render(
       <MemoryRouter>
         <OrdersPage role="manufacturer" mode="manage" initialOrderId="request" />
       </MemoryRouter>,
     );
-    await screen.findByText('Confirm ingredient receipt');
-    expect(screen.getByText('Confirm ingredient receipt')).toBeTruthy();
-    expect(
-      screen.getByText(/Deploy the updated registry suite to enable receipt confirmation/),
-    ).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /company evidence request/i })).toBeNull();
+    await screen.findAllByText('Cocoa');
     expect(screen.queryByRole('button', { name: 'Confirm receipt with MetaMask' })).toBeNull();
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });
   it.each([
-    ['Approve', 'Confirm approval', 1],
+    ['Approve', 'Confirm approval', 0],
     ['Reject', 'Confirm rejection', 0],
   ])(
-    'releases a Retailer custody request together with approval only: %s',
+    'records a Product decision without a follow-up seller transaction: %s',
     async (choice, confirm, releases) => {
       api.prepareLogistics.mockReset();
       api.getOrders.mockResolvedValue({
@@ -1246,55 +1192,12 @@ describe('browse and request-only UI', () => {
         );
     },
   );
-  it('keeps the approval and offers a retry when the release fails', async () => {
-    api.prepareLogistics.mockReset();
-    api.getOrders.mockResolvedValue({
-      ...state,
-      productDeliverySupported: true,
-      catalogue: [
-        {
-          itemId: 'item',
-          name: 'Custody product',
-          kind: 2,
-          unit: 'each',
-          batches: ['batch'],
-          storageLocations: [],
-        },
-      ],
-      orders: [
-        {
-          ...order,
-          seller: actor,
-          buyer: distributor,
-          isRequestOnly: true,
-          decision: { status: 0 },
-          details: { custodySource: { distributor: 'carrier', location: 'warehouse' } },
-          deliveryReceivingLocation: 'shop',
-        },
-      ],
-    });
-    api.prepareOrder.mockResolvedValue({
-      transaction: { chainId: 31337, to: actor, data: '0x', value: '0x0' },
-    });
-    api.prepareLogistics.mockRejectedValue(new Error('The chain rejected this action.'));
-    render(
-      <MemoryRouter>
-        <OrdersPage role="manufacturer" mode="manage" initialOrderId="request" />
-      </MemoryRouter>,
-    );
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
-    fireEvent.change(screen.getByLabelText(/Decision reason/), { target: { value: 'Ok' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
-    expect(await screen.findByText(/Approved\. Delivery was not released/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Confirm approval' })).toBeNull();
-    expect(api.prepareOrder).toHaveBeenCalledTimes(1);
-  });
   it.each([
-    ['confirmed', true, 0, 1],
-    ['unsupported', true, 0, 1],
-    ['no release needed', false, 0, 1],
+    ['confirmed', true, 0, 0],
+    ['unsupported', true, 0, 0],
+    ['no release needed', false, 0, 0],
   ])(
-    'releases custody delivery separately after approval even if a wallet can batch: %s',
+    'never submits a second custody release after approval: %s',
     async (outcome, hasRelease, batches, separateReleases) => {
       batch.supported.mockResolvedValue(true);
       batch.send.mockReset().mockResolvedValue(outcome);
@@ -1333,7 +1236,7 @@ describe('browse and request-only UI', () => {
       expect(api.prepareLogistics).toHaveBeenCalledTimes(separateReleases);
     },
   );
-  it('keeps a confirmed approval separate from delivery arrangement, even during stale readback', async () => {
+  it('never offers a second seller action after a confirmed approval, even during stale readback', async () => {
     api.getOrders.mockResolvedValue({
       ...state,
       productDeliverySupported: true,
@@ -1369,7 +1272,9 @@ describe('browse and request-only UI', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
-    expect(await screen.findByRole('button', { name: 'Arrange delivery' })).toBeTruthy();
+    await waitFor(() => expect(api.getOrders.mock.calls.length).toBeGreaterThan(1));
+    expect(screen.queryByRole('button', { name: 'Arrange delivery' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Release delivery to Distributor' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull();
     expect(api.prepareOrder).toHaveBeenCalledTimes(1);

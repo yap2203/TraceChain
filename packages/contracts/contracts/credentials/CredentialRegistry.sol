@@ -30,8 +30,7 @@ contract CredentialRegistry is ICredentialRegistry {
         uint64 updatedAt;
     }
 
-    bytes32 private constant ISSUE_INGREDIENT_CREDENTIAL =
-        keccak256('ISSUE_INGREDIENT_CREDENTIAL');
+    bytes32 private constant ISSUE_INGREDIENT_CREDENTIAL = keccak256('ISSUE_INGREDIENT_CREDENTIAL');
     bytes32 private constant ISSUE_PRODUCT_CREDENTIAL = keccak256('ISSUE_PRODUCT_CREDENTIAL');
 
     error Unauthorized(address caller);
@@ -162,10 +161,8 @@ contract CredentialRegistry is ICredentialRegistry {
 
     function isCredentialValid(bytes32 credentialId) public view override returns (bool) {
         CredentialRecord storage record = credentials[credentialId];
-        if (
-            record.status != CredentialStatus.Active ||
-            record.expiresAt <= block.timestamp
-        ) return false;
+        if (record.status != CredentialStatus.Active || record.expiresAt <= block.timestamp)
+            return false;
         if (record.credentialType == CredentialType.CompanyRole)
             return
                 stakeholderRegistry.isActive(record.subject) &&
@@ -175,7 +172,10 @@ contract CredentialRegistry is ICredentialRegistry {
             stakeholderRegistry.isActive(record.issuer) &&
             stakeholderRegistry.isAuthorized(record.issuer, issuerRole);
     }
-    function isValidCompanyRoleCredential(bytes32 credentialId, address subject) external view override returns (bool) {
+    function isValidCompanyRoleCredential(
+        bytes32 credentialId,
+        address subject
+    ) external view override returns (bool) {
         CredentialRecord storage record = credentials[credentialId];
         return
             record.credentialType == CredentialType.CompanyRole &&

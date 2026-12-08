@@ -36,7 +36,7 @@ const request = (extra: object = {}) => ({
   requestId: 'req',
   status: 'REQUESTED',
   productBatchId: 'batch',
-  retailerWallet: retailer,
+  presenterWallet: retailer,
   requesterWallet: requester,
   purpose: 'Audit',
   requiredClaims: ['productName'],

@@ -1,5 +1,15 @@
 # Project Progress
 
+## 2026-12-07 - Storage migration, benchmarks, custody-only contract cleanup, and verification complete
+
+- **Independent Audit Fixes (2026-12-07):**
+  - **Custody-offer fault isolation & concurrency bounds:** `CustodyOffers.list` and `OrdersService.listCustodyOffers` bound lookups/enrichment to 8 concurrent tasks, isolate missing-pin, hash-mismatch, malformed-envelope/decryption, and term-conflict offers into `unavailableOffers` (zero unverified private claims; `get`/`act` remain fail-closed), and display unavailable offer IDs and reasons in `CustodyOffersWorkspace`. Growing-history test with 140 cold offers completed in `292.2 ms` with `peakDownloads: 8`, `0` unrelated downloads, and `0` `IPFS_BUSY` errors.
+  - **Location update cache invalidation:** Added minimal `LocationUpdated(bytes32 indexed location, bytes32 detailsHash)` in `SupplyChainOrders.sol` (`70,714` -> `72,146` gas, +1,432 gas; `18,317` B runtime) so `ReadModelGateway` invalidates affected location/shipment reads while preserving unrelated entries. **Sepolia contract redeployment remains the user's step.**
+  - **Read-model retention & streamed IPFS size limit:** Added 10-minute TTL + 15,000-entry LRU eviction in `read-model.ts` (`15,500` unique reads bounded to `15,000` entries, `3,075,104` B JSON, `62.2 MB` heap) and streamed `24 MiB` (`MAX_ENVELOPE_RESPONSE_BYTES`) enforcement in `IpfsEncryptedCredentialStore.downloadEnvelope` before `JSON.parse`/decryption.
+- **Storage migration & integrated recovery:** Replaced `OrdersService.loadStoredCustodyOffers()` local `production-flow.json` scan with bounded on-chain `CustodyTransfer` (`inboundProductTransfers`) and `CustodyOfferRegistry.shipmentToOffer` + exact-CID encrypted IPFS lookups; unavailable optional offer pins degrade cleanly without failing shipment views. Verified integrated fresh-backend recovery (`fresh-backend-recovery.test.ts`, 6/6 passed including localhost HTTP IPFS) across orders, custody offers, company manifests (`ApplicationManifestService`), ingredient batch certifications (`IngredientBatchService`), and physical custody receipts (`CustodyTransferService`) without local business JSON.
+- **Contracts & API legacy cleanup:** Removed retired `propose`, `allocate`, `dispatch`, `receiveIngredient`, `getShipment`, and `getOrderShipments` from `SupplyChainOrders.sol` (retargeting `appendCorrection` to `IngredientDelivery.getRoadShipment`), removed retired `*Order*`/`forwardOrder*` entry points from `CustodyTransfer.sol` (`19,994 B` runtime), enforced `isValidTraceabilitySource`/`isTransferable` in `CustodyOfferRegistry.createOffer`, and removed retired actions from `orders.schema.ts` and `orders.service.ts`. Clean `apps/api/dist` rebuild also removed stale `product-access.repository.d.ts`.
+- **Verification & benchmarks:** Added 40-order endpoint-level benchmarks (`actionCounts`, `browse`, `shipment-workspace`, `order-detail`) alongside 20/100/1,000-order scaling in `system-benchmark.test.ts` (4/4 passed, 0 warm IPFS downloads). Typechecks, production builds, and all automated suites pass; live Sepolia deployment, live MetaMask signing, live browser/camera QR scanning, and live Pinata/RPC timing remain reserved for the operator.
+
 ## 2026-12-05 - Workflow file no longer loses concurrent saves
 
 - Several API services each opened `issuance/production-flow.json` with their own write queue, so a custody offer saved at the same moment as another workflow record could be overwritten. Writes now queue per file, and a failed write no longer blocks later ones.
@@ -3107,3 +3117,168 @@ The Admin application, credential, access-control, discrepancy, and audit screen
 - Private order records, company logo, company-role issuance and custody handoff time/shipment are no longer saved before their transaction confirms. The issuance journal is written from the chain reference after approval.
 - Custody company-proof gate reads the registry directly. Delivery proof requests send the registry transaction before the delivery challenge.
 - `OPERATION_CONFLICT` and `HANDOFF_TIME_RECOVERY_REQUIRED` are no longer returned; this supersedes the 2026-11-28 saved handoff timestamp.
+
+
+## 2026-12-06 - Atomic order approval and retired credential paths
+
+- Started the approved storage/contract/VC cleanup plan in `tasks/plan.md`; the full refactor is
+  still in progress. No live deployment, data reset, branch, commit or push was performed.
+- Supplier custody approval now authorizes Distributor dispatch without a separate release.
+  Manufacturer Product approval atomically authorizes delivery and reserves the request's custody
+  source; failed stock/route validation rolls back approval. Removed the separate Ingredient release
+  contract method, API action, optional release-transaction response and seller UI follow-up/buttons.
+- Bumped `supplierManagementPolicy` to 2. API rejects older deployed approval semantics before uploads
+  or transaction preparation. Both order kinds recheck current verified batch evidence before approval.
+- Removed Access Grant repository/wiring, API endpoints, runtime policy branches, browser client and
+  UI, including the grant-based carrier credential download. Holder-controlled requested Product VPs,
+  participating Manufacturer presentations, context attachments and ordinary carrier delivery views
+  remain. Existing ignored grant JSON files were preserved, not read or deleted.
+- Replaced the per-order Ingredient issuer with a batch-only adapter. Removed its JSON repository,
+  gateway and SSI format/exports. Orders share the original verified Ingredient Batch VC; cancellation
+  cannot prepare revocation of that shared evidence. No replacement per-order issuance fallback exists.
+- Fixed shared Ingredient evidence lifecycle: custody dispatch/receipt stages preserve evidence access
+  through the order deadline and completed-order status; rejection/cancellation still closes it. The
+  current batch/credential expiry, revocation and authorization checks remain separate and active.
+- Local identical-state gas regression measured Product atomic approval at 687,936 gas versus 746,967
+  for approval plus selection (59,031 gas / about 7.9% less; one rather than two wallet transactions).
+  Ingredient approval with delivery authorization measured 303,981 gas. These are local fixture gas
+  units, not live fee quotes or whole-system latency measurements. Actual deployment-size tests pass.
+- Corrected contract test method access without type suppressions; root typecheck passes. Made the
+  restart test's mocked pinning provider explicit so local Filebase configuration cannot change it.
+- Verification and outstanding work are recorded in `tasks/implementation-log.md`. Full storage
+  separation/recovery, Product Retailer-bound credential holder design, broader direct-delivery and
+  obsolete API/contract cleanup, and live browser/performance measurements remain unfinished.
+
+
+## 2026-12-06 ? Process-level Product evidence and further refactor cleanup
+
+- Applied the confirmed original Manufacturer holder model: process participants request selective
+  VPs from that holder, without Retailer-bound issuance, delegated holder signatures or Access Grants.
+  Requests bind an exact Product process order; recurring authorization uses constant contract reads,
+  with role/holder, kind/batch/Manufacturer and live carrier checks. Review regressions cover cancelled
+  older contexts, carrier replacement and colliding Ingredient/Product IDs.
+- Removed Product standalone selection/response, direct-mode branches and the remaining Ingredient
+  custody-release selector/API/UI. Public Product approval cannot bypass atomic custody reservation.
+  Removed the redundant Ingredient approval wrapper and unused local replay script.
+- Modern signed-manifest application/Company Role views bypass metadata/issuance journals and
+  application preparation no longer persists unconfirmed local company metadata. Added wrong-subject
+  protection and eliminated duplicate manifest resolution. Receipt journals serialize same-process
+  cross-instance writes and recover after explicit repair without silently resetting corrupt files.
+- Verified API 902, frontend 995, SSI 103 and contract 87 tests; all workspace typechecks and builds
+  passed. Product approval measured 687,513 gas; Ingredient approval 304,329 gas. Full measurements,
+  bytecode sizes, remaining legacy/storage work and limitations are in tasks/implementation-log.md.
+- The refactor remains in progress. No live deployment, reset, commit or push occurred; actual contract
+  deployment remains with the user. Existing keys, identities, environment and user data are preserved.
+
+
+### 2026-12-06 ? Batch-only Product evidence and confirmed content recovery
+
+Per-order Product issuance/repositories and order-screen register/revoke/replacement controls are
+removed. Product proof requests retain the original Manufacturer holder and exact process binding.
+The shared panel conceals prior-company/session claims and revoked/expired evidence. Retailer order
+details expose only a business summary; private Product quality/location claims require a holder-signed
+VP. Confirmed private order/listing/media reads bypass local JSON and check chain hash/bindings;
+corrupt-journal recovery is covered. Root typecheck/build and full API 865, web 977, contracts 87 passed
+before the latest content-reader/privacy changes; focused 169 order and 35 batch/runtime process tests
+passed afterward. Remaining work stays unchecked in `tasks/todo.md`. No live deployment.
+
+
+### 2026-12-06 ? Directory recovery and deployment preparation
+
+The verified company directory now reads signed confirmed manifests without an issuance repository;
+source-list outages produce a retryable503. Eight directory tests pass. Deployment configuration
+requires CompanyProofRegistry and atomic approval policy 2, preserves the data directory and defaults
+to a fresh v4 journal; its local policy regression passed. A conditional deployment/cutover checklist
+is in `tasks/deployment.md`. Root typecheck/build and full API867, web979, SSI 86, contracts87 passed
+before these latest directory/configuration changes; final rechecks follow. No live deployment or
+environment changes. Broad legacy/recovery/performance work remains in `tasks/todo.md`.
+
+
+Final checkpoint for this continuation: root typecheck/build passed; full API870, web979, SSI 86 and
+isolated local contracts88 passed (2,023 tests total). Nine directory tests include actual application
+manifest-source outage handling. Reviewer findings were fixed and regression tested. The final
+review found no remaining concrete issue in this slice. The plan still tracks unfinished legacy,
+recovery/performance and real-browser acceptance work; deployment is not yet the only remaining task.
+No deployment, environment changes or user-data reset was performed.
+
+
+### 2026-12-06 ? Confirmed organisation/location metadata
+
+Organisation name/logo and edited company location metadata now use confirmed chain references and
+encrypted IPFS, with no local alias/profile discovery or writes. Each owner confirms one wallet
+transaction; expected-hash checks reject stale forms and competing writes. Existing location IDs,
+registration events, owner and stock remain unchanged. Initial-site prefill uses approved signed
+manifests, without company JSON; recognized local references only omit optional prefill. Confirmed
+refresh failures cannot offer a second save. Original keys, files and pins are preserved.
+
+Configuration now verifies branding policy 2/location metadata policy 1 as well as atomic approval.
+Current sources need a matching full redeployment. API 880, web 985 and local contracts 90 passed;
+root typecheck/application build/Solidity compile passed. Existing SSI 86-test checkpoint is unchanged.
+Orders runtime24530 stays below 24,576, with only 46 bytes remaining. Logical location getter calls
+batch 32 at a time; the 80-call fixture used 4 transports including runtime verification. This does not
+certify live performance. Remaining journals, legacy routes and full recovery/browser acceptance stay
+open in `tasks/todo.md`; no live deployment or environment update occurred.
+
+## 2026-12-06 ? Receipt contract selector cleanup
+
+Removed the unused four-argument `IngredientDelivery.receiveRoadShipment` source ABI selector and routed optional-vehicle API receipts through `receiveRoadShipmentWithVehicle`; empty vehicle keeps the existing shipment vehicle. The corrected API covers both cases. Local contract deployment/size gates, 90 contract tests, 881 API tests, root typecheck/build and Solidity build passed. IngredientDelivery runtime/initcode are 22,388/22,926 bytes; Orders remains 24,530 bytes with 46 bytes of runtime headroom. Active company-logo reads also stopped using locally staged application logos as confirmed branding; the approved signed manifest and current registry reference remain supported. This is a narrow contract/storage cleanup, not completion of storage migration, contract redesign, full-flow performance testing or live deployment.
+
+Ingredient and Product catalogue discovery now resolves confirmed encrypted metadata by registry CID and validates hash/batch/owner binding without a local business-record fallback. Remote failure remains explicit. The full API suite passed 881 tests after this change. Other journal consumers and whole-system performance/recovery gates remain open.
+
+### 2026-12-07 — Storage and contract continuation
+
+Confirmed traceability, Ingredient list/document, Product presentation and production transfer
+reads use chain references and encrypted IPFS with hash/context checks. Confirmed Ingredient
+credential retries reconstruct signed metadata from the chain CID; local records remain a
+rebuildable cache and old random-ID discovery aid. On-chain custody offers no longer write a
+private preconfirmation copy, and the shared proof inbox skips the local evidence-file scan.
+Ingredient list reads are capped at eight concurrent batch lookups per chunk.
+
+The direct Ingredient assignment/response/pickup path and standalone approved-receipt contract
+function are retired; supported custody orders still require Supplier approval, Distributor
+delivery and Manufacturer physical receipt. Old listing/proposal/allocation/dispatch/receipt
+contract paths remain for a separate stock/caller audit. Current local checks: API 882, web 978,
+contracts 82, workspace typechecks and production build passed. Mock order workload was 367
+cold and 80 warm read-model contract reads for 40 orders/20 catalogue batches, with no IPFS
+downloads in that fixture. Live performance, full-flow gas, browser/wallet/camera and complete
+fresh-backend recovery remain unverified. Deployment remains with the user.
+Latest local runtime bytecode is Orders 23,052 and IngredientDelivery 19,344 bytes, both below
+the 24,576-byte limit; approval fixtures report 304,507/688,283 gas for Ingredient/Product.
+Local mined custody-to-buyer operational legs total 2,366,616 gas across six Ingredient
+transactions and 2,560,258 gas across five Product transactions. They exclude registration,
+order creation and credential/proof steps and are not live fee estimates.
+Confirmed Manufacturer and Distributor transfer retries now report the existing transfer even
+after receipt without repeating current product/inventory checks; new transfers still require them.
+Company Role VP listings no longer scan the local issuance journal for an optional issuer name;
+the issuer DID and any verified disclosed name remain available.
+Own Company Role identity/verification reads work with no issuance repository when encrypted
+CID retrieval is configured, as shown by the fresh-service regression.
+Modern approved Company Role issuance/status retries also verify the signed chain CID without
+reading or saving an issuance journal; old v2 records without remote retrieval retain their
+local fallback. Application, role and expiry bindings are checked against the chain reference.
+Shared certification downloads now use only the CID disclosed in the verified Ingredient VP,
+with file hash checks and no local attachment read.
+Retailer Product-source evidence options now resolve linked Ingredient metadata by confirmed
+batch CID as well; local batch workflow files are no longer a read path for those names. Product
+and linked Ingredient lookups process two at a time at each level to bound the new IPFS fan-out.
+Remote-enabled Ingredient evidence no longer falls back to a local credential if the chain
+credential or CID is missing.
+Remote-enabled Company Role evidence also fails closed when its chain credential content
+reference is missing; it does not consult the local issuance journal. A focused regression
+passes, and the full API, web, SSI and local contract suites, workspace typechecks and production
+build passed after this edit (880/978/86/82 tests). No live deployment was performed.
+The custody Company Role VP source now follows the same chain-CID rule. Its modern test fixture
+reads signed source credentials from encrypted CIDs; a missing CID returns an error without
+consulting the local issuance journal. After that API-only edit, 881 API tests and root
+typechecks passed; web/SSI/contract results above remain valid.
+The custody Ingredient Batch VP source also uses the chain credential CID when remote retrieval
+is configured. A missing CID no longer returns a local signed copy; the certification regression
+now uses encrypted CID content. Full API 882, root typechecks and production build passed after
+this edit. Whole-system latency and recovery remain unverified.
+
+Workflow cache recovery now preserves corrupt JSON bytes before rebuilds. Confirmed ingredient
+credential drafts and event indexes rebuild from verified chain/IPFS sources; journals that may
+contain pending uploads or workflow operations remain fail-closed. Verification in this continuation:
+workspace typecheck passed; blockchain 174, ingredient-batch 42, production-flow 35,
+custody-transfer 42, SSI API 14, JSON-cache 5, and frontend 976 tests passed. Live chain/IPFS
+recovery and shared-directory multi-process safety remain unverified.

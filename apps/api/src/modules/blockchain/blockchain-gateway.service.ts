@@ -1,4 +1,4 @@
-import { blockchainProvider } from './rpc-provider.js';
+import { blockchainProvider, registerRpcMulticallTarget } from './rpc-provider.js';
 import { queryContractEvents } from './contract-events.js';
 import { Contract, Interface, JsonRpcProvider, id } from 'ethers';
 
@@ -45,7 +45,7 @@ const productRegistryAbi = [
 ] as const;
 const custodyTransferAbi = [
   'event TransferCreated(bytes32 indexed transferId,bytes32 indexed productBatchId,address indexed sender,address recipient,uint256 quantity,bytes32 shipmentHash,string shipmentCid)',
-  'function getTransfer(bytes32 id) view returns (tuple(bytes32 productBatchId,address sender,address recipient,uint256 quantity,bytes32 shipmentHash,string shipmentCid,uint64 dispatchedAt,uint64 expectedAt,uint8 status,uint256 usable,uint256 damaged,uint256 rejected))',
+  'function getTransfer(bytes32 id) view returns (tuple(bytes32 productBatchId,address sender,address recipient,uint256 quantity,bytes32 shipmentHash,string shipmentCid,uint64 dispatchedAt,uint64 expectedAt,uint8 status,uint256 usable,uint256 damaged,uint256 rejected,bytes32 senderCredentialId,bytes32 recipientCredentialId))',
   'function getInventory(bytes32 batchId,address holder) view returns (tuple(uint256 available,uint256 reserved,uint256 damaged,uint256 rejected))',
 ] as const;
 const evidenceRegistryAbi = [
@@ -221,6 +221,16 @@ export class BlockchainGatewayService implements BlockchainGateway {
     this.products = new Contract(productRegistryAddress, productRegistryAbi, this.provider);
     this.custody = new Contract(custodyTransferAddress, custodyTransferAbi, this.provider);
     this.evidence = new Contract(evidenceRegistryAddress, evidenceRegistryAbi, this.provider);
+    for (const target of [
+      registryAddress,
+      credentialRegistryAddress,
+      ingredientRegistryAddress,
+      productRegistryAddress,
+      custodyTransferAddress,
+      evidenceRegistryAddress,
+    ]) {
+      registerRpcMulticallTarget(this.provider, target);
+    }
   }
 
   async listOperationalData(

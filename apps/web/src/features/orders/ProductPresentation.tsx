@@ -128,7 +128,7 @@ export function ProductPresentationDetail({
   };
   if (failure) return <LoadFailed message={failure} onRetry={() => void load()} />;
   if (!request) return <LoadingIndicator page layout="detail" label="Loading request…" />;
-  const Side = same(actor, request.retailerWallet) ? RetailerShare : RequesterReview;
+  const Side = same(actor, request.presenterWallet) ? HolderShare : RequesterReview;
   return (
     <div className="evidence-panel">
       {!company && (
@@ -144,7 +144,7 @@ export function ProductPresentationDetail({
           { label: 'Request ID', value: request.requestId },
           { label: 'Product batch ID', value: request.productBatchId },
           { label: 'Requester wallet', value: request.requesterWallet },
-          { label: 'Retailer wallet', value: request.retailerWallet },
+          { label: 'Holder wallet', value: request.presenterWallet },
         ]}
       />
     </div>
@@ -158,7 +158,7 @@ type SideProps = {
   onChanged: () => unknown;
 };
 
-function RetailerShare({ request, actor, company, onChanged }: SideProps) {
+function HolderShare({ request, actor, company, onChanged }: SideProps) {
   const open = request.status === 'REQUESTED' && !past(request.expiresAt);
   const [credentials, setCredentials] = useState<ProductPresentationCredential[]>();
   const [failure, setFailure] = useState('');
@@ -545,8 +545,8 @@ export function ProductRequestForm({
   actor: string;
   onCreated: (requestId: string) => void;
 }) {
-  const [retailers, setRetailers] = useState<Array<{ value: string; label: string }>>();
-  const [retailer, setRetailer] = useState('');
+  const [manufacturers, setManufacturers] = useState<Array<{ value: string; label: string }>>();
+  const [manufacturer, setManufacturer] = useState('');
   const [batch, setBatch] = useState('');
   const [purpose, setPurpose] = useState('');
   const [deadline, setDeadline] = useState('');
@@ -558,13 +558,15 @@ export function ProductRequestForm({
     getOrders().then(
       (state) =>
         active &&
-        setRetailers(
+        setManufacturers(
           (state.companies ?? [])
-            .filter((company) => /^retailer$/i.test(company.role) && !same(company.wallet, actor))
+            .filter(
+              (company) => /^manufacturer$/i.test(company.role) && !same(company.wallet, actor),
+            )
             .map((company) => ({ value: company.wallet, label: company.companyName })),
         ),
-      // The wallet can still be typed; the server checks that it is an active Retailer.
-      () => active && setRetailers([]),
+      // The wallet can still be typed; the server checks that it is an active Manufacturer.
+      () => active && setManufacturers([]),
     );
     return () => {
       active = false;
@@ -584,7 +586,7 @@ export function ProductRequestForm({
       ? 'Enter the 66-character product batch ID starting with 0x.'
       : undefined;
   const ready =
-    /^0x[0-9a-fA-F]{40}$/.test(retailer.trim()) &&
+    /^0x[0-9a-fA-F]{40}$/.test(manufacturer.trim()) &&
     !!batch &&
     !batchError &&
     !deadlineError &&
@@ -592,7 +594,7 @@ export function ProductRequestForm({
   const submit = () =>
     run('create', async () => {
       const result = await createProductPresentationRequest({
-        retailerWallet: retailer.trim(),
+        presenterWallet: manufacturer.trim(),
         productBatchId: batch.trim(),
         requiredClaims: required,
         optionalClaims: optional,
@@ -607,22 +609,26 @@ export function ProductRequestForm({
       <h2>Request product fields</h2>
       {error && <Alert type="error" message={error} />}
       <div className="workspace-form-grid">
-        {retailers?.length ? (
+        {manufacturers?.length ? (
           <SelectField
-            label="Retailer"
+            label="Manufacturer"
             required
-            value={retailer}
-            onChange={setRetailer}
-            options={[{ value: '', label: 'Select a Retailer' }, ...retailers]}
+            value={manufacturer}
+            onChange={setManufacturer}
+            options={[{ value: '', label: 'Select a Manufacturer' }, ...manufacturers]}
           />
         ) : (
           <Input
-            label="Retailer wallet"
+            label="Manufacturer wallet"
             required
             mono
-            value={retailer}
-            onChange={setRetailer}
-            hint={retailers ? 'Enter the wallet of an active Retailer.' : 'Loading Retailers…'}
+            value={manufacturer}
+            onChange={setManufacturer}
+            hint={
+              manufacturers
+                ? 'Enter the wallet of an active Manufacturer.'
+                : 'Loading Manufacturers…'
+            }
           />
         )}
         <Input

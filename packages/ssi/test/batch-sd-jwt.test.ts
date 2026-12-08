@@ -156,3 +156,39 @@ it('rejects zero identifiers, unsafe contract quantities and duplicate ingredien
     }).success,
   ).toBe(false);
 });
+
+it('measures Batch VC and selective VP verification latency (p50/p95)', async () => {
+  const percentile = (values: number[], fraction: number) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    return Math.round(sorted[Math.max(0, Math.ceil(sorted.length * fraction) - 1)] * 100) / 100;
+  };
+  const presentation = await presentBatchSdJwt(agent, token, ['name', 'totalRegisteredQuantity']);
+  const vcTimings: number[] = [];
+  const vpTimings: number[] = [];
+  for (let i = 0; i < 20; i++) {
+    const t0 = performance.now();
+    await verifyBatchSdJwt(agent, token, { claims, issuerDid, now });
+    vcTimings.push(performance.now() - t0);
+
+    const t1 = performance.now();
+    await verifyBatchDisclosure(agent, presentation, {
+      claims,
+      issuerDid,
+      now,
+      fields: ['name', 'totalRegisteredQuantity'],
+    });
+    vpTimings.push(performance.now() - t1);
+  }
+  console.info(
+    JSON.stringify({
+      benchmark: 'ssi-batch-verification',
+      iterations: 20,
+      vcVerifyP50Ms: percentile(vcTimings, 0.5),
+      vcVerifyP95Ms: percentile(vcTimings, 0.95),
+      vpVerifyP50Ms: percentile(vpTimings, 0.5),
+      vpVerifyP95Ms: percentile(vpTimings, 0.95),
+    }),
+  );
+  expect(vcTimings).toHaveLength(20);
+  expect(vpTimings).toHaveLength(20);
+});

@@ -25,7 +25,6 @@ import {
   ZeroAddress,
   ZeroHash,
 } from 'ethers';
-import type { IngredientBatchWorkflowRepository } from '../ingredient-batches/ingredient-batch.repository.js';
 import {
   CompanyRole,
   encodeIngredientDeliveryQr,
@@ -47,10 +46,14 @@ import { supplierStock } from './supplier-stock.js';
 import { readLogistics } from './logistics-state.js';
 import { readBusinessTraceability } from './business-traceability.js';
 import { readProductInventorySnapshot } from './product-inventory.js';
-import { OrderSummaryReader, type OrderListQuery } from './order-summaries.js';
+import {
+  OrderSummaryReader,
+  extractLogIdentifiers,
+  type OrderListQuery,
+} from './order-summaries.js';
 import { DisplaySnapshots } from './display-snapshots.js';
+import { onEventIndexUpdate } from '../blockchain/contract-events.js';
 import { CustodyOffers, type CustodyOffer } from './custody-offers.js';
-import type { ApplicationMetadataRepository } from '../blockchain/application-metadata.repository.js';
 import type { LogisticsAction } from './logistics.schema.js';
 import type { ProductionFlowService } from '../production-flow/production-flow.service.js';
 import type { EvidenceRequestInput } from '../production-flow/production-flow.schema.js';
@@ -298,11 +301,10 @@ export class OrdersService {
     const companyCredentialResolver =
       shared?.companyCredentialResolver ??
       createCompanyCredentialResolver(this.gateway, this.store);
-    const [summary, resolved, events, ingredientCredential, productCredential, companyCredentials] =
+    const [summary, resolved, ingredientCredential, productCredential, companyCredentials] =
       await Promise.all([
         this.offerBatchSummary(offer),
         this.directory?.resolveMany([offer.sender, offer.distributor]),
-        this.gateway.events('orders', 'LocationRegistered'),
         offer.kind === 1
           ? resolveIngredientCredential(this.gateway, offer.batchId)
           : Promise.resolve(undefined),
@@ -326,41 +328,14 @@ export class OrdersService {
     const name = (wallet: string) =>
       identities.find((identity) => same(identity.walletAddress, wallet))?.companyName ??
       'Company name unavailable';
-    const locationName = async (location: string, owner: string) => {
-      const alias = await this.locationAlias(location, owner);
-      if (alias) return alias;
-      const event = events.find(
-        (event) => same(event.location, location) && same(event.company, owner),
-      );
-      if (event) {
-        const details = await this.readOptionalPrivateRecord({
-          cid: event.detailsCid,
-          contentHash: event.detailsHash,
-          id: location,
-          owner,
-        });
-        return String(details?.label ?? 'Location name unavailable');
-      }
-      return 'Location name unavailable';
-    };
-    const [fromLocationName, fromLocationAddress, toLocationName, toLocationAddress] =
-      await Promise.all([
-        locationName(offer.fromLocation, offer.sender),
-        this.locationAddress(
-          offer.fromLocation,
-          offer.sender,
-          events.find((e) => same(e.location, offer.fromLocation) && same(e.company, offer.sender))
-            ?.detailsHash,
-        ),
-        locationName(offer.toLocation, offer.distributor),
-        this.locationAddress(
-          offer.toLocation,
-          offer.distributor,
-          events.find(
-            (e) => same(e.location, offer.toLocation) && same(e.company, offer.distributor),
-          )?.detailsHash,
-        ),
-      ]);
+    const [from, to] = await Promise.all([
+      this.locationDetails(offer.fromLocation, offer.sender),
+      this.locationDetails(offer.toLocation, offer.distributor),
+    ]);
+    const fromLocationName = from.label ?? 'Location name unavailable',
+      toLocationName = to.label ?? 'Location name unavailable';
+    const fromLocationAddress = from.address,
+      toLocationAddress = to.address;
     const credentialPanel = buildCredentialPanel({
       resourceType: 'CUSTODY_OFFER',
       resourceId: offer.offerId,
@@ -396,23 +371,47 @@ export class OrdersService {
       .then((res) => res.requests)
       .catch(() => []);
   }
-  async listCustodyOffers(sessionId?: string) {
+  async listCustodyOffers(sessionId?: string, options?: { page?: number; pageSize?: number }) {
     const [result, vpRequests, session] = await Promise.all([
-      this.offers().list(sessionId),
+      this.offers().list(sessionId, options),
       this.listCustodyVpForSession(sessionId),
       this.session(sessionId).catch(() => undefined),
     ]);
     const companyCredentialResolver = createCompanyCredentialResolver(this.gateway, this.store);
+    const unavailableOffers = [...(result.unavailableOffers ?? [])];
+    const offers: Array<Awaited<ReturnType<OrdersService['offerView']>>> = [];
+    let next = 0;
+    const workers = Array.from(
+      { length: Math.min(8, Math.max(1, result.offers.length)) },
+      async () => {
+        while (next < result.offers.length) {
+          const offer = result.offers[next++]!;
+          try {
+            offers.push(
+              await this.offerView(offer, {
+                companyCredentialResolver,
+                vpRequests,
+                actorRole: session?.role,
+              }),
+            );
+          } catch (error) {
+            unavailableOffers.push({
+              offerId: offer.offerId,
+              code: error instanceof OrdersError ? error.code : 'OFFER_UNAVAILABLE',
+              reason:
+                error instanceof OrdersError
+                  ? error.message
+                  : 'Custody request details are temporarily unavailable.',
+            });
+          }
+        }
+      },
+    );
+    await Promise.all(workers);
     return {
-      offers: await Promise.all(
-        result.offers.map((offer) =>
-          this.offerView(offer, {
-            companyCredentialResolver,
-            vpRequests,
-            actorRole: session?.role,
-          }),
-        ),
-      ),
+      offers: offers.sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
+      unavailableOffers,
+      ...('pagination' in result && result.pagination ? { pagination: result.pagination } : {}),
     };
   }
   async getCustodyOffer(sessionId: string | undefined, offerId: string) {
@@ -484,10 +483,7 @@ export class OrdersService {
     // Shared records were just loaded and hash-checked against the registry; reloading them
     // for their status repeated the same chain read, IPFS fetch and decryption.
     const sharedIds = new Set(sharedRecords.map((record) => record.requestId));
-    const localRecords = await this.repository.listEvidence().catch((error) => {
-      if (!sharedRecords.length) throw error;
-      return [];
-    });
+    const localRecords = shared ? [] : await this.repository.listEvidence();
     const records = new Map(localRecords.map((record) => [record.requestId, record]));
     for (const record of sharedRecords) records.set(record.requestId, record);
     // A request whose shared copy could not be loaded gets only that row: re-reading its local copy
@@ -697,12 +693,7 @@ export class OrdersService {
     this.displaySnapshots.invalidate();
     this.summaryReader?.invalidate();
     this.actionSnapshots.invalidate();
-    if (
-      input.action === 'product-order-select' ||
-      input.action === 'product-order-respond' ||
-      input.action === 'product-order-dispatch' ||
-      input.action === 'product-order-close'
-    )
+    if (input.action === 'product-order-dispatch' || input.action === 'product-order-close')
       return this.prepareProductDelivery(session, input, sessionId);
     if (Number(await this.optionalRead('delivery', 'custodyPolicy')) !== 1)
       throw new OrdersError(
@@ -722,76 +713,14 @@ export class OrdersService {
         400,
       );
     if (
-      ['arrange-delivery', 'warehouse-decision', 'shipment-return'].includes(input.action) &&
+      ['warehouse-decision', 'shipment-return'].includes(input.action) &&
       Number(await this.optionalRead('delivery', 'reviewPolicy')) !== 1
     )
       throw new OrdersError(
         'SHIPMENT_REVIEW_UPGRADE_REQUIRED',
         'Deploy the updated full suite to use custody acceptance and Supplier-arranged delivery.',
       );
-    if (input.action === 'arrange-from-custody') {
-      if (session.role !== CompanyRole.SUPPLIER)
-        throw new OrdersError(
-          'SUPPLIER_REQUIRED',
-          'Only the owning Supplier can select custody fulfilment.',
-          403,
-        );
-      const order = await this.gateway.read('orders', 'getOrder', [input.orderId]);
-      this.requireResourceOwner(order.seller, session.address);
-      if (Number(await this.optionalRead('delivery', 'fulfilmentPolicy')) !== 2)
-        throw new OrdersError(
-          'FULFILMENT_UPGRADE_REQUIRED',
-          'Deploy the two-mode delivery suite before selecting custody fulfilment.',
-        );
-      const [delivery, decision] = await Promise.all([
-        this.gateway.read('delivery', 'get', [input.orderId]),
-        this.gateway.read('orders', 'requestDecision', [input.orderId]),
-      ]);
-      if (
-        Number(delivery.stage) !== 1 ||
-        Number(decision.status) !== 1 ||
-        Number(order.status) !== 1 ||
-        Number(order.expiresAt) <= Date.now() / 1000
-      )
-        throw new OrdersError(
-          'FULFILMENT_SELECTION_CLOSED',
-          'Approve the request first, then choose fulfilment before assigning a carrier or reaching the deadline.',
-        );
-      const [stock, batchId] = await Promise.all([
-        this.gateway.read('delivery', 'getPosition', [input.positionId]),
-        this.gateway.read('orders', 'requestedBatch', [input.orderId]),
-      ]);
-      if (
-        !same(stock.position.supplier, session.address) ||
-        !same(stock.position.batchId, batchId) ||
-        BigInt(stock.available) < BigInt(order.requested)
-      )
-        throw new OrdersError(
-          'INSUFFICIENT_CUSTODY_STOCK',
-          'Select received, unreserved custody stock belonging to your company and this exact ingredient batch, sufficient for the full request.',
-        );
-      this.requireResourceOwner(
-        await this.gateway.read('orders', 'locationOwner', [input.receivingLocation]),
-        order.buyer,
-      );
-      method = 'arrangeFromCustody';
-      await this.ingredientCredentials?.attachmentReady?.(sessionId, input.orderId);
-      args = [input.orderId, input.positionId, input.receivingLocation];
-    } else if (input.action === 'arrange-delivery') {
-      if (session.role !== CompanyRole.SUPPLIER)
-        throw new OrdersError(
-          'SUPPLIER_REQUIRED',
-          'Only the Supplier can arrange this approved ingredient delivery.',
-          403,
-        );
-      method = 'arrangeDelivery';
-      this.requireResourceOwner(
-        (await this.gateway.read('orders', 'getOrder', [input.orderId])).seller,
-        session.address,
-      );
-      args = [input.orderId];
-      await this.ingredientCredentials?.attachmentReady?.(sessionId, input.orderId);
-    } else if (input.action === 'warehouse-decision') {
+    if (input.action === 'warehouse-decision') {
       if (session.role !== CompanyRole.DISTRIBUTOR)
         throw new OrdersError(
           'DISTRIBUTOR_REQUIRED',
@@ -879,13 +808,8 @@ export class OrdersService {
           (await this.gateway.read('delivery', 'getRoadShipment', [input.shipmentId])).recipient,
           session.address,
         );
-        if (input.vehicle) {
-          method = 'receiveRoadShipmentWithVehicle';
-          args = [key, input.shipmentId, input.quantity, input.occurredAt, input.vehicle];
-        } else {
-          method = 'receiveRoadShipment';
-          args = [key, input.shipmentId, input.quantity, input.occurredAt];
-        }
+        method = 'receiveRoadShipmentWithVehicle';
+        args = [key, input.shipmentId, input.quantity, input.occurredAt, input.vehicle ?? ''];
       } else {
         const shipment = await this.gateway.read('custody', 'getTransfer', [input.shipmentId]);
         if (!same(shipment.recipient, session.address) || shipment.quantity !== input.quantity)
@@ -1019,6 +943,7 @@ export class OrdersService {
       fromLocation: string;
       toLocation: string;
     },
+    requestDetails?: ChainRecord,
   ) {
     if (input.mode === 1)
       throw new OrdersError(
@@ -1027,12 +952,14 @@ export class OrdersService {
         400,
       );
     const batchId = await this.gateway.read('orders', 'requestedBatch', [input.orderId]);
-    const details = await this.readOptionalPrivateRecord({
-      cid: order.detailsCid,
-      contentHash: order.detailsHash,
-      id: input.orderId,
-      owner: order.buyer,
-    });
+    const details =
+      requestDetails ??
+      (await this.readOptionalPrivateRecord({
+        cid: order.detailsCid,
+        contentHash: order.detailsHash,
+        id: input.orderId,
+        owner: order.buyer,
+      }));
     if (details) {
       const source = details.custodySource as { distributor: string; location: string } | undefined;
       if (
@@ -1078,53 +1005,6 @@ export class OrdersService {
     }
     return [input.orderId, input.mode, input.distributor, input.fromLocation, input.toLocation];
   }
-  /**
-   * The seller's second transaction after approval, derived from chain and the stored request.
-   * Undefined when this order needs none. Simulation is impossible before the approval is mined.
-   */
-  private async releaseAfterApproval(
-    session: Awaited<ReturnType<OrdersService['session']>>,
-    orderId: string,
-    order: ChainRecord,
-  ) {
-    if (
-      session.role === CompanyRole.SUPPLIER &&
-      Number(await this.optionalRead('delivery', 'reviewPolicy')) === 1
-    ) {
-      const custody = await this.gateway.read('delivery', 'custodyOrders', [orderId]);
-      if (
-        BigInt(custody.quantity ?? 0) === 0n ||
-        (await this.gateway.read('delivery', 'deliveryArranged', [orderId]))
-      )
-        return undefined;
-      return this.gateway.encode('delivery', 'arrangeDelivery', [orderId]);
-    }
-    if (
-      session.role !== CompanyRole.MANUFACTURER ||
-      Number(await this.optionalRead('custody', 'productDeliveryPolicy')) !== 1 ||
-      Number((await this.gateway.read('productDelivery', 'get', [orderId])).mode) > 0
-    )
-      return undefined;
-    const details = await this.readOptionalPrivateRecord({
-      cid: order.detailsCid,
-      contentHash: order.detailsHash,
-      id: orderId,
-      owner: order.buyer,
-    });
-    const source = details?.custodySource as
-      { distributor?: string; location?: string } | undefined;
-    const toLocation = details?.receivingLocation;
-    if (!source?.distributor || !source.location || typeof toLocation !== 'string')
-      return undefined;
-    const args = await this.productSelectArgs(session.address, order, {
-      orderId,
-      mode: 2,
-      distributor: source.distributor,
-      fromLocation: source.location,
-      toLocation,
-    });
-    return this.gateway.encode('productDelivery', 'select', args);
-  }
   private async prepareProductDelivery(
     session: Awaited<ReturnType<OrdersService['session']>>,
     input: LogisticsAction,
@@ -1153,26 +1033,7 @@ export class OrdersService {
     let method: string,
       args: unknown[],
       resultId = input.orderId;
-    if (input.action === 'product-order-select') {
-      if (!isManufacturer)
-        throw new OrdersError(
-          'MANUFACTURER_REQUIRED',
-          'Only this product Manufacturer selects fulfilment.',
-          403,
-        );
-      method = 'select';
-      await this.productCredentials?.attachmentReady?.(sessionId, input.orderId);
-      args = await this.productSelectArgs(session.address, order, input);
-    } else if (input.action === 'product-order-respond') {
-      if (!isCarrier)
-        throw new OrdersError(
-          'DISTRIBUTOR_REQUIRED',
-          'Only the assigned Distributor may respond.',
-          403,
-        );
-      method = 'respond';
-      args = [input.orderId, input.accept];
-    } else if (input.action === 'product-order-close') {
+    if (input.action === 'product-order-close') {
       method = 'close';
       args = [input.orderId];
     } else if (input.action === 'product-order-dispatch') {
@@ -1182,12 +1043,12 @@ export class OrdersService {
           'Only the assigned Distributor may dispatch.',
           403,
         );
-      if (Number(delivery.stage) !== 3)
+      if (Number(delivery.mode) !== 2 || Number(delivery.stage) !== 3)
         throw new OrdersError(
           'PRODUCT_DELIVERY_NOT_READY',
-          'Accept the direct carrier request, or wait for Manufacturer custody arrangement.',
+          'Wait for confirmed Manufacturer approval and custody reservation.',
         );
-      // Covers both modes: ProductDelivery.dispatch is the only path into custody dispatch.
+      // ProductDelivery dispatch consumes the stock reserved by seller approval.
       const credential = await this.productCredentials?.dispatchState(input.orderId, {
         seller: order.seller,
         buyer: order.buyer,
@@ -1201,28 +1062,6 @@ export class OrdersService {
               ? 'The administrator revoked a Product Credential for this order, so it cannot be dispatched.'
               : 'The Manufacturer must register a valid Product Credential before this order can be dispatched.',
         );
-      if (Number(delivery.mode) === 1) {
-        try {
-          decodeShipmentQr(input.qrPayload ?? '', {
-            shipmentId: input.orderId,
-            kind: 'product',
-            chainId: this.gateway.chainId,
-            ordersAddress: this.gateway.address,
-            publicAppUrl: process.env.VITE_PUBLIC_APP_URL ?? '',
-          });
-        } catch {
-          throw new OrdersError(
-            'SHIPMENT_QR_INVALID',
-            'Scan the exact approved product-order label before confirming physical pickup.',
-            400,
-          );
-        }
-        if (!(await this.pickupPlan(sessionId, input.orderId)).plan)
-          throw new OrdersError(
-            'PICKUP_PLAN_REQUIRED',
-            'Arrange a pickup time before recording physical collection.',
-          );
-      }
       if (input.occurredAt > Date.now() / 1000 || input.expectedAt <= Date.now() / 1000)
         throw new OrdersError(
           'INVALID_EVENT_TIME',
@@ -1488,13 +1327,38 @@ export class OrdersService {
     private flow?: ProductionFlowService,
     private messaging?: DidCommService,
     private directory?: StakeholderDirectory,
-    private ingredientRecords?: IngredientBatchWorkflowRepository,
-    private applicationMetadata?: ApplicationMetadataRepository,
+    private initialLocation?: (
+      wallet: string,
+    ) => Promise<{ name: string; address: string } | undefined>,
     private applicationLogos?: ApplicationLogoSource,
     private productCredentials?: ProductCredentialReader,
     private ingredientCredentials?: ProductCredentialReader,
     private custodyCredentialVp?: CustodyCredentialVpService,
-  ) {}
+  ) {
+    onEventIndexUpdate((update) => {
+      if (update.kind === 'reset') {
+        this.displaySnapshots.invalidate();
+        this.actionSnapshots.invalidate();
+        return;
+      }
+      if (update.kind !== 'scan' || update.logs.length === 0) return;
+      const { addresses } = extractLogIdentifiers(update.logs);
+      if (addresses.size === 0) {
+        this.displaySnapshots.invalidate();
+        this.actionSnapshots.invalidate();
+        return;
+      }
+      const matchesAddress = (key: string) => {
+        const lower = key.toLowerCase();
+        for (const address of addresses) {
+          if (lower.includes(address)) return true;
+        }
+        return false;
+      };
+      this.displaySnapshots.invalidate(matchesAddress);
+      this.actionSnapshots.invalidate(matchesAddress);
+    });
+  }
   private requireCustodyCredentialVp() {
     if (!this.custodyCredentialVp) {
       throw new CustodyCredentialVpError(
@@ -1662,68 +1526,34 @@ export class OrdersService {
       );
     return result;
   }
-  private locationLabelKey(location: string) {
-    return id(
-      `location-label:${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${location.toLowerCase()}`,
-    );
+  private async locationDetails(location: string, owner: string) {
+    const [contentHash, cid] = await Promise.all([
+      this.gateway.read('orders', 'locationDetailsHash', [location]),
+      this.gateway.read('orders', 'locationDetailsCid', [location]),
+    ]);
+    const value = await this.readOptionalPrivateRecord({ id: location, owner, contentHash, cid });
+    if (
+      value &&
+      (typeof value.label !== 'string' ||
+        !value.label.trim() ||
+        (value.address !== undefined && typeof value.address !== 'string'))
+    )
+      throw new OrdersError(
+        'PROFILE_UNAVAILABLE',
+        'The confirmed location details have an invalid format.',
+        503,
+      );
+    return {
+      contentHash: String(contentHash),
+      label: value?.label as string | undefined,
+      address: value?.address as string | undefined,
+    };
   }
   private async locationAlias(location: string, owner: string) {
-    const record = await this.repository.findPrivate('products', this.locationLabelKey(location));
-    if (record && same(record.owner, owner)) {
-      const serialized = await this.store.decrypt(record.payload);
-      if (!same(record.contentHash, `0x${createHash('sha256').update(serialized).digest('hex')}`))
-        throw new OrdersError(
-          'PROFILE_UNAVAILABLE',
-          'Location display metadata could not be checked.',
-          503,
-        );
-      return (JSON.parse(serialized) as { label: string; address?: string }).label;
-    }
-    const event = (await this.gateway.events('orders', 'LocationRegistered')).find(
-      (entry) => same(entry.location, location) && same(entry.company, owner),
-    );
-    if (!event) return undefined;
-    const details = await this.readOptionalPrivateRecord({
-      cid: event.detailsCid,
-      contentHash: event.detailsHash,
-      id: location,
-      owner,
-    });
-    return typeof details?.label === 'string' ? details.label : undefined;
+    return (await this.locationDetails(location, owner)).label;
   }
-  private async locationAddress(location: string, owner: string, detailsHash?: string) {
-    const alias = await this.repository.findPrivate('products', this.locationLabelKey(location));
-    const original = detailsHash
-      ? await this.repository.findPrivate('products', location)
-      : undefined;
-    for (const record of [alias, original]) {
-      if (
-        !record ||
-        !same(record.owner, owner) ||
-        (record === original && (!detailsHash || !same(record.contentHash, detailsHash)))
-      )
-        continue;
-      const text = await this.store.decrypt(record.payload);
-      if (!same(record.contentHash, '0x' + createHash('sha256').update(text).digest('hex')))
-        throw new OrdersError('PROFILE_UNAVAILABLE', 'Location details could not be checked.', 503);
-      const data = JSON.parse(text);
-      if (typeof data.address === 'string') return data.address;
-    }
-    if (detailsHash) {
-      const event = (await this.gateway.events('orders', 'LocationRegistered')).find(
-        (entry) => same(entry.location, location) && same(entry.company, owner),
-      );
-      if (event) {
-        const data = await this.readOptionalPrivateRecord({
-          cid: event.detailsCid,
-          contentHash: event.detailsHash,
-          id: location,
-          owner,
-        });
-        if (typeof data?.address === 'string') return data.address;
-      }
-    }
-    return undefined;
+  private async locationAddress(location: string, owner: string) {
+    return (await this.locationDetails(location, owner)).address;
   }
   async confirmedOrder(sessionId: string | undefined, orderId: string, transactionHash?: string) {
     const session = await this.session(sessionId);
@@ -1774,40 +1604,25 @@ export class OrdersService {
         });
         const registeredLabel =
           typeof details?.label === 'string' ? details.label : 'Registered location';
+        const latest = await this.locationDetails(event.location, session.address);
         const warehouse = custodyEnabled
           ? await this.gateway.read('delivery', 'warehouses', [event.location])
           : undefined;
         return {
           location: event.location,
           registeredLabel,
-          address: await this.locationAddress(event.location, session.address, event.detailsHash),
-          label: (await this.locationAlias(event.location, session.address)) ?? registeredLabel,
+          contentHash: latest.contentHash,
+          address: latest.address,
+          label: latest.label ?? registeredLabel,
           warehouse: same(warehouse?.distributor, session.address),
         };
       }),
     );
     let initialLocationName: string | undefined;
     let initialLocationAddress: string | undefined;
-    if (this.applicationMetadata)
-      for (const event of await this.gateway.events('stakeholders', 'ApplicationSubmitted')) {
-        if (!same(event.applicant, session.address)) continue;
-        const applicationId = event.applicationId;
-        const application = await this.gateway.read('stakeholders', 'getApplication', [
-          applicationId,
-        ]);
-        const metadata = await this.applicationMetadata.find(applicationId);
-        if (
-          same(application.applicant, session.address) &&
-          metadata &&
-          same(metadata.profileHash, application.profileHash)
-        ) {
-          initialLocationName = metadata.initialLocationName;
-          if (metadata.initialLocationDetails)
-            initialLocationAddress = JSON.parse(
-              await this.store.decrypt(metadata.initialLocationDetails.payload),
-            ).address;
-        }
-      }
+    const initial = await this.initialLocation?.(session.address);
+    initialLocationName = initial?.name;
+    initialLocationAddress = initial?.address;
     return {
       wallet: session.address,
       role: session.role,
@@ -1913,19 +1728,7 @@ export class OrdersService {
         'Warehouse registration does not match this company or deployment.',
         409,
       );
-    const aliasRecord = await this.repository.findPrivate(
-      'products',
-      this.locationLabelKey(location),
-    );
-    const alias =
-      aliasRecord && same(aliasRecord.owner, session.address)
-        ? await this.readPrivateRecord({
-            id: aliasRecord.id,
-            owner: session.address,
-            contentHash: aliasRecord.contentHash,
-            cid: aliasRecord.cid,
-          })
-        : undefined;
+    const latest = await this.locationDetails(location, session.address);
     this.displaySnapshots.invalidate();
     this.summaryReader?.invalidate();
     this.actionSnapshots.invalidate();
@@ -1936,13 +1739,10 @@ export class OrdersService {
       location: {
         location,
         registeredLabel,
-        label: typeof alias?.label === 'string' ? alias.label : registeredLabel,
+        contentHash: latest.contentHash,
+        label: latest.label ?? registeredLabel,
         address:
-          typeof alias?.address === 'string'
-            ? alias.address
-            : typeof details?.address === 'string'
-              ? details.address
-              : undefined,
+          latest.address ?? (typeof details?.address === 'string' ? details.address : undefined),
         warehouse,
       },
     };
@@ -1951,7 +1751,8 @@ export class OrdersService {
     sessionId: string | undefined,
     location: string,
     label: string,
-    address?: string,
+    address: string | undefined,
+    expectedHash: string,
   ) {
     if (address !== undefined) {
       address = address.trim();
@@ -1973,117 +1774,47 @@ export class OrdersService {
       await this.gateway.read('orders', 'locationOwner', [location]),
       session.address,
     );
-    const event = (await this.gateway.events('orders', 'LocationRegistered')).find(
-      (e) => same(e.location, location) && same(e.company, session.address),
-    );
-    const savedAddress =
-      address ?? (await this.locationAddress(location, session.address, event?.detailsHash));
-    await this.replacePresentationRecord(this.locationLabelKey(location), session.address, {
+    const current = await this.locationDetails(location, session.address);
+    const value = {
       label,
-      ...(savedAddress ? { address: savedAddress } : {}),
-    });
-    return {
-      location,
-      label,
-      address: savedAddress,
-      source: 'Company profile location details',
+      ...((address ?? current.address) ? { address: address ?? current.address } : {}),
     };
-  }
-  private pickupKey(referenceId: string, distributor: string) {
-    return id(
-      `pickup:${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${referenceId.toLowerCase()}:${distributor.toLowerCase()}`,
-    );
-  }
-  async pickupPlan(
-    sessionId: string | undefined,
-    referenceId: string,
-    input?: { pickupAt: number },
-  ) {
-    const session = await this.session(sessionId);
-    const { order, delivery, contract } = await this.deliveryReference(
-      referenceId,
-      session.address,
-    );
-    if (contract === 'custody-offer')
-      throw new OrdersError('USE_CUSTODY_PICKUP', 'Arrange this pickup from the custody request.');
-    if (
-      ![order.seller, order.buyer, delivery.distributor].some((wallet) =>
-        same(wallet, session.address),
-      )
-    )
-      throw new OrdersError(
-        'PICKUP_NOT_FOUND',
-        'This pickup is not available to your company.',
-        404,
-      );
-    const originBlockHash = (await this.gateway.events('orders', 'OrderRequested')).find((event) =>
-      same(event.orderId, referenceId),
-    )?.blockHash;
-    const binding = {
-      referenceId: referenceId.toLowerCase(),
-      distributor: delivery.distributor?.toLowerCase(),
-      seller: order.seller.toLowerCase(),
-      buyer: order.buyer.toLowerCase(),
-      batchId: delivery.batchId ?? order.requestedBatch ?? order.proposedBatch,
-      expiresAt: Number(order.expiresAt),
-      mode: Number(delivery.mode ?? 1),
-      contract,
-      originBlockHash,
-    };
-    const key = this.pickupKey(referenceId, delivery.distributor ?? ZeroAddress);
-    if (input) {
-      if (
-        session.role !== CompanyRole.DISTRIBUTOR ||
-        !same(session.address, delivery.distributor) ||
-        Number(delivery.stage) !== 3 ||
-        (contract === 'productDelivery' && Number(delivery.mode) !== 1)
-      )
-        throw new OrdersError(
-          'PICKUP_NOT_READY',
-          'Only the accepted direct-delivery Distributor can arrange pickup before dispatch.',
-        );
-      if (input.pickupAt <= Date.now() / 1000 || input.pickupAt >= Number(order.expiresAt))
-        throw new OrdersError(
-          'PICKUP_TIME_INVALID',
-          'Choose a future pickup time before this request expires.',
-          400,
-        );
-      await this.replacePresentationRecord(key, session.address, {
-        ...binding,
-        pickupAt: input.pickupAt,
-        arrangedAt: new Date().toISOString(),
-      });
+    const contentHash = `0x${createHash('sha256')
+      .update(JSON.stringify(this.bindPrivateValue(location, session.address, value)))
+      .digest('hex')}`;
+    if (same(current.contentHash, contentHash)) {
+      this.displaySnapshots.invalidate();
+      this.summaryReader?.invalidate();
+      this.actionSnapshots.invalidate();
+      return { actorWallet: session.address, state: 'COMPLETE' as const, location, ...value };
     }
-    const record = await this.repository.findPrivate('products', key);
-    if (!record || !same(record.owner, delivery.distributor)) return { plan: null };
-    const serialized = await this.store.decrypt(record.payload);
-    if (!same(record.contentHash, `0x${createHash('sha256').update(serialized).digest('hex')}`))
+    if (!same(current.contentHash, expectedHash))
       throw new OrdersError(
-        'PICKUP_UNAVAILABLE',
-        'Pickup planning data could not be checked.',
-        503,
+        'LOCATION_DETAILS_CHANGED',
+        'The location changed. Reload its details before saving.',
+        409,
       );
-    const plan = JSON.parse(serialized);
-    if (Object.entries(binding).some(([key, value]) => plan[key] !== value)) return { plan: null };
+    const record = await this.privateRecord(location, session.address, value);
     return {
-      plan: { pickupAt: plan.pickupAt, arrangedAt: plan.arrangedAt, distributor: plan.distributor },
+      actorWallet: session.address,
+      state: 'TRANSACTION_REQUIRED' as const,
+      location,
+      ...value,
+      transaction: await this.gateway.prepare(session.address, 'orders', 'updateLocation', [
+        location,
+        current.contentHash,
+        record.contentHash,
+        record.cid,
+      ]),
     };
   }
   private async discoverBatch(kind: number, batchId: string, batch: ChainRecord) {
     let metadata: ChainRecord = {};
     if (kind === 1) {
-      const record = await this.ingredientRecords?.find(batchId);
-      const localMatches =
-        record &&
-        same(record.supplierWallet, batch.supplier) &&
-        same(record.metadataHash, batch.metadataHash) &&
-        record.encryptedCid === batch.encryptedCid;
-      if (localMatches || batch.encryptedCid) {
+      if (batch.encryptedCid) {
         let envelope;
         try {
-          const serialized = localMatches
-            ? await this.store.decrypt(record.encryptedPayload)
-            : await this.store.retrieveAndDecrypt?.(batch.encryptedCid);
+          const serialized = await this.store.retrieveAndDecrypt?.(batch.encryptedCid);
           if (!serialized) throw new Error('Encrypted content unavailable');
           envelope = JSON.parse(serialized);
         } catch (error) {
@@ -2127,18 +1858,10 @@ export class OrdersService {
         metadata = envelope.metadata;
       }
     } else {
-      const record = await this.repository.findPrivate('products', batchId);
-      const localMatches =
-        record &&
-        same(record.owner, batch.manufacturer) &&
-        same(record.contentHash, batch.metadataHash) &&
-        record.cid === batch.publicCid;
-      if (localMatches || batch.publicCid) {
+      if (batch.publicCid) {
         let serialized: string;
         try {
-          const recovered = localMatches
-            ? await this.store.decrypt(record.payload)
-            : await this.store.retrieveAndDecrypt?.(batch.publicCid);
+          const recovered = await this.store.retrieveAndDecrypt?.(batch.publicCid);
           if (!recovered) throw new Error('Encrypted content unavailable');
           serialized = recovered;
           metadata = JSON.parse(serialized);
@@ -2546,7 +2269,7 @@ export class OrdersService {
       owner: actor,
       contentHash,
       cid: encrypted.cid,
-      payload: encrypted.payload,
+      ...(this.store.retrieveAndDecrypt ? {} : { payload: encrypted.payload }),
     };
     await this.repository.savePrivate('products', record);
     return record;
@@ -2573,41 +2296,27 @@ export class OrdersService {
     owner?: string;
   }) {
     if (!input.contentHash || same(input.contentHash, ZeroHash)) return undefined;
-    const local = await this.repository.findPrivate('products', input.id);
+    if (!input.cid || !this.store.retrieveAndDecrypt)
+      throw new OrdersError(
+        'LEGACY_RECORD_NOT_MIGRATED',
+        'This record needs a confirmed encrypted content reference. Check the configured deployment.',
+        409,
+      );
     let serialized: string;
-    let localRecord = false;
-    if (
-      local &&
-      same(local.contentHash, input.contentHash) &&
-      (!input.owner || same(local.owner, input.owner)) &&
-      (!input.cid || local.cid === input.cid)
-    ) {
-      serialized = await this.store.decrypt(local.payload);
-      localRecord = true;
-    } else {
-      if (!input.cid || !this.store.retrieveAndDecrypt)
-        throw new OrdersError(
-          'LEGACY_RECORD_NOT_MIGRATED',
-          'This confirmed record has not been migrated to discoverable encrypted storage.',
-          409,
-        );
-      try {
-        serialized = await this.store.retrieveAndDecrypt(input.cid);
-      } catch (error) {
-        await this.store.invalidateEnvelope?.(input.cid);
-        throw new OrdersError(
-          'ENCRYPTED_RECORD_UNAVAILABLE',
-          error instanceof CredentialRetrievalError
-            ? error.message
-            : 'The encrypted record could not be downloaded or decrypted.',
-          503,
-        );
-      }
+    try {
+      serialized = await this.store.retrieveAndDecrypt(input.cid);
+    } catch (error) {
+      await this.store.invalidateEnvelope?.(input.cid);
+      throw new OrdersError(
+        'ENCRYPTED_RECORD_UNAVAILABLE',
+        error instanceof CredentialRetrievalError
+          ? error.message
+          : 'The encrypted record could not be downloaded or decrypted.',
+        503,
+      );
     }
     const calculated = `0x${createHash('sha256').update(serialized).digest('hex')}`;
-    const value = JSON.parse(serialized) as Record<string, unknown>;
-    const binding = value.tracechainBinding as Record<string, unknown> | undefined;
-    if ((!localRecord || binding) && !same(calculated, input.contentHash)) {
+    if (!same(calculated, input.contentHash)) {
       if (input.cid) await this.store.invalidateEnvelope?.(input.cid);
       throw new OrdersError(
         'ENCRYPTED_RECORD_INTEGRITY_MISMATCH',
@@ -2615,8 +2324,23 @@ export class OrdersService {
         409,
       );
     }
+    let value: Record<string, unknown>;
+    try {
+      value = JSON.parse(serialized);
+      if (!value || typeof value !== 'object' || Array.isArray(value))
+        throw new Error('Invalid content');
+    } catch {
+      await this.store.invalidateEnvelope?.(input.cid);
+      throw new OrdersError(
+        'ENCRYPTED_RECORD_INVALID',
+        'The confirmed encrypted record has an invalid format.',
+        409,
+      );
+    }
+    const binding = value.tracechainBinding as Record<string, unknown> | undefined;
     if (binding) {
       if (
+        binding.version !== 1 ||
         Number(binding.chainId) !== this.gateway.chainId ||
         String(binding.contractAddress).toLowerCase() !== this.gateway.address.toLowerCase() ||
         String(binding.recordId).toLowerCase() !== input.id.toLowerCase() ||
@@ -2629,7 +2353,7 @@ export class OrdersService {
           409,
         );
       }
-    } else if (!localRecord) {
+    } else {
       throw new OrdersError(
         'LEGACY_RECORD_NOT_MIGRATED',
         'This legacy record must be migrated before another API can trust it.',
@@ -2826,14 +2550,17 @@ export class OrdersService {
         403,
       );
     const image = validateImage(input);
-    const record = await this.privateRecord(
-      mediaKey('company', session.address),
-      session.address,
-      image,
-    );
     const current = await this.gateway.read('stakeholders', 'getCompanyBranding', [
       session.address,
     ]);
+
+    const key = mediaKey('company', session.address);
+    const contentHash = `0x${createHash('sha256')
+      .update(JSON.stringify(this.bindPrivateValue(key, session.address, image)))
+      .digest('hex')}`;
+    const record = same(current.contentHash, contentHash)
+      ? { contentHash, cid: current.encryptedCid }
+      : await this.privateRecord(key, session.address, image);
     return {
       actorWallet: session.address,
       branding: {
@@ -2849,6 +2576,7 @@ export class OrdersService {
       transaction: same(current.contentHash, record.contentHash)
         ? undefined
         : await this.gateway.prepare(session.address, 'stakeholders', 'updateCompanyBranding', [
+            current.contentHash,
             record.contentHash,
             record.cid,
           ]),
@@ -2914,23 +2642,18 @@ export class OrdersService {
 
   private async readOrganisation(owner: string) {
     const key = this.organisationKey(owner);
-    const record = await this.repository.findPrivate('products', key);
-    if (!record)
+    const reference = await this.gateway.read('stakeholders', 'getCompanyBranding', [owner]);
+    if (same(reference.contentHash, ZeroHash))
       return {
+        contentHash: ZeroHash,
         displayName: 'TraceChain Authority',
         logo: undefined as StoredCatalogueImage | undefined,
       };
-    if (!same(record.owner, owner))
-      throw new OrdersError(
-        'PRESENTATION_OWNER_REQUIRED',
-        'Organisation profile ownership could not be verified.',
-        403,
-      );
     const value = await this.readPrivateRecord({
       id: key,
       owner,
-      contentHash: record.contentHash,
-      cid: record.cid,
+      contentHash: reference.contentHash,
+      cid: reference.encryptedCid,
     });
     if (
       !value?.tracechainBinding ||
@@ -2944,6 +2667,7 @@ export class OrdersService {
       );
     const image = value.logo ? decodeStoredCatalogueImage(value.logo) : undefined;
     return {
+      contentHash: reference.contentHash as string,
       displayName: value.displayName,
       logo: image
         ? {
@@ -2959,10 +2683,11 @@ export class OrdersService {
 
   private organisationBranding(
     owner: string,
-    profile: { displayName: string; logo?: StoredCatalogueImage },
+    profile: { contentHash: string; displayName: string; logo?: StoredCatalogueImage },
   ) {
     return {
       actorWallet: owner,
+      contentHash: profile.contentHash,
       branding: {
         companyName: profile.displayName,
         logoPath: profile.logo ? '/organisation/logo' : undefined,
@@ -2986,8 +2711,28 @@ export class OrdersService {
       displayName: parsed.displayName,
       logo: parsed.logo === null ? undefined : (selected ?? current.logo),
     };
-    await this.replacePresentationRecord(this.organisationKey(owner), owner, profile);
-    return this.organisationBranding(owner, profile);
+    const key = this.organisationKey(owner);
+    const contentHash = `0x${createHash('sha256')
+      .update(JSON.stringify(this.bindPrivateValue(key, owner, profile)))
+      .digest('hex')}`;
+    if (same(current.contentHash, contentHash))
+      return { actorWallet: owner, state: 'COMPLETE' as const };
+    if (!same(parsed.expectedHash, current.contentHash))
+      throw new OrdersError(
+        'ORGANISATION_PROFILE_CHANGED',
+        'The profile changed. Reload before saving your edit.',
+        409,
+      );
+    const record = await this.privateRecord(key, owner, profile);
+    return {
+      actorWallet: owner,
+      state: 'TRANSACTION_REQUIRED' as const,
+      transaction: await this.gateway.prepare(owner, 'stakeholders', 'updateCompanyBranding', [
+        current.contentHash,
+        record.contentHash,
+        record.cid,
+      ]),
+    };
   }
 
   async organisationLogo(sessionId: string | undefined) {
@@ -3111,17 +2856,7 @@ export class OrdersService {
     }
     if (!applicationId) return undefined;
     // Only the approved application's logo remains; an unanchored upload is never shown.
-    const approved = await this.applicationLogos?.read(applicationId, wallet);
-    if (approved) return approved;
-    const record = await this.pendingCompanyLogoRecord(applicationId, wallet);
-    if (!record) return undefined;
-    const stored = await this.decodeCompanyLogo(record, true);
-    return {
-      bytes: stored.bytes,
-      contentHash: record.contentHash,
-      fileName: `company-${createHash('sha256').update(wallet.toLowerCase()).digest('hex').slice(0, 16)}.${extensionFor(stored.mimeType)}`,
-      mimeType: stored.mimeType,
-    };
+    return this.applicationLogos?.read(applicationId, wallet);
   }
 
   private async hasCompanyLogo(wallet: string, applicationId?: string) {
@@ -3133,7 +2868,10 @@ export class OrdersService {
     pending = false,
   ) {
     if (!record) throw new OrdersError('MEDIA_NOT_FOUND', 'Company logo was not found.', 404);
-    const stored = JSON.parse(await this.store.decrypt(record.payload));
+    const serialized = record.payload
+      ? await this.store.decrypt(record.payload)
+      : await this.store.retrieveAndDecrypt!(record.cid);
+    const stored = JSON.parse(serialized);
     const image = pending || stored?.image ? stored.image : stored;
     return decodeStoredCatalogueImage(image);
   }
@@ -3364,24 +3102,14 @@ export class OrdersService {
       inventoryOnly || catalogueOnly ? [] : this.gateway.events('custody', 'InventoryInitialized'),
     ]);
     // Deployment policy flags are independent reads; fetch them together.
-    const [
-      approvedPolicy,
-      ingredientPolicy,
-      custodyPolicy,
-      reviewPolicy,
-      fulfilmentPolicy,
-      productPolicy,
-    ] = await Promise.all([
-      this.optionalRead('orders', 'approvedReceiptPolicy'),
-      this.optionalRead('orders', 'ingredientDeliveryPolicy'),
+    const [custodyPolicy, reviewPolicy, fulfilmentPolicy, productPolicy] = await Promise.all([
       this.optionalRead('delivery', 'custodyPolicy'),
       inventoryOnly ? undefined : this.optionalRead('delivery', 'reviewPolicy'),
       inventoryOnly ? undefined : this.optionalRead('delivery', 'fulfilmentPolicy'),
       inventoryOnly ? undefined : this.optionalRead('custody', 'productDeliveryPolicy'),
     ]);
-    const approvedReceiptsSupported = Number(approvedPolicy) === 1;
-    const ingredientDeliverySupported = Number(ingredientPolicy) === 1;
-    const warehouseSupported = ingredientDeliverySupported && Number(custodyPolicy) === 1;
+    const warehouseSupported = Number(custodyPolicy) === 1;
+    const ingredientDeliverySupported = warehouseSupported;
     const shipmentReviewSupported =
       !inventoryOnly && warehouseSupported && Number(reviewPolicy) === 1;
     const fulfilmentSupported =
@@ -3443,9 +3171,7 @@ export class OrdersService {
             )
               return undefined;
           }
-          const requested = approvedReceiptsSupported
-            ? await this.optionalRead('orders', 'requestedBatch', [event.orderId])
-            : undefined;
+          const requested = await this.optionalRead('orders', 'requestedBatch', [event.orderId]);
           return {
             orderId: event.orderId as string,
             order,
@@ -3701,12 +3427,8 @@ export class OrdersService {
                 ? this.gateway.read('delivery', 'custodyOrders', [event.orderId])
                 : undefined,
               this.optionalRead('orders', 'requestOnly', [event.orderId]),
-              approvedReceiptsSupported
-                ? this.gateway.read('orders', 'requestedBatch', [event.orderId])
-                : undefined,
-              approvedReceiptsSupported
-                ? this.gateway.read('orders', 'approvedReceivedQuantity', [event.orderId])
-                : undefined,
+              this.gateway.read('orders', 'requestedBatch', [event.orderId]),
+              this.gateway.read('orders', 'approvedReceivedQuantity', [event.orderId]),
               this.optionalRead('orders', 'requestDecision', [event.orderId]),
               ingredientDeliverySupported
                 ? this.gateway.read('delivery', 'get', [event.orderId])
@@ -3933,12 +3655,8 @@ export class OrdersService {
             : this.gateway.read('orders', 'getOrderEvidence', [event.orderId]),
           focusedEntry && 'requestedBatch' in focusedEntry
             ? Promise.resolve(focusedEntry.requestedBatch)
-            : approvedReceiptsSupported
-              ? this.gateway.read('orders', 'requestedBatch', [event.orderId])
-              : undefined,
-          approvedReceiptsSupported
-            ? this.gateway.read('orders', 'approvedReceivedQuantity', [event.orderId])
-            : undefined,
+            : this.gateway.read('orders', 'requestedBatch', [event.orderId]),
+          this.gateway.read('orders', 'approvedReceivedQuantity', [event.orderId]),
           this.optionalRead('orders', 'requestOnly', [event.orderId]),
           custodyPosition && shipmentReviewSupported
             ? this.gateway.read('delivery', 'deliveryArranged', [event.orderId])
@@ -4046,16 +3764,13 @@ export class OrdersService {
           id: location.location,
           owner: location.company,
         });
-        const label = locationDetails?.label ?? 'Location label unavailable';
+        const latest = await this.locationDetails(location.location, location.company);
         return {
           location: location.location,
           company: location.company,
-          address: await this.locationAddress(
-            location.location,
-            location.company,
-            location.detailsHash,
-          ),
-          label: (await this.locationAlias(location.location, location.company)) ?? label,
+          contentHash: latest.contentHash,
+          address: latest.address,
+          label: latest.label ?? locationDetails?.label ?? 'Location label unavailable',
         };
       }),
     );
@@ -4121,55 +3836,112 @@ export class OrdersService {
       }
       return pending;
     };
-    const storedOffers = await this.loadStoredCustodyOffers();
-    const derivedOfferShipmentIds = (offer: CustodyOffer) => {
-      if (offer.shipmentId) return [offer.shipmentId];
-      const opId = offer.dispatchOperationId ?? offer.operationId;
-      const addresses = [
-        this.gateway.address,
-        offer.ordersAddress,
-        this.gateway.address.toLowerCase(),
-      ].filter((value): value is string => !!value);
-      return [...new Set(addresses)].map((address) =>
-        id(`logistics:${this.gateway.chainId}:${address}:${offer.sender.toLowerCase()}:${opId}`),
-      );
+    const custodyOffersEnabled = Boolean(this.gateway.hasContract?.('custodyOffers'));
+    const offerByShipmentCache = new Map<string, Promise<Partial<CustodyOffer> | undefined>>();
+    const offerByShipmentId = (shipmentId?: string): Promise<Partial<CustodyOffer> | undefined> => {
+      if (!custodyOffersEnabled || !shipmentId || same(shipmentId, ZeroHash)) {
+        return Promise.resolve(undefined);
+      }
+      const key = shipmentId.toLowerCase();
+      let pending = offerByShipmentCache.get(key);
+      if (!pending) {
+        pending = (async (): Promise<Partial<CustodyOffer> | undefined> => {
+          const offerId = await this.optionalRead('custodyOffers', 'shipmentToOffer', [shipmentId]);
+          if (typeof offerId !== 'string' || !offerId || same(offerId, ZeroHash)) {
+            return undefined;
+          }
+          const onChainOffer = await this.optionalRead('custodyOffers', 'getOffer', [offerId]);
+          const encryptedCid =
+            typeof onChainOffer?.encryptedCid === 'string' ? onChainOffer.encryptedCid : '';
+          if (!encryptedCid || !this.store.retrieveAndDecrypt) {
+            return { offerId };
+          }
+          try {
+            const serialized = await this.store.retrieveAndDecrypt(encryptedCid);
+            if (
+              typeof onChainOffer?.detailsHash === 'string' &&
+              !same(
+                onChainOffer.detailsHash,
+                `0x${createHash('sha256').update(serialized).digest('hex')}`,
+              )
+            ) {
+              return { offerId };
+            }
+            const parsed = JSON.parse(serialized) as Partial<CustodyOffer>;
+            if (
+              (parsed.offerId && !same(parsed.offerId, offerId)) ||
+              (parsed.sender &&
+                typeof onChainOffer?.sender === 'string' &&
+                !same(parsed.sender, onChainOffer.sender)) ||
+              (parsed.distributor &&
+                typeof onChainOffer?.distributor === 'string' &&
+                !same(parsed.distributor, onChainOffer.distributor))
+            ) {
+              return { offerId };
+            }
+            return {
+              ...parsed,
+              offerId,
+              sender:
+                typeof onChainOffer?.sender === 'string' ? onChainOffer.sender : parsed.sender,
+              distributor:
+                typeof onChainOffer?.distributor === 'string'
+                  ? onChainOffer.distributor
+                  : parsed.distributor,
+            };
+          } catch {
+            // Optional offer fallback must not fail the current shipment view if an offer pin is unavailable.
+            return { offerId };
+          }
+        })();
+        offerByShipmentCache.set(key, pending);
+      }
+      return pending;
     };
-    const inboundTransferCache = new Map<string, Promise<ChainRecord | undefined>>();
-    const inboundTransferFor = (ref: {
+    const transferLocationCache = new Map<string, Promise<string | undefined>>();
+    const transferReceivingLocation = (transferId: string) => {
+      const key = transferId.toLowerCase();
+      let pending = transferLocationCache.get(key);
+      if (!pending) {
+        pending = Promise.resolve(this.optionalRead('custody', 'receivingLocation', [transferId]))
+          .then((loc) => (typeof loc === 'string' ? loc : undefined))
+          .catch(() => undefined);
+        transferLocationCache.set(key, pending);
+      }
+      return pending;
+    };
+    const inboundTransferFor = async (ref: {
       batchId: unknown;
       distributor: unknown;
       location: unknown;
-    }) =>
-      typeof ref.distributor !== 'string'
-        ? Promise.resolve(undefined)
-        : this.inboundProductTransfer(
-            storedOffers
-              .filter(
-                (offer) =>
-                  offer.kind === 2 &&
-                  // Never handed off, so no transfer exists on-chain to read.
-                  !['REQUESTED', 'REJECTED', 'EXPIRED'].includes(offer.status) &&
-                  same(offer.batchId, String(ref.batchId)) &&
-                  same(offer.distributor, String(ref.distributor)) &&
-                  same(offer.toLocation ?? '', String(ref.location)),
-              )
-              .flatMap(derivedOfferShipmentIds)
-              .reverse(),
-            ref.distributor,
-            ref.batchId,
-            inboundTransferCache,
-          );
-    const shipmentFallbackCredentials = (shipment: ChainRecord) => {
-      const fallbacks = new Map<string, string>();
-      const offer = storedOffers.find(
+    }): Promise<{ transferId: string; credentialId?: string } | undefined> => {
+      if (typeof ref.distributor !== 'string') return undefined;
+      const candidates = (logistics?.inboundProductTransfers ?? []).filter(
         (entry) =>
-          (entry.shipmentId && same(entry.shipmentId, shipment.shipmentId)) ||
-          derivedOfferShipmentIds(entry).some((candidate) => same(candidate, shipment.shipmentId)),
+          same(entry.batchId, String(ref.batchId)) &&
+          same(entry.distributor, String(ref.distributor)),
+      );
+      for (let index = candidates.length - 1; index >= 0; index--) {
+        const entry = candidates[index];
+        const toLocation = entry.toLocation ?? (await transferReceivingLocation(entry.transferId));
+        if (!toLocation || !same(toLocation, String(ref.location))) continue;
+        return {
+          transferId: entry.transferId,
+          ...(entry.credentialId ? { credentialId: entry.credentialId } : {}),
+        };
+      }
+      return undefined;
+    };
+    const shipmentFallbackCredentials = async (shipment: ChainRecord) => {
+      const fallbacks = new Map<string, string>();
+      const offer = await offerByShipmentId(
+        typeof shipment.shipmentId === 'string' ? shipment.shipmentId : undefined,
       );
       if (!offer) return fallbacks;
       if (
         offer.supplierCredentialId &&
         !same(offer.supplierCredentialId, ZeroHash) &&
+        offer.sender &&
         same(offer.sender, shipment.sender)
       ) {
         fallbacks.set(shipment.sender.toLowerCase(), offer.supplierCredentialId);
@@ -4177,47 +3949,72 @@ export class OrdersService {
       if (
         offer.distributorCredentialId &&
         !same(offer.distributorCredentialId, ZeroHash) &&
+        offer.distributor &&
         same(offer.distributor, shipment.recipient)
       ) {
         fallbacks.set(shipment.recipient.toLowerCase(), offer.distributorCredentialId);
       }
       return fallbacks;
     };
-    const positionFallbackCredentials = (position: ChainRecord) => {
+    const positionFallbackCredentials = async (
+      position: ChainRecord,
+      kind: 'ingredient' | 'product',
+    ) => {
       const fallbacks = new Map<string, string>();
-      const matchingOffers = storedOffers.filter(
-        (entry) =>
-          same(entry.batchId, position.batchId) &&
-          same(entry.distributor, position.distributor) &&
-          same(entry.toLocation, position.location) &&
-          (!position.supplier || same(entry.sender, position.supplier)),
+      const matchingShipment = (logistics?.shipments ?? []).find((s) =>
+        kind === 'ingredient'
+          ? Number(s.leg) === 1 && same(s.positionId, position.positionId)
+          : (Boolean(s.product) || s.kind === 'product') &&
+            same(s.batchId, position.batchId) &&
+            same(s.recipient, position.distributor) &&
+            same(s.toLocation, position.location),
       );
-      for (const offer of matchingOffers) {
-        if (
-          position.supplier &&
-          !fallbacks.has(position.supplier.toLowerCase()) &&
-          offer.supplierCredentialId &&
-          !same(offer.supplierCredentialId, ZeroHash) &&
-          same(offer.sender, position.supplier)
-        ) {
-          fallbacks.set(position.supplier.toLowerCase(), offer.supplierCredentialId);
-        }
-        if (
-          position.distributor &&
-          !fallbacks.has(position.distributor.toLowerCase()) &&
-          offer.distributorCredentialId &&
-          !same(offer.distributorCredentialId, ZeroHash) &&
-          same(offer.distributor, position.distributor)
-        ) {
-          fallbacks.set(position.distributor.toLowerCase(), offer.distributorCredentialId);
-        }
+      if (!matchingShipment) return fallbacks;
+      if (
+        kind === 'product' &&
+        typeof matchingShipment.senderCredentialId === 'string' &&
+        !same(matchingShipment.senderCredentialId, ZeroHash) &&
+        position.supplier
+      ) {
+        fallbacks.set(position.supplier.toLowerCase(), matchingShipment.senderCredentialId);
+      }
+      if (
+        kind === 'product' &&
+        typeof matchingShipment.recipientCredentialId === 'string' &&
+        !same(matchingShipment.recipientCredentialId, ZeroHash) &&
+        position.distributor
+      ) {
+        fallbacks.set(position.distributor.toLowerCase(), matchingShipment.recipientCredentialId);
+      }
+      const offer = await offerByShipmentId(
+        typeof matchingShipment.shipmentId === 'string' ? matchingShipment.shipmentId : undefined,
+      );
+      if (!offer) return fallbacks;
+      if (
+        position.supplier &&
+        !fallbacks.has(position.supplier.toLowerCase()) &&
+        offer.supplierCredentialId &&
+        !same(offer.supplierCredentialId, ZeroHash) &&
+        offer.sender &&
+        same(offer.sender, position.supplier)
+      ) {
+        fallbacks.set(position.supplier.toLowerCase(), offer.supplierCredentialId);
+      }
+      if (
+        position.distributor &&
+        !fallbacks.has(position.distributor.toLowerCase()) &&
+        offer.distributorCredentialId &&
+        !same(offer.distributorCredentialId, ZeroHash) &&
+        offer.distributor &&
+        same(offer.distributor, position.distributor)
+      ) {
+        fallbacks.set(position.distributor.toLowerCase(), offer.distributorCredentialId);
       }
       return fallbacks;
     };
     return {
       actor,
       listingBatches,
-      approvedReceiptsSupported,
       ingredientDeliverySupported,
       warehouseSupported,
       fulfilmentSupported,
@@ -4228,15 +4025,9 @@ export class OrdersService {
             ...logistics,
             warehouses: await Promise.all(
               logistics.warehouses.map(async (warehouse) => {
-                const registered = locations.find(
-                  (entry) =>
-                    same(entry.location, warehouse.location) &&
-                    same(entry.company, warehouse.distributor),
-                );
                 const address = await this.locationAddress(
                   warehouse.location,
                   warehouse.distributor,
-                  registered?.detailsHash,
                 );
                 return {
                   ...warehouse,
@@ -4274,10 +4065,13 @@ export class OrdersService {
                         { wallet: position.distributor, roleLabel: 'Distributor' },
                       ],
                       companyCredentialResolver,
-                      positionFallbackCredentials({
-                        ...position,
-                        ...(manufacturer ? { supplier: manufacturer } : {}),
-                      }),
+                      await positionFallbackCredentials(
+                        {
+                          ...position,
+                          ...(manufacturer ? { supplier: manufacturer } : {}),
+                        },
+                        'product',
+                      ),
                     ),
                     resolveBatchProductCredential(position.batchId),
                   ]);
@@ -4315,7 +4109,7 @@ export class OrdersService {
                       { wallet: position.distributor, roleLabel: 'Distributor', attachTo },
                     ],
                     companyCredentialResolver,
-                    positionFallbackCredentials(position),
+                    await positionFallbackCredentials(position, 'ingredient'),
                   ),
                   resolveBatchIngredientCredential(position.batchId),
                 ]);
@@ -4343,7 +4137,7 @@ export class OrdersService {
                 const isProductShipment = Boolean(shipment.product || shipment.kind === 'product');
                 const shipmentBatchId = shipment.batchId ?? shipment.productBatchId;
                 const transferFallback = async () => {
-                  const fallbacks = shipmentFallbackCredentials(shipment);
+                  const fallbacks = await shipmentFallbackCredentials(shipment);
                   if (!isProductShipment) return fallbacks;
                   let senderCred =
                     typeof shipment.senderCredentialId === 'string'
@@ -4463,12 +4257,30 @@ export class OrdersService {
                     distributor,
                     location: shipment.fromLocation,
                   };
+                  const inbound = isProductShipment ? await inboundTransferFor(ref) : undefined;
+                  const carriedOfferId = isProductShipment
+                    ? inbound?.transferId
+                    : (logistics?.shipments ?? []).find(
+                        (s) => Number(s.leg) === 1 && same(s.positionId, shipment.positionId),
+                      )?.shipmentId;
+                  const carriedOffer = await offerByShipmentId(
+                    typeof carriedOfferId === 'string' ? carriedOfferId : undefined,
+                  );
                   // The on-chain reference wins over the one saved with the custody offer.
                   const held =
-                    (isProductShipment
-                      ? (await inboundTransferFor(ref))?.credentialId
+                    inbound?.credentialId ??
+                    (carriedOffer?.distributorCredentialId &&
+                    !same(carriedOffer.distributorCredentialId, ZeroHash) &&
+                    carriedOffer.distributor &&
+                    same(carriedOffer.distributor, distributor)
+                      ? carriedOffer.distributorCredentialId
                       : undefined) ??
-                    positionFallbackCredentials(ref).get(distributor.toLowerCase());
+                    (
+                      await positionFallbackCredentials(
+                        ref,
+                        isProductShipment ? 'product' : 'ingredient',
+                      )
+                    ).get(distributor.toLowerCase());
                   if (held && !fallbacks.has(distributor.toLowerCase()))
                     fallbacks.set(distributor.toLowerCase(), held);
                   return fallbacks;
@@ -4490,8 +4302,10 @@ export class OrdersService {
                   ]);
                 const linkedOfferId =
                   (typeof shipment.offerId === 'string' && shipment.offerId) ||
-                  storedOffers.find(
-                    (offer) => !!offer.shipmentId && same(offer.shipmentId, shipment.shipmentId),
+                  (
+                    await offerByShipmentId(
+                      typeof shipment.shipmentId === 'string' ? shipment.shipmentId : undefined,
+                    )
                   )?.offerId;
                 return {
                   ...shipment,
@@ -4623,7 +4437,7 @@ export class OrdersService {
                               { wallet: position.distributor, roleLabel: 'Distributor' },
                             ],
                             companyCredentialResolver,
-                            positionFallbackCredentials(position),
+                            await positionFallbackCredentials(position, 'ingredient'),
                           ),
                           resolveBatchIngredientCredential(position.batchId),
                         ]);
@@ -4696,10 +4510,13 @@ export class OrdersService {
                               },
                             ],
                             companyCredentialResolver,
-                            positionFallbackCredentials({
-                              ...position,
-                              supplier: item.seller,
-                            }),
+                            await positionFallbackCredentials(
+                              {
+                                ...position,
+                                supplier: item.seller,
+                              },
+                              'product',
+                            ),
                           ),
                           resolveBatchProductCredential(position.batchId),
                         ]);
@@ -4822,7 +4639,12 @@ export class OrdersService {
                   : []),
               ],
               companyCredentialResolver,
-              distributor ? positionFallbackCredentials(positionRef) : undefined,
+              distributor
+                ? await positionFallbackCredentials(
+                    positionRef,
+                    isIngredientOrder ? 'ingredient' : 'product',
+                  )
+                : undefined,
             ),
             isIngredientOrder
               ? resolveBatchIngredientCredential(batchId)
@@ -4892,80 +4714,12 @@ export class OrdersService {
               },
             ],
             companyCredentialResolver,
-            shipmentFallbackCredentials(shipment),
+            await shipmentFallbackCredentials(shipment),
           ),
         })),
       ),
       locations: safeLocations,
     };
-  }
-  private async loadStoredCustodyOffers(): Promise<CustodyOffer[]> {
-    if (!this.repository.listPrivate) return [];
-    let records;
-    try {
-      records = await this.repository.listPrivate('transfers');
-    } catch {
-      return [];
-    }
-    const offers: CustodyOffer[] = [];
-    for (const record of records) {
-      if (record.recordType !== 'custody-offer') continue;
-      try {
-        const serialized = await this.store.decrypt(record.payload);
-        if (!same(record.contentHash, `0x${createHash('sha256').update(serialized).digest('hex')}`))
-          continue;
-        const offer = JSON.parse(serialized) as CustodyOffer;
-        if (
-          !same(offer.offerId, record.id) ||
-          !same(record.owner, offer.sender) ||
-          !record.participants?.some((wallet) => same(wallet, offer.distributor)) ||
-          offer.chainId !== this.gateway.chainId ||
-          !same(offer.ordersAddress, this.gateway.address) ||
-          offer.status === 'REJECTED'
-        ) {
-          continue;
-        }
-        offers.push(offer);
-      } catch {
-        // Ignore unreadable local offer records when enriching state.
-      }
-    }
-    return offers.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-  }
-  /**
-   * Product stock has no custody position, so a Distributor attaches on the received transfer
-   * that stocked its warehouse. Only transfers verified on-chain are offered.
-   */
-  private async inboundProductTransfer(
-    candidateIds: string[],
-    distributor: string,
-    batchId: unknown,
-    cache: Map<string, Promise<ChainRecord | undefined>>,
-  ): Promise<{ transferId: string; credentialId?: string } | undefined> {
-    for (const transferId of candidateIds) {
-      let pending = cache.get(transferId);
-      if (!pending) {
-        pending = Promise.resolve(this.optionalRead('custody', 'getTransfer', [transferId])).catch(
-          () => undefined,
-        ) as Promise<ChainRecord | undefined>;
-        cache.set(transferId, pending);
-      }
-      const transfer = await pending;
-      if (
-        !transfer ||
-        !same(transfer.recipient, distributor) ||
-        !same(transfer.productBatchId, String(batchId))
-      )
-        continue;
-      const credentialId = transfer.recipientCredentialId;
-      return {
-        transferId,
-        ...(typeof credentialId === 'string' && !same(credentialId, ZeroHash)
-          ? { credentialId }
-          : {}),
-      };
-    }
-    return undefined;
   }
   private async attachedCompanyCredentials(
     resourceId: string,
@@ -5118,7 +4872,6 @@ export class OrdersService {
         ),
       };
     }
-    let releaseTransaction: Awaited<ReturnType<OrdersGateway['encode']>> | undefined;
     let method: string;
     let args: unknown[];
     let contract = 'orders';
@@ -5130,156 +4883,7 @@ export class OrdersService {
         'The reported event cannot be in the future.',
         400,
       );
-    if (
-      input.action === 'delivery-assign' ||
-      input.action === 'delivery-respond' ||
-      input.action === 'delivery-pickup' ||
-      input.action === 'delivery-expire'
-    ) {
-      if (Number(await this.optionalRead('orders', 'ingredientDeliveryPolicy')) !== 1)
-        throw new OrdersError(
-          'INGREDIENT_DELIVERY_UPGRADE_REQUIRED',
-          'Deploy the updated contract suite to use Distributor ingredient deliveries.',
-        );
-      const order = await this.gateway.read('orders', 'getOrder', [input.orderId]);
-      const delivery = await this.gateway.read('delivery', 'get', [input.orderId]);
-      const supplier = same(order.seller, session.address) && session.role === CompanyRole.SUPPLIER;
-      const distributor =
-        same(delivery.distributor, session.address) && session.role === CompanyRole.DISTRIBUTOR;
-      if (!supplier && !distributor && !same(order.buyer, session.address))
-        throw new OrdersError('NOT_FOUND', 'Delivery not found.', 404);
-      if (input.action === 'delivery-assign') {
-        if (!supplier || Number(delivery.stage) !== 1 || Number(delivery.assignmentDeadline) <= now)
-          throw new OrdersError(
-            'DELIVERY_ASSIGNMENT_CLOSED',
-            'Only the Supplier can request a Distributor before the assignment deadline.',
-          );
-        if (!(await this.gateway.read('stakeholders', 'isAuthorized', [input.distributor, 4])))
-          throw new OrdersError(
-            'DISTRIBUTOR_UNAUTHORIZED',
-            'Choose an active authorized Distributor.',
-          );
-        contract = 'delivery';
-        method = 'act';
-        args = deliveryArgs(session.address, 1, input.orderId, { distributor: input.distributor });
-      } else if (input.action === 'delivery-respond') {
-        if (
-          !distributor ||
-          (Number(delivery.stage) !== 2 &&
-            !(input.accept === false && Number(delivery.stage) === 3))
-        )
-          throw new OrdersError(
-            'DELIVERY_RESPONSE_UNAVAILABLE',
-            'Only the assigned Distributor can accept or decline before pickup.',
-          );
-        contract = 'delivery';
-        method = 'act';
-        args = deliveryArgs(session.address, input.accept ? 2 : 3, input.orderId);
-      } else if (input.action === 'delivery-pickup') {
-        if (!distributor || Number(delivery.stage) !== 3)
-          throw new OrdersError(
-            'PICKUP_UNAVAILABLE',
-            'Accept this delivery before scanning to confirm pickup.',
-          );
-        this.assertDeliveryQr(input.qrPayload, input.orderId);
-        if (!(await this.pickupPlan(sessionId, input.orderId)).plan)
-          throw new OrdersError(
-            'PICKUP_PLAN_REQUIRED',
-            'Arrange a pickup time before recording physical collection.',
-          );
-        await this.requireIngredientCredential(input.orderId, order);
-        contract = 'delivery';
-        method = 'act';
-        args = deliveryArgs(session.address, 6, input.orderId, { occurredAt: input.occurredAt });
-      } else if (input.action === 'delivery-expire') {
-        if (Number(delivery.stage) !== 6)
-          throw new OrdersError('DELIVERY_NOT_EXPIRED', 'This delivery has not expired.');
-        contract = 'delivery';
-        method = 'act';
-        args = deliveryArgs(session.address, 7, input.orderId);
-      } else throw new OrdersError('INVALID_DELIVERY_ACTION', 'Invalid delivery action.', 400);
-    } else if (input.action === 'approved-receipt') {
-      if (Number(await this.optionalRead('orders', 'approvedReceiptPolicy')) !== 1)
-        throw new OrdersError(
-          'APPROVED_RECEIPT_UPGRADE_REQUIRED',
-          'Deploy the updated registry suite to confirm receipt of approved ingredient requests. Existing stock is unchanged.',
-        );
-      const order = await this.gateway.read('orders', 'getOrder', [input.orderId]);
-      if (!same(order.buyer, session.address) || session.role !== CompanyRole.MANUFACTURER)
-        throw new OrdersError('NOT_FOUND', 'Request not found.', 404);
-      const decision = await this.gateway.read('orders', 'requestDecision', [input.orderId]);
-      const item = await this.gateway.read('orders', 'getItem', [order.itemId]);
-      const delivery =
-        Number(await this.optionalRead('orders', 'ingredientDeliveryPolicy')) === 1
-          ? await this.gateway.read('delivery', 'get', [input.orderId])
-          : undefined;
-      const routed = Number(delivery?.stage ?? 0) > 0;
-      if (routed) {
-        if (Number(delivery.stage) !== 4)
-          throw new OrdersError(
-            'DELIVERY_NOT_IN_TRANSIT',
-            'The assigned Distributor must accept and scan pickup before receipt.',
-          );
-        this.assertDeliveryQr(input.qrPayload, input.orderId);
-      }
-      if (
-        !(await this.gateway.read('orders', 'requestOnly', [input.orderId])) ||
-        Number(decision.status) !== 1 ||
-        Number(order.status) !== 1 ||
-        (!routed && Number(order.expiresAt) <= now) ||
-        Number(item.kind) !== 1
-      )
-        throw new OrdersError(
-          'RECEIPT_NOT_AVAILABLE',
-          'Only an open Supplier-approved ingredient request can be received.',
-        );
-      const received = BigInt(
-        await this.gateway.read('orders', 'approvedReceivedQuantity', [input.orderId]),
-      );
-      if (BigInt(input.quantity) > BigInt(order.requested) - received)
-        throw new OrdersError(
-          'RECEIPT_EXCEEDS_APPROVAL',
-          'Received quantity exceeds the approved amount still outstanding.',
-        );
-      if (
-        !same(await this.gateway.read('orders', 'locationOwner', [input.location]), session.address)
-      )
-        throw new OrdersError(
-          'RECEIVING_LOCATION_REQUIRED',
-          'Select a receiving location registered to your company.',
-        );
-      if (input.occurredAt < Number(decision.recordedAt))
-        throw new OrdersError(
-          'INVALID_EVENT_TIME',
-          'Receipt time must be after Supplier approval.',
-          400,
-        );
-      const batchId = await this.gateway.read('orders', 'requestedBatch', [input.orderId]);
-      if (!batchId || /^0x0+$/.test(batchId))
-        throw new OrdersError(
-          'RECEIPT_BATCH_UNAVAILABLE',
-          'This older request has no bound receipt batch. Submit a new request using the updated suite.',
-        );
-      const batch = await this.gateway.read('ingredients', 'getBatch', [batchId]);
-      if (
-        !same(batch.supplier, order.seller) ||
-        !(await this.gateway.read(
-          'ingredients',
-          routed ? 'isValidTraceabilitySource' : 'isUsable',
-          [batchId],
-        )) ||
-        BigInt(routed ? delivery.reservedQuantity : batch.availableQuantity) <
-          BigInt(input.quantity)
-      )
-        throw new OrdersError(
-          'INSUFFICIENT_SUPPLIER_STOCK',
-          'The Supplier batch is invalid or has insufficient remaining stock for this receipt.',
-        );
-      // A routed delivery was already gated at pickup.
-      if (!routed) await this.requireIngredientCredential(input.orderId, order);
-      method = 'confirmApprovedIngredientReceipt';
-      args = [operationKey, input.orderId, input.quantity, input.location, input.occurredAt];
-    } else if (input.action === 'ingredient-update' || input.action === 'ingredient-archive') {
+    if (input.action === 'ingredient-update' || input.action === 'ingredient-archive') {
       const batch = await this.gateway.read('ingredients', 'getBatch', [input.batchId]);
       if (!same(batch.supplier, session.address) || session.role !== CompanyRole.SUPPLIER)
         throw new OrdersError(
@@ -5352,10 +4956,10 @@ export class OrdersService {
         throw new OrdersError('NOT_FOUND', 'Request not found.', 404);
       if (Number(order.status) === 3 || Number(order.expiresAt) <= now)
         throw new OrdersError('REQUEST_CLOSED', 'This request is closed or expired.');
-      if (Number(await this.optionalRead('orders', 'supplierManagementPolicy')) !== 1)
+      if (Number(await this.optionalRead('orders', 'supplierManagementPolicy')) !== 2)
         throw new OrdersError(
           'REQUEST_DECISION_UPGRADE_REQUIRED',
-          'Deploy the updated contract suite to approve or reject requests.',
+          'Deploy and configure the atomic-approval contract suite before approving or rejecting requests.',
         );
       if (!(await this.gateway.read('orders', 'requestOnly', [input.orderId])))
         throw new OrdersError(
@@ -5368,25 +4972,56 @@ export class OrdersService {
           'REQUEST_ALREADY_DECIDED',
           'A final decision is already recorded. Refresh this request.',
         );
-      // Legacy combined callers retain their existing policy; normal approval never requests it.
-      if (input.withRelease && input.decision === 1)
-        releaseTransaction = await this.releaseAfterApproval(session, input.orderId, order);
+      if (input.decision === 1) {
+        const credentials =
+          session.role === CompanyRole.SUPPLIER
+            ? this.ingredientCredentials
+            : this.productCredentials;
+        await credentials?.approvalState?.(sessionId, input.orderId);
+      }
+      let productRoute: unknown[] | undefined;
+      if (input.decision === 1 && session.role === CompanyRole.MANUFACTURER) {
+        const details = await this.readOptionalPrivateRecord({
+          cid: order.detailsCid,
+          contentHash: order.detailsHash,
+          id: input.orderId,
+          owner: order.buyer,
+        });
+        const source = details?.custodySource as
+          { distributor?: string; location?: string } | undefined;
+        if (
+          !source?.distributor ||
+          !source.location ||
+          typeof details?.receivingLocation !== 'string'
+        )
+          throw new OrdersError(
+            'CUSTODY_STOCK_REQUIRED',
+            'Refresh this request and select received Distributor custody stock before approval.',
+          );
+        const selection = await this.productSelectArgs(
+          session.address,
+          order,
+          {
+            orderId: input.orderId,
+            mode: 2,
+            distributor: source.distributor,
+            fromLocation: source.location,
+            toLocation: details.receivingLocation,
+          },
+          details,
+        );
+        productRoute = selection.slice(2);
+      }
       const details = { requestId: input.orderId, decision: input.decision, reason: input.reason };
       const stored = await this.privateRecord(
         id(`request-decision:${input.orderId.toLowerCase()}`),
         session.address,
         details,
       );
-      method = 'decideRequest';
-      args = [input.orderId, input.decision, stored.contentHash, stored.cid];
-      if (
-        input.decision === 1 &&
-        session.role === CompanyRole.SUPPLIER &&
-        Number(await this.optionalRead('orders', 'ingredientDeliveryPolicy')) === 1
-      ) {
-        method = 'approveIngredientDelivery';
-        args = [input.orderId, stored.contentHash, stored.cid];
-      }
+      method = productRoute ? 'approveProductDelivery' : 'decideRequest';
+      args = productRoute
+        ? [input.orderId, stored.contentHash, stored.cid, ...productRoute]
+        : [input.orderId, input.decision, stored.contentHash, stored.cid];
     } else if (input.action === 'location') {
       const stored = await this.privateRecord(operationKey, session.address, {
         label: input.label,
@@ -5585,22 +5220,8 @@ export class OrdersService {
           stored.contentHash,
           stored.cid,
         ];
-        if (
-          input.kind === 1 &&
-          Number(await this.optionalRead('orders', 'ingredientDeliveryPolicy')) === 1
-        ) {
-          method = 'requestIngredientDelivery';
-          args = [
-            operationKey,
-            input.batchId,
-            input.quantity,
-            input.expiresAt,
-            stored.contentHash,
-            stored.cid,
-          ];
-        }
       }
-      if (input.requestOnly && method !== 'requestIngredientDelivery') {
+      if (input.requestOnly) {
         method = 'requestInterest';
         args = [
           operationKey,
@@ -5612,78 +5233,6 @@ export class OrdersService {
           stored.cid,
         ];
       }
-    } else if (input.action === 'propose') {
-      this.requireResourceOwner(
-        (await this.gateway.read('orders', 'getOrder', [input.orderId])).seller,
-        session.address,
-      );
-      method = 'propose';
-      args = [input.orderId, input.batchId, input.location];
-    } else if (input.action === 'allocate') {
-      const order = await this.gateway.read('orders', 'getOrder', [input.orderId]);
-      if (!same(order.seller, session.address))
-        throw new OrdersError(
-          'ORDER_SELLER_REQUIRED',
-          'Only the seller on this order can reserve stock.',
-          403,
-        );
-      if (Number(order.status) === 0 || Number(order.status) > 2)
-        throw new OrdersError(
-          'ORDER_NOT_OPEN',
-          'This order is closed or unavailable. Open a current order before reserving stock.',
-        );
-      if (Number(order.expiresAt) <= now)
-        throw new OrdersError(
-          'ORDER_EXPIRED',
-          'The order deadline has passed. Close it to release unused stock; a new order is needed.',
-        );
-      if (!order.proposedBatch || order.proposedBatch === ZeroHash)
-        throw new OrdersError(
-          'ORDER_PROPOSAL_REQUIRED',
-          'Confirm a batch proposal in step 1 before reserving stock.',
-        );
-      const reserved = BigInt(order.allocated) - BigInt(order.dispatched);
-      if (reserved > 0n)
-        throw new OrdersError(
-          'ORDER_ALREADY_RESERVED',
-          `${reserved} units are already reserved for this order. Continue to the checks and dispatch step; do not reserve the same stock again.`,
-        );
-      const outstanding = BigInt(order.requested) - BigInt(order.dispatched);
-      if (BigInt(input.quantity) > outstanding)
-        throw new OrdersError(
-          'ORDER_ALLOCATION_EXCEEDS_REQUEST',
-          `Only ${outstanding} units remain to fulfil this order. Enter that quantity or a smaller partial allocation.`,
-          400,
-        );
-      const item = await this.gateway.read('orders', 'getItem', [order.itemId]);
-      const permission = Number(item.kind) === 1 ? 'REGISTER_INGREDIENT' : 'INITIATE_TRANSFER';
-      if (
-        !(await this.gateway.read('stakeholders', 'hasPermission', [
-          session.address,
-          id(permission),
-        ]))
-      )
-        throw new OrdersError(
-          'ORDER_RESERVATION_PERMISSION_REQUIRED',
-          `Your company does not currently have ${permission} permission. Ask the administrator to review role defaults and individual permission overrides.`,
-          403,
-        );
-      if (Number(item.kind) === 1) {
-        const batch = await this.gateway.read('ingredients', 'getBatch', [order.proposedBatch]);
-        const unit = this.batchUnit(batch.unit);
-        if (BigInt(input.quantity) > BigInt(batch.availableQuantity))
-          throw new OrdersError(
-            'ORDER_INSUFFICIENT_STOCK',
-            `Only ${batch.availableQuantity} ${unit} remain unreserved in the proposed batch. Reserve a smaller quantity or propose another batch.`,
-          );
-        if (!(await this.gateway.read('ingredients', 'isUsable', [order.proposedBatch])))
-          throw new OrdersError(
-            'ORDER_BATCH_UNUSABLE',
-            'The proposed ingredient batch is not usable. Check its expiry, recall/status, Ingredient Credential and Supplier authorization before reserving stock.',
-          );
-      }
-      method = 'allocate';
-      args = [input.orderId, input.quantity];
     } else if (input.action === 'close') {
       const order = await this.gateway.read('orders', 'getOrder', [input.orderId]);
       if (!same(order.buyer, session.address) && !same(order.seller, session.address))
@@ -5697,215 +5246,23 @@ export class OrdersService {
       );
       method = input.action === 'evidence' ? 'linkEvidence' : 'bindEvidenceRequest';
       args = [input.orderId, input.evidenceId];
-    } else if (input.action === 'dispatch') {
-      const order = await this.gateway.read('orders', 'getOrder', [input.orderId]);
-      if (!same(order.seller, session.address))
-        throw new OrdersError(
-          'ORDER_SELLER_REQUIRED',
-          'Only this order’s seller can dispatch its reserved goods.',
-          403,
-        );
-      if (Number(order.status) === 0 || Number(order.status) > 2 || Number(order.expiresAt) <= now)
-        throw new OrdersError(
-          'ORDER_DISPATCH_CLOSED',
-          'This order is closed or expired. Dispatch is unavailable; review its history and release unused stock.',
-        );
-      const remaining = BigInt(order.allocated) - BigInt(order.dispatched);
-      if (remaining <= 0n)
-        throw new OrdersError(
-          'ORDER_RESERVATION_REQUIRED',
-          'No reserved stock remains to dispatch. Reserve stock in step 2 first.',
-        );
-      if (BigInt(input.quantity) > remaining)
-        throw new OrdersError(
-          'ORDER_DISPATCH_EXCEEDS_RESERVATION',
-          `Only ${remaining} units remain reserved. Enter that amount or a smaller dispatch quantity.`,
-          400,
-        );
-      if (!input.occurredAt)
-        throw new OrdersError('INVALID_EVENT_TIME', 'Enter the actual dispatch time.', 400);
-      const item = await this.gateway.read('orders', 'getItem', [order.itemId]);
-      const ingredient = Number(item.kind) === 1;
-      if (!ingredient && (await this.productCredentials?.supported()))
-        throw new OrdersError(
-          'PRODUCT_ORDER_DISPATCH_UNSUPPORTED',
-          'Finished-product orders are dispatched through product delivery, after the Product Credential is registered.',
-        );
-      if (
-        !(await this.gateway.read('stakeholders', 'hasPermission', [
-          session.address,
-          id(ingredient ? 'REGISTER_INGREDIENT' : 'INITIATE_TRANSFER'),
-        ]))
-      )
-        throw new OrdersError(
-          'ORDER_DISPATCH_PERMISSION_REQUIRED',
-          'Your company lacks the permission required to dispatch this order. Ask the administrator to review role and individual permissions.',
-          403,
-        );
-      if (
-        !(await this.gateway.read('stakeholders', 'isAuthorized', [
-          order.buyer,
-          ingredient ? 3 : 5,
-        ]))
-      )
-        throw new OrdersError(
-          'ORDER_BUYER_UNAUTHORIZED',
-          'The buyer is not currently authorized for this order’s receiving role. Its company registration and credential must be active.',
-        );
-      if (order.identityRequired) {
-        if (Number(order.identityValidUntil) <= now || !order.identityValidUntil)
-          throw new OrdersError(
-            'ORDER_IDENTITY_REQUIRED',
-            'Buyer identity proof is required or has expired. The buyer must present it and the seller must verify and record it before dispatch.',
-          );
-        const currentHash = await this.gateway.read('stakeholders', 'credentialHashOf', [
-          order.buyer,
-        ]);
-        if (!same(currentHash, order.identityCredentialHash))
-          throw new OrdersError(
-            'ORDER_IDENTITY_REPLACED',
-            'The buyer’s Company Role Credential changed. Request and verify a fresh company identity proof before dispatch.',
-          );
-      }
-      const evidenceIds = (await this.gateway.read('orders', 'getOrderEvidence', [
-        input.orderId,
-      ])) as string[];
-      if (order.evidenceRequired && !evidenceIds.length)
-        throw new OrdersError(
-          'ORDER_EVIDENCE_REQUIRED',
-          'This order requires accepted evidence. The buyer must view, verify, accept and link the evidence to this order before dispatch.',
-        );
-      for (const evidenceId of evidenceIds) {
-        const proof = await this.gateway.read('evidence', 'getRequest', [evidenceId]);
-        if (Number(proof.status) !== 3 || !same(proof.requester, order.buyer))
-          throw new OrdersError(
-            'ORDER_EVIDENCE_INVALID',
-            'Linked evidence is not accepted for this buyer. Ask the buyer to review and link valid evidence for the current proposal.',
-          );
-        if (Number(proof.presentationExpiresAt) <= now)
-          throw new OrdersError(
-            'ORDER_EVIDENCE_EXPIRED',
-            'A linked evidence presentation has expired. Request fresh evidence for this proposal, then verify, accept and link it before dispatch.',
-          );
-        const matches = ingredient
-          ? same(proof.ingredientBatchId, order.proposedBatch) && same(proof.supplier, order.seller)
-          : (await this.gateway.read('products', 'getIngredientLinks', [order.proposedBatch])).some(
-              (link: ChainRecord) => same(link.batchId, proof.ingredientBatchId),
-            );
-        if (
-          !matches ||
-          !(await this.gateway.read('ingredients', 'isValidTraceabilitySource', [
-            proof.ingredientBatchId,
-          ]))
-        )
-          throw new OrdersError(
-            'ORDER_EVIDENCE_SOURCE_INVALID',
-            'Linked evidence does not match a currently valid source for this proposal. Check the batch, credential status and Supplier authorization.',
-          );
-      }
-      if (ingredient) {
-        // Reserved stock may leave availableQuantity at zero; isUsable would incorrectly reject it.
-        if (
-          !(await this.gateway.read('ingredients', 'isValidTraceabilitySource', [
-            order.proposedBatch,
-          ]))
-        )
-          throw new OrdersError(
-            'ORDER_DISPATCH_BATCH_INVALID',
-            'The reserved ingredient batch is no longer a valid traceability source. Check expiry, recall, Ingredient Credential and Supplier authorization.',
-          );
-      } else {
-        if (!input.distributor || !input.transitLocation)
-          throw new OrdersError(
-            'ORDER_DISTRIBUTOR_REQUIRED',
-            'Select an authorized Distributor’s stock location. Finished products must travel through a Distributor.',
-            400,
-          );
-        if (
-          !(await this.gateway.read('stakeholders', 'isAuthorized', [input.distributor, 4])) ||
-          !same(
-            await this.gateway.read('orders', 'locationOwner', [input.transitLocation]),
-            input.distributor,
-          )
-        )
-          throw new OrdersError(
-            'ORDER_DISTRIBUTOR_INVALID',
-            'The selected transit location must belong to a currently authorized Distributor.',
-          );
-        if (input.expectedAt < now)
-          throw new OrdersError(
-            'ORDER_ARRIVAL_IN_PAST',
-            'Choose an expected arrival time in the future.',
-            400,
-          );
-      }
-      const stored = await this.privateRecord(operationKey, session.address, input);
-      method = 'dispatch';
-      args = [
-        input.orderId,
-        operationKey,
-        input.quantity,
-        input.occurredAt,
-        input.distributor ?? ZeroAddress,
-        input.transitLocation ?? ZeroHash,
-        input.expectedAt,
-        stored.contentHash,
-        stored.cid,
-      ];
     } else if (input.action === 'receipt') {
-      this.requireResourceOwner(
-        (
-          await this.gateway.read(
-            input.product ? 'custody' : 'orders',
-            input.product ? 'getTransfer' : 'getShipment',
-            [input.shipmentId],
-          )
-        ).recipient,
-        session.address,
-      );
-      if (input.product) {
-        contract = 'custody';
-        const stored = await this.privateRecord(operationKey, session.address, input);
-        method = 'confirmReceiptWithMissing';
-        args = [
-          input.shipmentId,
-          input.accepted,
-          input.damaged,
-          input.rejected,
-          input.missing,
-          input.occurredAt,
-          stored.contentHash,
-          stored.cid,
-        ];
-      } else {
-        method = 'receiveIngredient';
-        args = [
-          input.shipmentId,
-          input.accepted,
-          input.damaged,
-          input.rejected,
-          input.missing,
-          input.occurredAt,
-        ];
-      }
-    } else if (input.action === 'forward') {
       this.requireResourceOwner(
         (await this.gateway.read('custody', 'getTransfer', [input.shipmentId])).recipient,
         session.address,
       );
-      const stored = await this.privateRecord(operationKey, session.address, input);
       contract = 'custody';
-      method = 'forwardOrderAt';
+      const stored = await this.privateRecord(operationKey, session.address, input);
+      method = 'confirmReceiptWithMissing';
       args = [
         input.shipmentId,
-        operationKey,
-        input.quantity,
-        input.expectedAt,
+        input.accepted,
+        input.damaged,
+        input.rejected,
+        input.missing,
+        input.occurredAt,
         stored.contentHash,
         stored.cid,
-        input.fromLocation,
-        input.toLocation,
-        input.occurredAt,
       ];
     } else if (input.action === 'recall') {
       if (session.role !== CompanyRole.SYSTEM_ADMIN)
@@ -5957,7 +5314,6 @@ export class OrdersService {
       return {
         resultId,
         transaction: await this.gateway.prepare(session.address, contract, method, args),
-        ...(releaseTransaction ? { releaseTransaction } : {}),
       };
     } catch {
       throw new OrdersError(

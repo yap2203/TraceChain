@@ -9,16 +9,25 @@ export function useChainApplications() {
   const [loading, setLoading] = useState(true);
 
   const reload = useCallback(async () => {
-    setLoading(true); setError('');
+    setLoading(true);
+    setError('');
     try {
       const result = await getApplications<ChainApplication>();
       setApplications(result.applications);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Local blockchain applications could not be loaded.');
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Local blockchain applications could not be loaded.',
+      );
       setApplications([]);
-    } finally { setLoading(false); }
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
   return { applications, error, loading, reload };
 }

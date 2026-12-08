@@ -1,30 +1,12 @@
-import { formatLocationLabel } from './location-format';
 import { reportError } from '../../components/ui/feedback';
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Factory, Store, Truck } from 'lucide-react';
-import { decodeShipmentQr } from '@tracechain/shared';
-import { shipmentAppOrigin } from './shipment-receipt-link';
-import {
-  Alert,
-  Btn,
-  Input,
-  SelectField,
-  StatusTimeline,
-  WorkflowHelp,
-} from '../workspaces/shared/ui';
-import { ProductQrDisplay } from '../product-traceability/ProductQrDisplay';
-import {
-  ZxingTransferQrReader,
-  cameraErrorMessage,
-  qrImageErrorMessage,
-} from '../custody-transfers/qr-reader';
+import { Factory, Store, Truck } from 'lucide-react';
+import { Alert, Btn, Input, StatusTimeline, WorkflowHelp } from '../workspaces/shared/ui';
 import { prepareLogistics, type OrdersState, type OrderRecord } from './orders.api';
 import { TransactionSyncBanner } from './TransactionSyncBanner';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { workspacePath } from '../workspaces/workspace-paths';
-import { PickupPlanPanel } from './PickupPlanPanel';
 import { DeliveryIdentityPanel } from './DeliveryIdentityPanel';
-import { SharedProductDetails } from './ProductAccessGrant';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const localTime = (offset = 0) => {
@@ -38,17 +20,14 @@ export function ProductDeliveryPanel({
   item,
   onChanged,
   reconcile,
-  initialQr = '',
   embedded = false,
   hideCredentialPanel = false,
-  credentialReady = true,
 }: {
   data: OrdersState;
   order: OrderRecord;
   item?: OrderRecord;
   onChanged: () => Promise<void>;
   reconcile?: (ready: (order: OrderRecord) => boolean, signal: AbortSignal) => Promise<boolean>;
-  initialQr?: string;
   embedded?: boolean;
   /** Set where the surrounding page already shows this order's credential panel. */
   hideCredentialPanel?: boolean;
@@ -70,17 +49,13 @@ export function ProductDeliveryPanel({
           ? 1
           : 0),
   );
-  const [distributor, setDistributor] = useState(order.details?.custodySource?.distributor ?? ''),
-    [from, setFrom] = useState(order.details?.custodySource?.location ?? '');
   const [vehicle, setVehicle] = useState(''),
     [actual, setActual] = useState(localTime()),
     [eta, setEta] = useState(localTime(4 * 3600000));
-  const [scanned, setScanned] = useState(''),
-    [confirmed, setConfirmed] = useState(false),
+  const [confirmed, setConfirmed] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
-  const [selectionConfirmed, setSelectionConfirmed] = useState(false);
   const [refreshRequired, setRefreshRequired] = useState(false);
   const [confirmedAtStage, setConfirmedAtStage] = useState<number>();
   const [syncing, setSyncing] = useState<{ txHash?: string; status: 'syncing' | 'timeout' }>();
@@ -92,60 +67,20 @@ export function ProductDeliveryPanel({
     setConfirmedAtStage(undefined);
     setSyncing(undefined);
   }, [stage]);
-  const [pickupReady, setPickupReady] = useState(false);
   const [requestEvidence, setRequestEvidence] = useState(false);
-  const uploadAttempt = useRef(0);
-  const lock = useRef(false),
-    video = useRef<HTMLVideoElement>(null),
-    reader = useRef(new ZxingTransferQrReader()),
-    stop = useRef<() => void>(undefined),
-    attempt = useRef(0);
-  useEffect(
-    () => () => {
-      attempt.current++;
-      uploadAttempt.current++;
-      stop.current?.();
-      syncController.current?.abort();
-    },
-    [],
-  );
+  const lock = useRef(false);
+  useEffect(() => () => syncController.current?.abort(), []);
   useEffect(() => {
-    setScanned('');
     setConfirmed(false);
     setActual(localTime());
     setEta(localTime(4 * 3600000));
-    attempt.current++;
-    uploadAttempt.current++;
-    stop.current?.();
   }, [order.orderId, stage, data.actor]);
   useEffect(() => {
-    setSelectionConfirmed(false);
     setRefreshRequired(false);
     setConfirmedAtStage(undefined);
     setSyncing(undefined);
     syncController.current?.abort();
   }, [order.orderId, data.actor]);
-  const check = (value: string) => {
-    try {
-      decodeShipmentQr(value, {
-        shipmentId: order.orderId,
-        kind: 'product',
-        chainId: data.chainId!,
-        ordersAddress: data.ordersAddress!,
-        publicAppUrl: shipmentAppOrigin(),
-      });
-      setScanned(value);
-      setConfirmed(false);
-      setError('');
-      stop.current?.();
-    } catch {
-      setScanned('');
-      setError('Scan the label for this product order and configured deployment.');
-    }
-  };
-  useEffect(() => {
-    if (initialQr && carrier && stage === 3) check(initialQr);
-  }, [initialQr, carrier, stage]);
   const run = async (input: Record<string, unknown>) => {
     if (lock.current || stageLocked) return;
     lock.current = true;
@@ -165,7 +100,6 @@ export function ProductDeliveryPanel({
       mined = true;
       minedHash = receipt?.hash;
       setConfirmedAtStage(stage);
-      if (input.action === 'product-order-select') setSelectionConfirmed(true);
       setSyncing({ txHash: minedHash, status: 'syncing' });
       if (reconcile) {
         syncController.current?.abort();
@@ -174,9 +108,6 @@ export function ProductDeliveryPanel({
         const action = String(input.action ?? '');
         const ready = (nextOrder: OrderRecord) => {
           const nextStage = Number(nextOrder.productDelivery?.stage ?? 0);
-          if (action === 'product-order-select') return nextStage >= 2;
-          if (action === 'product-order-respond')
-            return input.accept ? nextStage >= 3 : nextStage !== 2;
           if (action === 'product-order-dispatch') return nextStage >= 4;
           if (action === 'product-order-close')
             return nextStage === 6 || Number(nextOrder.status) === 3;
@@ -203,17 +134,6 @@ export function ProductDeliveryPanel({
     }
   };
   const batchId = order.requestedBatch ?? item?.batches?.[0];
-  const received: OrderRecord[] = (item?.storageLocations ?? []).filter(
-    (p: OrderRecord) =>
-      same(p.batchId, batchId) &&
-      same(p.distributor, distributor) &&
-      BigInt(p.available) >= BigInt(order.requested),
-  );
-  const locations: OrderRecord[] = received.map((p: OrderRecord) => ({
-    location: p.location,
-    label: p.warehouseName ?? 'Distributor warehouse',
-  }));
-  const to = order.deliveryReceivingLocation ?? order.details?.receivingLocation;
   const role = manufacturer ? 'manufacturer' : retailer ? 'retailer' : 'distributor';
   const actualAt = Math.floor(Date.parse(actual) / 1000),
     expectedAt = Math.floor(Date.parse(eta) / 1000);
@@ -249,27 +169,19 @@ export function ProductDeliveryPanel({
                 label: 'Manufacturer approves',
                 actor: order.sellerName ?? 'Manufacturer',
                 icon: <Factory size={22} />,
-                state: stage === 6 ? ('pending' as const) : ('complete' as const),
-              },
-              {
-                label: 'Arrange delivery',
-                actor: order.sellerName ?? 'Manufacturer',
-                icon: <Truck size={22} />,
                 state:
-                  stage === 1 && !selectionConfirmed
-                    ? ('current' as const)
-                    : (stage >= 2 && stage <= 5) || selectionConfirmed
-                      ? ('complete' as const)
-                      : ('pending' as const),
+                  Number(order.decision?.status) === 1
+                    ? ('complete' as const)
+                    : ('pending' as const),
               },
               {
                 label: 'Distributor delivers',
                 actor: r?.distributorName ?? 'Delivery company',
                 icon: <Truck size={22} />,
                 state:
-                  stage >= 5
+                  stage === 5
                     ? ('complete' as const)
-                    : (stage >= 2 && stage <= 4) || selectionConfirmed
+                    : stage >= 1 && stage <= 4
                       ? ('current' as const)
                       : ('pending' as const),
               },
@@ -282,25 +194,21 @@ export function ProductDeliveryPanel({
             ]}
           />
           <strong role="status">
-            {selectionConfirmed && stage === 1
-              ? 'Delivery arrangement confirmed'
-              : [
-                  'Awaiting approval',
-                  'Arrange delivery',
-                  'Distributor reviewing request',
-                  'Ready for physical dispatch',
-                  'In transit to Retailer',
-                  'Received by Retailer',
-                  'Cancelled / expired',
-                ][stage]}
+            {
+              [
+                'Awaiting approval',
+                'Updating delivery assignment',
+                'Updating delivery assignment',
+                'Ready for physical dispatch',
+                'In transit to Retailer',
+                'Received by Retailer',
+                'Cancelled / expired',
+              ][stage]
+            }
           </strong>
           <p>
-            {item?.name ?? 'Registered product'} · {order.requested} {item?.unit} ·{' '}
-            {r?.mode
-              ? Number(r.mode) === 1
-                ? 'Direct Distributor delivery'
-                : 'From received Distributor custody'
-              : 'Manufacturer arranges delivery after approval'}
+            {item?.name ?? 'Registered product'} · {order.requested} {item?.unit} · From received
+            Distributor custody
           </p>
         </>
       )}
@@ -336,142 +244,11 @@ export function ProductDeliveryPanel({
           message="Product order delivery needs the updated complete contract suite. Existing stock and records remain intact."
         />
       )}
-      {manufacturer && stage === 1 && selectionConfirmed && (
-        <div className="delivery-action-section">
-          <h4>Delivery arrangement confirmed</h4>
-          <p>
-            Assigned carrier:{' '}
-            {data.companies?.find((entry) => same(entry.wallet, distributor))?.companyName ??
-              'Selected Distributor'}
-            . Refresh the confirmed record to follow pickup and delivery.
-          </p>
-          <a
-            href={
-              workspacePath(role, 'product-shipments') +
-              '?orderId=' +
-              encodeURIComponent(order.orderId)
-            }
-          >
-            Open delivery tracking
-          </a>
-        </div>
-      )}
-      {manufacturer && credentialReady && stage === 1 && !selectionConfirmed && (
-        <div className="delivery-action-section grid gap-[12px] sm:grid-cols-2">
-          {!order.details?.custodySource && (
-            <>
-              <h4 className="col-span-full">Arrange delivery</h4>
-              <SelectField
-                label="Delivery Distributor"
-                value={distributor}
-                onChange={(v) => {
-                  setDistributor(v);
-                  setFrom('');
-                }}
-                options={[
-                  { value: '', label: 'Select an authorized Distributor' },
-                  ...(data.companies ?? [])
-                    .filter((p) => p.role === 'DISTRIBUTOR')
-                    .map((p) => ({ value: p.wallet, label: p.companyName })),
-                ]}
-              />
-              <SelectField
-                label="Received product custody location"
-                value={from}
-                onChange={setFrom}
-                options={[
-                  { value: '', label: 'Select dispatch location' },
-                  ...locations.map((p) => ({
-                    value: p.location,
-                    label: formatLocationLabel(p, p.location),
-                  })),
-                ]}
-              />
-            </>
-          )}
-          <p>
-            Retailer destination:{' '}
-            {formatLocationLabel(
-              data.locations.find((p) => same(p.location, to)),
-              '',
-            ) ||
-              (to
-                ? 'Registered Retailer location'
-                : 'Unavailable — ask the Retailer to submit a request with its receiving location')}
-            .
-          </p>
-          {distributor && !received.length && (
-            <p>
-              No selected Distributor warehouse has enough received, unreserved stock for this
-              product batch and full quantity.
-            </p>
-          )}
-          <p>
-            Confirming this arrangement reserves the selected warehouse stock for this order.
-            Arrange within 48 hours of approval and before request expiry.
-          </p>
-          <div className="action-row">
-            <Btn
-              disabled={
-                busy ||
-                stageLocked ||
-                !data.productDeliverySupported ||
-                !from ||
-                !to ||
-                !distributor ||
-                !received.some((p: OrderRecord) => same(p.location, from))
-              }
-              onClick={() =>
-                void run({
-                  action: 'product-order-select',
-                  mode: 2,
-                  distributor,
-                  fromLocation: from,
-                  toLocation: to,
-                })
-              }
-            >
-              {order.details?.custodySource
-                ? 'Release delivery to Distributor'
-                : 'Arrange delivery'}
-            </Btn>
-          </div>
-        </div>
-      )}
-      {manufacturer && r?.mode === 1 && stage >= 2 && stage <= 3 && order.productDeliveryQr && (
-        <ProductQrDisplay
-          batchId={order.orderId}
-          batchReference={item?.batchReference ?? 'Product order'}
-          productName={item?.name ?? 'Product delivery'}
-          encodedPayload={order.productDeliveryQr}
-          labelTitle="Product Order Pickup QR"
-          instruction="Attach to these products. Assigned Distributor scans before confirming pickup; Retailer scans the final shipment label on arrival."
+      {manufacturer && stage === 1 && (
+        <Alert
+          type="info"
+          message="Approval authorizes delivery. Refresh to load the confirmed Distributor assignment; do not approve again."
         />
-      )}
-      {carrier && (
-        <SharedProductDetails
-          compact={embedded}
-          key={order.orderId}
-          orderId={order.orderId}
-          revision={order}
-        />
-      )}
-      {carrier && stage === 2 && (
-        <div className="flex flex-wrap gap-[8px] action-row">
-          <Btn
-            variant="danger"
-            disabled={busy || stageLocked}
-            onClick={() => void run({ action: 'product-order-respond', accept: false })}
-          >
-            Decline product delivery
-          </Btn>
-          <Btn
-            disabled={busy || stageLocked}
-            onClick={() => void run({ action: 'product-order-respond', accept: true })}
-          >
-            Accept product delivery
-          </Btn>
-        </div>
       )}
       {r &&
         stage >= 2 &&
@@ -507,15 +284,7 @@ export function ProductDeliveryPanel({
           onRequestClose={() => setRequestEvidence(false)}
         />
       )}
-      {r && Number(r.mode) === 1 && stage >= 3 && stage <= 4 && (
-        <PickupPlanPanel
-          referenceId={order.orderId}
-          canArrange={carrier && stage === 3}
-          expiresAt={Number(order.expiresAt)}
-          onReady={setPickupReady}
-        />
-      )}
-      {carrier && stage === 3 && (Number(r.mode) !== 1 || pickupReady) && (
+      {carrier && stage === 3 && Number(r?.mode) === 2 && (
         <div className="delivery-action-section grid gap-[12px]">
           <h4>Record physical dispatch</h4>
           {proofBlocked && (
@@ -523,66 +292,6 @@ export function ProductDeliveryPanel({
               type="warning"
               message="Verify the requested Manufacturer company proof before pickup or dispatch."
             />
-          )}
-          {Number(r.mode) === 1 && (
-            <>
-              <video ref={video} playsInline muted className="max-h-[220px] w-full" />
-              <Btn
-                variant="outline"
-                onClick={() => {
-                  attempt.current++;
-                  stop.current?.();
-                }}
-              >
-                Stop camera
-              </Btn>
-              <Btn
-                icon={<Camera size={16} />}
-                onClick={() => {
-                  const current = ++attempt.current;
-                  stop.current?.();
-                  void reader.current
-                    .startCamera(video.current!, check, (c) => setError(cameraErrorMessage(c)))
-                    .then((cleanup) => {
-                      if (current !== attempt.current) cleanup();
-                      else stop.current = cleanup;
-                    })
-                    .catch((c) => setError(cameraErrorMessage(c)));
-                }}
-              >
-                Scan with camera
-              </Btn>
-              <label>
-                Upload product pickup QR image
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={async (event) => {
-                    const file = event.target.files?.[0];
-                    event.target.value = '';
-                    const upload = ++uploadAttempt.current;
-                    setScanned('');
-                    setError('');
-                    setConfirmed(false);
-                    if (!file) return;
-                    if (
-                      !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ||
-                      file.size > 5 * 1024 * 1024
-                    ) {
-                      setError('Choose a PNG, JPEG or WebP image up to 5 MB.');
-                      return;
-                    }
-                    try {
-                      const payload = await reader.current.decodeImage(file);
-                      if (upload === uploadAttempt.current) check(payload);
-                    } catch (cause) {
-                      if (upload === uploadAttempt.current) setError(qrImageErrorMessage(cause));
-                    }
-                  }}
-                />
-              </label>
-              {scanned && <Alert type="success" message="Correct product-order label scanned." />}
-            </>
           )}
           <Input
             label="Vehicle registration"
@@ -618,22 +327,13 @@ export function ProductDeliveryPanel({
           <div className="action-row">
             <Btn
               icon={<Truck size={16} />}
-              disabled={
-                busy ||
-                stageLocked ||
-                !confirmed ||
-                !validTransport ||
-                proofBlocked ||
-                (Number(r.mode) === 1 && !pickupReady) ||
-                (Number(r.mode) === 1 && !scanned)
-              }
+              disabled={busy || stageLocked || !confirmed || !validTransport || proofBlocked}
               onClick={() =>
                 void run({
                   action: 'product-order-dispatch',
                   vehicle: vehicle.trim().toUpperCase(),
                   occurredAt: actualAt,
                   expectedAt,
-                  ...(Number(r.mode) === 1 ? { qrPayload: scanned } : {}),
                 })
               }
             >

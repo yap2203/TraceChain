@@ -1,6 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readJsonCache, withJsonFileWrite, writeJsonAtomically } from '../storage/json-cache.js';
 
 import { createAgent, type IDIDManager, type IKeyManager, type IResolver } from '@veramo/core';
 import { DIDComm, type IDIDComm, type IDIDCommMessage } from '@veramo/did-comm';
@@ -40,7 +39,6 @@ type Agent = ReturnType<typeof createAgent<IResolver & IKeyManager & IDIDManager
  * TraceChain operator can decrypt messages and is therefore inside the trust boundary.
  */
 export class BackendDidCommAgentService {
-  private queue = Promise.resolve();
   private readonly agents = new Map<string, Agent>();
 
   constructor(
@@ -219,27 +217,26 @@ export class BackendDidCommAgentService {
   }
 
   private async read(): Promise<AgentState> {
-    try {
-      const state = JSON.parse(await readFile(this.path, 'utf8')) as AgentState;
-      if (state.version !== 1 || !Array.isArray(state.identities))
-        throw new Error('Unsupported backend DIDComm key-store format.');
-      return state;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { identities: [], version: 1 };
-      throw error;
-    }
+    return readJsonCache(this.path, () => ({ identities: [], version: 1 }), isAgentState);
   }
 
   private async update(change: (state: AgentState) => void) {
-    const work = this.queue.then(async () => {
+    await withJsonFileWrite(this.path, async () => {
       const state = await this.read();
       change(state);
-      await mkdir(dirname(this.path), { recursive: true });
-      const temporary = `${this.path}.${process.pid}.tmp`;
-      await writeFile(temporary, JSON.stringify(state, null, 2), { encoding: 'utf8', mode: 0o600 });
-      await rename(temporary, this.path);
+      await writeJsonAtomically(this.path, state);
     });
-    this.queue = work.catch(() => undefined);
-    await work;
   }
+}
+
+function isAgentState(value: unknown): value is AgentState {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    'version' in value &&
+    value.version === 1 &&
+    'identities' in value &&
+    Array.isArray(value.identities)
+  );
 }

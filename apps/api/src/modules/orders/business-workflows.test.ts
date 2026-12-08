@@ -1,4 +1,4 @@
-import { id, ZeroAddress } from 'ethers';
+import { id, ZeroAddress, ZeroHash } from 'ethers';
 import { describe, expect, it, vi } from 'vitest';
 import { CompanyRole } from '@tracechain/shared';
 import { OrdersService } from './orders.service.js';
@@ -29,13 +29,21 @@ function fixture(actor = carrier, role = CompanyRole.DISTRIBUTOR) {
       records.set(record.id, record);
     }),
   };
+  const pins = new Map<string, string>();
   const store = {
-    encryptAndStore: vi.fn(async (text: string) => ({
-      cid: 'encrypted-only',
-      payload: { ciphertext: text },
-    })),
+    retrieveAndDecrypt: vi.fn(async (cid: string) => {
+      const value = pins.get(cid);
+      if (value === undefined) throw new Error('Pin unavailable');
+      return value;
+    }),
+    encryptAndStore: vi.fn(async (text: string) => {
+      const cid = `encrypted-${pins.size}`;
+      pins.set(cid, text);
+      return { cid, payload: { ciphertext: text } };
+    }),
     decrypt: vi.fn(async (payload: any) => payload.ciphertext),
   };
+  let locationReference = { contentHash: ZeroHash, encryptedCid: '' };
   let delivery = { mode: 1, stage: 3, distributor: carrier, batchId: productId };
   const gateway = {
     chainId: 31337,
@@ -51,11 +59,13 @@ function fixture(actor = carrier, role = CompanyRole.DISTRIBUTOR) {
       if (method === 'productDeliveryPolicy') return 1;
       if (contract === 'productDelivery' && method === 'get') return delivery;
       if (method === 'locationOwner') return carrier;
+      if (method === 'locationDetailsHash') return locationReference.contentHash;
+      if (method === 'locationDetailsCid') return locationReference.encryptedCid;
       if (method === 'custodyPolicy') return 1;
       if (method === 'warehouses') return { distributor: carrier };
       return 0;
     }),
-    prepare: vi.fn(),
+    prepare: vi.fn(async () => ({ chainId: 31337, to: maker, data: '0x01', value: '0x0' })),
   };
   const service = new OrdersService(auth as any, gateway, store as any, repo as any);
   return {
@@ -64,77 +74,26 @@ function fixture(actor = carrier, role = CompanyRole.DISTRIBUTOR) {
     gateway,
     store,
     records,
+    reference: () => locationReference,
+    mineLocation: () => {
+      const args = (
+        gateway.prepare.mock.calls.at(-1) as unknown as [string, string, string, string[]]
+      )[3];
+      locationReference = { contentHash: args[2], encryptedCid: args[3] };
+    },
     delivery,
     setDelivery: (value: typeof delivery) => {
       delivery = value;
     },
   };
 }
-describe('participant pickup planning', () => {
-  it('stores an encrypted plan only after carrier acceptance and allows the buyer to read it', async () => {
-    const f = fixture();
-    expect((await f.service.pickupPlan('session', reference)).plan).toBeNull();
-    const pickupAt = Math.floor(Date.now() / 1000) + 600;
-    await f.service.pickupPlan('session', reference, { pickupAt });
-    expect(f.store.encryptAndStore).toHaveBeenCalled();
-    f.auth.getSession.mockResolvedValue({
-      authenticated: true,
-      authorizationReady: true,
-      address: buyer,
-      role: CompanyRole.RETAILER,
-    });
-    expect((await f.service.pickupPlan('session', reference)).plan.pickupAt).toBe(pickupAt);
-    expect(f.gateway.prepare).not.toHaveBeenCalled();
-  });
-  it('rejects foreign readers and seller attempts to schedule on behalf of the Distributor', async () => {
-    const foreign = fixture(supplier, CompanyRole.SUPPLIER);
-    await expect(foreign.service.pickupPlan('session', reference)).rejects.toMatchObject({
-      code: 'PICKUP_NOT_FOUND',
-    });
-    const seller = fixture(maker, CompanyRole.MANUFACTURER);
-    await expect(
-      seller.service.pickupPlan('session', reference, {
-        pickupAt: Math.floor(Date.now() / 1000) + 600,
-      }),
-    ).rejects.toMatchObject({ code: 'PICKUP_NOT_READY' });
-    expect(seller.store.encryptAndStore).not.toHaveBeenCalled();
-  });
-  it('rejects unaccepted assignments, custody mode, past times and times after expiry', async () => {
-    const f = fixture();
-    const pickupAt = Math.floor(Date.now() / 1000) + 600;
-    f.setDelivery({ ...f.delivery, stage: 2 });
-    await expect(f.service.pickupPlan('s', reference, { pickupAt })).rejects.toMatchObject({
-      code: 'PICKUP_NOT_READY',
-    });
-    f.setDelivery({ ...f.delivery, mode: 2 });
-    await expect(f.service.pickupPlan('s', reference, { pickupAt })).rejects.toMatchObject({
-      code: 'PICKUP_NOT_READY',
-    });
-    f.setDelivery({ ...f.delivery });
-    for (const time of [1, Math.floor(Date.now() / 1000) + 7200])
-      await expect(f.service.pickupPlan('s', reference, { pickupAt: time })).rejects.toMatchObject({
-        code: 'PICKUP_TIME_INVALID',
-      });
-  });
-  it('does not reuse planning data after batch replacement and rejects tampered ciphertext', async () => {
-    const f = fixture();
-    await f.service.pickupPlan('s', reference, { pickupAt: Math.floor(Date.now() / 1000) + 600 });
-    f.setDelivery({ ...f.delivery, batchId: id('replacement') });
-    expect((await f.service.pickupPlan('s', reference)).plan).toBeNull();
-    f.setDelivery(f.delivery);
-    const stored = [...f.records.values()][0];
-    stored.payload.ciphertext = '{"pickupAt":1}';
-    await expect(f.service.pickupPlan('s', reference)).rejects.toMatchObject({
-      code: 'PICKUP_UNAVAILABLE',
-    });
-  });
-});
 describe('company-owned location profile', () => {
   it.each([CompanyRole.SUPPLIER, CompanyRole.MANUFACTURER, CompanyRole.RETAILER])(
     'reconciles an exact confirmed location for %s after delayed indexing',
     async (role) => {
       const f = fixture(carrier, role);
-      await f.service.updateLocationLabel('s', location, 'New site', '10 Site Road');
+      await f.service.updateLocationLabel('s', location, 'New site', '10 Site Road', ZeroHash);
+      f.mineLocation();
       const transactionHash = id('location-transaction');
       f.gateway.events.mockResolvedValueOnce([]);
       await expect(
@@ -154,7 +113,7 @@ describe('company-owned location profile', () => {
         location,
         carrier,
       ]);
-      expect(f.gateway.prepare).not.toHaveBeenCalled();
+      expect(f.gateway.prepare).toHaveBeenCalledTimes(1);
     },
   );
   it('waits for the warehouse registration event as well as the location, without weakening confirmation policy', async () => {
@@ -212,7 +171,10 @@ describe('company-owned location profile', () => {
       location,
       'Warehouse North',
       '10 Warehouse Road\nKuala Lumpur',
+      ZeroHash,
     );
+    expect((await f.service.companyProfile('s')).locations[0].address).toBeUndefined();
+    f.mineLocation();
     expect(f.store.encryptAndStore).toHaveBeenCalledWith(
       expect.stringContaining('10 Warehouse Road'),
       expect.any(String),
@@ -221,7 +183,14 @@ describe('company-owned location profile', () => {
       address: '10 Warehouse Road\nKuala Lumpur',
       label: 'Warehouse North',
     });
-    await f.service.updateLocationLabel('s', location, 'Warehouse East');
+    await f.service.updateLocationLabel(
+      's',
+      location,
+      'Warehouse East',
+      undefined,
+      f.reference().contentHash,
+    );
+    f.mineLocation();
     expect((await f.service.companyProfile('s')).locations[0]).toMatchObject({
       address: '10 Warehouse Road\nKuala Lumpur',
       label: 'Warehouse East',
@@ -234,23 +203,26 @@ describe('company-owned location profile', () => {
     });
     expect((await f.service.companyProfile('s')).locations).toEqual([]);
     await expect(
-      f.service.updateLocationLabel('s', location, 'Foreign', 'Private road'),
+      f.service.updateLocationLabel('s', location, 'Foreign', 'Private road', ZeroHash),
     ).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
   });
   it('edits the owner’s display label without changing the chain location or making a transaction', async () => {
     const f = fixture();
-    await f.service.updateLocationLabel('s', location, 'Warehouse North');
+    await f.service.updateLocationLabel('s', location, 'Warehouse North', undefined, ZeroHash);
+    f.mineLocation();
     const profile = await f.service.companyProfile('s');
     expect(profile.locations[0]).toMatchObject({
       location,
       label: 'Warehouse North',
       warehouse: true,
     });
-    expect(f.gateway.prepare).not.toHaveBeenCalled();
+    expect(f.gateway.prepare).toHaveBeenCalledTimes(1);
   });
   it('rejects another company’s location before persisting anything', async () => {
     const f = fixture(buyer, CompanyRole.RETAILER);
-    await expect(f.service.updateLocationLabel('s', location, 'Foreign')).rejects.toMatchObject({
+    await expect(
+      f.service.updateLocationLabel('s', location, 'Foreign', undefined, ZeroHash),
+    ).rejects.toMatchObject({
       code: 'RESOURCE_NOT_FOUND',
     });
     expect(f.store.encryptAndStore).not.toHaveBeenCalled();
@@ -290,7 +262,7 @@ describe('public-fact traceability projection', () => {
     const gateway = {
       chainId: 31337,
       address: maker,
-      prepare: vi.fn(),
+      prepare: vi.fn(async () => ({ chainId: 31337, to: maker, data: '0x01', value: '0x0' })),
       events: vi.fn(async (_contract: string, event: string) =>
         event === 'TransferCreated' ? [{ transferId: reference, productBatchId: productId }] : [],
       ),
@@ -395,4 +367,80 @@ describe('public-fact traceability projection', () => {
       (await readBusinessTraceability(retailer.gateway, retailer.state, {}, names)).roots,
     ).toEqual([]);
   });
+});
+
+it('recovers confirmed location metadata with a missing/corrupt business journal and refuses stale edits before upload', async () => {
+  const f = fixture();
+  const prepared = await f.service.updateLocationLabel(
+    's',
+    location,
+    'Private warehouse',
+    'Private road',
+    ZeroHash,
+  );
+  expect(prepared.state).toBe('TRANSACTION_REQUIRED');
+  expect(f.records.size).toBe(0);
+  f.mineLocation();
+  const retired = {
+    findPrivate: vi.fn().mockRejectedValue(new Error('Corrupt business journal')),
+    savePrivate: vi.fn(),
+  };
+  const restarted = new OrdersService(
+    f.auth as never,
+    f.gateway as never,
+    f.store as never,
+    retired as never,
+  );
+  expect((await restarted.companyProfile('s')).locations[0]).toMatchObject({
+    label: 'Private warehouse',
+    address: 'Private road',
+    contentHash: f.reference().contentHash,
+  });
+  expect(retired.findPrivate).not.toHaveBeenCalled();
+  const uploads = f.store.encryptAndStore.mock.calls.length;
+  expect(
+    (
+      await restarted.updateLocationLabel(
+        's',
+        location,
+        'Private warehouse',
+        'Private road',
+        ZeroHash,
+      )
+    ).state,
+  ).toBe('COMPLETE');
+  await expect(
+    restarted.updateLocationLabel('s', location, 'Stale overwrite', 'Private road', ZeroHash),
+  ).rejects.toMatchObject({ code: 'LOCATION_DETAILS_CHANGED' });
+  expect(f.store.encryptAndStore).toHaveBeenCalledTimes(uploads);
+  f.store.retrieveAndDecrypt.mockRejectedValueOnce(new Error('Missing location pin'));
+  await expect(restarted.companyProfile('s')).rejects.toMatchObject({
+    code: 'ENCRYPTED_RECORD_UNAVAILABLE',
+  });
+  expect(retired.savePrivate).not.toHaveBeenCalled();
+});
+it('loads the initial location from the configured signed-manifest source without application JSON', async () => {
+  const f = fixture();
+  const initialLocation = vi.fn(async () => ({
+    name: 'Registered site',
+    address: 'Registered private road',
+  }));
+  const retired = {
+    findPrivate: vi.fn().mockRejectedValue(new Error('Corrupt local application')),
+  };
+  const service = new OrdersService(
+    f.auth as never,
+    f.gateway as never,
+    f.store as never,
+    retired as never,
+    undefined,
+    undefined,
+    undefined,
+    initialLocation,
+  );
+  const profile = await service.companyProfile('s');
+  expect(profile.initialLocationName).toBe('Registered site');
+  expect(profile.initialLocationAddress).toBe('Registered private road');
+  expect(initialLocation).toHaveBeenCalledExactlyOnceWith(carrier);
+  expect(retired.findPrivate).not.toHaveBeenCalled();
 });

@@ -1,8 +1,17 @@
 # Storage and recovery
 
-Updated 2026-11-23. The API starts from protected environment secrets and existing encrypted Veramo
+Updated 2026-12-07. The API starts from protected environment secrets and existing encrypted Veramo
 files, with no Admin unlock step. See [offline issuer recovery](#backend-environment-and-offline-issuer-recovery).
 Confirmed business content remains discoverable from chain references and encrypted IPFS.
+
+Local JSON is a rebuildable cache, not authority for confirmed records. Empty, malformed or invalid-shape
+cache bytes are copied beside the source as .corrupt-<timestamp>-<uuid>.bak before a source-backed
+rebuild. Ingredient credential drafts rebuild from Credential Registry events and verified encrypted
+IPFS envelopes; a corrupt event-index snapshot is backed up before its chain scan. Journals that can
+contain unconfirmed work (including attachment uploads and legacy issuance/receipt state) fail closed
+after preserving the original bytes instead of being reset. Per-path writes are serialized within one
+API process and replaced atomically; concurrent processes sharing one local data directory are not
+coordinated by these locks.
 
 ## Current storage boundaries
 
@@ -72,11 +81,12 @@ same chain ID and complete contract deployment, a working RPC/IPFS gateway, and 
 4. validate the saved hash, record ID, participant and deployment binding available in that record;
 5. combine the private fields with current authoritative on-chain status.
 
-The shared event reader keeps incremental in-memory indexes by chain, contract and event filter. It
-fetches bounded block ranges, advances only through confirmed public-network blocks, rebuilds when a
-checkpoint hash changes or a Hardhat head moves backwards, and reconstructs from chain after process
-restart. Its cache can be deleted without deleting confirmed business data. Hardhat chain 31337 uses
-zero confirmations so an idle local chain does not hide the latest mined event.
+The shared event reader keeps incremental in-memory indexes by chain and contract, with event filters
+matched locally. It fetches bounded block ranges, advances only through confirmed public-network blocks,
+rebuilds when a checkpoint hash changes or a Hardhat head moves backwards, and reconstructs from chain
+after process restart. A corrupt persisted snapshot is preserved before that rebuild. Its cache can be
+deleted without deleting confirmed business data. Hardhat chain 31337 uses zero confirmations so an
+idle local chain does not hide the latest mined event.
 
 Current cross-device reads cover Company Role credentials, ingredient credentials and certification
 documents, product/ingredient private presentation metadata, evidence requests/responses, custody
@@ -104,9 +114,6 @@ approve the prepared reference transaction in MetaMask. Old chain history and lo
 There is no safe automatic backend-signed migration because the backend does not own stakeholder
 wallets. Unfinished/retry-only state remains local and is never returned as blockchain-confirmed data.
 
-Company applications retain their separate read-only assessment command:
-`npm run applications:assess-legacy`. It reports legacy application references without changing them.
-
 ## Local dependencies intentionally retained after Phase 2
 
 This phase removes normal runtime dependency on local **secret key sources**, not all local state.
@@ -120,9 +127,9 @@ The active `TRACECHAIN_DATA_DIR` still contains or may create:
   compatibility cache; confirmed batch metadata and referenced certification files are recoverable.
 - `issuance/production-flow.json`: unfinished transaction/retry state and compatibility cache;
   confirmed product/evidence content with chain CIDs is recoverable.
-- `issuance/product-credentials.json`: Product Credential records, including the random credential ID
-  and encrypted SD-JWT. **Back it up.** The API does not rebuild it from the chain: without it,
-  verification shows `NOT_ISSUED` and product dispatch stays blocked for that order.
+- `issuance/product-credentials.json`: retired; no runtime reader/writer or repository remains.
+  Product orders attach the original Manufacturer-held Batch VC and retrieve confirmed evidence
+  from its chain-anchored encrypted reference. Existing files are preserved, not migrated or deleted.
 - `issuance/custody-receipts.json`: unfinished receipt preparation/retry state and compatibility cache;
   confirmed CID-backed receipt evidence is recoverable.
 - `orders/*.json` or equivalent order/private-record journals: unfinished operations, idempotency and
@@ -203,8 +210,7 @@ since been removed; historical backup files remain intact.
   hidden-required-claim and tampering checks still reject it. Retrieving credential bytes alone is insufficient.
 - Live retrieval results above are historical read-only checks, separate from automated tests.
 
-The read-only `npm run applications:assess-legacy` command identifies legacy `local://` applications,
-recoverable local sources and missing fields without decrypting or modifying them. Additional-evidence
+Legacy `local://` applications are no longer resolved or assessed; the Admin list reports them as unavailable. Additional-evidence
 records can use the existing applicant-signed resubmission method. Pending applications require an
 Admin evidence request first. Approved, rejected and withdrawn records cannot be rewritten under the
 current contract; changing that historical-reference policy requires a new contract design and
@@ -218,6 +224,132 @@ Only the confirmed applicant or current authorized Admin can list/download them.
 registrations require applicant reattachment and old media/private journals without a chain CID require
 an authorized replay; their original records and hashes remain preserved.
 
-The repository's Sepolia commands use the `tracechain-v3` Ignition journal. The configuration step
+The repository's Sepolia commands use the `tracechain-v4` Ignition journal. The configuration step
 checks the content-reference getters before updating `.env`; older deployment journals remain
 untouched.
+
+## 2026-12-06 cleanup checkpoint
+
+The runtime no longer constructs or reads `issuance/access-grants.json` or
+`issuance/ingredient-order-credentials.json`. Access Grants and per-order Ingredient VC issuance
+are removed; Ingredient orders resolve existing batch evidence through BatchRuntime. Existing
+ignored files are preserved as user artifacts, not recovery prerequisites or compatibility sources.
+Veramo metadata/private keys/encrypted credential stores and DIDComm identities/state remain intact.
+Other mixed business journals still require the remaining separation/recovery work in
+`tasks/plan.md`; this checkpoint does not certify the full storage refactor complete.
+
+Confirmed evidence request/response and custody receipt private reads use their anchored CID
+when remote retrieval is configured. Local workflow or receipt payloads do not rescue a failed
+download. Broad order enrichment uses `CustodyOffers` exact-reference and bounded on-chain
+discovery (concurrency cap `8`), isolating unavailable offers instead of scanning local
+custody-offer records.
+Modern evidence preparation writes no local record before wallet confirmation. A retry after
+confirmation reads the chain CID; verification and acceptance re-check the signed presentation
+without a local verification flag. On a page reload, review the presentation again before
+accepting it. Older compatibility evidence flows still use their existing journal.
+
+Approval now authorizes Distributor delivery without another seller transaction. Product approval
+and custody reservation commit or revert together. Recover confirmed approval/assignment from chain
+state and existing content references after restart; do not repeat approval because a view is stale.
+The API requires `supplierManagementPolicy() = 2`. No live deployment or data reset was performed.
+
+Modern manifest-based application and Company Role views now bypass local metadata/issuance journals.
+Application preparation uploads encrypted content without persisting a preconfirmation company cache.
+Receipt journals serialize writes across same-process instances and resume after explicit operator
+repair; corruption is not silently replaced. Product VP requests carry an anchored process order so
+recurring live authorization does not scan order history. Remaining journal/fallback cleanup is listed
+in tasks/refactor-inventory.md; these changes do not certify complete business-data recovery yet.
+
+2026-12-06 follow-up: shared confirmed order/listing/catalogue-media content reads use their exact
+chain CID, hash and deployment/record/owner binding. They bypass local private-record JSON and no
+longer decrypt a local fallback. Missing references on optional historical metadata remain unavailable;
+required reads fail with a named error. A corrupt journal cannot block a confirmed image. Hash checks
+precede JSON parsing; missing content, tampering and invalid format fail closed. Other local-only
+consumers (including pending operation and older coordination lookups) still require cleanup.
+Location aliases and the organisation profile were subsequently migrated as described below.
+
+Deployment configuration now requires CompanyProofRegistry alongside the other suite addresses,
+checks its StakeholderRegistry wiring and verifies atomic seller approval policy 2 before writing
+`.env`. Configuration preserves the existing `TRACECHAIN_DATA_DIR`; it does not relocate issuer keys
+or business files. `npm run configure:sepolia -- --deployment-id=<id>` forwards an explicit journal ID.
+The source defaults to a new `tracechain-v4` journal so the changed bytecode does not reuse v3 state.
+These script changes do not deploy or change configuration until the user runs them.
+
+The verified stakeholder directory has no issuance-repository dependency. Its names are recovered
+from confirmed signed application manifests and cross-checked against current registry authorization.
+A failed authoritative listing returns a retryable directory error, not an empty success. Company
+issuance journals still have other consumers pending removal; this does not certify all JSON cleanup.
+
+## Organisation and location reference migration ? 2026-12-06
+
+- Administrator organisation name/logo: current `getCompanyBranding(admin)` CID/hash plus encrypted
+  `{displayName,logo}` bound to the organisation record, owner, chain and Orders deployment.
+- Company location label/address: current `locationDetailsHash` and `locationDetailsCid`, with
+  `updateLocation` changing only those references. Original `LocationRegistered` events and owner
+  records remain intact. Current metadata reads do not consult local alias/original JSON payloads.
+- Both edits upload immutable encrypted content for preparation, persist no private local record,
+  and require one owner wallet transaction. Expected-hash checks prevent stale overwrite on-chain;
+  the API rejects stale forms before upload. Identical confirmed retries return COMPLETE without
+  another upload or signature. Rejected/unmined transactions do not change reads or published UI.
+- Organisation and location screens handle mined-but-unavailable refresh without offering a second
+  save. The final profile GET preserves confirmation state even if storage fails after mining.
+- Initial company-site prefills use the latest approved own signed manifest. Recognized `local://`
+  applications supply no prefill and do not block current location management. There is no local JSON
+  fallback. Modern invalid/missing/decryption failures remain errors.
+- A fresh service with no business journal resolves confirmed profile/location references using the
+  original content store. Missing pins, modified content and wrong owner/record/deployment bindings
+  fail closed. Tests use controlled content-store fixtures; live provider/key/device
+  recovery remains part of final acceptance. Actual recovery requires original keys and retained pins.
+- Preserve old profile/alias files. Their unanchored versions are unsupported by this source and are
+  not silently replayed or deleted. Re-enter/confirm an intended version against the new suite.
+
+This is an ABI change requiring a matching full deployment: branding policy 2, location metadata
+policy 1. Configuration verifies both. Source runtime bytecode is Orders 24,530 and Stakeholder 14,187
+bytes; Orders has only 46 bytes below the Ethereum 24,576 limit. The existing size gate remains strict;
+remaining legacy removal must free space before further growth. No live deployment was performed.
+
+Location-reference getters use the existing verified Multicall allowlist. A controlled transport
+regression measured 80 logical getter calls becoming 4 mock RPC transports (one runtime-code check and
+three bounded aggregates of 32/32/16). This is a transport-count fixture, not live latency or whole-flow
+performance certification. The same pending failure/recovery/gas acceptance gates remain open.
+
+### Current company logo fallback boundary (2026-12-06)
+
+The current company branding read uses the confirmed StakeholderRegistry branding reference or the
+logo in the approved signed application manifest. A locally staged application-logo record is not
+a current branding source, even if its legacy application ID matches the company's identity. The
+legacy Admin application-review endpoint still exposes that staged record to the administrator for
+old `local://` submissions on its original backend; it is not a fresh-backend recovery guarantee.
+No existing local file was deleted.
+
+Ingredient and Product catalogue discovery read their current registry encrypted CIDs directly
+and check the content hash, batch binding and Ingredient Supplier wallet. They no longer read the
+local Ingredient workflow or `products` private-record copy for this metadata. A cold backend therefore needs the original content key and live pin; a missing pin is
+reported as unavailable. The encrypted-envelope cache can serve subsequent matching CID reads,
+but no local business JSON is used as a recovery substitute. Other Product and Ingredient consumers
+are still tracked separately in `tasks/refactor-inventory.md`.
+
+Ingredient batch lists, certification downloads, Product presentations and confirmed production
+transfer retries likewise use the chain CID and encrypted IPFS. Ingredient credential-only drafts are
+discovered through the incremental Credential Registry event index, then rebuilt from the on-chain
+credential and encrypted CID only after signature, wallet, status and metadata bindings verify.
+Missing or corrupt ingredient cache files therefore do not hide confirmed drafts; corrupt bytes are
+backed up before rebuilding. Local issuance records remain a rebuildable cache and a legacy
+credential-ID discovery aid.
+On-chain custody offer preparation no longer writes a preconfirmation private journal, and
+confirmed offer reads use encrypted IPFS. The modern proof inbox skips the local evidence-file
+scan when the shared proof registry is available. A cold read may require an IPFS download;
+missing or mismatched content fails visibly. Existing SSI, DIDComm, receipt drafts and older
+coordination/issuance adapters still have their documented local storage requirements.
+Shared certification documents disclosed through an Ingredient VP also load from the verified
+presentation's CID and validate the disclosed document hash; a local attachment record cannot
+replace those bytes or hide an unavailable pin.
+Retailer Product-source evidence options read both Product and linked Ingredient metadata from
+their confirmed registry CIDs. Missing or mismatched linked Ingredient content fails that option
+load explicitly; it is not silently replaced from a local Ingredient workflow file.
+Modern approved Company Role issuance/status retries now resolve the Stakeholder credential CID,
+verify the signature and application/role/expiry binding, and require no issuance journal.
+Pending approval attempts are not saved as confirmed credentials. The Admin bootstrap path and
+older credentials without remote retrieval retain their explicit local requirements. An expired
+registered credential reports inactive from its bound chain state without treating the expired
+signature as a storage outage.

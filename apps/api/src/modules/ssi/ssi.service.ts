@@ -13,6 +13,7 @@ import { id } from 'ethers';
 import { getAddress } from 'ethers';
 
 import { loadTraceChainSsiEnvironment } from '../../config/ssi-env.js';
+import { JsonCacheCorruptionError, JsonCacheStorageError } from '../storage/json-cache.js';
 import { openExistingIssuer } from '../../config/backend-runtime.js';
 import type { AuthService } from '../auth/auth.service.js';
 import type { CredentialVerificationSummary } from '../auth/auth.types.js';
@@ -90,7 +91,12 @@ export class CompanyRoleSsiService {
     const gateway = this.dependencies.blockchainGateway;
     const repository = this.dependencies.issuanceRepository;
     const contentStore = this.dependencies.credentialContentStore;
-    if (!gateway || !repository || !contentStore || !this.dependencies.chainId) {
+    if (
+      !gateway ||
+      !contentStore ||
+      !this.dependencies.chainId ||
+      (!contentStore.retrieveAndDecrypt && !repository)
+    ) {
       throw new SsiApiError(
         'IDENTITY_SERVICE_UNAVAILABLE',
         'The company identity service is not configured.',
@@ -102,6 +108,8 @@ export class CompanyRoleSsiService {
     try {
       stakeholder = await gateway.getStakeholder(session.address);
     } catch (error) {
+      if (error instanceof JsonCacheCorruptionError || error instanceof JsonCacheStorageError)
+        throw error;
       throw new SsiApiError(
         'BLOCKCHAIN_UNAVAILABLE',
         'The stakeholder registry could not be read.',
@@ -116,30 +124,18 @@ export class CompanyRoleSsiService {
       );
     }
 
-    const walletRecords = (contentStore.retrieveAndDecrypt ? [] : await repository.list())
-      .filter((record) => getAddress(record.applicantWallet) === getAddress(session.address))
-      .sort((left, right) => Date.parse(right.issuedAt) - Date.parse(left.issuedAt));
-    const issuance =
-      walletRecords.find(
-        (record) =>
-          record.credentialHash.toLowerCase() === stakeholder.credentialHash.toLowerCase(),
-      ) ?? walletRecords[0];
-    if (!issuance && !contentStore.retrieveAndDecrypt) {
+    if (!contentStore.retrieveAndDecrypt) {
       throw new SsiApiError(
         'CREDENTIAL_CONTENT_UNAVAILABLE',
-        'The encrypted credential for this wallet is unavailable in this API instance.',
-        404,
+        'The encrypted credential store is unavailable in this API instance.',
+        503,
       );
     }
 
     let credential;
     try {
       credential = companyRoleCredentialSchema.parse(
-        JSON.parse(
-          contentStore.retrieveAndDecrypt
-            ? await contentStore.retrieveAndDecrypt(stakeholder.credentialCid)
-            : await contentStore.decrypt(issuance!.encryptedPayload),
-        ),
+        JSON.parse(await contentStore.retrieveAndDecrypt(stakeholder.credentialCid)),
       );
     } catch (error) {
       throw new SsiApiError(
@@ -154,12 +150,9 @@ export class CompanyRoleSsiService {
         'This credential is not available to this wallet.',
         404,
       );
-    const storedIssuance = issuance;
+    const storedIssuance = undefined as CompanyRoleIssuanceRecord | undefined;
     const contentHash = `0x${hashCompanyRoleCredential(credential)}`;
-    if (
-      contentStore.retrieveAndDecrypt &&
-      contentHash.toLowerCase() !== stakeholder.credentialHash.toLowerCase()
-    )
+    if (contentHash.toLowerCase() !== stakeholder.credentialHash.toLowerCase())
       throw new SsiApiError(
         'CREDENTIAL_CONTENT_MISMATCH',
         'The retrieved credential does not match the current registry hash.',
@@ -175,7 +168,9 @@ export class CompanyRoleSsiService {
       if (!/^0x0{64}$/i.test(credentialState.credentialId)) {
         chainCredential = await gateway.getCredential(credentialState.credentialId);
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof JsonCacheCorruptionError || error instanceof JsonCacheStorageError)
+        throw error;
       throw new SsiApiError(
         'BLOCKCHAIN_UNAVAILABLE',
         'The credential registry could not be read.',
@@ -376,7 +371,7 @@ export class CompanyRoleSsiService {
         credentialHash,
         credentialId,
         encryptedCredentialCid: stored.cid,
-        encryptedPayload: stored.payload,
+        ...(contentStore.retrieveAndDecrypt ? {} : { encryptedPayload: stored.payload }),
         expiresAt,
         issuedAt: match.credential.issuanceDate,
         role: CompanyRole.SYSTEM_ADMIN,
@@ -467,7 +462,12 @@ export class CompanyRoleSsiService {
     const gateway = this.dependencies.blockchainGateway;
     const repository = this.dependencies.issuanceRepository;
     const contentStore = this.dependencies.credentialContentStore;
-    if (!gateway || !repository || !contentStore || !this.dependencies.chainId) {
+    if (
+      !gateway ||
+      !contentStore ||
+      !this.dependencies.chainId ||
+      (!contentStore.retrieveEnvelope && !repository)
+    ) {
       throw new SsiApiError(
         'ISSUANCE_UNAVAILABLE',
         'Credential issuance storage or blockchain configuration is unavailable.',
@@ -497,7 +497,8 @@ export class CompanyRoleSsiService {
       signedProfile &&
       (signedProfile.companyName !== input.companyName ||
         signedProfile.companyRegistrationNumber !== input.companyRegistrationNumber ||
-        signedProfile.registrationCountry !== input.registrationCountry)
+        (signedProfile.registrationCountry !== undefined &&
+          signedProfile.registrationCountry !== input.registrationCountry))
     )
       throw new SsiApiError(
         'APPLICATION_PROFILE_MISMATCH',
@@ -510,8 +511,6 @@ export class CompanyRoleSsiService {
     const registrationCountry = signedProfile?.registrationCountry ?? input.registrationCountry;
     const agent = await this.dependencies.agentProvider();
     const authorityDid = await this.authorityDid(agent);
-    // Read first so an unreadable journal fails closed before anything is uploaded.
-    await repository.find(input.applicationId);
     if (application.status === 3) {
       // Approval is on chain, so only the anchored credential can be resumed.
       const load = async () =>
@@ -529,7 +528,11 @@ export class CompanyRoleSsiService {
         );
       });
       const credential = companyRoleCredentialSchema.parse(
-        JSON.parse(await contentStore.decrypt(record.encryptedPayload)),
+        JSON.parse(
+          record.encryptedPayload
+            ? await contentStore.decrypt(record.encryptedPayload)
+            : await contentStore.retrieveAndDecrypt!(record.encryptedCredentialCid),
+        ),
       );
       await this.verifyIssuedCredential(
         agent,
@@ -539,10 +542,11 @@ export class CompanyRoleSsiService {
         record.credentialHash,
       );
       const signed = credential.credentialSubject;
+      const credentialExpiresAt = Math.floor(new Date(credential.expirationDate).getTime() / 1_000);
       if (
-        record.companyName !== companyName ||
-        record.companyRegistrationNumber !== companyRegistrationNumber ||
-        record.expiresAt !== Math.floor(input.expirationDate.getTime() / 1_000) ||
+        signed.companyName !== companyName ||
+        signed.companyRegistrationNumber !== companyRegistrationNumber ||
+        credentialExpiresAt !== Math.floor(input.expirationDate.getTime() / 1_000) ||
         signed.registrationCountry !== registrationCountry ||
         // Only version 3 signs these.
         (signed.businessAddress && signed.businessAddress !== signedProfile?.businessAddress) ||
@@ -626,7 +630,7 @@ export class CompanyRoleSsiService {
       issuedAt: issued.credential.issuanceDate,
       role,
     };
-    // Not journalled: the approval may be cancelled. anchoredIssuance() saves it once on chain.
+    // Not journalled: the approval may be cancelled. A later retry reads the chain CID.
     return this.issuanceResponse(record, issued.credential, application.status, gateway);
   }
 
@@ -643,7 +647,7 @@ export class CompanyRoleSsiService {
       );
     const gateway = this.dependencies.blockchainGateway;
     const repository = this.dependencies.issuanceRepository;
-    if (!gateway || !repository)
+    if (!gateway || (!this.dependencies.credentialContentStore?.retrieveEnvelope && !repository))
       throw new SsiApiError(
         'ISSUANCE_UNAVAILABLE',
         'Credential status is unavailable. Retry the check.',
@@ -682,17 +686,16 @@ export class CompanyRoleSsiService {
         credential.expiresAt !== stakeholder.credentialExpiresAt
       )
         throw new Error('Credential registration binding mismatch');
+      if (
+        state.status !== CredentialStatusCode.ACTIVE ||
+        credential.expiresAt * 1000 <= this.clock().getTime()
+      )
+        return { state: 'INACTIVE' as const, expirationDate };
       const record = await this.anchoredIssuance(applicationId, application, stakeholder);
       if (record.credentialId.toLowerCase() !== state.credentialId.toLowerCase())
         throw new Error('Credential registration binding mismatch');
       return {
-        state:
-          state.status === CredentialStatusCode.ACTIVE &&
-          credential.expiresAt * 1000 > this.clock().getTime() &&
-          stakeholder.status === 1 &&
-          stakeholder.role === application.requestedRole
-            ? ('ACTIVE' as const)
-            : ('INACTIVE' as const),
+        state: 'ACTIVE' as const,
         expirationDate,
       };
     } catch (cause) {
@@ -705,35 +708,26 @@ export class CompanyRoleSsiService {
     }
   }
 
-  /**
-   * The journal entry for the credential the chain approved, rebuilt from its CID and hash when
-   * this API has none. This is the only place issuance is journalled.
-   */
+  /** The approved credential is identified by the chain CID and verified before reuse. */
   private async anchoredIssuance(
     applicationId: string,
     application: { applicant: string; requestedRole: number },
     stakeholder: { credentialHash: string; credentialCid: string; credentialExpiresAt: number },
   ) {
-    const repository = this.dependencies.issuanceRepository!;
-    const store = this.dependencies.credentialContentStore!;
+    const store = this.dependencies.credentialContentStore;
     const role = roleFromContract(application.requestedRole);
     const hash = stakeholder.credentialHash;
-    const saved = await repository.find(applicationId);
-    const current =
-      saved &&
-      getAddress(saved.applicantWallet) === getAddress(application.applicant) &&
-      saved.role === role &&
-      saved.credentialHash.toLowerCase() === hash.toLowerCase() &&
-      saved.encryptedCredentialCid === stakeholder.credentialCid &&
-      saved.expiresAt === stakeholder.credentialExpiresAt
-        ? saved
-        : undefined;
-    if (current) return current;
-    if (!store.retrieveEnvelope) throw new Error('Credential content unavailable');
+    if (!store?.retrieveEnvelope) {
+      throw new Error('Credential content unavailable');
+    }
     const payload = await store.retrieveEnvelope(stakeholder.credentialCid);
     const credential = companyRoleCredentialSchema.parse(JSON.parse(await store.decrypt(payload)));
     const subject = credential.credentialSubject;
-    if (subject.applicationReference.toLowerCase() !== applicationId.toLowerCase())
+    if (
+      subject.applicationReference.toLowerCase() !== applicationId.toLowerCase() ||
+      subject.role !== role ||
+      Math.floor(Date.parse(credential.expirationDate) / 1000) !== stakeholder.credentialExpiresAt
+    )
       throw new Error('Application binding mismatch');
     const agent = await this.dependencies.agentProvider();
     await this.verifyIssuedCredential(
@@ -758,7 +752,6 @@ export class CompanyRoleSsiService {
       issuedAt: credential.issuanceDate,
       role,
     };
-    await repository.save(record);
     return record;
   }
 

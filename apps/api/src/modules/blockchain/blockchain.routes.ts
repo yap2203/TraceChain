@@ -9,6 +9,7 @@ export function createBlockchainRouter(controller: BlockchainController) {
     next();
   });
   router.get('/applications', controller.listApplications);
+  router.get('/applications/eligibility/:wallet', controller.checkApplicationEligibility);
   router.get(
     '/applications/manifest-configuration',
     controller.getApplicationManifestConfiguration,

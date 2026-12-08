@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { decodeBytes32String, getAddress, id, ZeroHash } from 'ethers';
 import { CompanyRole, parseWalletPresentation, verifyWalletPresentation } from '@tracechain/shared';
 import {
@@ -6,7 +6,6 @@ import {
   verifyBatchSdJwt,
   presentBatchSdJwt,
   verifyBatchDisclosure,
-  PRODUCT_SELECTIVE_CLAIMS,
   readIngredientSdJwtClaims,
   findSupplierIssuerDid,
   verifyIssuedIngredientSdJwt,
@@ -18,7 +17,6 @@ import type { OrdersGateway, ChainRecord } from '../orders/orders.gateway.js';
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
 import type { TraceChainAgentProvider } from '../ssi/ssi.service.js';
 import type { ProductionFlowRepository } from '../production-flow/production-flow.repository.js';
-import type { ProductAccessRepository } from '../product-credentials/product-access.repository.js';
 import {
   ProductCredentialGateway,
   isDeadProductOrder,
@@ -70,7 +68,6 @@ interface Dependencies {
   authService: Pick<AuthService, 'getSession'>;
   contentStore: CredentialContentStore;
   repository: ProductionFlowRepository;
-  grants: ProductAccessRepository;
   ecosystemId: () => string;
   clock?: () => number;
 }
@@ -80,10 +77,6 @@ export class BatchRuntime {
   constructor(private readonly d: Dependencies) {}
   private now() {
     return this.d.clock?.() ?? Math.floor(Date.now() / 1000);
-  }
-  private key(orderId: string) {
-    const g = this.d.gateway();
-    return `${g.chainId}:${g.address.toLowerCase()}:${orderId.toLowerCase()}`;
   }
   private async serial<T>(key: string, work: () => Promise<T>): Promise<T> {
     const prior = this.pending.get(key);
@@ -468,7 +461,7 @@ export class BatchRuntime {
     const kind =
       Number(item.kind) === 1 ? 'ingredient' : Number(item.kind) === 2 ? 'product' : undefined;
     if (!kind) return fail('BATCH_TYPE_INVALID', 'Unsupported batch type.');
-    const [evidence, decisionEvents, productOrder] = await Promise.all([
+    const [evidence, decisionEvents, productOrder, ingredientDelivery] = await Promise.all([
       this.resolve(kind, batchId, order.seller),
       Number(decision.status) === 1
         ? g.events('orders', 'RequestDecided', [orderId])
@@ -476,14 +469,17 @@ export class BatchRuntime {
       kind === 'product'
         ? new ProductCredentialGateway(g).productOrder(orderId, order)
         : Promise.resolve(undefined),
+      kind === 'ingredient' ? g.read('delivery', 'get', [orderId]) : Promise.resolve(undefined),
     ]);
     const event = decisionEvents?.find(
       (row) => same(row.requestId, orderId) && Number(row.status) === 1,
     );
-    const delivered = BigInt(order.dispatched ?? '0') > 0n;
+    const stage = Number(ingredientDelivery?.stage ?? 0);
+    const delivered = stage === 4 || stage === 5 || BigInt(order.dispatched ?? '0') > 0n;
     const closed = productOrder
       ? isDeadProductOrder(productOrder, this.now())
       : Number(decision.status) === 2 ||
+        stage === 6 ||
         (!delivered && (Number(order.status) === 3 || Number(order.expiresAt) <= this.now()));
     return { order, decision, evidence, event, closed };
   }
@@ -492,16 +488,7 @@ export class BatchRuntime {
     if (!internal) {
       const actor = await this.actor(sessionId),
         order = await this.d.gateway().read('orders', 'getOrder', [orderId]);
-      const grant = (await this.d.grants.list())[this.key(orderId)];
-      if (
-        !same(actor.address, order.seller) &&
-        !same(actor.address, order.buyer) &&
-        !(
-          actor.role === CompanyRole.DISTRIBUTOR &&
-          grant &&
-          same(grant.granteeWallet, actor.address)
-        )
-      )
+      if (!same(actor.address, order.seller) && !same(actor.address, order.buyer))
         return fail('NOT_FOUND', 'Order evidence not found.', 404);
     }
     try {
@@ -515,28 +502,16 @@ export class BatchRuntime {
   /** Resolves actor and orderContext once; returns undefined ONLY on BATCH_UPGRADE_REQUIRED. */
   async resolveOrderIfBatch(
     orderId: string,
-    options: { sessionId?: string; internal?: boolean; allowGrant?: boolean } = {},
+    options: { sessionId?: string; internal?: boolean } = {},
   ) {
     let actor: Awaited<ReturnType<BatchRuntime['actor']>> | undefined;
     if (!options.internal) {
       actor = await this.actor(options.sessionId);
-      if (options.allowGrant) {
-        const grant = (await this.d.grants.list())[this.key(orderId)];
-        if (!(
-          actor.role === CompanyRole.DISTRIBUTOR &&
-          grant &&
-          same(grant.granteeWallet, actor.address)
-        )) {
-          const order = await this.d.gateway().read('orders', 'getOrder', [orderId]);
-          if (!same(actor.address, order.seller) && !same(actor.address, order.buyer))
-            return fail('NOT_FOUND', 'Order evidence not found.', 404);
-        }
-      }
     }
     try {
       const context = await this.orderContext(
         orderId,
-        options.internal || options.allowGrant ? undefined : actor!.address,
+        options.internal ? undefined : actor!.address,
       );
       return { actor, context };
     } catch (e) {
@@ -567,7 +542,25 @@ export class BatchRuntime {
           : CompanyRole.RETAILER)
     )
       return fail('ORDER_ROLE_REQUIRED', 'This company role cannot read this order evidence.', 403);
-    const allowed = same(actor.address, c.order.seller) || (!!c.event && !c.closed);
+    const holder = same(actor.address, c.order.seller);
+    const allowed = holder || (!!c.event && !c.closed && e.valid);
+    // Attachment authorizes a summary; private Product claims still require holder-selected VP disclosure.
+    const claims =
+      e.kind === 'product' && !holder && e.claims
+        ? Object.fromEntries(
+            [
+              'name',
+              'batchReference',
+              'totalRegisteredQuantity',
+              'unit',
+              'producedAt',
+              'expiresAt',
+              'category',
+            ]
+              .filter((key) => e.claims![key] !== undefined)
+              .map((key) => [key, e.claims![key]]),
+          )
+        : e.claims;
     return {
       orderId,
       supported: true,
@@ -577,8 +570,6 @@ export class BatchRuntime {
       validUntil: Number(e.batch.expiresAt),
       expired: e.expired,
       orderDead: c.closed,
-      revocationRequired: false,
-      replacementAvailable: false,
       attached: !!c.event,
       attachmentPending: Number(c.decision.status) === 1 && !c.event,
       orderedQuantity: String(c.order.requested),
@@ -597,7 +588,7 @@ export class BatchRuntime {
       ...(e.kind === 'product'
         ? { productTransferable: e.transferable }
         : { ingredientSourceValid: e.transferable }),
-      credential: allowed && e.claims ? { claims: e.claims } : undefined,
+      credential: allowed && claims ? { claims } : undefined,
       attachment: c.event
         ? {
             chainId: this.d.gateway().chainId,
@@ -659,9 +650,15 @@ export class BatchRuntime {
         403,
       );
     const e = await this.resolve('product', batchId, actor.address);
-    if (e.status !== 'PENDING')
+    const linked =
+      e.status === 'REGISTERED'
+        ? await g.read('products', 'productCredential', [batchId]).catch(() => undefined)
+        : undefined;
+    const needsProductLink =
+      e.status === 'REGISTERED' && linked !== undefined && same(String(linked), ZeroHash);
+    if (e.status !== 'PENDING' && !needsProductLink)
       return { state: 'COMPLETE' as const, credentialId: e.reference.credentialId };
-    if (e.expired || !e.transferable || !e.issuerActive)
+    if (e.expired || Number(e.batch.status) !== 1 || !e.issuerActive)
       return fail(
         'BATCH_NOT_ACTIVE',
         'Batch evidence cannot be registered for this inactive or expired batch.',
@@ -680,19 +677,33 @@ export class BatchRuntime {
     return {
       state: 'REGISTRATION_REQUIRED' as const,
       credentialId: e.reference.credentialId,
-      transaction: await g.prepare(actor.address, 'credentials', 'registerCredential', [
-        e.reference.credentialId,
-        e.reference.credentialHash,
-        e.reference.encryptedCredentialCid,
-        actor.address,
-        4,
-        Number(e.batch.expiresAt),
-      ]),
+      transaction: needsProductLink
+        ? await g.prepare(actor.address, 'products', 'registerProductCredential', [
+            batchId,
+            e.reference.credentialId,
+          ])
+        : await g.prepare(actor.address, 'credentials', 'registerCredential', [
+            e.reference.credentialId,
+            e.reference.credentialHash,
+            e.reference.encryptedCredentialCid,
+            actor.address,
+            4,
+            Number(e.batch.expiresAt),
+          ]),
     };
   }
   async productDetail(sessionId: string | undefined, batchId: string) {
     const actor = await this.actor(sessionId);
     const e = await this.resolve('product', batchId, actor.address);
+    const linked =
+      e.status === 'REGISTERED'
+        ? await this.d
+            .gateway()
+            .read('products', 'productCredential', [batchId])
+            .catch(() => undefined)
+        : undefined;
+    const needsProductLink =
+      e.status === 'REGISTERED' && linked !== undefined && same(String(linked), ZeroHash);
     return {
       actorWallet: actor.address,
       chainId: this.d.gateway().chainId,
@@ -704,202 +715,10 @@ export class BatchRuntime {
       valid: e.valid,
       validUntil: Number(e.batch.expiresAt),
       registrationAvailable:
-        e.status === 'PENDING' && !e.expired && e.transferable && e.issuerActive,
-    };
-  }
-  async grant(
-    sessionId: string | undefined,
-    orderId: string,
-    fields?: string[],
-    revoke = false,
-    pre?: {
-      actor?: Awaited<ReturnType<BatchRuntime['actor']>>;
-      context: Awaited<ReturnType<BatchRuntime['orderContext']>>;
-    },
-  ) {
-    const actor = pre?.actor ?? (await this.actor(sessionId)),
-      c = pre?.context ?? (await this.orderContext(orderId, actor.address)),
-      g = this.d.gateway();
-    if (!same(c.order.seller, actor.address) || c.evidence.kind !== 'product')
-      return fail('MANUFACTURER_REQUIRED', 'Only this Manufacturer manages shared fields.', 403);
-    const gateway = new ProductCredentialGateway(g),
-      order = await gateway.productOrder(orderId, c.order);
-    const assignment = await gateway.assignment(orderId),
-      key = this.key(orderId);
-    const old = (await this.d.grants.list())[key];
-    const carrier = order?.distributor;
-    const active = !!(
-      c.event &&
-      !c.closed &&
-      c.evidence.valid &&
-      order &&
-      carrier &&
-      [2, 3, 4, 5].includes(order.deliveryStage) &&
-      (order.deliveryStage !== 5 ||
-        (!!order.deliveredAt && this.now() <= order.deliveredAt + 30 * 86400)) &&
-      assignment &&
-      same(assignment.distributor, carrier) &&
-      (await gateway.isActiveDistributor(carrier))
-    );
-    if (fields || revoke)
-      await this.serial('grant:' + key, async () => {
-        const current = (await this.d.grants.list())[key];
-        if (revoke) {
-          if (!current) return fail('ACCESS_NOT_SHARED', 'No shared access exists.', 404);
-          if (current.revokedAt === null)
-            await this.d.grants.update(key, current.grantId, {
-              ...current,
-              revokedAt: this.now(),
-              updatedAt: this.now(),
-            });
-          return;
-        }
-        if (!active)
-          return fail(
-            'BATCH_ACCESS_UNAVAILABLE',
-            'Verified evidence and a confirmed active carrier assignment are required.',
-          );
-        const allowed: readonly string[] = PRODUCT_SELECTIVE_CLAIMS;
-        if (fields!.some((f) => !allowed.includes(f)))
-          return fail('INVALID_SHARED_FIELDS', 'Unsupported shared field.', 400);
-        const grant = {
-          version: 2 as const,
-          credentialModel: 'batch-v1' as const,
-          credentialHash: c.evidence.reference.credentialHash,
-          chainId: g.chainId,
-          ordersContract: g.address,
-          grantId: randomUUID(),
-          orderId: orderId.toLowerCase(),
-          credentialId: c.evidence.reference.credentialId,
-          grantorWallet: actor.address,
-          granteeWallet: getAddress(carrier!),
-          assignment: assignment!.marker,
-          claims: [...new Set(['quantity', 'unit', ...fields!])],
-          revokedAt: null,
-          createdAt: this.now(),
-          updatedAt: this.now(),
-        };
-        if (current) await this.d.grants.update(key, current.grantId, grant);
-        else await this.d.grants.create(key, grant);
-      });
-    const saved = fields || revoke ? (await this.d.grants.list())[key] : old;
-    return {
-      model: 'batch-v1',
-      available: active,
-      assignedDistributorWallet: carrier ?? null,
-      grant: saved
-        ? {
-            grantId: saved.grantId,
-            distributorWallet: saved.granteeWallet,
-            claims: saved.claims,
-            active:
-              active &&
-              saved.version === 2 &&
-              saved.credentialModel === 'batch-v1' &&
-              same(saved.credentialHash, c.evidence.reference.credentialHash) &&
-              saved.chainId === g.chainId &&
-              same(saved.ordersContract, g.address) &&
-              saved.revokedAt === null &&
-              saved.credentialId === c.evidence.reference.credentialId &&
-              saved.assignment === assignment?.marker &&
-              same(saved.granteeWallet, carrier),
-            revokedAt: saved.revokedAt,
-            credentialExpired: c.evidence.expired,
-            accessUntil:
-              order?.deliveryStage === 5 && order.deliveredAt
-                ? order.deliveredAt + 30 * 86400
-                : null,
-          }
-        : null,
-    };
-  }
-  async shared(
-    sessionId: string | undefined,
-    orderId: string,
-    pre?: {
-      actor?: Awaited<ReturnType<BatchRuntime['actor']>>;
-      context: Awaited<ReturnType<BatchRuntime['orderContext']>>;
-    },
-  ) {
-    const actor = pre?.actor ?? (await this.actor(sessionId)),
-      grant = (await this.d.grants.list())[this.key(orderId)];
-    if (
-      actor.role !== CompanyRole.DISTRIBUTOR ||
-      !grant ||
-      !same(grant.granteeWallet, actor.address)
-    )
-      return fail(
-        'ACCESS_NOT_SHARED',
-        'No evidence is shared with this company for this order.',
-        404,
-      );
-    const c = pre?.context ?? (await this.orderContext(orderId)),
-      gateway = new ProductCredentialGateway(this.d.gateway());
-    const order = await gateway.productOrder(orderId, c.order),
-      assignment = await gateway.assignment(orderId);
-    if (
-      grant.version !== 2 ||
-      grant.credentialModel !== 'batch-v1' ||
-      !same(grant.credentialHash, c.evidence.reference.credentialHash) ||
-      grant.chainId !== this.d.gateway().chainId ||
-      !same(grant.ordersContract, this.d.gateway().address) ||
-      !c.event ||
-      c.closed ||
-      grant.revokedAt !== null ||
-      grant.orderId !== orderId.toLowerCase() ||
-      grant.credentialId !== c.evidence.reference.credentialId ||
-      !same(grant.grantorWallet, c.order.seller) ||
-      !same(order?.distributor, actor.address) ||
-      assignment?.marker !== grant.assignment ||
-      !same(assignment?.distributor, actor.address) ||
-      !order ||
-      isDeadProductOrder(order, this.now()) ||
-      ![2, 3, 4, 5].includes(order.deliveryStage) ||
-      (order.deliveryStage === 5 &&
-        (!order.deliveredAt || this.now() > order.deliveredAt + 30 * 86400))
-    )
-      return fail('ACCESS_ENDED', 'Shared access has expired, ended or been revoked.', 403);
-    if (!c.evidence.valid)
-      return {
-        orderId,
-        model: 'batch-v1',
-        productBatchId: c.evidence.batchId,
-        status: c.evidence.status,
-        expired: c.evidence.expired,
-        validUntil: Number(c.evidence.batch.expiresAt),
-        productStatus: ['NONE', 'ACTIVE', 'SUSPENDED', 'RECALLED'][Number(c.evidence.batch.status)],
-        productTransferable: c.evidence.transferable,
-        verification: { verified: false },
-      };
-    const c0 = c.evidence.claims!;
-    const mapped: ChainRecord = {
-      batchReference: c0.batchReference,
-      productName: c0.name,
-      quantity: String(c0.totalRegisteredQuantity),
-      unit: c0.unit,
-      manufacturingDate: new Date(c0.producedAt * 1000).toISOString(),
-      expiryDate: new Date(c0.expiresAt * 1000).toISOString(),
-      ingredientBatchIds: c0.ingredientLinks?.map((l: ChainRecord) => l.batchId),
-      category: c0.category,
-      productionLocationName: c0.productionLocationName,
-      quality: c0.quality,
-      certifications: c0.certifications,
-    };
-    return {
-      orderId,
-      model: 'batch-v1',
-      orderedQuantity: String(c.order.requested),
-      productBatchId: c.evidence.batchId,
-      status: c.evidence.status,
-      validUntil: Number(c.evidence.batch.expiresAt),
-      verification: { verified: true },
-      credential: {
-        claims: Object.fromEntries(
-          grant.claims
-            .filter((field) => mapped[field] !== undefined)
-            .map((field) => [field, mapped[field]]),
-        ),
-      },
+        (e.status === 'PENDING' || needsProductLink) &&
+        !e.expired &&
+        Number(e.batch.status) === 1 &&
+        e.issuerActive,
     };
   }
   /** Returns only a request-limited disclosure set; never the reusable full credential. */
@@ -909,12 +728,9 @@ export class BatchRuntime {
     domain: { chainId: number; verifyingContract: string },
   ) {
     const g = this.d.gateway();
-    const [isRetailer, isManufacturer] = await Promise.all([
-      g.read('stakeholders', 'isAuthorized', [actor, 5]),
-      g.read('stakeholders', 'isAuthorized', [actor, 3]),
-    ]);
+    const isManufacturer = await g.read('stakeholders', 'isAuthorized', [actor, 3]);
     if (
-      (!isRetailer && !isManufacturer) ||
+      !isManufacturer ||
       !same(actor, request.presenter) ||
       request.ecosystemId !== this.d.ecosystemId() ||
       request.expiresAt <= this.now()
@@ -924,7 +740,11 @@ export class BatchRuntime {
     const result: ChainRecord[] = [];
     if (isManufacturer) {
       const own = await this.resolve('product', request.productBatchId, actor).catch(
-        () => undefined,
+        (error: unknown) => {
+          if (error instanceof OrderCredentialError && error.code === 'BATCH_OWNER_MISMATCH')
+            return undefined;
+          throw error;
+        },
       );
       if (own?.valid) {
         const token = await presentBatchSdJwt(await this.d.agentProvider(), own.token, [
@@ -952,43 +772,6 @@ export class BatchRuntime {
           },
         });
       }
-    }
-    const events = await g.events('orders', 'OrderRequested', [null, actor]);
-    for (const orderId of new Set(events.map((e) => String(e.orderId)))) {
-      const requested = await g.read('orders', 'requestedBatch', [orderId]);
-      if (!same(requested, request.productBatchId)) continue;
-      let c: Awaited<ReturnType<BatchRuntime['orderContext']>>;
-      try {
-        c = await this.orderContext(orderId, actor);
-      } catch (e) {
-        if (e instanceof OrderCredentialError && e.code === 'BATCH_UPGRADE_REQUIRED') continue;
-        throw e;
-      }
-      if (!c.event || c.closed || !c.evidence.valid || !same(c.order.buyer, actor)) continue;
-      const token = await presentBatchSdJwt(await this.d.agentProvider(), c.evidence.token, [
-        ...new Set(fields.map(productField)),
-      ]);
-      const mapped = productClaims(await readIngredientSdJwtClaims(token));
-      result.push({
-        model: 'batch-v1',
-        orderId,
-        credentialId: c.evidence.reference.credentialId,
-        sdJwt: token,
-        claims: Object.fromEntries(
-          fields.filter((f) => mapped[f] !== undefined).map((f) => [f, mapped[f]]),
-        ),
-        walletContext: {
-          ...domain,
-          requestId: request.requestId,
-          holder: actor,
-          verifier: request.verifier,
-          purpose: request.purpose,
-          challenge: request.challenge + ':' + orderId.toLowerCase(),
-          batchId: request.productBatchId,
-          issuedAt: this.now(),
-          expiresAt: Math.min(request.expiresAt, Number(c.evidence.batch.expiresAt)),
-        },
-      });
     }
     return result;
   }
@@ -1027,9 +810,7 @@ export class BatchRuntime {
       presenterActive = Boolean(
         await this.d.gateway().read('stakeholders', 'isAuthorized', [request.presenter, 3]),
       );
-      const own = await this.resolve('product', request.productBatchId, request.presenter).catch(
-        () => undefined,
-      );
+      const own = await this.resolve('product', request.productBatchId, request.presenter);
       if (own?.valid && own.claims) {
         evidenceClaims = own.claims;
         evidenceToken = own.token;
@@ -1040,23 +821,10 @@ export class BatchRuntime {
         transferable = own.transferable;
       }
     } else {
-      const c = await this.orderContext(outer.orderId, request.presenter);
-      if (
-        c.evidence.kind !== 'product' ||
-        !same(c.order.buyer, request.presenter) ||
-        !same(c.evidence.batchId, request.productBatchId)
-      )
-        return fail('BATCH_PRESENTATION_INVALID', 'The proof is not authorized by this order.');
-      presenterActive = Boolean(
-        await this.d.gateway().read('stakeholders', 'isAuthorized', [request.presenter, 5]),
+      return fail(
+        'BATCH_PRESENTATION_INVALID',
+        'Request Product evidence from its original Manufacturer holder.',
       );
-      evidenceClaims = c.evidence.claims;
-      evidenceToken = c.evidence.token;
-      evidenceValid = Boolean(c.evidence.valid);
-      evidenceExpiresAt = Number(c.evidence.batch.expiresAt);
-      orderActive = Boolean(c.event) && !c.closed;
-      batchStatus = Number(c.evidence.batch.status);
-      transferable = Boolean(c.evidence.transferable);
     }
     if (request.ecosystemId !== this.d.ecosystemId())
       return fail('BATCH_PRESENTATION_INVALID', 'The proof belongs to another ecosystem.');

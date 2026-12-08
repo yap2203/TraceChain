@@ -515,10 +515,7 @@ export function nextAction(order: OrderRecord, actor: string, item?: OrderRecord
         : 'Waiting for Manufacturer to confirm receipt';
   }
   if (order.custodyOrder && state.group === 'approved') {
-    if (!order.custodyOrder.arranged)
-      return same(actor, order.seller)
-        ? 'Release delivery to Distributor'
-        : `${wording.waiting} to release delivery`;
+    if (!order.custodyOrder.arranged) return 'Refresh delivery assignment';
     if (same(actor, order.buyer))
       return BigInt(order.custodyOrder.dispatched ?? '0') >
         BigInt(order.custodyOrder.received ?? '0')

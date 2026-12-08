@@ -772,9 +772,7 @@ function CatalogueDetail({
                             },
                           }
                       : {}),
-                    ...(attachCompanyVc && companyCredentialId
-                      ? { companyCredentialId }
-                      : {}),
+                    ...(attachCompanyVc && companyCredentialId ? { companyCredentialId } : {}),
                   });
               }}
             >
@@ -1149,8 +1147,7 @@ function availability(item: OrderRecord, batch: OrderRecord | undefined) {
       .filter((entry: OrderRecord) => isStockQuantity(entry.available))
       .reduce((sum: bigint, entry: OrderRecord) => sum + BigInt(entry.available), 0n);
     const hasManufacturerStock =
-      isStockQuantity(batch?.manufacturerAvailable) &&
-      BigInt(batch!.manufacturerAvailable) > 0n;
+      isStockQuantity(batch?.manufacturerAvailable) && BigInt(batch!.manufacturerAvailable) > 0n;
     if (!hasManufacturerStock && custodyTotal > 0n) {
       return `${custodyTotal} ${item.unit} in custody`;
     }

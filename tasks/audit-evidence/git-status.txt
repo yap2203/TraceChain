@@ -1,0 +1,261 @@
+﻿Timestamp: 2026-12-07T16:17:25.8704369+08:00
+HEAD: 23641066e2a1587655f11f85bd5d54713a7326da
+
+=== git status --short ===
+ M README.md
+ M apps/api/src/app.ts
+ M apps/api/src/config/backend-runtime.test.ts
+ M apps/api/src/modules/blockchain/application-manifest.test.ts
+ M apps/api/src/modules/blockchain/application-manifest.ts
+ M apps/api/src/modules/blockchain/application-prepare.test.ts
+ M apps/api/src/modules/blockchain/blockchain-gateway.service.ts
+ M apps/api/src/modules/blockchain/blockchain.controller.ts
+ M apps/api/src/modules/blockchain/company-logo-registration.test.ts
+ M apps/api/src/modules/blockchain/multicall-reads.test.ts
+ M apps/api/src/modules/blockchain/multicall-reads.ts
+ M apps/api/src/modules/custody-transfers/custody-transfer.repository.ts
+ M apps/api/src/modules/custody-transfers/custody-transfer.service.ts
+ M apps/api/src/modules/custody-transfers/custody-transfer.test.ts
+ M apps/api/src/modules/ingredient-batches/ingredient-batch.service.ts
+ M apps/api/src/modules/ingredient-batches/ingredient-batch.test.ts
+ D apps/api/src/modules/ingredient-credentials/ingredient-credential.gateway.ts
+ D apps/api/src/modules/ingredient-credentials/ingredient-credential.repository.ts
+ M apps/api/src/modules/ingredient-credentials/ingredient-credential.service.ts
+ M apps/api/src/modules/ingredient-credentials/ingredient-credential.test.ts
+ M apps/api/src/modules/order-credentials/batch-runtime.test.ts
+ M apps/api/src/modules/order-credentials/batch-runtime.ts
+ D apps/api/src/modules/order-credentials/order-credential.gateway.ts
+ D apps/api/src/modules/order-credentials/order-credential.repository.ts
+ M apps/api/src/modules/order-credentials/order-credential.routes.ts
+ M apps/api/src/modules/order-credentials/order-credential.service.ts
+ M apps/api/src/modules/orders/browse-scope.test.ts
+ M apps/api/src/modules/orders/business-traceability.ts
+ M apps/api/src/modules/orders/business-workflows.test.ts
+ M apps/api/src/modules/orders/company-attachment-flow.test.ts
+ M apps/api/src/modules/orders/custody-credential-vp.test.ts
+ M apps/api/src/modules/orders/custody-credential-vp.ts
+ M apps/api/src/modules/orders/custody-offers-onchain.test.ts
+ M apps/api/src/modules/orders/custody-offers.ts
+ M apps/api/src/modules/orders/logistics-state.ts
+ M apps/api/src/modules/orders/logistics.schema.ts
+ M apps/api/src/modules/orders/order-summaries.ts
+ M apps/api/src/modules/orders/orders.routes.ts
+ M apps/api/src/modules/orders/orders.schema.ts
+ M apps/api/src/modules/orders/orders.service.ts
+ M apps/api/src/modules/orders/orders.test.ts
+ M apps/api/src/modules/orders/organisation-profile.test.ts
+ M apps/api/src/modules/orders/product-credential-gate.test.ts
+ D apps/api/src/modules/product-credentials/product-access.repository.ts
+ M apps/api/src/modules/product-credentials/product-credential.gateway.ts
+ D apps/api/src/modules/product-credentials/product-credential.repository.ts
+ M apps/api/src/modules/product-credentials/product-credential.routes.ts
+ M apps/api/src/modules/product-credentials/product-credential.service.ts
+ M apps/api/src/modules/product-credentials/product-credential.test.ts
+ M apps/api/src/modules/product-credentials/product-presentation.request.ts
+ M apps/api/src/modules/product-credentials/product-presentation.service.ts
+ M apps/api/src/modules/product-traceability/product-traceability.metadata.test.ts
+ M apps/api/src/modules/product-traceability/product-traceability.metadata.ts
+ M apps/api/src/modules/production-flow/certification-document-access.test.ts
+ M apps/api/src/modules/production-flow/production-flow.gateway.ts
+ M apps/api/src/modules/production-flow/production-flow.service.ts
+ M apps/api/src/modules/production-flow/production-flow.test.ts
+ M apps/api/src/modules/production-flow/wallet-exchange.test.ts
+ M apps/api/src/modules/ssi/ssi.service.ts
+ M apps/api/src/modules/ssi/ssi.test.ts
+ M apps/api/src/modules/stakeholder-directory/stakeholder-directory.controller.ts
+ M apps/api/src/modules/stakeholder-directory/stakeholder-directory.service.ts
+ M apps/api/src/modules/stakeholder-directory/stakeholder-directory.test.ts
+ M apps/api/tsconfig.json
+ M apps/web/src/App.tsx
+ M apps/web/src/features/orders/BatchEvidenceUI.test.tsx
+ M apps/web/src/features/orders/CompanyProfilePage.test.tsx
+ M apps/web/src/features/orders/CompanyProfilePage.tsx
+ M apps/web/src/features/orders/DistributorIngredientDeliveries.tsx
+ M apps/web/src/features/orders/DistributorIngredientDeliveryReview.tsx
+ M apps/web/src/features/orders/IngredientCredential.test.tsx
+ D apps/web/src/features/orders/IngredientDeliveryPanel.test.tsx
+ D apps/web/src/features/orders/IngredientDeliveryPanel.tsx
+ M apps/web/src/features/orders/ManufacturerIngredientOrderDetail.tsx
+ M apps/web/src/features/orders/OrderLifecycle.tsx
+ M apps/web/src/features/orders/OrdersPage.test.tsx
+ M apps/web/src/features/orders/OrdersPage.tsx
+ D apps/web/src/features/orders/ProductAccessGrant.test.tsx
+ D apps/web/src/features/orders/ProductAccessGrant.tsx
+ M apps/web/src/features/orders/ProductCredential.test.tsx
+ M apps/web/src/features/orders/ProductCredentialPanel.tsx
+ M apps/web/src/features/orders/ProductDeliveryPanel.test.tsx
+ M apps/web/src/features/orders/ProductDeliveryPanel.tsx
+ M apps/web/src/features/orders/ProductPresentation.test.tsx
+ M apps/web/src/features/orders/ProductPresentation.tsx
+ D apps/web/src/features/orders/ReceiveIngredientPage.tsx
+ M apps/web/src/features/orders/RequestsOverview.tsx
+ M apps/web/src/features/orders/ShipmentsWorkspace.test.tsx
+ M apps/web/src/features/orders/ShipmentsWorkspace.tsx
+ M apps/web/src/features/orders/ingredient-credential.api.ts
+ M apps/web/src/features/orders/order-credential.api.ts
+ M apps/web/src/features/orders/orders.api.ts
+ M apps/web/src/features/orders/organisation-profile.api.test.ts
+ M apps/web/src/features/orders/product-credential.api.ts
+ M apps/web/src/features/production-flow/wallet-presentation.ts
+ M apps/web/src/features/workspaces/admin/OrganisationProfilePage.test.tsx
+ M apps/web/src/features/workspaces/admin/OrganisationProfilePage.tsx
+ M apps/web/src/features/workspaces/supplier/SupplierWorkflow.test.tsx
+ M docs/PRODUCT_CREDENTIAL_WORKFLOW.md
+ M docs/PROGRESS.md
+ M docs/STORAGE_AND_RECOVERY.md
+ M docs/USER_GUIDE.md
+ M docs/api/README.md
+ M package.json
+ M packages/contracts/contracts/access/StakeholderRegistry.sol
+ M packages/contracts/contracts/traceability/CustodyOfferRegistry.sol
+ M packages/contracts/contracts/traceability/CustodyTransfer.sol
+ M packages/contracts/contracts/traceability/IngredientDelivery.sol
+ M packages/contracts/contracts/traceability/ProductDelivery.sol
+ M packages/contracts/contracts/traceability/SupplyChainOrders.sol
+ M packages/contracts/package.json
+ M packages/contracts/scripts/configure-sepolia.ts
+ D packages/contracts/scripts/redeploy-local-preserving-state.ts
+ M packages/contracts/scripts/seed-custody-transfer.ts
+ M packages/contracts/test/CustodyOfferRegistry.test.ts
+ M packages/contracts/test/SupplyChainOrders.ts
+ M packages/ssi/src/credentials/batch-sd-jwt.ts
+ D packages/ssi/src/credentials/ingredient-order-sd-jwt.ts
+ D packages/ssi/src/credentials/product-sd-jwt.ts
+ M packages/ssi/src/index.ts
+ M packages/ssi/test/batch-sd-jwt.test.ts
+ D packages/ssi/test/ingredient-order-sd-jwt.test.ts
+ M packages/ssi/test/issuer-signing.test.ts
+ D packages/ssi/test/product-sd-jwt.test.ts
+?? apps/api/src/modules/order-credentials/batch-runtime.fixture.ts
+?? apps/api/src/modules/orders/fresh-backend-recovery.test.ts
+?? apps/api/src/modules/orders/system-benchmark.test.ts
+?? apps/api/src/modules/product-credentials/product-batch-process.test.ts
+?? packages/ssi/src/credentials/product-details.ts
+?? tasks/
+
+=== git diff --stat ===
+ README.md                                          |  155 +-
+ apps/api/src/app.ts                                |  218 +-
+ apps/api/src/config/backend-runtime.test.ts        |    1 +
+ .../blockchain/application-manifest.test.ts        |   33 +
+ .../src/modules/blockchain/application-manifest.ts |   20 +-
+ .../modules/blockchain/application-prepare.test.ts |  111 +-
+ .../blockchain/blockchain-gateway.service.ts       |    2 +-
+ .../modules/blockchain/blockchain.controller.ts    |   64 +-
+ .../blockchain/company-logo-registration.test.ts   |    8 +-
+ .../src/modules/blockchain/multicall-reads.test.ts |   34 +
+ apps/api/src/modules/blockchain/multicall-reads.ts |    4 +-
+ .../custody-transfer.repository.ts                 |   37 +-
+ .../custody-transfers/custody-transfer.service.ts  |   32 +-
+ .../custody-transfers/custody-transfer.test.ts     |  109 +
+ .../ingredient-batches/ingredient-batch.service.ts |  323 +--
+ .../ingredient-batches/ingredient-batch.test.ts    |  185 +-
+ .../ingredient-credential.gateway.ts               |   92 -
+ .../ingredient-credential.repository.ts            |   16 -
+ .../ingredient-credential.service.ts               |  216 +-
+ .../ingredient-credential.test.ts                  |  559 +----
+ .../order-credentials/batch-runtime.test.ts        |  381 +---
+ .../src/modules/order-credentials/batch-runtime.ts |  335 +--
+ .../order-credentials/order-credential.gateway.ts  |  129 --
+ .../order-credential.repository.ts                 |   82 -
+ .../order-credentials/order-credential.routes.ts   |    8 +-
+ .../order-credentials/order-credential.service.ts  |  736 +------
+ apps/api/src/modules/orders/browse-scope.test.ts   |   35 +-
+ .../src/modules/orders/business-traceability.ts    |   21 -
+ .../src/modules/orders/business-workflows.test.ts  |  135 +-
+ .../modules/orders/company-attachment-flow.test.ts |   64 +-
+ .../modules/orders/custody-credential-vp.test.ts   |   88 +-
+ .../src/modules/orders/custody-credential-vp.ts    |   47 +-
+ .../modules/orders/custody-offers-onchain.test.ts  |   66 +-
+ apps/api/src/modules/orders/custody-offers.ts      |   22 +-
+ apps/api/src/modules/orders/logistics-state.ts     |   45 +-
+ apps/api/src/modules/orders/logistics.schema.ts    |   29 -
+ apps/api/src/modules/orders/order-summaries.ts     |   16 +-
+ apps/api/src/modules/orders/orders.routes.ts       |    2 +
+ apps/api/src/modules/orders/orders.schema.ts       |   60 +-
+ apps/api/src/modules/orders/orders.service.ts      | 1500 ++++----------
+ apps/api/src/modules/orders/orders.test.ts         |  979 ++++-----
+ .../modules/orders/organisation-profile.test.ts    |  197 +-
+ .../modules/orders/product-credential-gate.test.ts |   89 +-
+ .../product-access.repository.ts                   |   35 -
+ .../product-credential.gateway.ts                  |  174 +-
+ .../product-credential.repository.ts               |   18 -
+ .../product-credential.routes.ts                   |   37 +-
+ .../product-credential.service.ts                  |  497 +----
+ .../product-credentials/product-credential.test.ts | 1444 ++-----------
+ .../product-presentation.request.ts                |    4 +
+ .../product-presentation.service.ts                |  295 +--
+ .../product-traceability.metadata.test.ts          |   44 +-
+ .../product-traceability.metadata.ts               |   44 +-
+ .../certification-document-access.test.ts          |   23 +-
+ .../production-flow/production-flow.gateway.ts     |    2 +-
+ .../production-flow/production-flow.service.ts     |  384 ++--
+ .../production-flow/production-flow.test.ts        |  225 ++-
+ .../production-flow/wallet-exchange.test.ts        |   26 +-
+ apps/api/src/modules/ssi/ssi.service.ts            |   76 +-
+ apps/api/src/modules/ssi/ssi.test.ts               |   59 +-
+ .../stakeholder-directory.controller.ts            |   11 +-
+ .../stakeholder-directory.service.ts               |   79 +-
+ .../stakeholder-directory.test.ts                  |  124 +-
+ apps/api/tsconfig.json                             |    2 +-
+ apps/web/src/App.tsx                               |   13 -
+ .../src/features/orders/BatchEvidenceUI.test.tsx   |  105 +-
+ .../features/orders/CompanyProfilePage.test.tsx    |   28 +-
+ .../web/src/features/orders/CompanyProfilePage.tsx |   38 +-
+ .../orders/DistributorIngredientDeliveries.tsx     |    2 +-
+ .../orders/DistributorIngredientDeliveryReview.tsx |    4 +-
+ .../features/orders/IngredientCredential.test.tsx  |  132 +-
+ .../orders/IngredientDeliveryPanel.test.tsx        |  270 ---
+ .../features/orders/IngredientDeliveryPanel.tsx    |  594 ------
+ .../orders/ManufacturerIngredientOrderDetail.tsx   |    3 +-
+ apps/web/src/features/orders/OrderLifecycle.tsx    |    6 +-
+ apps/web/src/features/orders/OrdersPage.test.tsx   |  121 +-
+ apps/web/src/features/orders/OrdersPage.tsx        |  226 +--
+ .../features/orders/ProductAccessGrant.test.tsx    |  212 --
+ .../web/src/features/orders/ProductAccessGrant.tsx |  368 ----
+ .../src/features/orders/ProductCredential.test.tsx |  474 +----
+ .../src/features/orders/ProductCredentialPanel.tsx |  707 +------
+ .../features/orders/ProductDeliveryPanel.test.tsx  |  167 +-
+ .../src/features/orders/ProductDeliveryPanel.tsx   |  358 +---
+ .../features/orders/ProductPresentation.test.tsx   |    2 +-
+ .../src/features/orders/ProductPresentation.tsx    |   46 +-
+ .../src/features/orders/ReceiveIngredientPage.tsx  |  105 -
+ apps/web/src/features/orders/RequestsOverview.tsx  |    5 +-
+ .../features/orders/ShipmentsWorkspace.test.tsx    |   34 +-
+ .../web/src/features/orders/ShipmentsWorkspace.tsx |  155 +-
+ .../features/orders/ingredient-credential.api.ts   |   10 +-
+ .../src/features/orders/order-credential.api.ts    |   84 +-
+ apps/web/src/features/orders/orders.api.ts         |   44 +-
+ .../orders/organisation-profile.api.test.ts        |  147 +-
+ .../src/features/orders/product-credential.api.ts  |   84 +-
+ .../production-flow/wallet-presentation.ts         |    3 +
+ .../admin/OrganisationProfilePage.test.tsx         |   53 +-
+ .../workspaces/admin/OrganisationProfilePage.tsx   |   21 +-
+ .../workspaces/supplier/SupplierWorkflow.test.tsx  |   28 +-
+ docs/PRODUCT_CREDENTIAL_WORKFLOW.md                |   18 +-
+ docs/PROGRESS.md                                   |  164 ++
+ docs/STORAGE_AND_RECOVERY.md                       |  130 +-
+ docs/USER_GUIDE.md                                 |   14 +-
+ docs/api/README.md                                 |  243 +--
+ package.json                                       |    2 +-
+ .../contracts/access/StakeholderRegistry.sol       |    5 +-
+ .../traceability/CustodyOfferRegistry.sol          |    6 +-
+ .../contracts/traceability/CustodyTransfer.sol     |   40 -
+ .../contracts/traceability/IngredientDelivery.sol  |   98 +-
+ .../contracts/traceability/ProductDelivery.sol     |   30 +-
+ .../contracts/traceability/SupplyChainOrders.sol   |  139 +-
+ packages/contracts/package.json                    |    2 +-
+ packages/contracts/scripts/configure-sepolia.ts    |  112 +-
+ .../scripts/redeploy-local-preserving-state.ts     |  327 ---
+ .../contracts/scripts/seed-custody-transfer.ts     |  103 +-
+ .../contracts/test/CustodyOfferRegistry.test.ts    |  293 ++-
+ packages/contracts/test/SupplyChainOrders.ts       | 2134 +++++++++-----------
+ packages/ssi/src/credentials/batch-sd-jwt.ts       |    2 +-
+ .../ssi/src/credentials/ingredient-order-sd-jwt.ts |  122 --
+ packages/ssi/src/credentials/product-sd-jwt.ts     |  193 --
+ packages/ssi/src/index.ts                          |   21 +-
+ packages/ssi/test/batch-sd-jwt.test.ts             |   36 +
+ packages/ssi/test/ingredient-order-sd-jwt.test.ts  |   98 -
+ packages/ssi/test/issuer-signing.test.ts           |  104 +-
+ packages/ssi/test/product-sd-jwt.test.ts           |  182 --
+ 124 files changed, 5918 insertions(+), 14237 deletions(-)

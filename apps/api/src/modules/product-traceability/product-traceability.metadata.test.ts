@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { id } from 'ethers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { JsonIngredientBatchWorkflowRepository } from '../ingredient-batches/ingredient-batch.repository.js';
 import { JsonProductionFlowRepository } from '../production-flow/production-flow.repository.js';
 import type {
   CredentialContentStore,
@@ -63,18 +62,11 @@ describe('cross-device traceability metadata recovery', () => {
         return serialized;
       },
     };
-    const reader = new RepositoryTraceabilityMetadataReader(
-      deviceBProducts,
-      new JsonIngredientBatchWorkflowRepository(
-        join(directory, 'device-b', 'issuance', 'ingredient-batches.json'),
-      ),
-      contentStore,
-      {
-        ingredient: async () => undefined,
-        product: async (requestedId) =>
-          requestedId === batchId ? { cid: 'bafy-portable-product', contentHash } : undefined,
-      },
-    );
+    const reader = new RepositoryTraceabilityMetadataReader(contentStore, {
+      ingredient: async () => undefined,
+      product: async (requestedId) =>
+        requestedId === batchId ? { cid: 'bafy-portable-product', contentHash } : undefined,
+    });
 
     await expect(reader.product(batchId)).resolves.toMatchObject({
       category: 'Confectionery',
@@ -95,15 +87,10 @@ describe('cross-device traceability metadata recovery', () => {
       encryptAndStore: async () => ({ cid: 'unused', payload }),
       retrieveAndDecrypt: async () => serialized,
     };
-    const reader = new RepositoryTraceabilityMetadataReader(
-      new JsonProductionFlowRepository(join(directory, 'device-b', 'production.json')),
-      new JsonIngredientBatchWorkflowRepository(join(directory, 'device-b', 'ingredients.json')),
-      contentStore,
-      {
-        ingredient: async () => undefined,
-        product: async () => ({ cid: 'bafy-product', contentHash: hash(serialized) }),
-      },
-    );
+    const reader = new RepositoryTraceabilityMetadataReader(contentStore, {
+      ingredient: async () => undefined,
+      product: async () => ({ cid: 'bafy-product', contentHash: hash(serialized) }),
+    });
 
     await expect(reader.product(batchId)).rejects.toThrow('binding mismatch');
     serialized = JSON.stringify({
@@ -111,15 +98,10 @@ describe('cross-device traceability metadata recovery', () => {
       productName: 'Tampered product',
     });
     const expectedHash = hash('different bytes');
-    const integrityReader = new RepositoryTraceabilityMetadataReader(
-      new JsonProductionFlowRepository(join(directory, 'device-c', 'production.json')),
-      new JsonIngredientBatchWorkflowRepository(join(directory, 'device-c', 'ingredients.json')),
-      contentStore,
-      {
-        ingredient: async () => undefined,
-        product: async () => ({ cid: 'bafy-product', contentHash: expectedHash }),
-      },
-    );
+    const integrityReader = new RepositoryTraceabilityMetadataReader(contentStore, {
+      ingredient: async () => undefined,
+      product: async () => ({ cid: 'bafy-product', contentHash: expectedHash }),
+    });
     await expect(integrityReader.product(batchId)).rejects.toThrow('integrity mismatch');
   });
 });

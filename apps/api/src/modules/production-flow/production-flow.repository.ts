@@ -1,6 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { readJsonCache, withJsonFileWrite, writeJsonAtomically } from '../storage/json-cache.js';
 
 import type { EncryptedCredentialPayload } from '../ssi/encrypted-credential.store.js';
 
@@ -53,7 +51,7 @@ export interface PrivateWorkflowRecord {
   id: string;
   owner: string;
   operationHash?: string;
-  payload: EncryptedCredentialPayload;
+  payload?: EncryptedCredentialPayload;
   contentHash: string;
 }
 
@@ -82,13 +80,10 @@ export interface ProductionFlowRepository {
 export class ProductionFlowPersistenceError extends Error {
   readonly code = 'WORKFLOW_PERSISTENCE_UNAVAILABLE';
 
-  constructor() {
-    super('The persisted production workflow is unavailable or corrupted.');
+  constructor(cause?: unknown) {
+    super('The persisted production workflow is unavailable or corrupted.', { cause });
   }
 }
-
-// Several repository instances share one file, so writes queue per file, not per instance.
-const writeQueues = new Map<string, Promise<void>>();
 
 export class JsonProductionFlowRepository implements ProductionFlowRepository {
   async listPrivate(kind: 'products' | 'transfers') {
@@ -128,33 +123,85 @@ export class JsonProductionFlowRepository implements ProductionFlowRepository {
   }
 
   private async update(change: (state: WorkflowState) => void) {
-    const key = resolve(this.filePath);
-    // A failed write must not block the writes queued after it.
-    const write = (writeQueues.get(key) ?? Promise.resolve())
-      .catch(() => {})
-      .then(async () => {
-        const state = await this.read();
-        change(state);
-        await mkdir(dirname(this.filePath), { recursive: true });
-        const temporary = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
-        await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
-          encoding: 'utf8',
-          mode: 0o600,
-        });
-        await rename(temporary, this.filePath);
-      });
-    writeQueues.set(key, write);
-    await write;
+    await withJsonFileWrite(this.filePath, async () => {
+      const state = await this.read();
+      change(state);
+      await writeJsonAtomically(this.filePath, state);
+    });
   }
 
   private async read(): Promise<WorkflowState> {
     try {
-      return JSON.parse(await readFile(this.filePath, 'utf8')) as WorkflowState;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { evidence: {}, products: {}, transfers: {} };
-      }
-      throw new ProductionFlowPersistenceError();
+      return await readJsonCache(this.filePath, emptyWorkflowState, isWorkflowState);
+    } catch (cause) {
+      throw new ProductionFlowPersistenceError(cause);
     }
   }
+}
+
+function emptyWorkflowState(): WorkflowState {
+  return { evidence: {}, products: {}, transfers: {} };
+}
+
+function isWorkflowState(value: unknown): value is WorkflowState {
+  return (
+    isRecord(value) &&
+    isRecord(value.evidence) &&
+    Object.values(value.evidence).every(isEvidenceRecord) &&
+    isRecord(value.products) &&
+    Object.values(value.products).every(isPrivateRecord) &&
+    isRecord(value.transfers) &&
+    Object.values(value.transfers).every(isPrivateRecord)
+  );
+}
+
+function isEvidenceRecord(value: unknown): value is EvidenceWorkflowRecord {
+  return (
+    isRecord(value) &&
+    isString(value.batchId) &&
+    isString(value.challengeHash) &&
+    isString(value.claimsHash) &&
+    Number.isFinite(value.dueAt) &&
+    isString(value.operationId) &&
+    isString(value.requestCid) &&
+    isString(value.requestId) &&
+    isString(value.requester) &&
+    isString(value.supplier) &&
+    (value.requestPayload === undefined || isEncryptedPayload(value.requestPayload))
+  );
+}
+
+function isPrivateRecord(value: unknown): value is PrivateWorkflowRecord {
+  return (
+    isRecord(value) &&
+    isString(value.cid) &&
+    isString(value.id) &&
+    isString(value.owner) &&
+    (value.payload === undefined || isEncryptedPayload(value.payload)) &&
+    isString(value.contentHash) &&
+    (value.recordType === undefined ||
+      value.recordType === 'custody-offer' ||
+      value.recordType === 'batch-credential-draft') &&
+    (value.participants === undefined ||
+      (Array.isArray(value.participants) && value.participants.every(isString)))
+  );
+}
+
+function isEncryptedPayload(value: unknown): value is EncryptedCredentialPayload {
+  return (
+    isRecord(value) &&
+    value.algorithm === 'aes-256-gcm' &&
+    isString(value.authTag) &&
+    isString(value.ciphertext) &&
+    isString(value.iv) &&
+    value.version === 1
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
 }

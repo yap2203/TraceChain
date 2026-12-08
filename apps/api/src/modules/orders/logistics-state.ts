@@ -151,7 +151,14 @@ export async function readLogistics(
     },
   );
   if (positionsOnly)
-    return { warehouses, positions, shipments: [], productStock: [], productPositions: [] };
+    return {
+      warehouses,
+      positions,
+      shipments: [],
+      productStock: [],
+      productPositions: [],
+      inboundProductTransfers: [],
+    };
 
   const qr = (shipmentId: `0x${string}`, kind: 'ingredient' | 'product') => {
     try {
@@ -441,12 +448,37 @@ export async function readLogistics(
     shipments.push(...productShipments);
   }
 
+  const inboundProductTransfers = keptTransfers
+    .filter(
+      ({ record }) =>
+        Number(record.status) === 2 &&
+        warehouseDistributors.has(String(record.recipient ?? '').toLowerCase()),
+    )
+    .map(({ event, record }) => ({
+      transferId: String(event.transferId),
+      batchId: String(record.productBatchId),
+      distributor: String(record.recipient),
+      toLocation: receivingLocationsByTransfer.get(String(event.transferId).toLowerCase()),
+      credentialId:
+        typeof record.recipientCredentialId === 'string' &&
+        record.recipientCredentialId !== ZeroHash
+          ? record.recipientCredentialId
+          : undefined,
+    }));
+
   if (
     view === 'shipments' ||
     view === 'browse' ||
     (view === 'inventory' && inventoryKind === 'ingredient')
   )
-    return { warehouses, positions, shipments, productStock: [], productPositions };
+    return {
+      warehouses,
+      positions,
+      shipments,
+      productStock: [],
+      productPositions,
+      inboundProductTransfers,
+    };
 
   const products = view === 'inventory' ? [] : await gateway.events('products', 'ProductCreated');
   products
@@ -499,5 +531,12 @@ export async function readLogistics(
       };
     },
   );
-  return { warehouses, positions, shipments, productStock, productPositions };
+  return {
+    warehouses,
+    positions,
+    shipments,
+    productStock,
+    productPositions,
+    inboundProductTransfers,
+  };
 }

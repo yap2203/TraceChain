@@ -157,3 +157,96 @@ it('does not retry all individual reads if aggregate transport fails', async () 
   expect((await result).every((r) => r.status === 'rejected')).toBe(true);
   expect(f.send).toHaveBeenCalledTimes(2);
 });
+
+it('batches 80 current location-reference getters in bounded groups instead of 80 RPC transports', async () => {
+  const f = fixture();
+  const abi = new Interface([
+    'function locationDetailsHash(bytes32) view returns(bytes32)',
+    'function locationDetailsCid(bytes32) view returns(string)',
+  ]);
+  const reads = Array.from({ length: 80 }, (_, index) =>
+    f.reader.read({
+      jsonrpc: '2.0',
+      id: index + 1,
+      method: 'eth_call',
+      params: [
+        {
+          to: address,
+          data: abi.encodeFunctionData(
+            index % 2 === 0 ? 'locationDetailsHash' : 'locationDetailsCid',
+            [
+              '0x' +
+                Math.floor(index / 2)
+                  .toString(16)
+                  .padStart(64, '0'),
+            ],
+          ),
+        },
+        'latest',
+      ],
+    }),
+  );
+  await vi.runAllTimersAsync();
+  expect(await Promise.all(reads)).toHaveLength(80);
+  expect(f.send).toHaveBeenCalledTimes(4); // one verified runtime check + three aggregates capped at32
+  expect(f.record.mock.calls.map(([count]) => count)).toEqual([32, 32, 16]);
+});
+
+it('batches CustodyOfferRegistry and IngredientDelivery selectors in one aggregate3 call', async () => {
+  const f = fixture();
+  const abi = new Interface([
+    'function getOffer(bytes32) view returns(bytes32)',
+    'function shipmentToOffer(bytes32) view returns(bytes32)',
+    'function getRoadShipment(bytes32) view returns(bytes32)',
+  ]);
+  const key = '0x' + '11'.repeat(32);
+  const reads = ['getOffer', 'shipmentToOffer', 'getRoadShipment'].map((fn, index) =>
+    f.reader.read({
+      jsonrpc: '2.0',
+      id: index + 1,
+      method: 'eth_call',
+      params: [{ to: address, data: abi.encodeFunctionData(fn, [key]) }, 'latest'],
+    }),
+  );
+  await vi.runAllTimersAsync();
+  expect(await Promise.all(reads)).toHaveLength(3);
+  expect(f.record).toHaveBeenCalledWith(3);
+});
+
+it('falls back to individual eth_calls when aggregate3 returns -32603 internal error', async () => {
+  const f = fixture();
+  const baseSend = f.send.getMockImplementation()!;
+  f.send.mockImplementation(async (p) => {
+    if (
+      p.method === 'eth_call' &&
+      (p.params as Array<{ to: string }>)[0].to === MULTICALL_ADDRESS
+    ) {
+      return [
+        { jsonrpc: '2.0', id: p.id, error: { code: -32603, message: 'Internal error' } },
+      ] as any;
+    }
+    return baseSend(p);
+  });
+
+  const first = Promise.all([f.reader.read(payload(1)), f.reader.read(payload(2))]);
+  await vi.runAllTimersAsync();
+  expect(await first).toEqual([
+    { id: 1, result: '0x11' },
+    { id: 2, result: '0x11' },
+  ]);
+  expect(f.record).not.toHaveBeenCalled();
+
+  const second = Promise.all([f.reader.read(payload(3)), f.reader.read(payload(4))]);
+  await vi.runAllTimersAsync();
+  expect(await second).toEqual([
+    { id: 3, result: '0x11' },
+    { id: 4, result: '0x11' },
+  ]);
+  // No aggregate3 call should be attempted while disabled after -32603.
+  const aggregateCalls = f.send.mock.calls.filter(
+    ([entry]) =>
+      entry.method === 'eth_call' &&
+      (entry.params as Array<{ to: string }>)[0].to === MULTICALL_ADDRESS,
+  );
+  expect(aggregateCalls).toHaveLength(1);
+});

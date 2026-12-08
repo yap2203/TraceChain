@@ -1,4 +1,6 @@
 import { apiErrorMessage } from '../../components/ui/feedback';
+import { authRequestScope } from '../auth/auth-request-scope';
+import { deduplicatedRead, invalidateReadCache } from '../workspaces/shared/read-cache';
 import type {
   AdminCustodyDiscrepancy,
   PreparedDiscrepancyResolution,
@@ -90,30 +92,37 @@ export function prepareDiscrepancyResolution(input: {
 }
 
 async function custodyTransferRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE_URL}/api/custody-transfers${path}`, {
-      ...init,
-      credentials: 'include',
-    });
-  } catch {
-    throw new CustodyTransferResolutionError(
-      'NETWORK_ERROR',
-      'TraceChain could not reach the transfer service.',
-      0,
-    );
-  }
+  const scope = authRequestScope();
+  const isGet = !init?.method || init.method === 'GET';
+  if (!isGet) invalidateReadCache(scope);
+  const execute = async () => {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE_URL}/api/custody-transfers${path}`, {
+        ...init,
+        credentials: 'include',
+      });
+    } catch {
+      throw new CustodyTransferResolutionError(
+        'NETWORK_ERROR',
+        'TraceChain could not reach the transfer service.',
+        0,
+      );
+    }
 
-  if (!response.ok) {
-    const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
-    throw new CustodyTransferResolutionError(
-      body.error?.code ?? 'TRANSFER_RESOLUTION_FAILED',
-      apiErrorMessage(body.error?.message, 'The transfer could not be verified.'),
-      response.status,
-    );
-  }
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as ApiErrorBody;
+      throw new CustodyTransferResolutionError(
+        body.error?.code ?? 'TRANSFER_RESOLUTION_FAILED',
+        apiErrorMessage(body.error?.message, 'The transfer could not be verified.'),
+        response.status,
+      );
+    }
 
-  return response.json() as Promise<T>;
+    return response.json() as Promise<T>;
+  };
+  if (!isGet || init?.signal) return execute();
+  return deduplicatedRead<T>(scope, `custody-transfers:${path}`, execute);
 }
 
 export function transferResolutionMessage(error: unknown) {

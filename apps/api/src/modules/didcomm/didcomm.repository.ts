@@ -1,5 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readJsonCache, withJsonFileWrite, writeJsonAtomically } from '../storage/json-cache.js';
 
 export interface MessagingIdentity {
   companyName: string;
@@ -39,7 +38,6 @@ export interface DidCommRepository {
 }
 
 export class JsonDidCommRepository implements DidCommRepository {
-  private queue = Promise.resolve();
   constructor(private readonly path: string) {}
   async findIdentityByDid(did: string) {
     return (await this.read()).identities.find((item) => item.did === did);
@@ -81,24 +79,25 @@ export class JsonDidCommRepository implements DidCommRepository {
     });
   }
   private async read(): Promise<State> {
-    try {
-      return JSON.parse(await readFile(this.path, 'utf8')) as State;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-        return { identities: [], envelopes: [] };
-      throw error;
-    }
+    return readJsonCache(this.path, () => ({ identities: [], envelopes: [] }), isDidCommState);
   }
   private async update(change: (state: State) => void) {
-    const work = this.queue.then(async () => {
+    await withJsonFileWrite(this.path, async () => {
       const state = await this.read();
       change(state);
-      await mkdir(dirname(this.path), { recursive: true });
-      const temporary = `${this.path}.${process.pid}.tmp`;
-      await writeFile(temporary, JSON.stringify(state, null, 2), { encoding: 'utf8', mode: 0o600 });
-      await rename(temporary, this.path);
+      await writeJsonAtomically(this.path, state);
     });
-    this.queue = work.catch(() => undefined);
-    await work;
   }
+}
+
+function isDidCommState(value: unknown): value is State {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    'identities' in value &&
+    Array.isArray(value.identities) &&
+    'envelopes' in value &&
+    Array.isArray(value.envelopes)
+  );
 }

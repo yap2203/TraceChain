@@ -1,6 +1,6 @@
 import { Contract, Interface, getAddress } from 'ethers';
 import type { PreparedTransaction } from '../blockchain/blockchain-gateway.service.js';
-import { blockchainProvider } from '../blockchain/rpc-provider.js';
+import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rpc-provider.js';
 import { queryContractEvents } from '../blockchain/contract-events.js';
 
 const abi = [
@@ -105,7 +105,9 @@ export class EthersCompanyProofReferences implements CompanyProofReferences {
     private readonly stakeholders: string,
   ) {
     this.domain = { chainId, verifyingContract: getAddress(address) };
-    this.contract = new Contract(address, abi, blockchainProvider(url, chainId));
+    const provider = blockchainProvider(url, chainId);
+    this.contract = new Contract(address, abi, provider);
+    registerRpcMulticallTarget(provider, address);
   }
   private async assertDeployment() {
     if (getAddress(await this.contract.stakeholders()) !== getAddress(this.stakeholders))

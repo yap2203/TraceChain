@@ -10,6 +10,8 @@ export function fillCompanyDetails(role = 'MANUFACTURER') {
   fireEvent.change(screen.getByLabelText('Requested supply-chain role *'), {
     target: { value: role },
   });
+  fireEvent.click(screen.getByRole('button', { name: /Company registration country/ }));
+  fireEvent.click(screen.getByRole('option', { name: /Malaysia/ }));
 }
 export function fillContactDetails() {
   for (const [label, value] of [

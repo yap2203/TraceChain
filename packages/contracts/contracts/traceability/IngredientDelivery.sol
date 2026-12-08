@@ -12,8 +12,6 @@ interface IIngredientDeliveryOrders {
     function requestIngredientDelivery(bytes32, bytes32, uint256, uint64, bytes32, string calldata) external;
     function settleCustodyStock(bytes32, bytes32, address, bytes32, uint256) external;
     function deliveryOrderContext(bytes32 orderId) external view returns (address, address, bytes32, uint256, uint64, uint8);
-    function reserveDeliveryStock(bytes32 orderId, uint256 quantity) external;
-    function finalizeExpiredDelivery(bytes32 orderId) external;
 }
 
 /// Per-order custody stage, deployed and controlled by SupplyChainOrders, never a public relay.
@@ -26,33 +24,6 @@ contract IngredientDelivery {
     mapping(bytes32 => uint64) private arrangedAt;
     event WarehouseDecision(bytes32 indexed shipmentId, address indexed distributor, uint8 decision);
     event DeliveryArranged(bytes32 indexed orderId, address indexed supplier);
-    /// Supplier chooses received warehouse stock only after approving the buyer's request.
-    function arrangeFromCustody(bytes32 orderId, bytes32 positionId, bytes32 receivingLocation) external {
-        Context memory c = context(orderId);
-        _role(msg.sender, 2, 'REGISTER_INGREDIENT');
-        (uint8 decision,,,) = orders.requestDecision(orderId);
-        Record storage r = records[orderId];
-        if (msg.sender != c.seller || get(orderId).stage != 1 || c.status != 1 || decision != 1 || custodyOrders[orderId].quantity != 0 || deliveryArranged[orderId] || orders.locationOwner(receivingLocation) != c.buyer) revert InvalidState();
-        _prune(positionId);
-        (Position memory position,,uint256 available) = getPosition(positionId);
-        if (position.supplier != msg.sender || position.batchId != c.batchId || c.quantity > available) revert InvalidState();
-        _source(c.batchId, msg.sender); _role(position.distributor, 4, 'RECEIVE_TRANSFER');
-        custodyOrders[orderId] = CustodyOrder(positionId, receivingLocation, c.quantity, 0, 0);
-        positionOrders[positionId].push(orderId);
-        r.distributor = position.distributor; r.stage = 3; r.assignmentDeadline = 0;
-        deliveryArranged[orderId] = true; arrangedAt[orderId] = uint64(block.timestamp);
-        emit DeliveryArranged(orderId, msg.sender);
-        emit IngredientDeliveryChanged(orderId, position.distributor, 3, uint64(block.timestamp));
-    }
-    function arrangeDelivery(bytes32 orderId) external {
-        Context memory c = context(orderId);
-        _role(msg.sender, 2, 'REGISTER_INGREDIENT');
-        (uint8 decision,,,) = orders.requestDecision(orderId);
-        if (msg.sender != c.seller || custodyOrders[orderId].quantity == 0 || c.status != 1 || c.expiresAt <= block.timestamp || decision != 1 || deliveryArranged[orderId]) revert InvalidState();
-        deliveryArranged[orderId] = true;
-        arrangedAt[orderId] = uint64(block.timestamp);
-        emit DeliveryArranged(orderId, msg.sender);
-    }
     function _proofCurrent(bytes32 referenceId, address supplier) private view {
         Record storage r = records[referenceId];
         if (r.identityChallenge != bytes32(0) && (r.identityValidUntil <= block.timestamp || r.identityCredentialHash != stakeholders.credentialHashOf(supplier))) revert InvalidState();
@@ -191,10 +162,7 @@ contract IngredientDelivery {
     function parties(uint8 t, bytes32 k) external view returns (address, address) {
         return t == 1 ? (roadShipments[k].sender, roadShipments[k].recipient) : (positions[k].supplier, positions[k].distributor);
     }
-    function receiveRoadShipment(bytes32 receiptId, bytes32 shipmentId, uint256 quantity, uint64 occurredAt) external {
-        receiveRoadShipmentWithVehicle(receiptId, shipmentId, quantity, occurredAt, "");
-    }
-    function receiveRoadShipmentWithVehicle(bytes32 receiptId, bytes32 shipmentId, uint256 quantity, uint64 occurredAt, string memory vehicle) public {
+    function receiveRoadShipmentWithVehicle(bytes32 receiptId, bytes32 shipmentId, uint256 quantity, uint64 occurredAt, string calldata vehicle) external {
         RoadShipment storage shipment = roadShipments[shipmentId]; Position storage position = positions[shipment.positionId];
         if (shipment.recipient != msg.sender || shipment.status == 0 || shipment.status >= 3 || receiptId == bytes32(0) || receiptUsed[receiptId] || quantity == 0 || quantity > shipment.quantity - shipment.received || occurredAt < shipment.dispatchedAt || occurredAt > block.timestamp) revert InvalidState();
         if (shipment.leg == 1) { if (warehouseDecision[shipmentId] != 1) revert InvalidState(); _proofCurrent(shipmentId, shipment.sender); }
@@ -248,7 +216,6 @@ contract IngredientDelivery {
         if (shipment.leg == 1) return Context(shipment.sender, shipment.recipient, shipment.batchId, shipment.quantity, ingredients.getBatch(shipment.batchId).expiresAt, shipment.status >= 3 ? 3 : 1);
         (c.seller,c.buyer,c.batchId,c.quantity,c.expiresAt,c.status) = orders.deliveryOrderContext(orderId);
     }
-    function _clearId(Record storage r) private { delete r.identityChallenge; delete r.identityCredentialHash; delete r.identityValidUntil; }
     function get(bytes32 orderId) public view returns (Record memory result) {
         result = records[orderId]; Context memory c = context(orderId);
         if ((result.stage == 1 && block.timestamp >= result.assignmentDeadline) ||
@@ -259,67 +226,32 @@ contract IngredientDelivery {
         if (records[orderId].stage != 0) revert InvalidState();
         Context memory c = context(orderId);
         if (!stakeholders.isAuthorized(c.seller, 2) || c.batchId == bytes32(0) || ingredients.getBatch(c.batchId).supplier != c.seller) revert InvalidState();
-        if (custodyOrders[orderId].quantity != 0) {
-            records[orderId].distributor = positions[custodyOrders[orderId].positionId].distributor;
-            records[orderId].stage = 3;
-            emit IngredientDeliveryChanged(orderId, records[orderId].distributor, 3, uint64(block.timestamp));
-            return;
-        }
-        uint64 deadline = uint64(block.timestamp) + 48 hours;
-        records[orderId].assignmentDeadline = deadline < c.expiresAt ? deadline : c.expiresAt;
-        records[orderId].stage = 1;
-        emit IngredientDeliveryChanged(orderId, address(0), 1, uint64(block.timestamp));
+        if (custodyOrders[orderId].quantity == 0) revert InvalidState();
+        records[orderId].distributor = positions[custodyOrders[orderId].positionId].distributor;
+        records[orderId].stage = 3;
+        deliveryArranged[orderId] = true;
+        arrangedAt[orderId] = uint64(block.timestamp);
+        emit DeliveryArranged(orderId, c.seller);
+        emit IngredientDeliveryChanged(orderId, records[orderId].distributor, 3, uint64(block.timestamp));
     }
-    /// 1 assign, 2 accept, 3 decline, 4 request proof, 5 attest proof, 6 pickup, 7 finalize expiry.
-    function act(uint8 action, address actor, bytes32 orderId, address distributor, bytes32 challenge,
-        uint64 occurredAt, bytes32 credentialHash, bytes32 presentationHash, uint64 validUntil, string calldata contentCid) external {
+    /// 4 request proof, 5 attest proof.
+    function act(uint8 action, address actor, bytes32 orderId, address, bytes32 challenge,
+        uint64, bytes32 credentialHash, bytes32 presentationHash, uint64 validUntil, string calldata contentCid) external {
         if (actor != msg.sender) revert Unauthorized();
-        if (roadShipments[orderId].leg == 1 && action != 4 && action != 5) revert InvalidState();
-        if (custodyOrders[orderId].quantity != 0 && action != 4 && action != 5) revert InvalidState();
+        if (action != 4 && action != 5) revert InvalidState();
         if (action == 5 && bytes(contentCid).length == 0) revert InvalidState();
         Record storage r = records[orderId]; Context memory c = context(orderId); uint8 stage = get(orderId).stage;
-        if (action == 7) {
-            if (stage != 6 || r.stage == 6) revert InvalidState();
-            r.stage = 6; orders.finalizeExpiredDelivery(orderId);
-        } else if (action == 1) {
-            if (actor != c.seller || !stakeholders.isAuthorized(actor, 2) || !stakeholders.hasPermission(actor, keccak256('REGISTER_INGREDIENT')) || !stakeholders.isAuthorized(distributor, 4) || !stakeholders.isAuthorized(c.buyer, 3)) revert Unauthorized();
-            if (stage != 1) revert InvalidState();
-            r.distributor = distributor; r.stage = 2;
-            _clearId(r);
-        } else {
-            if (actor != r.distributor || !stakeholders.isAuthorized(actor, 4) || !stakeholders.hasPermission(actor, keccak256('RECEIVE_TRANSFER'))) revert Unauthorized();
-            if (action == 2 || action == 3) {
-                if (stage != 2 && !(action == 3 && stage == 3)) revert InvalidState();
-                r.stage = action == 2 ? 3 : 1; r.acceptedAt = action == 2 ? uint64(block.timestamp) : 0;
-                if (action == 3) { r.distributor = address(0); _clearId(r); }
-            } else if (action == 4) {
+        if (actor != r.distributor || !stakeholders.isAuthorized(actor, 4) || !stakeholders.hasPermission(actor, keccak256('RECEIVE_TRANSFER'))) revert Unauthorized();
+        if (action == 4) {
                 if ((stage != 2 && stage != 3) || challenge == bytes32(0) || validUntil <= block.timestamp || validUntil > c.expiresAt || r.identityValidUntil > block.timestamp) revert InvalidState();
                 r.identityChallenge = challenge; r.identityCredentialHash = bytes32(0); r.identityValidUntil = validUntil;
                 emit DeliveryIdentityRequested(orderId, challenge, validUntil);
-            } else if (action == 5) {
+        } else {
                 if ((stage != 2 && stage != 3) || challenge == bytes32(0) || challenge != r.identityChallenge || r.identityCredentialHash != bytes32(0) || credentialHash != stakeholders.credentialHashOf(c.seller) || presentationHash == bytes32(0) || validUntil <= block.timestamp || validUntil > r.identityValidUntil) revert InvalidState();
                 r.identityCredentialHash = credentialHash; r.identityValidUntil = validUntil;
                 emit DeliveryIdentityAttested(orderId, presentationHash, credentialHash, validUntil, contentCid);
-            } else if (action == 6) {
-                if (!stakeholders.isAuthorized(c.seller, 2) || !stakeholders.isAuthorized(c.buyer, 3)) revert Unauthorized();
-                if (stage != 3 || occurredAt < r.acceptedAt || occurredAt > block.timestamp ||
-                    (r.identityChallenge != bytes32(0) && (r.identityValidUntil <= block.timestamp || r.identityCredentialHash != stakeholders.credentialHashOf(c.seller)))) revert InvalidState();
-                orders.reserveDeliveryStock(orderId, c.quantity); r.reservedQuantity = c.quantity;
-                r.stage = 4; r.pickedUpAt = occurredAt;
-            } else revert InvalidState();
         }
         emit IngredientDeliveryChanged(orderId, r.distributor, r.stage, uint64(block.timestamp));
-    }
-    function consume(bytes32 orderId, uint256 quantity, uint64 occurredAt) external onlyOrders {
-        if (custodyOrders[orderId].quantity != 0) revert InvalidState();
-        Record storage r = records[orderId]; Context memory c = context(orderId);
-        if (r.stage != 4 || quantity == 0 || quantity > r.reservedQuantity || occurredAt < r.pickedUpAt ||
-            !stakeholders.isAuthorized(r.distributor, 4) || !stakeholders.isAuthorized(c.seller, 2) || !ingredients.isValidTraceabilitySource(c.batchId)) revert InvalidState();
-        r.reservedQuantity -= quantity;
-        if (r.reservedQuantity == 0) {
-            r.stage = 5; r.deliveredAt = occurredAt;
-            emit IngredientDeliveryChanged(orderId, r.distributor, 5, uint64(block.timestamp));
-        }
     }
     function isProposedSource(uint8 kind, bytes32 batchId, bytes32 sourceBatch) public view returns (bool) {
         if (kind == 1) return batchId == sourceBatch;

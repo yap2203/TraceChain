@@ -1,5 +1,6 @@
 import { decodeBytes32String } from 'ethers';
 import { DisplaySnapshots } from './display-snapshots.js';
+import { extractLogIdentifiers, onEventIndexUpdate } from '../blockchain/contract-events.js';
 import { CompanyRole, requestStatus } from '@tracechain/shared';
 import type { OrdersGateway, ChainRecord } from './orders.gateway.js';
 import type { StakeholderDirectory } from '../stakeholder-directory/stakeholder-directory.service.js';
@@ -15,6 +16,8 @@ export interface OrderListQuery {
 }
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
+export { extractLogIdentifiers } from '../blockchain/contract-events.js';
+
 /** Display-only snapshots. Never consulted by action preparation or authorization. */
 export class OrderSummaryReader {
   private snapshots = new DisplaySnapshots<ChainRecord[]>();
@@ -22,7 +25,42 @@ export class OrderSummaryReader {
     private gateway: OrdersGateway,
     private directory?: StakeholderDirectory,
     private describe?: (row: ChainRecord) => Promise<ChainRecord | undefined>,
-  ) {}
+  ) {
+    onEventIndexUpdate((update) => {
+      if (update.kind === 'reset') {
+        this.invalidate();
+        return;
+      }
+      if (update.kind !== 'scan' || update.logs.length === 0) return;
+      const { words, addresses } = extractLogIdentifiers(update.logs);
+      if (words.size === 0 && addresses.size === 0) {
+        this.invalidate();
+        return;
+      }
+      this.snapshots.invalidateWhere((key, rows) => {
+        const actor = key.split(':')[2]?.toLowerCase();
+        if (actor && addresses.has(actor)) return true;
+        if (!rows) return false;
+        return rows.some(
+          (row) =>
+            words.has(String(row.orderId ?? '').toLowerCase()) ||
+            words.has(String(row.itemId ?? '').toLowerCase()) ||
+            words.has(String(row.delivery?.shipmentId ?? '').toLowerCase()),
+        );
+      });
+    });
+  }
+
+  applyOrderPatch(orderId: string, patch: (row: ChainRecord) => ChainRecord): number {
+    let updated = 0;
+    for (const key of this.snapshots.keys()) {
+      const changed = this.snapshots.updateEntry(key, (rows) =>
+        rows.map((row) => (same(row.orderId, orderId) ? patch(row) : row)),
+      );
+      if (changed) updated++;
+    }
+    return updated;
+  }
 
   invalidate() {
     this.snapshots.invalidate();
@@ -186,16 +224,12 @@ export class OrderSummaryReader {
 
   private async read(actor: string, role: string, exact?: ChainRecord[], labels = true) {
     const admin = role === CompanyRole.SYSTEM_ADMIN;
-    const [events, listed, approved, ingredient, product] = await Promise.all([
+    const [events, listed, product] = await Promise.all([
       exact ?? this.gateway.events('orders', 'OrderRequested'),
       exact ? [] : this.gateway.events('orders', 'ItemListed'),
-      this.optional('orders', 'approvedReceiptPolicy'),
-      this.optional('orders', 'ingredientDeliveryPolicy'),
       this.optional('custody', 'productDeliveryPolicy'),
     ]);
-    const warehouse =
-      Number(ingredient) === 1 &&
-      Number(await this.gateway.read('delivery', 'custodyPolicy')) === 1;
+    const warehouse = Number(await this.optional('delivery', 'custodyPolicy')) === 1;
     const batches = new Map<string, Set<string>>();
     for (const entry of listed)
       if (entry.itemId && entry.batchId) {
@@ -229,12 +263,8 @@ export class OrderSummaryReader {
         const event = unique[index];
         const [decision, received, delivery, productDelivery, custody] = await Promise.all([
           this.optional('orders', 'requestDecision', [event.orderId]),
-          Number(approved) === 1
-            ? this.gateway.read('orders', 'approvedReceivedQuantity', [event.orderId])
-            : undefined,
-          Number(ingredient) === 1
-            ? this.gateway.read('delivery', 'get', [event.orderId])
-            : undefined,
+          this.gateway.read('orders', 'approvedReceivedQuantity', [event.orderId]),
+          warehouse ? this.gateway.read('delivery', 'get', [event.orderId]) : undefined,
           Number(product) === 1
             ? this.gateway.read('productDelivery', 'get', [event.orderId])
             : undefined,

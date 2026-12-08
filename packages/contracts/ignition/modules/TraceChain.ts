@@ -19,7 +19,27 @@ export default buildModule('TraceChain', (module) => {
     evidence,
     custody,
   ]);
+  // SupplyChainOrders creates IngredientDelivery itself; the registry needs that address, not evidence.
+  const ingredientDelivery = module.staticCall(orders, 'ingredientDelivery');
+  const custodyOfferRegistry = module.contract('CustodyOfferRegistry', [
+    stakeholders,
+    ingredients,
+    products,
+    orders,
+    ingredientDelivery,
+    custody,
+  ]);
   module.call(ingredients, 'configureSupplyOrders', [orders]);
   module.call(custody, 'configureSupplyOrders', [orders]);
-  return { stakeholders, credentials, evidence, ingredients, products, custody, orders, companyProofs };
+  return {
+    stakeholders,
+    credentials,
+    evidence,
+    ingredients,
+    products,
+    custody,
+    orders,
+    companyProofs,
+    custodyOfferRegistry,
+  };
 });

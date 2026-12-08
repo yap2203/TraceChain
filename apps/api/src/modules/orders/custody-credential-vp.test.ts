@@ -144,6 +144,8 @@ async function createFixture() {
   let now = Math.floor(Date.now() / 1000);
   let ingredientCredValid = true;
   let companyCredValid = true;
+  let missingCompanyCid = false;
+  let missingIngredientCid = false;
 
   const supplierDid = (await createOrGetSupplierIssuerDid(agent, supplierWallet.address)).identifier
     .did;
@@ -274,6 +276,21 @@ async function createFixture() {
       return val;
     }),
   };
+
+  const companyCids = new Map([
+    [id('sup-cred'), (await contentStore.encryptAndStore(JSON.stringify(supplierCompanyVc))).cid],
+    [
+      id('dist-cred'),
+      (await contentStore.encryptAndStore(JSON.stringify(distributorCompanyVc))).cid,
+    ],
+    [
+      id('mfg-cred'),
+      (await contentStore.encryptAndStore(JSON.stringify(manufacturerCompanyVc))).cid,
+    ],
+  ]);
+  const ingredientCredCid = (
+    await contentStore.encryptAndStore(JSON.stringify({ sdJwt: ingredientSdJwt }))
+  ).cid;
 
   const productCredCid = (
     await contentStore.encryptAndStore(
@@ -560,9 +577,25 @@ async function createFixture() {
         return companyCredValid;
       }
       if (contract === 'credentials' && method === 'getCredential') {
-        return { encryptedCid: '', status: 1, expiresAt: now + 86_400 };
+        const credentialId = args[0] as string;
+        const encryptedCid =
+          credentialId === INGREDIENT_CRED_ID
+            ? missingIngredientCid
+              ? ''
+              : ingredientCredCid
+            : missingCompanyCid && credentialId === id('dist-cred')
+              ? ''
+              : (companyCids.get(credentialId) ?? '');
+        return {
+          encryptedCid,
+          status: 1,
+          expiresAt: now + 86_400,
+        };
       }
-      throw new Error(`Unexpected read: ${contract}.${method}`);
+      // Unmocked reads behave like a contract revert (record not found), not an RPC outage.
+      throw Object.assign(new Error(`Unexpected read: ${contract}.${method}`), {
+        code: 'CALL_EXCEPTION',
+      });
     }),
   };
 
@@ -646,9 +679,19 @@ async function createFixture() {
     setCompanyValid: (valid: boolean) => {
       companyCredValid = valid;
     },
+    setMissingCompanyCid: (missing: boolean) => {
+      missingCompanyCid = missing;
+    },
+    setMissingIngredientCid: (missing: boolean) => {
+      missingIngredientCid = missing;
+    },
+    setIngredientSdJwt: (sdJwt: string) => {
+      cids.set(ingredientCredCid, JSON.stringify({ sdJwt }));
+    },
     refsMap,
     gateway,
     ingredientRecords,
+    companyRoleRepository,
     contentStore,
   };
 }
@@ -757,6 +800,49 @@ describe('CustodyCredentialVpService', () => {
     ).rejects.toMatchObject({ status: 403 });
   });
 
+  it('resolves custody offer participants from the on-chain registry without a local journal', async () => {
+    const f = await createFixture();
+    const origRead = f.gateway.read;
+    f.gateway.read = vi.fn(async (contract: string, method: string, args: unknown[] = []) => {
+      if (contract === 'custodyOffers' && method === 'getOffer')
+        return {
+          status: 1n,
+          kind: 1n,
+          sender: supplierWallet.address,
+          distributor: distributorWallet.address,
+          batchId: BATCH_ID,
+        };
+      return origRead(contract, method, args);
+    }) as typeof f.gateway.read;
+    await expect(
+      f.service.createRequest('distributor', {
+        resourceType: 'CUSTODY_OFFER',
+        resourceId: ORDER_ID,
+        holderWallet: supplierWallet.address,
+        credentialKind: 'COMPANY_ROLE',
+        purpose: 'Verify company',
+        requestedClaims: ['companyName'],
+      }),
+    ).resolves.toHaveProperty('requestId');
+  });
+
+  it('reports a chain outage as 503, not as a missing resource', async () => {
+    const f = await createFixture();
+    f.gateway.read = vi.fn(async () => {
+      throw new Error('network down');
+    }) as typeof f.gateway.read;
+    await expect(
+      f.service.createRequest('distributor', {
+        resourceType: 'CUSTODY_OFFER',
+        resourceId: ORDER_ID,
+        holderWallet: supplierWallet.address,
+        credentialKind: 'COMPANY_ROLE',
+        purpose: 'Verify company',
+        requestedClaims: ['companyName'],
+      }),
+    ).rejects.toMatchObject({ status: 503, code: 'CHAIN_UNAVAILABLE' });
+  });
+
   it('lets all three ingredient order parties ask each other for company identity', async () => {
     const f = await createFixture();
     for (const [session, holder] of [
@@ -830,6 +916,7 @@ describe('CustodyCredentialVpService', () => {
     const material = await f.service.getMaterial('supplier', created.requestId);
     expect(material.credentialKind).toBe('INGREDIENT_BATCH');
     expect(material.claims.countryOfOrigin).toBe('Finland');
+    expect(f.ingredientRecords.find).not.toHaveBeenCalled();
     // Secret undisclosed claim must NOT be in the selectively disclosed SD-JWT
     expect(material.claims.internalQualityRemarks).toBeUndefined();
 
@@ -894,6 +981,13 @@ describe('CustodyCredentialVpService', () => {
     expect(verified.status).toBe('VERIFIED');
     f.applyTx(manufacturerWallet.address, verified.transaction);
 
+    f.companyRoleRepository.list.mockClear();
+    const roleRequest = (await f.service.listRequests('manufacturer')).requests[0]!;
+    expect(roleRequest.status).toBe('VERIFIED');
+    // The issuer is named even though the presentation does not disclose its name.
+    expect(roleRequest.issuer?.name).toBe('TraceChain Demo Authority');
+    expect(f.companyRoleRepository.list).not.toHaveBeenCalled();
+
     // If credential is later revoked on-chain, verify & listRequests report REVOKED
     f.setCompanyValid(false);
     const reVerified = await f.service.verify('manufacturer', created.requestId);
@@ -901,6 +995,42 @@ describe('CustodyCredentialVpService', () => {
     const listed = await f.service.listRequests('manufacturer');
     expect(listed.requests[0]!.status).toBe('REVOKED');
     expect(listed.requests[0]!.disclosedClaims).toBeUndefined();
+  });
+
+  it('does not use a local Company Role VC when its on-chain CID is missing', async () => {
+    const f = await createFixture();
+    const created = await f.service.createRequest('manufacturer', {
+      resourceType: 'ORDER',
+      resourceId: ORDER_ID,
+      holderWallet: distributorWallet.address,
+      credentialKind: 'COMPANY_ROLE',
+      purpose: 'Verify distributor registration',
+      requestedClaims: ['companyName'],
+    });
+    f.applyTx(manufacturerWallet.address, created.transaction);
+    f.setMissingCompanyCid(true);
+    await expect(f.service.getMaterial('distributor', created.requestId)).rejects.toMatchObject({
+      code: 'COMPANY_CREDENTIAL_NOT_FOUND',
+    });
+    expect(f.companyRoleRepository.list).not.toHaveBeenCalled();
+  });
+
+  it('does not use a local Ingredient Batch VC when its on-chain CID is missing', async () => {
+    const f = await createFixture();
+    const created = await f.service.createRequest('distributor', {
+      resourceType: 'SHIPMENT',
+      resourceId: SHIPMENT_ID,
+      holderWallet: supplierWallet.address,
+      credentialKind: 'INGREDIENT_BATCH',
+      purpose: 'Verify batch origin',
+      requestedClaims: ['countryOfOrigin'],
+    });
+    f.applyTx(distributorWallet.address, created.transaction);
+    f.setMissingIngredientCid(true);
+    await expect(f.service.getMaterial('supplier', created.requestId)).rejects.toMatchObject({
+      code: 'INGREDIENT_CREDENTIAL_NOT_FOUND',
+    });
+    expect(f.ingredientRecords.find).not.toHaveBeenCalled();
   });
 
   it('rejects tampered challenge, expired requests, and unauthorized rejections', async () => {
@@ -1182,10 +1312,7 @@ describe('CustodyCredentialVpService', () => {
         [certKey]: certEntry,
       },
     });
-    (f.ingredientRecords.find as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      batchId: BATCH_ID,
-      encryptedPayload: { ciphertext: JSON.stringify({ sdJwt: certSdJwt }) },
-    });
+    f.setIngredientSdJwt(certSdJwt);
 
     const created = await f.service.createRequest('distributor', {
       resourceType: 'SHIPMENT',
@@ -1336,9 +1463,10 @@ describe('CustodyCredentialVpService', () => {
       return origRead(contract, method, args);
     }) as any;
 
+    // An outage still blocks the material, but is reported as unavailable rather than revoked.
     await expect(f.service.getMaterial('distributor', created.requestId)).rejects.toMatchObject({
-      code: 'COMPANY_CREDENTIAL_REVOKED',
-      status: 409,
+      code: 'CHAIN_UNAVAILABLE',
+      status: 503,
     });
   });
 

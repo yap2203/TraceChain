@@ -39,6 +39,7 @@ beforeEach(() => {
     locations: [
       {
         location: 'actual-location',
+        contentHash: '0x' + '11'.repeat(32),
         label: 'Actual warehouse',
         registeredLabel: 'Original name',
         address: '10 Original Road',
@@ -78,9 +79,14 @@ it('changes a company location display name through its owner-checked endpoint',
   fireEvent.change(await screen.findByLabelText(/^Display name/), {
     target: { value: 'Updated name' },
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Save location' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save location with MetaMask' }));
   await waitFor(() =>
-    expect(api.rename).toHaveBeenCalledWith('actual-location', 'Updated name', '10 Original Road'),
+    expect(api.rename).toHaveBeenCalledWith(
+      'actual-location',
+      '0x' + '11'.repeat(32),
+      'Updated name',
+      '10 Original Road',
+    ),
   );
   expect(api.sign).not.toHaveBeenCalled();
 });
@@ -357,4 +363,22 @@ it('does not retain a pending confirmed record when the submitted location trans
   );
   expect(api.confirmed).not.toHaveBeenCalled();
   expect(new URL(window.location.href).searchParams.has('locationUpdate')).toBe(false);
+});
+
+it('refreshes a mined location edit without requesting a second wallet transaction', async () => {
+  api.rename.mockRejectedValueOnce(
+    Object.assign(new Error('Confirmed, records still updating'), { confirmationSucceeded: true }),
+  );
+  render(<CompanyProfilePage role="supplier" />);
+  await screen.findByText('Actual warehouse');
+  fireEvent.click(screen.getByRole('button', { name: 'Edit location' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save location with MetaMask' }));
+  const refresh = await screen.findByRole('button', { name: 'Refresh saved location' });
+  expect(
+    (screen.getByRole('button', { name: 'Save location with MetaMask' }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  fireEvent.click(refresh);
+  await screen.findByText('Location records refreshed.');
+  expect(api.rename).toHaveBeenCalledTimes(1);
 });

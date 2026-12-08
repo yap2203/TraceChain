@@ -256,6 +256,7 @@ it('serves existing encrypted application documents after app restart and denies
     applicationId = id('application');
   for (const [key, value] of Object.entries({
     ...f.environment,
+    IPFS_UPLOAD_PROVIDER: 'pinning-api',
     IPFS_PINNING_API_URL: 'https://pin.invalid',
     IPFS_PINNING_TOKEN: 'synthetic',
     IPFS_GATEWAY_URL: 'https://gateway.invalid/ipfs',

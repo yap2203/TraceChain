@@ -1,4 +1,4 @@
-import type { NextFunction, Request, Response } from 'express';
+import type { Request, Response } from 'express';
 
 import { AuthError, type AuthService } from '../auth/auth.service.js';
 import type { StakeholderDirectory } from './stakeholder-directory.service.js';
@@ -10,7 +10,7 @@ export class StakeholderDirectoryController {
     private readonly sessionCookieName: string,
   ) {}
 
-  list = async (request: Request, response: Response, next: NextFunction) => {
+  list = async (request: Request, response: Response) => {
     try {
       const session = await this.authService.requireSession(
         request.cookies?.[this.sessionCookieName] as string | undefined,
@@ -32,7 +32,12 @@ export class StakeholderDirectoryController {
         });
         return;
       }
-      next(error);
+      response.status(503).json({
+        error: {
+          code: 'STAKEHOLDER_DIRECTORY_UNAVAILABLE',
+          message: 'Company names are temporarily unavailable. Retry loading the directory.',
+        },
+      });
     }
   };
 }

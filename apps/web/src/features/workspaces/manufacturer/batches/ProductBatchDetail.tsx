@@ -227,11 +227,7 @@ export function ProductBatchDetail({
               >
                 <FileText size={15} aria-hidden="true" /> Signed details
               </button>
-              <button
-                type="button"
-                className="ingredient-detail__link"
-                onClick={onTransfer}
-              >
+              <button type="button" className="ingredient-detail__link" onClick={onTransfer}>
                 <ArrowRightLeft size={15} aria-hidden="true" /> Transfer product
               </button>
             </div>
@@ -277,7 +273,11 @@ export function ProductBatchDetail({
                     value={
                       listingLoading && !hasPresentationValue(catalogueItem?.price)
                         ? 'Loading...'
-                        : formatOperationalPrice(catalogueItem?.currency, catalogueItem?.price, p.unit)
+                        : formatOperationalPrice(
+                            catalogueItem?.currency,
+                            catalogueItem?.price,
+                            p.unit,
+                          )
                     }
                   />
                 )}
@@ -390,8 +390,8 @@ export function ProductBatchDetail({
                           }
                           size="sm"
                         />
-                        {ingredients.find((item) => item.batches?.includes(i.batchId))?.sellerName ??
-                          'Unavailable'}
+                        {ingredients.find((item) => item.batches?.includes(i.batchId))
+                          ?.sellerName ?? 'Unavailable'}
                       </span>
                     </TD>
                     <TD>

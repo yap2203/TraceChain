@@ -16,8 +16,20 @@ const foreignLocation = id('loc-foreign');
 const positionId = id('pos-1');
 const warehouseLoc = id('wh-1');
 
-const locationPayload = JSON.stringify({ label: 'Plant 1' });
-const locationHash = '0x' + createHash('sha256').update(locationPayload).digest('hex');
+const locationPayload = (location: string) =>
+  JSON.stringify({
+    label: 'Plant 1',
+    tracechainBinding: {
+      version: 1,
+      chainId: 11155111,
+      contractAddress: '0x0000000000000000000000000000000000000099',
+      recordId: location,
+      owner:
+        location === ownLocation ? actor : location === warehouseLoc ? distributor : otherBuyer,
+    },
+  });
+const locationHash = (location: string) =>
+  '0x' + createHash('sha256').update(locationPayload(location)).digest('hex');
 
 describe('Scoped browse mode (OrdersService.state with scope="browse")', () => {
   it('loads catalogue, custody stock and own locations while skipping orders, shipments and directory.list()', async () => {
@@ -31,13 +43,13 @@ describe('Scoped browse mode (OrdersService.state with scope="browse")', () => {
             location: ownLocation,
             company: actor,
             detailsCid: 'cid-own',
-            detailsHash: locationHash,
+            detailsHash: locationHash(ownLocation),
           },
           {
             location: foreignLocation,
             company: otherBuyer,
             detailsCid: 'cid-foreign',
-            detailsHash: locationHash,
+            detailsHash: locationHash(foreignLocation),
           },
         ];
       }
@@ -50,7 +62,9 @@ describe('Scoped browse mode (OrdersService.state with scope="browse")', () => {
       return [];
     });
     const readMock = vi.fn(async (contract: string, method: string, args: unknown[] = []) => {
-      if (contract === 'orders' && method === 'approvedReceiptPolicy') return 1;
+      if (contract === 'orders' && method === 'locationDetailsHash')
+        return locationHash(String(args[0]));
+      if (contract === 'orders' && method === 'locationDetailsCid') return `cid:${args[0]}`;
       if (contract === 'orders' && method === 'ingredientDeliveryPolicy') return 1;
       if (contract === 'delivery' && method === 'custodyPolicy') return 1;
       if (contract === 'delivery' && method === 'reviewPolicy') return 1;
@@ -129,7 +143,15 @@ describe('Scoped browse mode (OrdersService.state with scope="browse")', () => {
       } as any,
       gateway,
       {
-        retrieveAndDecrypt: vi.fn(async () => locationPayload),
+        retrieveAndDecrypt: vi.fn(async (cid: string) =>
+          locationPayload(
+            cid.startsWith('cid:')
+              ? cid.slice(4)
+              : cid === 'cid-own'
+                ? ownLocation
+                : foreignLocation,
+          ),
+        ),
         decrypt: vi.fn(),
         encryptAndStore: vi.fn(),
       } as any,
@@ -143,6 +165,7 @@ describe('Scoped browse mode (OrdersService.state with scope="browse")', () => {
     expect(cold.orders).toEqual([]);
     expect(cold.shipments).toEqual([]);
     expect(cold.locations.map((l: any) => l.location)).toEqual([ownLocation]);
+    expect(cold.locations[0].label).toBe('Plant 1');
     expect(cold.catalogue).toHaveLength(1);
     expect(cold.catalogue[0].custodyPositions).toHaveLength(1);
     expect(directory.list).not.toHaveBeenCalled();

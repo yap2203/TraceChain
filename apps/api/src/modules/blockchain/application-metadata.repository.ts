@@ -1,6 +1,5 @@
 import type { StoredEncryptedCredential } from '../ssi/encrypted-credential.store.js';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readJsonCache, withJsonFileWrite, writeJsonAtomically } from '../storage/json-cache.js';
 
 export interface ApplicationMetadata {
   applicationId: string;
@@ -27,8 +26,6 @@ export class ApplicationMetadataConflictError extends Error {
   }
 }
 
-const repositoryWrites = new Map<string, Promise<void>>();
-
 export class JsonApplicationMetadataRepository implements ApplicationMetadataRepository {
   constructor(private readonly path: string) {}
 
@@ -37,7 +34,7 @@ export class JsonApplicationMetadataRepository implements ApplicationMetadataRep
   }
 
   async save(record: ApplicationMetadata) {
-    await withRepositoryWrite(this.path, async () => {
+    await withJsonFileWrite(this.path, async () => {
       const records = await this.read();
       const key = record.applicationId.toLowerCase();
       const existing = records[key];
@@ -52,37 +49,32 @@ export class JsonApplicationMetadataRepository implements ApplicationMetadataRep
         return;
       }
       records[key] = record;
-      await mkdir(dirname(this.path), { recursive: true });
-      const temporary = `${this.path}.tmp`;
-      await writeFile(temporary, JSON.stringify(records, null, 2), {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
-      await rename(temporary, this.path);
+      await writeJsonAtomically(this.path, records);
     });
   }
 
   private async read(): Promise<Record<string, ApplicationMetadata>> {
-    try {
-      return JSON.parse(await readFile(this.path, 'utf8')) as Record<string, ApplicationMetadata>;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-      throw error;
-    }
+    return readJsonCache(this.path, () => ({}), isApplicationMetadataState);
   }
 }
 
-async function withRepositoryWrite<T>(path: string, operation: () => Promise<T>): Promise<T> {
-  const previous = repositoryWrites.get(path) ?? Promise.resolve();
-  const result = previous.then(operation, operation);
-  const tail = result.then(
-    () => undefined,
-    () => undefined,
+function isApplicationMetadataState(value: unknown): value is Record<string, ApplicationMetadata> {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.values(value).every(
+      (record) =>
+        record !== null &&
+        typeof record === 'object' &&
+        'applicationId' in record &&
+        typeof record.applicationId === 'string' &&
+        'companyName' in record &&
+        typeof record.companyName === 'string' &&
+        'companyRegistrationNumber' in record &&
+        typeof record.companyRegistrationNumber === 'string' &&
+        'profileHash' in record &&
+        typeof record.profileHash === 'string',
+    )
   );
-  repositoryWrites.set(path, tail);
-  try {
-    return await result;
-  } finally {
-    if (repositoryWrites.get(path) === tail) repositoryWrites.delete(path);
-  }
 }

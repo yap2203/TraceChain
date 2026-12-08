@@ -66,11 +66,10 @@ vi.mock('./orders.api', () => ({
   fetchCatalogueMedia: mocks.media,
   getOrders: mocks.get,
   getCustodyOffers: mocks.offers,
-  getPickupPlan: vi.fn().mockResolvedValue({ plan: null }),
   prepareLogistics: mocks.prepare,
   prepareOrder: mocks.prepare,
 }));
-vi.mock('./ProductAccessGrant', () => ({ SharedProductDetails: () => null }));
+
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: mocks.sign,
   WorkflowRefreshPendingError: class extends Error {},
@@ -202,7 +201,7 @@ function arrangedDeliveryState() {
   return next;
 }
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
   mocks.get.mockResolvedValue(structuredClone(state));
   mocks.offers.mockResolvedValue({ offers: [] });
@@ -625,33 +624,6 @@ describe('unified warehouse shipments', () => {
     expect(new Set(refreshedReads).size).toBe(refreshedReads.length);
     expect(mocks.sign).not.toHaveBeenCalled();
   });
-  it('shows direct-carrier requests separately from custody intake and permits accept/reject', async () => {
-    const next = structuredClone(state);
-    next.logistics!.shipments = [];
-    next.orders = [
-      {
-        orderId: hash('a'),
-        itemId: hash('5'),
-        seller: supplier,
-        buyer: ordersAddress,
-        requested: '10',
-        approvedReceivedQuantity: '0',
-        delivery: { stage: 2, distributor: carrier, assignmentDeadline: now + 3600 },
-      },
-    ];
-    mocks.get.mockResolvedValue(next);
-    render(<ShipmentsWorkspace role="distributor" />);
-    expect(await screen.findByText('Direct delivery — collect from Supplier')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'View details' }));
-    expect(await screen.findByRole('button', { name: 'Decline delivery' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Accept custody delivery' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Accept delivery' }));
-    await waitFor(() =>
-      expect(mocks.prepare).toHaveBeenCalledWith(
-        expect.objectContaining({ action: 'delivery-respond', orderId: hash('a'), accept: true }),
-      ),
-    );
-  });
   it('offers Distributor acceptance, rejection and Supplier proof separately from scanned receipt', async () => {
     const next = structuredClone(state);
     next.logistics!.shipments[0].custodyDecision = 0;
@@ -737,7 +709,7 @@ describe('unified warehouse shipments', () => {
     expect(await screen.findByRole('heading', { name: 'Ingredient delivery review' })).toBeTruthy();
     const progress = screen.getByRole('list', { name: 'Ingredient delivery progress' });
     for (const label of [
-      'Delivery released',
+      'Supplier approved delivery',
       'Distributor dispatches',
       'In transit',
       'Manufacturer receives',
@@ -1387,7 +1359,6 @@ it('shows Transaction confirmed — updating records on receipt refresh failure 
       'Your transaction is confirmed. The latest details are taking longer to appear.',
     ),
   ).toBeTruthy();
-  expect(screen.getByText(/0xeeeeeeee/)).toBeTruthy();
   expect(mocks.sign).toHaveBeenCalledTimes(1);
 
   fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));

@@ -157,7 +157,8 @@ contract CustodyOfferRegistry {
                 batch.supplier != msg.sender ||
                 batch.status != IngredientRegistry.Status.Active ||
                 batch.expiresAt <= block.timestamp ||
-                expiresAt > batch.expiresAt
+                expiresAt > batch.expiresAt ||
+                !ingredients.isValidTraceabilitySource(batchId)
             ) revert InvalidState();
         } else {
             _requireRole(msg.sender, 3, 'INITIATE_TRANSFER');
@@ -166,7 +167,8 @@ contract CustodyOfferRegistry {
                 product.manufacturer != msg.sender ||
                 product.status != ProductRegistry.Status.Active ||
                 product.expiresAt <= block.timestamp ||
-                expiresAt > product.expiresAt
+                expiresAt > product.expiresAt ||
+                !products.isTransferable(batchId)
             ) revert InvalidState();
         }
 
@@ -220,8 +222,13 @@ contract CustodyOfferRegistry {
         if (offer.status != OfferStatus.Requested) revert InvalidState();
         if (msg.sender != offer.distributor) revert Unauthorized();
         _requireRole(msg.sender, 4, 'RECEIVE_TRANSFER');
-        _requireRole(offer.sender, offer.kind == 1 ? 2 : 3, offer.kind == 1 ? 'REGISTER_INGREDIENT' : 'INITIATE_TRANSFER');
-        if (offer.expiresAt <= block.timestamp || offer.shipmentId != bytes32(0)) revert InvalidState();
+        _requireRole(
+            offer.sender,
+            offer.kind == 1 ? 2 : 3,
+            offer.kind == 1 ? 'REGISTER_INGREDIENT' : 'INITIATE_TRANSFER'
+        );
+        if (offer.expiresAt <= block.timestamp || offer.shipmentId != bytes32(0))
+            revert InvalidState();
         _requireReference(detailsHash, encryptedCid);
 
         offer.status = OfferStatus.Accepted;
@@ -230,7 +237,13 @@ contract CustodyOfferRegistry {
         offer.detailsHash = detailsHash;
         offer.encryptedCid = encryptedCid;
 
-        emit CustodyOfferUpdated(offerId, OfferStatus.Accepted, offer.version, detailsHash, encryptedCid);
+        emit CustodyOfferUpdated(
+            offerId,
+            OfferStatus.Accepted,
+            offer.version,
+            detailsHash,
+            encryptedCid
+        );
     }
 
     function scheduleOffer(
@@ -249,7 +262,11 @@ contract CustodyOfferRegistry {
         if (offer.shipmentId != bytes32(0)) revert InvalidState();
         if (msg.sender != offer.distributor) revert Unauthorized();
         _requireRole(msg.sender, 4, 'RECEIVE_TRANSFER');
-        _requireRole(offer.sender, offer.kind == 1 ? 2 : 3, offer.kind == 1 ? 'REGISTER_INGREDIENT' : 'INITIATE_TRANSFER');
+        _requireRole(
+            offer.sender,
+            offer.kind == 1 ? 2 : 3,
+            offer.kind == 1 ? 'REGISTER_INGREDIENT' : 'INITIATE_TRANSFER'
+        );
         if (
             offer.expiresAt <= block.timestamp ||
             pickupAt <= block.timestamp ||
@@ -298,7 +315,13 @@ contract CustodyOfferRegistry {
         offer.detailsHash = detailsHash;
         offer.encryptedCid = encryptedCid;
 
-        emit CustodyOfferUpdated(offerId, OfferStatus.Rejected, offer.version, detailsHash, encryptedCid);
+        emit CustodyOfferUpdated(
+            offerId,
+            OfferStatus.Rejected,
+            offer.version,
+            detailsHash,
+            encryptedCid
+        );
     }
 
     function cancelOffer(
@@ -314,7 +337,11 @@ contract CustodyOfferRegistry {
         ) revert InvalidState();
         if (offer.shipmentId != bytes32(0)) revert InvalidState();
         if (msg.sender != offer.sender) revert Unauthorized();
-        _requireRole(msg.sender, offer.kind == 1 ? 2 : 3, offer.kind == 1 ? 'REGISTER_INGREDIENT' : 'INITIATE_TRANSFER');
+        _requireRole(
+            msg.sender,
+            offer.kind == 1 ? 2 : 3,
+            offer.kind == 1 ? 'REGISTER_INGREDIENT' : 'INITIATE_TRANSFER'
+        );
         _requireReference(detailsHash, encryptedCid);
 
         offer.status = OfferStatus.Cancelled;
@@ -323,7 +350,13 @@ contract CustodyOfferRegistry {
         offer.detailsHash = detailsHash;
         offer.encryptedCid = encryptedCid;
 
-        emit CustodyOfferUpdated(offerId, OfferStatus.Cancelled, offer.version, detailsHash, encryptedCid);
+        emit CustodyOfferUpdated(
+            offerId,
+            OfferStatus.Cancelled,
+            offer.version,
+            detailsHash,
+            encryptedCid
+        );
     }
 
     function linkShipment(bytes32 offerId, bytes32 shipmentId) external {
@@ -335,7 +368,9 @@ contract CustodyOfferRegistry {
         if (msg.sender != offer.sender && msg.sender != offer.distributor) revert Unauthorized();
 
         if (offer.kind == 1) {
-            IngredientDelivery.RoadShipment memory s = ingredientDelivery.getRoadShipment(shipmentId);
+            IngredientDelivery.RoadShipment memory s = ingredientDelivery.getRoadShipment(
+                shipmentId
+            );
             if (
                 s.status == 0 ||
                 s.leg != 1 ||

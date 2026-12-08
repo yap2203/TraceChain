@@ -260,9 +260,20 @@ export class EthersOrdersGateway implements OrdersGateway {
       : undefined;
     signal?.throwIfAborted();
     // Road handoffs must pass mined-state simulation; retain existing pending semantics elsewhere.
-    await contract
-      .getFunction(method)
-      .staticCall(...args, { from: actor, blockTag: block?.number ?? 'pending' });
+    const simulate = contract.getFunction(method);
+    if (block) {
+      await simulate.staticCall(...args, { from: actor, blockTag: block.number });
+    } else {
+      try {
+        await simulate.staticCall(...args, { from: actor, blockTag: 'pending' });
+      } catch (error) {
+        const failure = error as { code?: unknown; data?: unknown };
+        const hasNoData =
+          failure?.code === 'CALL_EXCEPTION' && (!failure.data || failure.data === '0x');
+        if (!hasNoData) throw error;
+        await simulate.staticCall(...args, { from: actor, blockTag: 'latest' });
+      }
+    }
     signal?.throwIfAborted();
     return {
       ...(roadHandoff

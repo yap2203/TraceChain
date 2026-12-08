@@ -42,7 +42,6 @@ function setup(role: CompanyRole, kind: number, supported: boolean) {
     undefined,
     undefined,
     undefined,
-    undefined,
     { supported: async () => supported } as any,
   );
   const run = (input: Record<string, unknown>) =>
@@ -69,62 +68,9 @@ describe('Product orders on a deployment with Product Credentials', () => {
     expect(await setup(CompanyRole.RETAILER, 2, false)(request(2))).toContain('past the gate');
     expect(await setup(CompanyRole.MANUFACTURER, 1, true)(request(1))).toContain('past the gate');
   });
-  it('refuses the older product dispatch and leaves ingredients and old suites alone', async () => {
-    const code = 'PRODUCT_ORDER_DISPATCH_UNSUPPORTED';
-    expect(await setup(CompanyRole.MANUFACTURER, 2, true)(dispatch)).toBe(code);
-    expect(await setup(CompanyRole.MANUFACTURER, 2, false)(dispatch)).toContain('past the gate');
-    expect(await setup(CompanyRole.SUPPLIER, 1, true)(dispatch)).toContain('past the gate');
-  });
-});
-
-describe('Approved receipt without delivery', () => {
-  // SupplyChainOrders.confirmApprovedIngredientReceipt also requires item kind 1 and a Manufacturer.
-  it.each([
-    [CompanyRole.RETAILER, 'NOT_FOUND'],
-    [CompanyRole.MANUFACTURER, 'RECEIPT_NOT_AVAILABLE'],
-  ])('never credits an approved product order (%s)', async (role, code) => {
-    const reads: Record<string, unknown> = {
-      approvedReceiptPolicy: 1,
-      getOrder: {
-        buyer: actor,
-        seller: actor,
-        itemId: id('item'),
-        status: '1',
-        expiresAt: '4000000000',
-      },
-      requestDecision: { status: 1 },
-      getItem: { kind: '2' },
-      ingredientDeliveryPolicy: 1,
-      get: { stage: 0 },
-      requestOnly: true,
-    };
-    const service = new OrdersService(
-      {
-        getSession: async () => ({
-          authenticated: true,
-          authorizationReady: true,
-          address: actor,
-          role,
-        }),
-      } as any,
-      {
-        chainId: 31337,
-        address: ZeroAddress,
-        read: async (_contract: string, method: string) => reads[method],
-      } as any,
-      {} as any,
-      {} as any,
-    );
-    await expect(
-      service.prepare('session', {
-        operationId,
-        action: 'approved-receipt',
-        orderId: id('order'),
-        quantity: '1',
-        location: id('here'),
-        occurredAt: 1,
-      } as any),
-    ).rejects.toMatchObject({ code });
+  it('rejects the retired direct dispatch action at schema validation', async () => {
+    const { orderActionSchema } = await import('./orders.schema.js');
+    expect(orderActionSchema.safeParse({ operationId, ...dispatch }).success).toBe(false);
   });
 });
 
@@ -149,7 +95,6 @@ describe('Ingredient goods wait for the per-order credential', () => {
       } as any,
       {} as any,
       {} as any,
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -205,34 +150,6 @@ describe('Ingredient goods wait for the per-order credential', () => {
         quantity: '1',
         occurredAt: 1,
         expectedAt: 2,
-      }),
-    ));
-
-  it('gates receipt of an approved request that has no delivery', () =>
-    check((state) =>
-      run(
-        CompanyRole.MANUFACTURER,
-        {
-          approvedReceiptPolicy: 1,
-          getOrder: order,
-          requestDecision: { status: 1, recordedAt: 0 },
-          getItem: { kind: '1' },
-          ingredientDeliveryPolicy: 1,
-          get: { stage: 0 },
-          requestOnly: true,
-          approvedReceivedQuantity: '0',
-          locationOwner: actor,
-          requestedBatch: id('batch'),
-          getBatch: { supplier: actor, availableQuantity: '10' },
-          isUsable: true,
-        },
-        state,
-      ).prepare({
-        action: 'approved-receipt',
-        orderId: id('order'),
-        quantity: '1',
-        location: id('here'),
-        occurredAt: 1,
       }),
     ));
 

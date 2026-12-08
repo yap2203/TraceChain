@@ -249,7 +249,11 @@ export class CustodyTransferService {
     const session = await this.dependencies.authService.requireSession(sessionId);
     const parsed = attachTransferCredentialRequestSchema.safeParse(body);
     if (!parsed.success)
-      throw new CustodyTransferApiError('INVALID_REQUEST', 'The credential attachment request is invalid.', 400);
+      throw new CustodyTransferApiError(
+        'INVALID_REQUEST',
+        'The credential attachment request is invalid.',
+        400,
+      );
     const { transferId, credentialId } = parsed.data;
     if (credentialId.toLowerCase() === ZeroHash.toLowerCase())
       throw new CustodyTransferApiError(
@@ -258,14 +262,20 @@ export class CustodyTransferService {
         400,
       );
     const transfer = await this.lookupTransfer(transferId);
-    if (!sameAddress(session.address, transfer.sender) && !sameAddress(session.address, transfer.recipient))
+    if (
+      !sameAddress(session.address, transfer.sender) &&
+      !sameAddress(session.address, transfer.recipient)
+    )
       throw new CustodyTransferApiError(
         'TRANSFER_PARTICIPANT_REQUIRED',
         'Only participating companies on this transfer can attach their Company Role VC.',
         403,
       );
     if (this.dependencies.isValidCompanyRoleCredential) {
-      const valid = await this.dependencies.isValidCompanyRoleCredential(credentialId, session.address);
+      const valid = await this.dependencies.isValidCompanyRoleCredential(
+        credentialId,
+        session.address,
+      );
       if (!valid)
         throw new CustodyTransferApiError(
           'INVALID_COMPANY_CREDENTIAL',
@@ -427,14 +437,16 @@ export class CustodyTransferService {
   }
 
   private async privateDetails(reference: ReceiptWorkflowReference) {
-    const record = await this.dependencies.receiptRepository?.find(reference);
     const contentStore = this.dependencies.contentStore;
     if (!contentStore) return undefined;
+    const remote = Boolean(reference.cid && contentStore.retrieveAndDecrypt);
+    const record = remote ? undefined : await this.dependencies.receiptRepository?.find(reference);
     if (!record && (!reference.cid || !contentStore.retrieveAndDecrypt)) return undefined;
     try {
-      const serialized = record
-        ? await contentStore.decrypt(record.payload)
-        : await contentStore.retrieveAndDecrypt!(reference.cid!);
+      const serialized =
+        remote || !record?.payload
+          ? await contentStore.retrieveAndDecrypt!(reference.cid!)
+          : await contentStore.decrypt(record.payload);
       if (sha256(toUtf8Bytes(serialized)).toLowerCase() !== reference.contentHash.toLowerCase())
         throw new CustodyTransferApiError(
           'RECEIPT_EVIDENCE_INTEGRITY_MISMATCH',
@@ -493,13 +505,13 @@ export class CustodyTransferService {
   ) {
     const repository = this.dependencies.receiptRepository;
     const contentStore = this.dependencies.contentStore;
-    if (!repository || !contentStore)
+    if (!contentStore)
       throw new CustodyTransferApiError(
         'RECEIPT_STORAGE_UNAVAILABLE',
         'Encrypted receipt storage is unavailable. No transaction was prepared.',
         503,
       );
-    const existing = await repository.find({ contentHash, kind, transferId });
+    const existing = await repository?.find({ contentHash, kind, transferId });
     if (existing) {
       if (!sameAddress(existing.actor, actor))
         throw new CustodyTransferApiError(
@@ -525,11 +537,11 @@ export class CustodyTransferService {
       contentHash,
       createdAt: this.clock().toISOString(),
       kind,
-      payload: stored.payload,
+      ...(contentStore.retrieveAndDecrypt ? {} : { payload: stored.payload }),
       schemaVersion: 2,
       transferId,
     };
-    await repository.save(record);
+    await repository?.save(record);
     return record;
   }
 
@@ -758,7 +770,6 @@ function sameAddress(left: string, right: string) {
     return false;
   }
 }
-
 
 function transferStatusError(status: number) {
   const states: Record<number, [string, string]> = {

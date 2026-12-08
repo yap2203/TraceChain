@@ -80,13 +80,9 @@ import {
 } from './modules/ingredient-batches/ingredient-batch.repository.js';
 import { createIngredientBatchRouter } from './modules/ingredient-batches/ingredient-batch.routes.js';
 import { loadEcosystemEnvironment } from './config/ssi-env.js';
-import { IngredientCredentialGateway } from './modules/ingredient-credentials/ingredient-credential.gateway.js';
-import { JsonIngredientCredentialRepository } from './modules/ingredient-credentials/ingredient-credential.repository.js';
 import { createIngredientCredentialRouter } from './modules/ingredient-credentials/ingredient-credential.routes.js';
 import { IngredientCredentialService } from './modules/ingredient-credentials/ingredient-credential.service.js';
-import { JsonProductAccessRepository } from './modules/product-credentials/product-access.repository.js';
 import { ProductCredentialGateway } from './modules/product-credentials/product-credential.gateway.js';
-import { JsonProductCredentialRepository } from './modules/product-credentials/product-credential.repository.js';
 import { createProductCredentialRouter } from './modules/product-credentials/product-credential.routes.js';
 import { ProductCredentialService } from './modules/product-credentials/product-credential.service.js';
 import { ProductPresentationService } from './modules/product-credentials/product-presentation.service.js';
@@ -120,6 +116,7 @@ import { ProductTraceabilityService } from './modules/product-traceability/produ
 import { SsiController } from './modules/ssi/ssi.controller.js';
 import {
   IpfsEncryptedCredentialStore,
+  sharedIpfsEnvelopeCache,
   type CredentialContentStore,
   type EncryptedEnvelopeCache,
 } from './modules/ssi/encrypted-credential.store.js';
@@ -128,6 +125,9 @@ import {
   JsonCompanyRoleIssuanceRepository,
   type CompanyRoleIssuanceRepository,
 } from './modules/ssi/issuance.repository.js';
+import { ProductionFlowPersistenceError } from './modules/production-flow/production-flow.repository.js';
+import { ReceiptWorkflowPersistenceError } from './modules/custody-transfers/custody-transfer.repository.js';
+import { JsonCacheCorruptionError, JsonCacheStorageError } from './modules/storage/json-cache.js';
 import { createSsiRouter } from './modules/ssi/ssi.routes.js';
 import {
   CompanyRoleSsiService,
@@ -216,14 +216,10 @@ export function createApp({
         }>
       >)
     | undefined;
-  const stakeholderDirectory = new VerifiedStakeholderDirectory(
-    lazyIssuanceRepository,
-    authorizationResolver,
-    {
-      list: (walletAddresses) =>
-        listManifestApplicationIdentities?.(walletAddresses) ?? Promise.resolve([]),
-    },
-  );
+  const stakeholderDirectory = new VerifiedStakeholderDirectory(authorizationResolver, {
+    list: (walletAddresses) =>
+      listManifestApplicationIdentities?.(walletAddresses) ?? Promise.resolve([]),
+  });
   const resolvedAuthService =
     authService ??
     new AuthService({
@@ -382,7 +378,7 @@ export function createApp({
   const companyApplicationMetadata =
     applicationMetadataRepository ??
     new JsonApplicationMetadataRepository(dataFile('applications/company-metadata.json'));
-  const envelopeCache: EncryptedEnvelopeCache = new Map();
+  const envelopeCache: EncryptedEnvelopeCache = sharedIpfsEnvelopeCache();
   const lazyCredentialContentStore: CredentialContentStore = {
     invalidateEnvelope: async (cid) =>
       withCredentialContentStore(async (store) => store.invalidateEnvelope?.(cid), envelopeCache),
@@ -427,29 +423,23 @@ export function createApp({
             !application.encryptedProfileCid.startsWith('local://'),
         )
         .map(async (application) => {
-          try {
-            const { manifest } = await applicationManifests.resolve(application);
-            const role = (
-              {
-                Supplier: CompanyRole.SUPPLIER,
-                Manufacturer: CompanyRole.MANUFACTURER,
-                Distributor: CompanyRole.DISTRIBUTOR,
-                Retailer: CompanyRole.RETAILER,
-              } as const
-            )[
-              application.requestedRole as 'Supplier' | 'Manufacturer' | 'Distributor' | 'Retailer'
-            ];
-            return role
-              ? {
-                  applicationId: application.id,
-                  companyName: manifest.company.companyName,
-                  role,
-                  walletAddress: application.applicant,
-                }
-              : null;
-          } catch {
-            return null;
-          }
+          const { manifest } = await applicationManifests.resolve(application);
+          const role = (
+            {
+              Supplier: CompanyRole.SUPPLIER,
+              Manufacturer: CompanyRole.MANUFACTURER,
+              Distributor: CompanyRole.DISTRIBUTOR,
+              Retailer: CompanyRole.RETAILER,
+            } as const
+          )[application.requestedRole as 'Supplier' | 'Manufacturer' | 'Distributor' | 'Retailer'];
+          return role
+            ? {
+                applicationId: application.id,
+                companyName: manifest.company.companyName,
+                role,
+                walletAddress: application.applicant,
+              }
+            : null;
         }),
     );
     return values.filter((value): value is NonNullable<typeof value> => value !== null);
@@ -556,67 +546,31 @@ export function createApp({
     env.AUTH_COOKIE_NAME,
   );
   let productCredentialGateway: ProductCredentialGateway | undefined;
-  const productGrants = new JsonProductAccessRepository(dataFile('issuance/access-grants.json'));
   const batchRuntime = new BatchRuntime({
     gateway: resolveOrdersGateway,
     agentProvider: defaultSsi.agentProvider,
     authService: resolvedAuthService,
     contentStore: lazyCredentialContentStore,
     repository: new JsonProductionFlowRepository(didCommStorage.productionWorkflowStorePath),
-    grants: productGrants,
     ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
   });
-  const productCredentialRepository = new JsonProductCredentialRepository(
-    dataFile('issuance/product-credentials.json'),
-  );
   const productPresentationService = new ProductPresentationService({
-    agentProvider: defaultSsi.agentProvider,
     authService: resolvedAuthService,
     contentStore: lazyCredentialContentStore,
     ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
     gateway: () =>
       (productCredentialGateway ??= new ProductCredentialGateway(resolveOrdersGateway())),
     references: companyProofReferences(),
-    repository: productCredentialRepository,
+    batchRuntime,
   });
-  const productCredentialService = new ProductCredentialService({
-    agentProvider: defaultSsi.agentProvider,
-    authService: resolvedAuthService,
-    contentStore: lazyCredentialContentStore,
-    ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
-    gateway: () =>
-      (productCredentialGateway ??= new ProductCredentialGateway(resolveOrdersGateway())),
-    products: new JsonProductionFlowRepository(didCommStorage.productionWorkflowStorePath),
-    repository: productCredentialRepository,
-    grants: productGrants,
-  });
-  let ingredientCredentialGateway: IngredientCredentialGateway | undefined;
-  const ingredientCredentialService = new IngredientCredentialService({
-    agentProvider: defaultSsi.agentProvider,
-    authService: resolvedAuthService,
-    batches: new JsonIngredientBatchWorkflowRepository(
-      dataFile('issuance/ingredient-batches.json'),
-    ),
-    contentStore: lazyCredentialContentStore,
-    ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
-    gateway: () =>
-      (ingredientCredentialGateway ??= new IngredientCredentialGateway(resolveOrdersGateway())),
-    repository: new JsonIngredientCredentialRepository(
-      dataFile('issuance/ingredient-order-credentials.json'),
-    ),
-  });
-  productPresentationService.configureBatchRuntime(batchRuntime);
+  const productCredentialService = new ProductCredentialService(batchRuntime);
+  const ingredientCredentialService = new IngredientCredentialService(batchRuntime);
   let ordersService: OrdersService | undefined;
-  productCredentialService.configureBatchRuntime(batchRuntime);
-  ingredientCredentialService.configureBatchRuntime(batchRuntime);
   resolveOrders = () => {
     if (!ordersService) {
       const ordersGateway = resolveOrdersGateway();
       const ordersFlowRepo = new JsonProductionFlowRepository(
         didCommStorage.productionWorkflowStorePath,
-      );
-      const ingredientBatchRepo = new JsonIngredientBatchWorkflowRepository(
-        loadCredentialStoragePaths().ingredientWorkflowStorePath,
       );
       const custodyCredentialVp = resolveCustodyCredentialVp();
       ordersService = new OrdersService(
@@ -627,8 +581,7 @@ export function createApp({
         resolvedProductionFlowService,
         didCommService,
         stakeholderDirectory,
-        ingredientBatchRepo,
-        companyApplicationMetadata,
+        (wallet) => applicationManifests.readInitialLocation(wallet),
         {
           read: async (applicationId, applicantWallet) => {
             const application = (await lazyGateway.listApplications()).find(
@@ -834,17 +787,21 @@ export function createApp({
     createOrderCredentialRouter(
       () => ({
         detail: (session, batchId) => batchRuntime.productDetail(session, batchId),
-        prepare: (session, batchId) => batchRuntime.registerProduct(session, batchId),
-        prepareRevocation: async () => {
-          throw new OrderCredentialError(
-            'BATCH_LIFECYCLE_SEPARATE',
-            'Batch lifecycle changes are separate from order cancellation.',
-            409,
-          );
-        },
       }),
       env.AUTH_COOKIE_NAME,
       { code: 'BATCH_EVIDENCE_UNAVAILABLE', message: 'Batch evidence is temporarily unavailable.' },
+      (router, handle) => {
+        router.post(
+          '/:orderId/prepare',
+          handle((request, session) => {
+            noBody.parse(request.body ?? {});
+            return batchRuntime.registerProduct(
+              session,
+              orderCredentialReference.parse(request.params.orderId),
+            );
+          }),
+        );
+      },
     ),
   );
   // A request with every field and a non-Latin purpose can pass 1 KB; a presentation is larger still.
@@ -924,7 +881,13 @@ export function createApp({
         return;
       }
 
-      if (error instanceof IssuanceJournalError) {
+      if (
+        error instanceof IssuanceJournalError ||
+        error instanceof ProductionFlowPersistenceError ||
+        error instanceof ReceiptWorkflowPersistenceError ||
+        error instanceof JsonCacheCorruptionError ||
+        error instanceof JsonCacheStorageError
+      ) {
         response.status(503).json({ error: { code: error.code, message: error.message } });
         return;
       }
@@ -994,21 +957,16 @@ function createDefaultProductTraceabilityService(
     });
     return gateway;
   };
-  const metadata = new RepositoryTraceabilityMetadataReader(
-    new JsonProductionFlowRepository(dataFile('issuance/production-flow.json')),
-    new JsonIngredientBatchWorkflowRepository(dataFile('issuance/ingredient-batches.json')),
-    contentStore,
-    {
-      ingredient: async (batchId) => {
-        const record = await resolveGateway().getIngredient(batchId);
-        return record ? { cid: record.encryptedCid, contentHash: record.metadataHash } : undefined;
-      },
-      product: async (batchId) => {
-        const record = await resolveGateway().getProduct(batchId);
-        return record ? { cid: record.publicCid, contentHash: record.metadataHash } : undefined;
-      },
+  const metadata = new RepositoryTraceabilityMetadataReader(contentStore, {
+    ingredient: async (batchId) => {
+      const record = await resolveGateway().getIngredient(batchId);
+      return record ? { cid: record.encryptedCid, contentHash: record.metadataHash } : undefined;
     },
-  );
+    product: async (batchId) => {
+      const record = await resolveGateway().getProduct(batchId);
+      return record ? { cid: record.publicCid, contentHash: record.metadataHash } : undefined;
+    },
+  });
   return new ProductTraceabilityService({
     authService,
     configuration,
@@ -1137,43 +1095,38 @@ function createDefaultCustodyTransferService(
     },
   };
 
-  const productMetadata = new RepositoryTraceabilityMetadataReader(
-    new JsonProductionFlowRepository(dataFile('issuance/production-flow.json')),
-    new JsonIngredientBatchWorkflowRepository(dataFile('issuance/ingredient-batches.json')),
-    contentStore,
-    {
-      ingredient: async (batchId) => {
-        const resolved = configuration();
-        metadataGateway ??= new EthersProductTraceabilityGateway(
-          resolved.chainId,
-          blockchainEnvironment!.CHAIN_RPC_URL,
-          {
-            credential: blockchainEnvironment!.CREDENTIAL_REGISTRY_ADDRESS,
-            custody: blockchainEnvironment!.CUSTODY_TRANSFER_ADDRESS,
-            ingredient: blockchainEnvironment!.INGREDIENT_REGISTRY_ADDRESS,
-            product: blockchainEnvironment!.PRODUCT_REGISTRY_ADDRESS,
-          },
-        );
-        const record = await metadataGateway.getIngredient(batchId);
-        return record ? { cid: record.encryptedCid, contentHash: record.metadataHash } : undefined;
-      },
-      product: async (batchId) => {
-        const resolved = configuration();
-        metadataGateway ??= new EthersProductTraceabilityGateway(
-          resolved.chainId,
-          blockchainEnvironment!.CHAIN_RPC_URL,
-          {
-            credential: blockchainEnvironment!.CREDENTIAL_REGISTRY_ADDRESS,
-            custody: blockchainEnvironment!.CUSTODY_TRANSFER_ADDRESS,
-            ingredient: blockchainEnvironment!.INGREDIENT_REGISTRY_ADDRESS,
-            product: blockchainEnvironment!.PRODUCT_REGISTRY_ADDRESS,
-          },
-        );
-        const record = await metadataGateway.getProduct(batchId);
-        return record ? { cid: record.publicCid, contentHash: record.metadataHash } : undefined;
-      },
+  const productMetadata = new RepositoryTraceabilityMetadataReader(contentStore, {
+    ingredient: async (batchId) => {
+      const resolved = configuration();
+      metadataGateway ??= new EthersProductTraceabilityGateway(
+        resolved.chainId,
+        blockchainEnvironment!.CHAIN_RPC_URL,
+        {
+          credential: blockchainEnvironment!.CREDENTIAL_REGISTRY_ADDRESS,
+          custody: blockchainEnvironment!.CUSTODY_TRANSFER_ADDRESS,
+          ingredient: blockchainEnvironment!.INGREDIENT_REGISTRY_ADDRESS,
+          product: blockchainEnvironment!.PRODUCT_REGISTRY_ADDRESS,
+        },
+      );
+      const record = await metadataGateway.getIngredient(batchId);
+      return record ? { cid: record.encryptedCid, contentHash: record.metadataHash } : undefined;
     },
-  );
+    product: async (batchId) => {
+      const resolved = configuration();
+      metadataGateway ??= new EthersProductTraceabilityGateway(
+        resolved.chainId,
+        blockchainEnvironment!.CHAIN_RPC_URL,
+        {
+          credential: blockchainEnvironment!.CREDENTIAL_REGISTRY_ADDRESS,
+          custody: blockchainEnvironment!.CUSTODY_TRANSFER_ADDRESS,
+          ingredient: blockchainEnvironment!.INGREDIENT_REGISTRY_ADDRESS,
+          product: blockchainEnvironment!.PRODUCT_REGISTRY_ADDRESS,
+        },
+      );
+      const record = await metadataGateway.getProduct(batchId);
+      return record ? { cid: record.publicCid, contentHash: record.metadataHash } : undefined;
+    },
+  });
 
   return new CustodyTransferService({
     authService,
@@ -1270,6 +1223,7 @@ function createDefaultIngredientBatchService(
     getSupplierAccess: (wallet, credentialHash) =>
       resolveGateway().getSupplierAccess(wallet, credentialHash),
     listBatchIds: (wallet) => resolveGateway().listBatchIds(wallet),
+    listIngredientCredentialIds: (wallet) => resolveGateway().listIngredientCredentialIds(wallet),
     prepareBatchRegistration: (input) => resolveGateway().prepareBatchRegistration(input),
     prepareIngredientCredentialRegistration: (input) =>
       resolveGateway().prepareIngredientCredentialRegistration(input),
@@ -1431,5 +1385,8 @@ async function withCredentialContentStore<T>(
 
 export const app = createApp();
 import { BatchRuntime } from './modules/order-credentials/batch-runtime.js';
-import { OrderCredentialError } from './modules/order-credentials/order-credential.service.js';
-import { createOrderCredentialRouter } from './modules/order-credentials/order-credential.routes.js';
+import {
+  createOrderCredentialRouter,
+  noBody,
+  orderCredentialReference,
+} from './modules/order-credentials/order-credential.routes.js';

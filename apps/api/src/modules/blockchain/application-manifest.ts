@@ -168,8 +168,26 @@ export class ApplicationManifestService {
   constructor(
     private readonly configuration: { chainId: number; registryAddress: string },
     private readonly contentStore: CredentialContentStore,
-    private readonly gateway: Pick<BlockchainGateway, 'listApplications'>,
+    private readonly gateway: Pick<
+      BlockchainGateway,
+      'listApplications' | 'listApplicationsForApplicant'
+    >,
   ) {}
+
+  async readInitialLocation(wallet: string) {
+    const applications = this.gateway.listApplicationsForApplicant
+      ? await this.gateway.listApplicationsForApplicant(wallet)
+      : await this.gateway.listApplications();
+    const current = applications
+      .filter(
+        (value) =>
+          value.status === 'approved' && value.applicant.toLowerCase() === wallet.toLowerCase(),
+      )
+      .sort((left, right) => Number(right.submittedAt) - Number(left.submittedAt))[0];
+    // Old local references provide no recoverable prefill; current location management still works.
+    if (!current || current.encryptedProfileCid.startsWith('local://')) return undefined;
+    return (await this.resolve(current)).manifest.initialLocation;
+  }
 
   publicConfiguration() {
     return {

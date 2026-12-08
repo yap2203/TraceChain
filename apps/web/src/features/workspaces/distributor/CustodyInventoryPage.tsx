@@ -6,7 +6,8 @@ export function CustodyInventory({ onTransfer }: { onTransfer: () => void }) {
   const { data, error, loading } = useOperationalData();
   const rows = data.transfers.filter(
     (transfer, index, all) =>
-      all.findIndex((candidate) => candidate.productBatchId === transfer.productBatchId) === index &&
+      all.findIndex((candidate) => candidate.productBatchId === transfer.productBatchId) ===
+        index &&
       (BigInt(transfer.inventory.available) > 0n ||
         BigInt(transfer.inventory.reserved) > 0n ||
         BigInt(transfer.inventory.damaged) > 0n),

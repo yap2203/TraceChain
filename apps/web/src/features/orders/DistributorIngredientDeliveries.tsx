@@ -318,7 +318,7 @@ export function DistributorIngredientDeliveries({
           {page.some((record) => record.kind === 'waiting') && (
             <DeliveryGroup
               title="Waiting for Supplier"
-              description="Approved orders the Supplier has not released for delivery yet"
+              description="Approved orders awaiting confirmed delivery readback. Refresh to check their assignment."
             >
               {page
                 .filter((record) => record.kind === 'waiting')

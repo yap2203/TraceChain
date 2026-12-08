@@ -61,27 +61,55 @@ describe('company credential attachment across process records', () => {
   });
 
   it('offers a product Distributor only a verified inbound transfer to attach on', async () => {
+    const { readLogistics } = await import('./logistics-state.js');
+    const warehouseLoc = id('wh-loc');
+    const otherId = id('other-transfer');
+    const inboundId = id('inbound-transfer');
     const transfers: Record<string, unknown> = {
-      other: { recipient: supplier, productBatchId: 'batch', recipientCredentialId: ZeroHash },
-      inbound: { recipient: distributor, productBatchId: 'batch', recipientCredentialId: id('vc') },
+      [otherId]: {
+        status: 2,
+        sender: supplier,
+        recipient: supplier,
+        productBatchId: 'batch',
+        recipientCredentialId: ZeroHash,
+      },
+      [inboundId]: {
+        status: 2,
+        sender: supplier,
+        recipient: distributor,
+        productBatchId: 'batch',
+        recipientCredentialId: id('vc'),
+      },
     };
-    const service = {
-      optionalRead: async (_c: string, _m: string, [transferId]: string[]) =>
-        transfers[transferId!],
-    };
-    const find = (ids: string[]) =>
-      (OrdersService.prototype as any).inboundProductTransfer.call(
-        service,
-        ids,
+    const logistics = await readLogistics(
+      {
+        chainId: 31337,
+        address: '0x0000000000000000000000000000000000000000',
+        events: async (_c: string, e: string) =>
+          e === 'WarehouseRegistered'
+            ? [{ location: warehouseLoc }]
+            : e === 'TransferCreated'
+              ? [{ transferId: otherId }, { transferId: inboundId }]
+              : [],
+        read: async (c: string, m: string, [key]: string[]) => {
+          if (c === 'delivery' && m === 'warehouses') return { distributor };
+          if (c === 'custody' && m === 'getTransfer') return transfers[key!];
+          if (c === 'custody' && m === 'receivingLocation') return warehouseLoc;
+          if (c === 'custody' && m === 'locationStock') return '0';
+          return ZeroHash;
+        },
+      } as any,
+      distributor,
+    );
+    expect(logistics.inboundProductTransfers).toEqual([
+      {
+        transferId: inboundId,
+        batchId: 'batch',
         distributor,
-        'batch',
-        new Map(),
-      );
-    await expect(find(['missing', 'other', 'inbound'])).resolves.toEqual({
-      transferId: 'inbound',
-      credentialId: id('vc'),
-    });
-    await expect(find(['missing', 'other'])).resolves.toBeUndefined();
+        toLocation: warehouseLoc,
+        credentialId: id('vc'),
+      },
+    ]);
   });
 
   it('refuses a request for a credential that is not attached, and allows an attached one', async () => {

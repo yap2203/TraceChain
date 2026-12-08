@@ -777,6 +777,27 @@ describe('custody-transfer QR resolution API', () => {
       }
       expect(retrieveAndDecrypt).toHaveBeenCalledWith(record.cid);
       expect(await deviceB.list()).toEqual([]);
+      await deviceB.save({
+        ...record,
+        payload: {
+          ...record.payload,
+          ciphertext: Buffer.from('stale local receipt').toString('base64'),
+        },
+      });
+      decrypt.mockClear();
+      const recovered = createApp({ authService, custodyTransferService: deviceBService() });
+      const response = await request(recovered)
+        .get(`/api/custody-transfers/${TRANSFER_ID}/evidence`)
+        .set('Cookie', `${COOKIE_NAME}=${SESSION_ID}`)
+        .expect(200);
+      expect(response.body.privateDetails.notes).toBe('Received by device A.');
+      expect(decrypt).not.toHaveBeenCalled();
+      retrieveAndDecrypt.mockRejectedValueOnce(new Error('IPFS object unavailable'));
+      const unavailable = await request(recovered)
+        .get(`/api/custody-transfers/${TRANSFER_ID}/evidence`)
+        .set('Cookie', `${COOKIE_NAME}=${SESSION_ID}`)
+        .expect(503);
+      expect(unavailable.body.error.code).toBe('RECEIPT_EVIDENCE_UNAVAILABLE');
     } finally {
       await rm(directory, { force: true, recursive: true });
     }
@@ -938,8 +959,54 @@ describe('custody-transfer QR resolution API', () => {
     try {
       await writeFile(filePath, '{corrupted-json', 'utf8');
       const repository = new JsonReceiptWorkflowRepository(filePath);
-      await expect(repository.list()).rejects.toBeInstanceOf(ReceiptWorkflowPersistenceError);
+      const error = await repository.list().catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(ReceiptWorkflowPersistenceError);
+      const corruption = (error as Error & { cause?: { backupPath?: string } }).cause;
+      expect(corruption?.backupPath).toBeDefined();
+      await expect(readFile(corruption!.backupPath!, 'utf8')).resolves.toBe('{corrupted-json');
       expect(await readFile(filePath, 'utf8')).toBe('{corrupted-json');
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it('serializes receipt writes across repository instances and resumes after an operator repairs a failed journal', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'tracechain-receipt-writes-'));
+    const filePath = join(directory, 'receipts.json');
+    const record = {
+      actor: RECIPIENT,
+      cid: 'encrypted-test',
+      contentHash: TRANSFER_ID,
+      createdAt: NOW.toISOString(),
+      kind: 'RECEIPT' as const,
+      schemaVersion: 2 as const,
+      transferId: TRANSFER_ID,
+      payload: {
+        algorithm: 'aes-256-gcm' as const,
+        version: 1 as const,
+        iv: 'iv',
+        authTag: 'tag',
+        ciphertext: 'ciphertext',
+      },
+    };
+    try {
+      const first = new JsonReceiptWorkflowRepository(filePath);
+      const second = new JsonReceiptWorkflowRepository(filePath);
+      await Promise.all(
+        Array.from({ length: 8 }, (_, index) =>
+          (index % 2 ? first : second).save({
+            ...record,
+            contentHash: '0x' + index.toString(16).padStart(64, '0'),
+          }),
+        ),
+      );
+      expect(await first.list()).toHaveLength(8);
+      await writeFile(filePath, '{corrupt', 'utf8');
+      await expect(first.save(record)).rejects.toBeInstanceOf(ReceiptWorkflowPersistenceError);
+      expect(await readFile(filePath, 'utf8')).toBe('{corrupt');
+      await writeFile(filePath, '{}', 'utf8'); // Explicit operator repair, never an automatic reset.
+      await first.save(record);
+      expect(await second.list()).toHaveLength(1);
     } finally {
       await rm(directory, { force: true, recursive: true });
     }
@@ -1115,6 +1182,52 @@ describe('custody-transfer QR resolution API', () => {
     expect(encryptAndStore).toHaveBeenCalledTimes(2);
     expect(prepareReceiptConfirmation).toHaveBeenCalledWith(
       expect.objectContaining({ damaged: 5n, quantity: 200n, rejected: 0n }),
+    );
+  });
+
+  it('prepares receipt confirmation without a local receiptRepository when IPFS contentStore is available', async () => {
+    const noRepoService = new CustodyTransferService({
+      authService,
+      configuration: () => ({
+        chainId: CHAIN_ID,
+        contractAddress: CUSTODY_TRANSFER_ADDRESS,
+        publicAppUrl: PUBLIC_APP_URL,
+      }),
+      contentStore: {
+        decrypt,
+        encryptAndStore,
+      },
+      gateway,
+      hasReceiptPermission,
+      productMetadata: {
+        product: vi.fn().mockResolvedValue({
+          name: 'Dark Chocolate Bar',
+          reference: 'CHOCOLATE-2026-050',
+        }),
+      },
+      receiptRepository: undefined,
+    });
+    const noRepoApp = createApp({
+      authService,
+      custodyTransferService: noRepoService,
+    });
+
+    const response = await request(noRepoApp)
+      .post('/api/custody-transfers/transactions/confirm-receipt')
+      .set('Cookie', `${COOKIE_NAME}=${SESSION_ID}`)
+      .send({
+        actualQuantity: '250',
+        damagedQuantity: '0',
+        evidence: [],
+        notes: 'Confirmed without local receipt repository.',
+        rejectedQuantity: '0',
+        transferId: TRANSFER_ID,
+      })
+      .expect(200);
+
+    expect(response.body).toMatchObject({ action: 'CONFIRM_RECEIPT', usableQuantity: '250' });
+    expect(prepareReceiptConfirmation).toHaveBeenCalledWith(
+      expect.objectContaining({ transferId: TRANSFER_ID }),
     );
   });
 });

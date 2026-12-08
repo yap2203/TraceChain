@@ -8,7 +8,10 @@ import {
   issuerDidOf,
   type CompanyRoleCredential,
 } from './company-role-credential.js';
-import { hashCompanyRoleCredential, walletAddressToDid } from './company-role-credential.service.js';
+import {
+  hashCompanyRoleCredential,
+  walletAddressToDid,
+} from './company-role-credential.service.js';
 
 export type CompanyRoleCredentialFailureReason =
   | 'MALFORMED_CREDENTIAL'

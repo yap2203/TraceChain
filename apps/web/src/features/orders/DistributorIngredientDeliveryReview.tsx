@@ -55,7 +55,7 @@ export function DistributorIngredientDeliveryReview({
       actor: supplierName,
       detail: `${remaining} ${order.custodyOrder.unit} reserved at ${warehouseName}`,
       icon: <ClipboardCheck size={24} />,
-      label: released ? 'Delivery released' : 'Supplier releases delivery',
+      label: released ? 'Supplier approved delivery' : 'Updating delivery authorization',
       state: released ? ('complete' as const) : ('current' as const),
     },
     {
@@ -103,7 +103,7 @@ export function DistributorIngredientDeliveryReview({
         <div className="workspace-arrival-summary__heading">
           <h3>Delivery summary</h3>
           <Badge
-            label={released ? 'Awaiting dispatch' : 'Waiting for Supplier to release'}
+            label={released ? 'Awaiting dispatch' : 'Updating delivery authorization'}
             variant="pending"
           />
         </div>

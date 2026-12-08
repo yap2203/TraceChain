@@ -7,20 +7,17 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import {
   createOrGetAuthorityDid,
   createOrGetManufacturerIssuerDid,
+  findManufacturerIssuerDid,
   createOrGetSupplierIssuerDid,
   createTraceChainAgent,
   issueBatchSdJwt,
   issueCompanyIdentitySdJwt,
-  issueIngredientOrderSdJwt,
   issueIngredientSdJwt,
-  issueProductSdJwt,
   presentIngredientSdJwt,
   readIngredientSdJwtClaims,
   verifyBatchSdJwt,
   verifyIssuedCompanyWalletAttestation,
-  verifyIssuedIngredientOrderSdJwt,
   verifyIssuedIngredientSdJwt,
-  verifyIssuedProductSdJwt,
   type TraceChainAgent,
 } from '../src/index.js';
 
@@ -32,14 +29,8 @@ const iso = (offset: number) => new Date((now + offset) * 1000).toISOString();
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const decode = (part: string) => JSON.parse(Buffer.from(part, 'base64url').toString());
 
-type Kind = 'product' | 'batch' | 'ingredient order' | 'ingredient batch' | 'company identity';
-const kinds: Kind[] = [
-  'product',
-  'batch',
-  'ingredient order',
-  'ingredient batch',
-  'company identity',
-];
+type Kind = 'batch' | 'ingredient batch' | 'company identity';
+const kinds: Kind[] = ['batch', 'ingredient batch', 'company identity'];
 
 let directory: string, agent: TraceChainAgent, otherDid: string;
 const dids = {} as Record<Kind, string>;
@@ -47,9 +38,7 @@ const kids = {} as Record<Kind, string>;
 const credentials = {} as Record<Kind, string>;
 
 const missingKey: Record<Kind, string> = {
-  product: 'The Manufacturer issuer DID has no managed signing key.',
   batch: 'The batch issuer DID has no managed signing key.',
-  'ingredient order': 'The Supplier issuer DID has no managed signing key.',
   'ingredient batch': 'The Supplier issuer DID has no managed signing key.',
   'company identity': 'The original Company Role issuer signing key is unavailable.',
 };
@@ -74,53 +63,11 @@ const batchClaims = {
 };
 
 const issue: Record<Kind, (t?: typeof times) => Promise<string>> = {
-  product: (t = times) =>
-    issueProductSdJwt(agent, {
-      claims: {
-        credentialId: id('product-credential'),
-        ecosystemId: 'acme-food',
-        orderId: id('order'),
-        productBatchId: id('product'),
-        manufacturerWallet: manufacturer,
-        batchReference: 'BAR-1',
-        productName: 'Chocolate bar',
-        quantity: '20',
-        unit: 'each',
-        manufacturingDate: iso(-100),
-        expiryDate: iso(10_000),
-        ingredientBatchIds: [id('cocoa')],
-      },
-      holderWallet: supplier,
-      issuerDid: dids.product,
-      ...t,
-    }),
   batch: (t = times) =>
     issueBatchSdJwt(agent, {
       claims: { ...batchClaims, expiresAt: t.expiresAt },
       issuerDid: dids.batch,
       issuedAt: t.issuedAt,
-    }),
-  'ingredient order': (t = times) =>
-    issueIngredientOrderSdJwt(agent, {
-      claims: {
-        credentialId: id('order-credential'),
-        ecosystemId: 'acme-food',
-        orderId: id('order'),
-        batchId: id('batch'),
-        supplierWallet: supplier,
-        batchCredentialId: id('batch-credential'),
-        batchReference: 'COCOA-1',
-        ingredientName: 'Cocoa',
-        manufacturerWallet: manufacturer,
-        allocatedQuantity: '20',
-        unit: 'kg',
-        origin: 'Ghana',
-        productionDate: iso(-100),
-        expiryDate: iso(10_000),
-      },
-      holderWallet: manufacturer,
-      issuerDid: dids['ingredient order'],
-      ...t,
     }),
   'ingredient batch': (t = times) =>
     issueIngredientSdJwt(agent, {
@@ -158,31 +105,13 @@ const issue: Record<Kind, (t?: typeof times) => Promise<string>> = {
     }),
 };
 
-const expectedOrder = () => ({
-  issuerDid: dids['ingredient order'],
-  ecosystemId: 'acme-food',
-  orderId: id('order'),
-  batchId: id('batch'),
-  holderWallet: manufacturer,
-  now: now + 1,
-});
 const verify: Record<Kind, (sdJwt: string) => Promise<unknown>> = {
-  product: (sdJwt) =>
-    verifyIssuedProductSdJwt(agent, sdJwt, {
-      issuerDid: dids.product,
-      ecosystemId: 'acme-food',
-      orderId: id('order'),
-      productBatchId: id('product'),
-      holderWallet: supplier,
-      now: now + 1,
-    }),
   batch: (sdJwt) =>
     verifyBatchSdJwt(agent, sdJwt, {
       claims: batchClaims,
       issuerDid: dids.batch,
       now: now + 1,
     }),
-  'ingredient order': (sdJwt) => verifyIssuedIngredientOrderSdJwt(agent, sdJwt, expectedOrder()),
   'ingredient batch': (sdJwt) =>
     verifyIssuedIngredientSdJwt(agent, sdJwt, {
       issuerDid: dids['ingredient batch'],
@@ -206,10 +135,8 @@ beforeAll(async () => {
     publicStorePath: join(directory, 'metadata.json'),
     privateKeyStorePath: join(directory, 'keys.json'),
   });
-  dids.product = await createOrGetManufacturerIssuerDid(agent, manufacturer);
-  dids.batch = dids.product;
-  dids['ingredient order'] = (await createOrGetSupplierIssuerDid(agent, supplier)).identifier.did;
-  dids['ingredient batch'] = dids['ingredient order'];
+  dids.batch = await createOrGetManufacturerIssuerDid(agent, manufacturer);
+  dids['ingredient batch'] = (await createOrGetSupplierIssuerDid(agent, supplier)).identifier.did;
   dids['company identity'] = (await createOrGetAuthorityDid(agent, 'company')).identifier.did;
   otherDid = (await createOrGetAuthorityDid(agent, 'other')).identifier.did;
   for (const kind of kinds) {
@@ -253,7 +180,7 @@ describe.each(kinds)('Issuer signing: %s SD-JWT', (kind) => {
   };
 
   it("signs with the issuer DID's own Secp256k1 key", async () => {
-    expect(kids.product).not.toBe(kids['ingredient order']);
+    expect(kids.batch).not.toBe(kids['ingredient batch']);
     expect(decode(parts().header)).toEqual({ alg: 'ES256K', typ: 'dc+sd-jwt', kid: kids[kind] });
     await expect(verify[kind](credentials[kind])).resolves.toBeDefined();
   });
@@ -326,19 +253,10 @@ it('rejects a tampered ingredient batch disclosure', async () => {
   await expect(verify['ingredient batch']([jwt, ...altered].join('~'))).rejects.toThrow();
 });
 
-it('rejects an ingredient order credential from another managed issuer', async () => {
-  await expect(
-    verifyIssuedIngredientOrderSdJwt(agent, credentials['ingredient order'], {
-      ...expectedOrder(),
-      issuerDid: dids.product,
-    }),
-  ).rejects.toThrow('Untrusted ingredient credential issuer.');
-});
-
 it('rejects an ingredient batch credential from another issuer', async () => {
   await expect(
     verifyIssuedIngredientSdJwt(agent, credentials['ingredient batch'], {
-      issuerDid: dids.product,
+      issuerDid: dids.batch,
       now: now + 1,
       supplierWallet: supplier,
     }),
@@ -359,4 +277,12 @@ it('presents only the requested selective claims from an ingredient SD-JWT', asy
   expect(claims.countryOfOrigin).toBe('Ghana');
   expect(claims.batchId).toBeTypeOf('string');
   expect(claims.exactSourceFacility).toBeUndefined();
+});
+
+it('keeps one Manufacturer issuer and never creates an identity during lookup', async () => {
+  expect(await findManufacturerIssuerDid(agent, manufacturer)).toBe(dids.batch);
+  expect(await createOrGetManufacturerIssuerDid(agent, manufacturer)).toBe(dids.batch);
+  const create = vi.spyOn(agent, 'didManagerCreate');
+  expect(await findManufacturerIssuerDid(agent, Wallet.createRandom().address)).toBeUndefined();
+  expect(create).not.toHaveBeenCalled();
 });

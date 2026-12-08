@@ -44,7 +44,12 @@ export function EvidenceRequestModal({
   configuration?: ReactNode;
   separationNote?: string;
   busy?: boolean;
-  onChange: (value: { required: string[]; optional: string[]; purpose: string; deadline: string }) => void;
+  onChange: (value: {
+    required: string[];
+    optional: string[];
+    purpose: string;
+    deadline: string;
+  }) => void;
   onClose: () => void;
   onSubmit: () => void;
 }) {
@@ -57,7 +62,11 @@ export function EvidenceRequestModal({
     Number.isFinite(deadlineTime) &&
     contextDeadlineTime !== undefined &&
     deadlineTime > contextDeadlineTime;
-  const valid = purpose.trim().length > 0 && selected.length > 0 && Number.isFinite(deadlineTime) && deadlineTime > Date.now();
+  const valid =
+    purpose.trim().length > 0 &&
+    selected.length > 0 &&
+    Number.isFinite(deadlineTime) &&
+    deadlineTime > Date.now();
   const labels = new Map(catalogue.map((claim) => [claim.id, claim.label]));
   const reviewRequest = () => {
     if (exceedsContextDeadline) setConfirmLimit(true);
@@ -101,7 +110,9 @@ export function EvidenceRequestModal({
       title={
         <div className="evidence-request-modal__title">
           <strong>{title}</strong>
-          <span>{review ? 'Step 2 of 2 · Review and submit' : 'Step 1 of 2 · Configure request'}</span>
+          <span>
+            {review ? 'Step 2 of 2 · Review and submit' : 'Step 1 of 2 · Configure request'}
+          </span>
         </div>
       }
       width={920}
@@ -111,11 +122,32 @@ export function EvidenceRequestModal({
     >
       <div className="evidence-request-modal">
         <dl className="evidence-request-modal__context">
-          <div><dt>Evidence requested</dt><dd>{evidenceType}</dd></div>
-          <div><dt>Credential type</dt><dd>{credentialType}</dd></div>
-          <div><dt>Requester</dt><dd>{requester}{requesterRole ? ` · ${requesterRole}` : ''}</dd></div>
-          <div><dt>Recipient</dt><dd>{recipient}{recipientRole ? ` · ${recipientRole}` : ''}</dd></div>
-          <div><dt>Related reference</dt><dd>{reference}</dd></div>
+          <div>
+            <dt>Evidence requested</dt>
+            <dd>{evidenceType}</dd>
+          </div>
+          <div>
+            <dt>Credential type</dt>
+            <dd>{credentialType}</dd>
+          </div>
+          <div>
+            <dt>Requester</dt>
+            <dd>
+              {requester}
+              {requesterRole ? ` · ${requesterRole}` : ''}
+            </dd>
+          </div>
+          <div>
+            <dt>Recipient</dt>
+            <dd>
+              {recipient}
+              {recipientRole ? ` · ${recipientRole}` : ''}
+            </dd>
+          </div>
+          <div>
+            <dt>Related reference</dt>
+            <dd>{reference}</dd>
+          </div>
         </dl>
         {confirmLimit ? (
           <Alert
@@ -125,40 +157,77 @@ export function EvidenceRequestModal({
         ) : review ? (
           <section className="evidence-request-review" aria-label="Request preview">
             <div className="evidence-request-review__summary">
-              <div><span>Purpose</span><strong>{purpose}</strong></div>
-              <div><span>Presentation deadline</span><strong>{new Date(deadlineTime).toLocaleString()}</strong></div>
+              <div>
+                <span>Purpose</span>
+                <strong>{purpose}</strong>
+              </div>
+              <div>
+                <span>Presentation deadline</span>
+                <strong>{new Date(deadlineTime).toLocaleString()}</strong>
+              </div>
             </div>
             <div className="evidence-request-review__claims">
               <section>
-                <h3>Required <span>{required.length}</span></h3>
-                <ul>{required.map((claim) => <li key={claim}>{labels.get(claim) ?? claim}</li>)}</ul>
+                <h3>
+                  Required <span>{required.length}</span>
+                </h3>
+                <ul>
+                  {required.map((claim) => (
+                    <li key={claim}>{labels.get(claim) ?? claim}</li>
+                  ))}
+                </ul>
               </section>
               <section>
-                <h3>Optional <span>{optional.length}</span></h3>
-                <ul>{optional.map((claim) => <li key={claim}>{labels.get(claim) ?? claim}</li>)}</ul>
+                <h3>
+                  Optional <span>{optional.length}</span>
+                </h3>
+                <ul>
+                  {optional.map((claim) => (
+                    <li key={claim}>{labels.get(claim) ?? claim}</li>
+                  ))}
+                </ul>
               </section>
             </div>
             <details className="evidence-automatic-fields">
               <summary>Automatically included for verification</summary>
-              <p>Request ID, intended verifier, purpose, challenge, credential reference, related business reference, creation time and this exact deadline are bound to the signed proof.</p>
+              <p>
+                Request ID, intended verifier, purpose, challenge, credential reference, related
+                business reference, creation time and this exact deadline are bound to the signed
+                proof.
+              </p>
             </details>
           </section>
         ) : (
           <>
-            <Input label="Purpose" value={purpose} maxLength={500} required onChange={(value) => onChange({ required, optional, purpose: value, deadline })} />
+            <Input
+              label="Purpose"
+              value={purpose}
+              maxLength={500}
+              required
+              onChange={(value) => onChange({ required, optional, purpose: value, deadline })}
+            />
             <Input
               label="Presentation deadline"
               type="datetime-local"
               value={deadline}
               required
-              error={deadline && deadlineTime <= Date.now() ? 'Choose a future deadline.' : undefined}
+              error={
+                deadline && deadlineTime <= Date.now() ? 'Choose a future deadline.' : undefined
+              }
               onChange={(value) => {
                 setConfirmLimit(false);
                 onChange({ required, optional, purpose, deadline: value });
               }}
             />
             {configuration}
-            <EvidenceClaimSelector catalogue={catalogue} required={required} optional={optional} onChange={(nextRequired, nextOptional) => onChange({ required: nextRequired, optional: nextOptional, purpose, deadline })} />
+            <EvidenceClaimSelector
+              catalogue={catalogue}
+              required={required}
+              optional={optional}
+              onChange={(nextRequired, nextOptional) =>
+                onChange({ required: nextRequired, optional: nextOptional, purpose, deadline })
+              }
+            />
           </>
         )}
         {!selected.length && <Alert type="info" message="Select at least one credential field." />}

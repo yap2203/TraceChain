@@ -1,11 +1,15 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DisplaySnapshots } from './display-snapshots.js';
+import { extractLogIdentifiers, OrderSummaryReader } from './order-summaries.js';
+import type { OrdersGateway } from './orders.gateway.js';
 import {
   applyIndexUpdate,
   clearReadModel,
   configureReadModelStore,
+  READ_MODEL_LIMITS,
   ReadModelGateway,
 } from './read-model.js';
 
@@ -195,5 +199,248 @@ describe('ReadModelGateway', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('invalidates cached location reads on LocationUpdated while preserving unrelated entries', async () => {
+    const location = `0x${'d4'.repeat(32)}`;
+    const unrelated = `0x${'e5'.repeat(32)}`;
+    const { inner, read } = fakeGateway();
+    const gateway = new ReadModelGateway(inner);
+    await gateway.display(
+      () =>
+        Promise.all([
+          gateway.read('orders', 'locationDetailsCid', [location]),
+          gateway.read('orders', 'locationDetailsCid', [unrelated]),
+        ]),
+      false,
+    );
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // LocationUpdated(bytes32 indexed location, bytes32 detailsHash) puts location in topics[1].
+    scan([location]);
+    await gateway.display(
+      () =>
+        Promise.all([
+          gateway.read('orders', 'locationDetailsCid', [location]),
+          gateway.read('orders', 'locationDetailsCid', [unrelated]),
+        ]),
+      false,
+    );
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read.mock.calls[2][2]).toEqual([location]);
+  });
+
+  it('prunes expired entries, bounds size with LRU eviction, recovers active entries on restart, and bounds saved JSON', async () => {
+    vi.useFakeTimers();
+    const directory = mkdtempSync(join(tmpdir(), 'tracechain-read-model-lru-'));
+    try {
+      configureReadModelStore(directory);
+      const { inner, read } = fakeGateway();
+      const gateway = new ReadModelGateway(inner);
+
+      // Seed an entry that will expire, and another that will be refreshed (LRU).
+      const expiringId = `0x${'11'.repeat(32)}`;
+      const hotId = `0x${'22'.repeat(32)}`;
+      await gateway.display(() => gateway.read('orders', 'getOrder', [expiringId]), false);
+      await vi.advanceTimersByTimeAsync(READ_MODEL_LIMITS.maxAgeMs - 60_000);
+      await gateway.display(() => gateway.read('orders', 'getOrder', [hotId]), false);
+
+      // Advance past expiringId TTL, then fill beyond maxEntries while touching hotId.
+      await vi.advanceTimersByTimeAsync(61_000);
+      await gateway.display(() => gateway.read('orders', 'getOrder', [hotId]), false);
+      const readsBeforeGrow = read.mock.calls.length;
+      const totalUnique = READ_MODEL_LIMITS.maxEntries + 500;
+      await gateway.display(async () => {
+        for (let i = 0; i < totalUnique; i++) {
+          const idHex = `0x${i.toString(16).padStart(64, '0')}`;
+          await gateway.read('orders', 'getOrder', [idHex]);
+        }
+      }, false);
+      // Touch hotId again: if it stayed near the tail or was refreshed, verify bounded size.
+      await vi.advanceTimersByTimeAsync(1_100);
+      const saved = JSON.parse(readFileSync(join(directory, 'read-model', 'orders.json'), 'utf8'));
+      expect(saved.entries.length).toBeLessThanOrEqual(READ_MODEL_LIMITS.maxEntries);
+      expect(saved.entries.some(([k]: [string]) => k.includes(expiringId))).toBe(false);
+
+      // Restart recovery restores persisted entries without re-reading the chain.
+      configureReadModelStore(directory);
+      const restarted = new ReadModelGateway(inner);
+      const newestId = `0x${(totalUnique - 1).toString(16).padStart(64, '0')}`;
+      const callsBeforeRestart = read.mock.calls.length;
+      await restarted.display(() => restarted.read('orders', 'getOrder', [newestId]), false);
+      expect(read.mock.calls.length).toBe(callsBeforeRestart);
+
+      // Measure memory & saved JSON size for 2,500 unique reads.
+      const savedBytes = readFileSync(join(directory, 'read-model', 'orders.json')).byteLength;
+      console.info(
+        JSON.stringify({
+          benchmark: 'read-model-bounded-2500',
+          uniqueReads: totalUnique,
+          retainedEntries: saved.entries.length,
+          savedBytes,
+          heapUsedMb: Math.round((process.memoryUsage().heapUsed / 1024 / 1024) * 10) / 10,
+          callsAdded: read.mock.calls.length - readsBeforeGrow,
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('rebuilds cleanly from the chain when read-model cache is empty without creating a backup', async () => {
+    vi.useFakeTimers();
+    const directory = mkdtempSync(join(tmpdir(), 'read-model-empty-'));
+    try {
+      mkdirSync(join(directory, 'read-model'), { recursive: true });
+      const filePath = join(directory, 'read-model', 'orders.json');
+      writeFileSync(filePath, Buffer.alloc(0));
+
+      configureReadModelStore(directory);
+      const backups = readdirSync(join(directory, 'read-model')).filter((name) =>
+        name.endsWith('.bak'),
+      );
+      expect(backups).toHaveLength(0);
+
+      const { inner, read } = fakeGateway();
+      const gateway = new ReadModelGateway(inner);
+      await expect(
+        gateway.display(() => gateway.read('orders', 'getOrder', [order])),
+      ).resolves.toEqual({ status: '1', batchId: batch });
+      expect(read).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      const rebuilt = JSON.parse(readFileSync(filePath, 'utf8'));
+      expect(rebuilt.version).toBe(1);
+      expect(rebuilt.entries).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['malformed', Buffer.from('{truncated')],
+    ['invalid-shape', Buffer.from(JSON.stringify({ version: 1, scope: 123, entries: 'bad' }))],
+  ])(
+    'preserves %s read-model cache bytes in a backup and rebuilds from the chain',
+    async (_label, corruptBytes) => {
+      vi.useFakeTimers();
+      const directory = mkdtempSync(join(tmpdir(), 'read-model-corrupt-'));
+      try {
+        mkdirSync(join(directory, 'read-model'), { recursive: true });
+        const filePath = join(directory, 'read-model', 'orders.json');
+        writeFileSync(filePath, corruptBytes);
+
+        configureReadModelStore(directory);
+        const backups = readdirSync(join(directory, 'read-model')).filter((name) =>
+          name.endsWith('.bak'),
+        );
+        expect(backups).toHaveLength(1);
+        expect(readFileSync(join(directory, 'read-model', backups[0]!))).toEqual(corruptBytes);
+
+        const { inner, read } = fakeGateway();
+        const gateway = new ReadModelGateway(inner);
+        await expect(
+          gateway.display(() => gateway.read('orders', 'getOrder', [order])),
+        ).resolves.toEqual({ status: '1', batchId: batch });
+        expect(read).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(1_100);
+        const rebuilt = JSON.parse(readFileSync(filePath, 'utf8'));
+        expect(rebuilt.version).toBe(1);
+        expect(rebuilt.entries).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('supports targeted DisplaySnapshots invalidation and incremental OrderSummaryReader row patching', async () => {
+    const snapshots = new DisplaySnapshots<{ status: string; actor: string }>();
+    await snapshots.get('11155111:0xapp:0xalice:MANUFACTURER', async () => ({
+      status: 'OPEN',
+      actor: 'alice',
+    }));
+    await snapshots.get('11155111:0xapp:0xbob:SUPPLIER', async () => ({
+      status: 'OPEN',
+      actor: 'bob',
+    }));
+
+    expect(
+      snapshots.updateEntry('11155111:0xapp:0xalice:MANUFACTURER', (current) => ({
+        ...current,
+        status: 'APPROVED',
+      })),
+    ).toBe(true);
+    const aliceUpdated = await snapshots.get('11155111:0xapp:0xalice:MANUFACTURER', async () => {
+      throw new Error('should not rebuild');
+    });
+    expect(aliceUpdated.value.status).toBe('APPROVED');
+
+    const aliceTopic = `0x000000000000000000000000${'a'.repeat(40)}`;
+    const bobKey = '11155111:0xapp:0xbob:SUPPLIER';
+    const { addresses, words } = extractLogIdentifiers([
+      { topics: ['0x' + '0'.repeat(64), aliceTopic], data: order },
+    ]);
+    expect(addresses.has(`0x${'a'.repeat(40)}`)).toBe(true);
+    expect(words.has(order.toLowerCase())).toBe(true);
+
+    snapshots.invalidateWhere((key) => key.includes('0xalice'));
+    expect(snapshots.keys()).toEqual([bobKey]);
+
+    const gateway = {
+      chainId: 11155111,
+      address: `0x${'1'.repeat(40)}`,
+      read: vi.fn(),
+      queryEvents: vi.fn(async () => [{ args: { orderId: order } }]),
+      readOrder: vi.fn(),
+    } as unknown as OrdersGateway;
+    const reader = new OrderSummaryReader(gateway);
+    const actor = `0x${'2'.repeat(40)}`;
+    // Seed snapshot directly via private snapshots helper using actions/list mock path or updateEntry:
+    const seededSnapshots = (
+      reader as unknown as {
+        snapshots: DisplaySnapshots<Array<{ orderId: string; status: string }>>;
+      }
+    ).snapshots;
+    await seededSnapshots.get(
+      `11155111:${'0x' + '1'.repeat(40)}:${actor}:MANUFACTURER`,
+      async () => [
+        { orderId: order, status: '1' },
+        { orderId: other, status: '1' },
+      ],
+    );
+    const patchedCount = reader.applyOrderPatch(order, (row) => ({ ...row, status: '2' }));
+    expect(patchedCount).toBe(1);
+    const afterPatch = await seededSnapshots.get(
+      `11155111:${'0x' + '1'.repeat(40)}:${actor}:MANUFACTURER`,
+      async () => {
+        throw new Error('should not rebuild');
+      },
+    );
+    expect(afterPatch.value).toEqual([
+      { orderId: order, status: '2' },
+      { orderId: other, status: '1' },
+    ]);
+  });
+
+  it('forwards receiptEvent and actionIndexBlock through ReadModelGateway', async () => {
+    const { inner } = fakeGateway();
+    const receiptEvent = vi.fn(async () => ({ location: order, company: other }));
+    const actionIndexBlock = vi.fn(() => 42);
+    const gateway = new ReadModelGateway({
+      ...inner,
+      receiptEvent,
+      actionIndexBlock,
+    });
+
+    expect(gateway.actionIndexBlock()).toBe(42);
+    expect(actionIndexBlock).toHaveBeenCalledTimes(1);
+
+    const decoded = await gateway.receiptEvent('orders', 'LocationRegistered', '0xtx');
+    expect(decoded).toEqual({ location: order, company: other });
+    expect(receiptEvent).toHaveBeenCalledWith('orders', 'LocationRegistered', '0xtx');
   });
 });

@@ -18,8 +18,8 @@ The [user guide](docs/USER_GUIDE.md) walks through each role.
 
 System Admins can edit their presentation name and logo at **Organisation profile** (`/admin/profile`).
 This changes workspace branding only, not signed credential names, authority DID, ecosystem ID or
-permissions. The encrypted profile uses the existing API workflow storage; retain its persistent
-data directory and matching encryption configuration when restarting or moving the API.
+permissions. Confirmed profile changes use the StakeholderRegistry reference and encrypted IPFS;
+retain the original encryption key and IPFS pins when moving the API.
 
 To restrict one company, use **Manage companies → select company → Operational permissions**.
 Role defaults are under **Advanced settings**; company overrides can take precedence. Some existing
@@ -33,6 +33,21 @@ success. Distributor warehouse setup has a second wallet transaction. If indexin
 references for reload recovery, with no private location details or session secrets.
 
 ## How it works
+
+Confirmed batch and transfer details, certification documents and on-chain custody offers resolve
+their chain references from encrypted IPFS. On-chain custody offer preparation does not write a
+local private workflow copy. Ingredient registration retries and credential-only drafts are
+recovered from confirmed Credential Registry events and verified encrypted CIDs. Corrupt caches
+are backed up before rebuilding; pending upload journals remain fail-closed. The modern
+company proof inbox reads shared registry references without scanning the evidence journal.
+Shared certification downloads use the CID disclosed in the verified presentation and check the
+document hash without reading a local attachment copy.
+Retailer source evidence options also read Product and Ingredient names from their confirmed
+registry CIDs, so a fresh backend does not require either local batch workflow copy.
+Approved Company Role credential retries verify the signed chain CID and work without an issuance
+journal; an unapproved issuance attempt is not saved as a confirmed credential.
+Pending uploads and some older coordination and issuance paths still use local workflow storage;
+see [storage and recovery](docs/STORAGE_AND_RECOVERY.md) for their limits.
 
 Sidebar and tab badges represent actions for the signed-in company. Operational workspaces load one
 authenticated action summary after login, including destinations not yet visited. Counts reuse existing
@@ -54,9 +69,9 @@ Wallet private keys never reach TraceChain. Scanning a QR code never moves goods
 
 New Ingredient and Product Batch VCs are issued once per batch and reused by approved orders.
 Product creation is followed by an explicit, resumable Batch VC registration transaction. Approval
-attaches that existing credential through the confirmed order decision; it never issues another VC,
-releases delivery or confirms receipt. Cancelling an order does not revoke shared batch evidence. [Product evidence and sharing](docs/PRODUCT_CREDENTIAL_WORKFLOW.md) explains
-verification, Distributor grants, Retailer disclosure, retry/resume and API-only enforcement limits.
+attaches that existing credential through the confirmed order decision and authorizes Distributor
+delivery in one transaction; it never issues another VC or confirms physical receipt. Cancelling an order does not revoke shared batch evidence. [Product evidence and sharing](docs/PRODUCT_CREDENTIAL_WORKFLOW.md) explains
+verification, requested disclosure, retry/resume and API-only enforcement limits.
 
 ## Set up TraceChain
 
@@ -278,18 +293,20 @@ Pages within each workspace are defined in
 
 ## Product Credentials
 
-After approving a Retailer's product order, the Manufacturer registers a Product Credential
-(SD-JWT) bound to the Retailer's wallet. The API refuses to prepare product dispatch until it is
-registered and its stored evidence passes current cryptographic/binding checks on supported deployments.
-This API-only gate does not prevent direct-contract calls. A revoked credential on a live order can be replaced unless the administrator revoked it; a suspended one
-blocks dispatch. Source ingredients appear only as batch IDs. Records are kept in
-`issuance/product-credentials.json` under the data directory; back it up with the other issuance
-files. The order detail page lets the Manufacturer register, replace and revoke the credential and
-shows the Retailer its verification checks and signed details.
+The current normal path registers one Manufacturer-held Product Batch VC and associates it with
+approved Retailer orders. Involved participants may request a selectively disclosed VP through the process.
+The original Manufacturer holder selects and signs disclosures; Retailers and Distributors cannot
+impersonate that holder. No separate Retailer-bound VC is issued. Per-order Product and Ingredient issuance journals are no longer runtime dependencies. Order screens read existing batch evidence; they do not issue, replace or revoke a shared credential.
+
+The API verifies cryptographic bindings and current batch/credential status before approval and
+required delivery operations. The contract requires atomic Product approval and reservation. Signature checks remain API gates;
+legacy order/custody paths still require cleanup.
+Source ingredients appear as batch IDs in Product disclosures; supplier details are not disclosed
+by attachment alone. Cancelling one order does not revoke shared Batch VC evidence.
 
 Order details use one approval-to-receipt timeline, a compact item summary and a next-action panel.
 Warehouse fulfilment omits pickup. Credential status stays separate from delivery; signed fields and
-checks open under **View credential details**, and carrier field choices under **Manage shared fields**.
+checks open under **View credential details**. Evidence is shared through holder-controlled VP requests.
 Company evidence, notes and identifiers are below the workflow in **More order information**.
 Standalone shipment tracking retains its own timeline.
 
@@ -298,61 +315,56 @@ which optional fields to share; the requester verifies and then accepts or rejec
 read values only until the request deadline and not after rejecting. Order ID, product batch ID,
 Manufacturer wallet and holder wallet are always shared.
 
-| Method and path                                         | Caller                      | Purpose                                   |
-| ------------------------------------------------------- | --------------------------- | ----------------------------------------- |
-| `GET /api/product-credentials/:orderId`                 | The order's seller or buyer | Status, verification and permitted claims |
-| `POST /api/product-credentials/:orderId/prepare`        | Manufacturer (seller)       | Issue or retry; returns the transaction   |
-| `POST /api/product-credentials/:orderId/revoke/prepare` | Manufacturer (seller)       | Revoke after the order is dead            |
-| `GET /api/product-credentials/:orderId/access-grant`    | Manufacturer (seller)       | Current carrier access                    |
-| `POST /api/product-credentials/:orderId/access-grant`   | Manufacturer (seller)       | Choose the fields the carrier sees        |
-| `POST .../:orderId/access-grant/revoke`                 | Manufacturer (seller)       | End carrier access                        |
-| `GET /api/product-credentials/:orderId/shared`          | Assigned Distributor        | Chosen fields and verification            |
+| Method and path                         | Caller                      | Purpose                                   |
+| --------------------------------------- | --------------------------- | ----------------------------------------- |
+| `GET /api/product-credentials/:orderId` | The order's seller or buyer | Status, verification and permitted claims |
 
-The Manufacturer can also grant the assigned Distributor access to chosen fields; quantity and unit
-are always included. Access ends on revocation, cancellation, carrier or credential replacement, and
-30 days after delivery. It cannot recall data already seen. Grants are kept in
-`issuance/access-grants.json` under the data directory; back it up too.
+Access Grants and the carrier shared-credential endpoint have been removed. Distributor delivery
+views retain only their permitted business information; additional credential claims require an
+authorized, holder-controlled presentation request. Existing ignored grant files are not read or deleted.
 
 New Company Role VCs use schema v3 (adds business address and ecosystem ID), so issuing one needs
 `TRACECHAIN_ECOSYSTEM_ID`, `TRACECHAIN_ECOSYSTEM_NAME` and a verified application address. Older
 credentials stay verifiable.
 
-## Per-order Ingredient Credentials
+## Ingredient Batch VC order evidence
 
-The reusable batch-credential migration is not enabled yet. Its versioned SSI format is implemented,
-but runtime batch creation, attachment and presentation paths still need integration; see the
-[migration checkpoint](docs/BATCH_CREDENTIAL_MIGRATION_PLAN.md). Approval now records only the
-decision: credential registration and delivery release require their own explicit actions.
+Ingredient orders reuse the Supplier's registered Ingredient Batch VC. Per-order Ingredient VC issuance,
+its SSI format and `ingredient-order-credentials.json` repository are removed. The API verifies the
+batch credential and order/party bindings before approval and again when required for delivery.
+Closing an order does not revoke shared batch evidence.
 
-After approving a Manufacturer's ingredient order, the Supplier registers an Ingredient Credential for
-that order (SD-JWT, bound to the Manufacturer's wallet). On suites with Product Credentials the API
-will not prepare pickup, dispatch or receipt without delivery until it is registered. Ingredient batch
-registration accepts optional quality details, which appear only in this credential. Records are kept
-in `issuance/ingredient-order-credentials.json` under the data directory; back it up with the other
-issuance files. No new environment variable is needed. The web offers it on the ingredient order detail.
+`GET /api/ingredient-credentials/:orderId` returns participant-scoped batch evidence.
+Per-order Ingredient and Product `/prepare` and `/revoke/prepare` endpoints are removed (404).
+Register Batch VCs from batch details. Order closure never revokes shared evidence.
 
-| Method and path                                            | Caller                      | Purpose                                  |
-| ---------------------------------------------------------- | --------------------------- | ---------------------------------------- |
-| `GET /api/ingredient-credentials/:orderId`                 | The order's seller or buyer | Status, verification, buyer's credential |
-| `POST /api/ingredient-credentials/:orderId/prepare`        | Supplier (seller)           | Issue or retry; returns the transaction  |
-| `POST /api/ingredient-credentials/:orderId/revoke/prepare` | Supplier (seller)           | Revoke after the order is dead           |
+## Single-step seller approval
 
-Run its tests with `npm run test:ingredient-credentials`.
+Supplier approval of an ingredient custody order authorizes Distributor delivery. Manufacturer
+approval of a Retailer product order atomically selects the requested custody source and reserves
+its stock. No separate seller release button or transaction follows either approval. Distributor
+physical dispatch and buyer receipt remain separate. Failed Product reservation rolls back approval.
+
+These source changes require a fresh complete contract deployment with
+`SupplyChainOrders.supplierManagementPolicy() = 2`; the API rejects earlier approval policies before
+uploading decision content or preparing a transaction. Existing deployed addresses and development
+data have not been changed. The broader storage, process authorization and legacy cleanup remains in
+[tasks/plan.md](tasks/plan.md), with verified work recorded in [tasks/todo.md](tasks/todo.md).
 
 ## Optional Company Role VC Attachment
 
 Participating companies can optionally attach their registered Company Role VC (`bytes32 credentialId` from `CredentialRegistry`, or `bytes32(0)` when skipped) to Orders, Road Shipments, Custody Positions, and Custody Transfers without duplicating VCs or CIDs. Attachment is independent per participating company and separate from holder-approved VP disclosure.
 
-| Method and path                                          | Caller                    | Purpose                                                                          |
-| -------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------- |
-| `POST /api/orders/prepare` (`attach-company-credential`) | Participating company     | Prepare `SupplyChainOrders.attachCompanyCredential` for Order, Shipment, or Pos  |
-| `POST /api/custody-transfers/transactions/attach-credential` | Transfer participant  | Prepare `CustodyTransfer.attachTransferCredential` for Sender or Recipient       |
-| `GET /api/orders/credential-vp`                          | Participant               | List Custody/Order VP requests (Company Role, Ingredient & Product Batch)        |
-| `POST /api/orders/credential-vp/request`                 | Authorized requester      | Prepare `CompanyProofRegistry.request` for Company, Ingredient, or Product VP    |
-| `GET /api/orders/credential-vp/:requestId/material`      | Credential holder         | Fetch SD-JWT presentation material for selective disclosure                      |
-| `POST /api/orders/credential-vp/:requestId/respond`      | Credential holder         | Verify holder `TRACECHAIN_EIP712_VP_V1` + SD-JWT and prepare `respond` tx        |
-| `POST /api/orders/credential-vp/:requestId/verify`       | Requester                 | Verify submitted VP against `CredentialRegistry` & prepare `review` acceptance   |
-| `POST /api/orders/credential-vp/:requestId/reject`       | Credential holder         | Prepare `CompanyProofRegistry.review(requestId, true)` decline tx                |
+| Method and path                                              | Caller                | Purpose                                                                         |
+| ------------------------------------------------------------ | --------------------- | ------------------------------------------------------------------------------- |
+| `POST /api/orders/prepare` (`attach-company-credential`)     | Participating company | Prepare `SupplyChainOrders.attachCompanyCredential` for Order, Shipment, or Pos |
+| `POST /api/custody-transfers/transactions/attach-credential` | Transfer participant  | Prepare `CustodyTransfer.attachTransferCredential` for Sender or Recipient      |
+| `GET /api/orders/credential-vp`                              | Participant           | List Custody/Order VP requests (Company Role, Ingredient & Product Batch)       |
+| `POST /api/orders/credential-vp/request`                     | Authorized requester  | Prepare `CompanyProofRegistry.request` for Company, Ingredient, or Product VP   |
+| `GET /api/orders/credential-vp/:requestId/material`          | Credential holder     | Fetch SD-JWT presentation material for selective disclosure                     |
+| `POST /api/orders/credential-vp/:requestId/respond`          | Credential holder     | Verify holder `TRACECHAIN_EIP712_VP_V1` + SD-JWT and prepare `respond` tx       |
+| `POST /api/orders/credential-vp/:requestId/verify`           | Requester             | Verify submitted VP against `CredentialRegistry` & prepare `review` acceptance  |
+| `POST /api/orders/credential-vp/:requestId/reject`           | Credential holder     | Prepare `CompanyProofRegistry.review(requestId, true)` decline tx               |
 
 ## Smart contracts
 
@@ -363,6 +375,19 @@ Changing a contract requires a new deployment. Product credential support change
 and the `StakeholderRegistry` defaults, and optional Company Role VC attachment extended
 `SupplyChainOrders`, `IngredientDelivery`, `CustodyTransfer`, `CredentialRegistry`, and `StakeholderRegistry`,
 so suites deployed from earlier code must be redeployed to use them.
+Ingredient road receipts use `receiveRoadShipmentWithVehicle` for both unchanged and updated vehicle
+details; the older four-argument `receiveRoadShipment` selector has been removed from the source ABI.
+Current company branding resolves from the confirmed registry reference or an approved signed
+application manifest; a locally staged application logo is visible only in legacy application review.
+Ingredient and Product catalogue metadata are recovered from their registry encrypted CIDs with
+hash, batch and owner-binding checks; local business-record copies are not used for those reads.
+Modern Company Role VP source reads require the credential's on-chain encrypted CID; a missing
+reference fails rather than using a local issuance-journal copy.
+Modern Ingredient Batch VP source reads follow the same CID rule.
+Confirmed evidence payloads and custody receipt details also read their anchored encrypted CIDs
+when remote retrieval is configured; missing remote content is reported as unavailable.
+Modern evidence requests and verification do not need a local business journal to resume or
+prepare acceptance after confirmation; acceptance re-verifies the signed presentation.
 See the [contract reference](packages/contracts/README.md).
 
 ## Repository structure
@@ -395,3 +420,24 @@ remaining limitations and safe release checks.
 | [Disclosure policy](docs/DISCLOSURE_POLICY.md)           | Which claims can be shared          |
 | [Wallet presentations](docs/WALLET_PRESENTATIONS.md)     | Wallet-signed evidence exchange     |
 | [Custody offer workflow](docs/CUSTODY_OFFER_WORKFLOW.md) | Supplier to Distributor handover    |
+
+Refactor deployment preparation uses the fresh `tracechain-v4` Ignition journal. Configuration verifies
+CompanyProofRegistry wiring and atomic approval policy 2 and preserves an existing data-directory
+setting. See [deployment checklist](tasks/deployment.md); remaining refactor acceptance gates must be
+completed before cutover. No live deployment or environment update was performed by the refactor.
+The stakeholder directory reads confirmed signed manifests without an issuance-journal fallback.
+
+### Confirmed profile and location metadata
+
+Organisation names/logos and edited company location labels/addresses now use encrypted IPFS content
+with confirmed chain references; local profile/alias JSON is no longer read or written. Saving uses
+one MetaMask transaction. Readers expose only confirmed content, and identical confirmed retries
+need no new upload or signature. Version checks reject stale forms and competing transactions.
+The original location registration remains historical; editing metadata never moves inventory.
+Initial-location prefills resolve from the company's signed approved application manifest.
+
+This changes the `updateCompanyBranding` ABI to `(expectedHash, contentHash, encryptedCid)` and adds
+`SupplyChainOrders.updateLocation(location, expectedHash, detailsHash, detailsCid)`. Deploy/configure
+the complete matching source suite before using the changes. Configuration requires
+`companyBrandingPolicy() = 2` and `locationMetadataPolicy() = 1`. Existing files, keys and pins are
+preserved; old local-only profile versions are not automatically copied into confirmed state.

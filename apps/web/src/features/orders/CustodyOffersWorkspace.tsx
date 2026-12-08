@@ -34,6 +34,7 @@ import {
   type CustodyOffer,
   type OrderRecord,
   type OrdersState,
+  type UnavailableCustodyOffer,
 } from './orders.api';
 import {
   Alert,
@@ -655,6 +656,7 @@ export function CustodyOffersWorkspace({
   const navigate = useNavigate();
   const [data, setData] = useState<OrdersState>(),
     [offers, setOffers] = useState<CustodyOffer[]>([]),
+    [unavailableOffers, setUnavailableOffers] = useState<UnavailableCustodyOffer[]>([]),
     [loading, setLoading] = useState(true),
     [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
@@ -745,6 +747,7 @@ export function CustodyOffersWorkspace({
       getOrders(receiver ? 'shipment-workspace' : 'browse'),
     ]);
     setOffers(result.offers);
+    setUnavailableOffers(result.unavailableOffers ?? []);
     setData(state);
   }, [receiver]);
   useEffect(() => {
@@ -1238,6 +1241,16 @@ export function CustodyOffersWorkspace({
                 </Link>
               )}
             </Card>
+          )}
+          {unavailableOffers.length > 0 && (
+            <Alert
+              type="warning"
+              message={`${unavailableOffers.length} custody ${
+                unavailableOffers.length === 1 ? 'offer is' : 'offers are'
+              } temporarily unavailable: ${unavailableOffers
+                .map((item) => `${item.offerId} (${item.reason})`)
+                .join('; ')}`}
+            />
           )}
           <StatusTabs
             label={receiver ? 'Custody records' : 'Custody offers'}

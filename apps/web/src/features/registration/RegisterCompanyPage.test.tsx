@@ -271,6 +271,51 @@ describe('company registration logo', () => {
     expect(screen.getByText('3 of 3 required documents selected')).toBeTruthy();
     expect(screen.getAllByText('File selected')).toHaveLength(4);
   });
+
+  it('blocks a wallet with a non-rejected application and allows a rejected wallet to continue', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            eligible: false,
+            code: 'WALLET_APPLICATION_PENDING',
+            reason:
+              'This wallet already has a pending company application. You can only register again with this wallet if your application is rejected.',
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            eligible: true,
+            previousApplicationId: `0x${'ab'.repeat(32)}`,
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      render(
+        <MemoryRouter>
+          <RegisterCompanyPage />
+        </MemoryRouter>,
+      );
+      goToWalletStep();
+      fireEvent.click(screen.getByRole('button', { name: 'Connect MetaMask' }));
+      await screen.findByText(/already has a pending company application/i);
+      fireEvent.click(screen.getByRole('button', { name: /Continue/ }));
+      expect(screen.getByRole('heading', { name: 'Wallet & identity' })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Change account' }));
+      await screen.findByText(/Previous application was rejected/i);
+      fireEvent.click(screen.getByRole('button', { name: /Continue/ }));
+      expect(screen.getByRole('heading', { name: 'Supporting documents' })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 function fillCompanyInformation() {

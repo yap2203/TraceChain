@@ -472,6 +472,66 @@ describe('Shared API RPC transport', () => {
     await Promise.all(reads);
     expect(times[1] - times[0]).toBeGreaterThanOrEqual(1000);
   });
+
+  it('does not retry -32603 internal errors or -32603 reverts inside a single endpoint', async () => {
+    const spy = vi
+      .spyOn(JsonRpcProvider.prototype, '_send')
+      .mockResolvedValueOnce([
+        { jsonrpc: '2.0', id: 1, error: { code: -32603, message: 'Internal error' } } as any,
+      ])
+      .mockResolvedValueOnce([
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          error: { code: -32603, message: 'execution reverted', data: '0x08c379a0deadbeef' },
+        } as any,
+      ]);
+    const p = provider({ maxRetries: 1, retryBaseDelayMs: 100 });
+    const internal = p._send(payload(1));
+    await vi.runAllTimersAsync();
+    expect(await internal).toEqual([
+      { jsonrpc: '2.0', id: 1, error: { code: -32603, message: 'Internal error' } },
+    ]);
+
+    const reverted = p._send(payload(2));
+    await vi.runAllTimersAsync();
+    expect(await reverted).toEqual([
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        error: { code: -32603, message: 'execution reverted', data: '0x08c379a0deadbeef' },
+      },
+    ]);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('disables batching and falls back to individual reads when a batch returns -32603', async () => {
+    const sent: Array<JsonRpcPayload | JsonRpcPayload[]> = [];
+    vi.spyOn(JsonRpcProvider.prototype, '_send').mockImplementation(async (input) => {
+      sent.push(input);
+      if (Array.isArray(input)) {
+        return input.map((entry) => ({
+          jsonrpc: '2.0',
+          id: entry.id,
+          error: { code: -32603, message: 'Internal error' },
+        })) as any;
+      }
+      return [{ jsonrpc: '2.0', id: input.id, result: '0x7' }];
+    });
+    const p = provider({ batchMaxCount: 10, maxRetries: 0 });
+    const reads = p._send([
+      { ...payload(1), params: ['a'] },
+      { ...payload(2), params: ['b'] },
+    ]);
+    await vi.runAllTimersAsync();
+    expect(await reads).toEqual([
+      { jsonrpc: '2.0', id: 1, result: '0x7' },
+      { jsonrpc: '2.0', id: 2, result: '0x7' },
+    ]);
+    expect(sent.filter(Array.isArray)).toHaveLength(1);
+    expect(sent.filter((item) => !Array.isArray(item))).toHaveLength(2);
+    expect(getRpcPerformanceMetrics().batchFallbacks).toBe(1);
+  });
 });
 
 describe('Multi-RPC routing', () => {
@@ -942,5 +1002,114 @@ describe('Multi-RPC routing', () => {
         errorCode: 'RPC_CHAIN_MISMATCH',
       }),
     );
+  });
+
+  it('fails over to the secondary endpoint on -32603 internal error', async () => {
+    const labels: string[] = [];
+    vi.spyOn(JsonRpcProvider.prototype, '_send').mockImplementation(async function (input) {
+      const label = (this as ApiRpcProvider).endpointLabel;
+      labels.push(label);
+      const entry = input as JsonRpcPayload;
+      if (label === 'primary') {
+        return [
+          {
+            jsonrpc: '2.0',
+            id: entry.id,
+            error: { code: -32603, message: 'Internal error' },
+          } as any,
+        ];
+      }
+      return [{ jsonrpc: '2.0', id: entry.id, result: '0x99' }];
+    });
+    const result = pool()._send(call(1));
+    await vi.runAllTimersAsync();
+    expect(await result).toEqual([{ jsonrpc: '2.0', id: 1, result: '0x99' }]);
+    expect(labels).toEqual(['primary', 'secondary']);
+    expect(getRpcPerformanceMetrics().circuitOpens).toBe(0);
+  });
+
+  it('falls back from a pinned confirmed-block eth_call to latest on -32603', async () => {
+    const blockTags: string[] = [];
+    const blockNumberIds: unknown[] = [];
+    vi.spyOn(JsonRpcProvider.prototype, '_send').mockImplementation(async (input) => {
+      const entry = input as JsonRpcPayload;
+      if (entry.method === 'eth_blockNumber') {
+        blockNumberIds.push(entry.id);
+        return [{ jsonrpc: '2.0', id: entry.id, result: '0x64' }];
+      }
+      const tag = String((entry.params as unknown[])[1]);
+      blockTags.push(tag);
+      if (tag !== 'latest') {
+        return [
+          {
+            jsonrpc: '2.0',
+            id: entry.id,
+            error: { code: -32603, message: 'Internal error' },
+          } as any,
+        ];
+      }
+      return [{ jsonrpc: '2.0', id: entry.id, result: '0xabc' }];
+    });
+    const result = timeOrderRead(() => pool()._send(call(1, 'eth_call')), true);
+    await vi.runAllTimersAsync();
+    expect((await result).result).toEqual([{ jsonrpc: '2.0', id: 1, result: '0xabc' }]);
+    expect(blockTags).toEqual(['0x64', '0x64', 'latest']);
+    expect(blockNumberIds.length).toBeGreaterThan(0);
+    expect(
+      blockNumberIds.every((id) => typeof id === 'number' && Number.isSafeInteger(id) && id > 0),
+    ).toBe(true);
+  });
+
+  it('does not open a circuit lockout when only a single ordinary endpoint is configured', async () => {
+    const single = new MultiRpcProvider(
+      { primary: 'https://primary.invalid', logsPrimary: 'https://logs.invalid', multi: true },
+      31337,
+      { ...configuration, maxRetries: 0 },
+    );
+    created.push(single);
+    let attempts = 0;
+    vi.spyOn(JsonRpcProvider.prototype, '_send').mockImplementation(async (input) => {
+      attempts++;
+      const entry = input as JsonRpcPayload;
+      if (attempts === 1) {
+        return [
+          {
+            jsonrpc: '2.0',
+            id: entry.id,
+            error: { code: -32603, message: 'Internal error' },
+          } as any,
+        ];
+      }
+      return [{ jsonrpc: '2.0', id: entry.id, result: '0x55' }];
+    });
+    const first = single._send(call(1));
+    await vi.runAllTimersAsync();
+    expect((await first)[0]).toHaveProperty('error');
+    const second = single._send(call(2));
+    await vi.runAllTimersAsync();
+    expect(await second).toEqual([{ jsonrpc: '2.0', id: 2, result: '0x55' }]);
+    expect(getRpcPerformanceMetrics().circuitOpens).toBe(0);
+  });
+
+  it('probes the earliest-expiring endpoint when all ordinary circuits are open', async () => {
+    const p = pool();
+    let recover = false;
+    vi.spyOn(JsonRpcProvider.prototype, '_send').mockImplementation(async (input) => {
+      const entry = input as JsonRpcPayload;
+      if (!recover) {
+        return [{ jsonrpc: '2.0', id: entry.id, error: { code: 429, message: 'limit' } }] as any;
+      }
+      return [{ jsonrpc: '2.0', id: entry.id, result: '0x77' }];
+    });
+    const first = p._send(call(1));
+    await vi.runAllTimersAsync();
+    expect((await first)[0]).toHaveProperty('error');
+    expect(getRpcPerformanceMetrics().circuitOpens).toBe(2);
+
+    recover = true;
+    const second = p._send(call(2));
+    await vi.runAllTimersAsync();
+    expect(await second).toEqual([{ jsonrpc: '2.0', id: 2, result: '0x77' }]);
+    expect(getRpcPerformanceMetrics().endpoints.primary?.health).toBe('healthy');
   });
 });

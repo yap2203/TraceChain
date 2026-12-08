@@ -588,7 +588,11 @@ describe('Supplier ingredient batch workflow', () => {
       }),
     });
     vi.stubGlobal('fetch', fetchMock);
-    render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+    render(
+      <MemoryRouter>
+        <IngredientBatches onNew={vi.fn()} />
+      </MemoryRouter>,
+    );
     expect(await screen.findByText('Cocoa Powder')).toBeTruthy();
     expect(screen.getByText(/COCOA-2026-001/)).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledWith(
@@ -615,7 +619,11 @@ describe('Supplier ingredient batch workflow', () => {
           }),
         ),
       });
-      const { container } = render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+      const { container } = render(
+        <MemoryRouter>
+          <IngredientBatches onNew={vi.fn()} />
+        </MemoryRouter>,
+      );
 
       await screen.findByText('Ingredient 1');
       const grid = container.querySelector('.ingredient-grid')!;
@@ -641,7 +649,11 @@ describe('Supplier ingredient batch workflow', () => {
         catalogueItem({ itemId: 'milk', name: 'Milk Powder', reference: 'MILK-001' }),
       ],
     });
-    const page = render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+    const page = render(
+      <MemoryRouter>
+        <IngredientBatches onNew={vi.fn()} />
+      </MemoryRouter>,
+    );
 
     await screen.findByRole('heading', { name: 'Cocoa Powder' });
     expect(screen.getByRole('button', { name: 'List view' }).getAttribute('aria-pressed')).toBe(
@@ -661,7 +673,11 @@ describe('Supplier ingredient batch workflow', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     page.unmount();
-    const restored = render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+    const restored = render(
+      <MemoryRouter>
+        <IngredientBatches onNew={vi.fn()} />
+      </MemoryRouter>,
+    );
     await screen.findByRole('heading', { name: 'Cocoa Powder' });
     expect(screen.getByRole('button', { name: 'Grid view' }).getAttribute('aria-pressed')).toBe(
       'true',
@@ -678,7 +694,11 @@ describe('Supplier ingredient batch workflow', () => {
         catalogueItem({ itemId: 'milk', name: 'Milk Powder', reference: 'MILK-001' }),
       ],
     });
-    render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+    render(
+      <MemoryRouter>
+        <IngredientBatches onNew={vi.fn()} />
+      </MemoryRouter>,
+    );
 
     const cocoaCard = (await screen.findByRole('heading', { name: 'Cocoa Powder' })).closest(
       'article',
@@ -698,7 +718,11 @@ describe('Supplier ingredient batch workflow', () => {
       actor: BASE_WORKFLOW.supplierWallet,
       catalogue: [catalogueItem({ itemId: 'cocoa', name: 'Cocoa Powder', reference: 'COCOA-001' })],
     });
-    render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+    render(
+      <MemoryRouter>
+        <IngredientBatches onNew={vi.fn()} />
+      </MemoryRouter>,
+    );
     fireEvent.click(await screen.findByRole('heading', { name: 'Cocoa Powder' }));
     expect(
       screen.getByRole('button', { name: 'Back to ingredients' }).closest('section')!,
@@ -734,7 +758,11 @@ describe('Supplier ingredient batch workflow', () => {
         }),
       ],
     });
-    render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+    render(
+      <MemoryRouter>
+        <IngredientBatches onNew={vi.fn()} />
+      </MemoryRouter>,
+    );
 
     const summary = await screen.findByLabelText('Ingredient inventory summary');
     expect(summary.textContent).toContain('Active batches2');
@@ -764,7 +792,11 @@ describe('Supplier ingredient batch workflow', () => {
         }),
       ],
     });
-    const { container } = render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+    const { container } = render(
+      <MemoryRouter>
+        <IngredientBatches onNew={vi.fn()} />
+      </MemoryRouter>,
+    );
     await screen.findByText('Zulu cocoa');
 
     fireEvent.change(screen.getByLabelText('Sort'), { target: { value: 'name' } });
@@ -804,7 +836,11 @@ describe('Supplier ingredient batch workflow', () => {
         }),
       ],
     });
-    const { container } = render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+    const { container } = render(
+      <MemoryRouter>
+        <IngredientBatches onNew={vi.fn()} />
+      </MemoryRouter>,
+    );
     await screen.findByText(longName);
 
     expect(screen.getByRole('img', { name: 'Cocoa image placeholder' })).toBeTruthy();
@@ -820,7 +856,11 @@ describe('Supplier ingredient batch workflow', () => {
   it('keeps technical details collapsed and rejects an invalid replacement image safely', async () => {
     const wallet = BASE_WORKFLOW.supplierWallet;
     mockOrders({ actor: wallet, catalogue: [catalogueItem({ itemId: 'cocoa' })] });
-    render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+    render(
+      <MemoryRouter>
+        <IngredientBatches onNew={vi.fn()} />
+      </MemoryRouter>,
+    );
     await screen.findByText('Cocoa Powder');
     fireEvent.click(screen.getByRole('button', { name: 'View details' }));
 
@@ -848,7 +888,11 @@ describe('Supplier ingredient batch workflow', () => {
       'fetch',
       vi.fn(() => new Promise((resolve) => (resolveOrders = resolve))),
     );
-    const view = render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+    const view = render(
+      <MemoryRouter>
+        <IngredientBatches onNew={vi.fn()} />
+      </MemoryRouter>,
+    );
     expect(screen.getByLabelText('Loading ingredient batches')).toBeTruthy();
     resolveOrders(
       new Response(
@@ -875,7 +919,11 @@ describe('Supplier ingredient batch workflow', () => {
         }),
       ),
     );
-    render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+    render(
+      <MemoryRouter>
+        <IngredientBatches onNew={vi.fn()} />
+      </MemoryRouter>,
+    );
     expect(await screen.findByText(/Blockchain\/RPC unavailable/)).toBeTruthy();
     expect(screen.queryByText('Cocoa Powder')).toBeNull();
   });
@@ -1008,7 +1056,11 @@ it('hides an empty optional Listing section but keeps owner editing and image co
     description: '   ',
   };
   mockOrders({ actor: BASE_WORKFLOW.supplierWallet, catalogue: [item] });
-  render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+  render(
+    <MemoryRouter>
+      <IngredientBatches onNew={vi.fn()} />
+    </MemoryRouter>,
+  );
   fireEvent.click(await screen.findByRole('button', { name: 'View details' }));
   const detail = screen.getByRole('button', { name: 'Back to ingredients' }).closest('section')!;
   expect(within(detail).queryByRole('heading', { name: 'Listing' })).toBeNull();
@@ -1027,7 +1079,11 @@ it('keeps a zero indicative price and explicit undisclosed text in listing detai
     description: 'Not shared',
   };
   mockOrders({ actor: BASE_WORKFLOW.supplierWallet, catalogue: [item] });
-  render(<MemoryRouter><IngredientBatches onNew={vi.fn()} /></MemoryRouter>);
+  render(
+    <MemoryRouter>
+      <IngredientBatches onNew={vi.fn()} />
+    </MemoryRouter>,
+  );
   fireEvent.click(await screen.findByRole('button', { name: 'View details' }));
   const detail = screen.getByRole('button', { name: 'Back to ingredients' }).closest('section')!;
   expect(within(detail).getByRole('heading', { name: 'Listing' })).toBeTruthy();

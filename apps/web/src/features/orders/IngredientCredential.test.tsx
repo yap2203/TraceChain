@@ -17,12 +17,6 @@ vi.mock('../auth/auth.api', async (original) => ({
 const submit = vi.hoisted(() => vi.fn());
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: submit,
-  completePreparedWorkflow: async (prepare: () => Promise<any>) => {
-    const first = await prepare();
-    if (first.state === 'COMPLETE') return first;
-    await submit(first.transaction, first.actorWallet);
-    return prepare();
-  },
 }));
 const wallet = vi.hoisted(() => ({ canSendBatch: vi.fn(), sendPreparedBatch: vi.fn() }));
 vi.mock('../blockchain/wallet-batch', () => wallet);
@@ -38,16 +32,24 @@ const other = '0x2000000000000000000000000000000000000002';
 const transaction = { chainId: 31337, to: actor, data: '0x01', value: '0x0' };
 
 let server: any;
-let registered: boolean;
 let posts: string[];
 const detail = (extra: object = {}) => ({
   orderId: 'request',
   supported: true,
-  status: 'NOT_ISSUED',
+  model: 'batch-v1',
+  status: 'REGISTERED',
   orderDead: false,
   revocationRequired: false,
   ingredientSourceValid: true,
-  verification: null,
+  verification: {
+    verified: true,
+    checks: {
+      hashMatches: true,
+      credentialValid: true,
+      signedClaimsValid: true,
+      orderActive: true,
+    },
+  },
   ...extra,
 });
 const reply = (body: unknown) => ({ ok: true, json: async () => body });
@@ -88,35 +90,24 @@ function open(
   );
 }
 const approve = async () => {
-  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+  const button = await screen.findByRole('button', { name: 'Approve' });
+  await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(button);
   fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
 };
-/** The next wallet request mines and the server then reports the new state. */
-const mine = (next: object) => async () => {
-  registered = true;
-  server = detail(next);
-};
-
 beforeEach(() => {
   vi.clearAllMocks();
   provider.current = undefined;
   submit.mockReset().mockResolvedValue({});
   api.prepareOrder.mockResolvedValue({ transaction });
   server = detail();
-  registered = false;
   posts = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit) => {
       if (init.method === 'GET') return reply(server);
       posts.push(url.replace(/.*\/api\//, ''));
-      const revoking = url.includes('revoke');
-      if (!registered)
-        return reply({
-          state: revoking ? 'REVOCATION_REQUIRED' : 'REGISTRATION_REQUIRED',
-          transaction,
-        });
-      return reply({ state: revoking ? 'REVOKED' : 'REGISTERED' });
+      throw new Error('Per-order credential writes are retired.');
     }),
   );
 });
@@ -124,8 +115,6 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
-
-const prepare = 'ingredient-credentials/request/prepare';
 
 describe('Ingredient Credential on the order detail', () => {
   it('approves once without issuing a credential or releasing delivery', async () => {
@@ -135,9 +124,8 @@ describe('Ingredient Credential on the order detail', () => {
     expect(submit).toHaveBeenCalledTimes(1);
     expect(api.prepareLogistics).not.toHaveBeenCalled();
     expect(posts).toEqual([]);
-    expect(
-      await screen.findByRole('button', { name: 'Register Ingredient Credential' }),
-    ).toBeTruthy();
+    expect(await screen.findByRole('region', { name: 'Ingredient credential' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Register|Revoke|Replace/ })).toBeNull();
   });
 
   it('does not batch approval with delivery or credential writes even on a batch-capable wallet', async () => {
@@ -153,93 +141,9 @@ describe('Ingredient Credential on the order detail', () => {
     await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(2));
     expect(api.prepareOrder.mock.calls[0][0]).not.toHaveProperty('withRelease');
     expect(wallet.sendPreparedBatch).not.toHaveBeenCalled();
-    expect(api.prepareLogistics).toHaveBeenCalledTimes(1);
-    expect(submit).toHaveBeenCalledTimes(2);
-    expect(posts).toEqual([]);
-  });
-
-  it('preserves approval when explicit historical credential registration is rejected and retried', async () => {
-    submit
-      .mockResolvedValueOnce({})
-      .mockRejectedValueOnce(new Error('The MetaMask request was cancelled.'))
-      .mockImplementationOnce(mine({ status: 'REGISTERED' }));
-    open('supplier', 0);
-    await approve();
-    fireEvent.click(await screen.findByRole('button', { name: 'Register Ingredient Credential' }));
-    expect(await screen.findByRole('button', { name: 'Retry registration' })).toBeTruthy();
-    expect(api.prepareOrder).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Retry registration' }));
-    expect(await screen.findByText('Registered')).toBeTruthy();
-    expect(api.prepareOrder).toHaveBeenCalledTimes(1);
     expect(api.prepareLogistics).not.toHaveBeenCalled();
-  });
-
-  it('shows and requests nothing when unsupported', async () => {
-    server = detail({ supported: false });
-    open('supplier', 0);
-    await approve();
-    await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(2));
-    expect((await screen.findAllByText(/Decision recorded/)).length).toBeGreaterThan(0);
-    expect(screen.queryByRole('region', { name: 'Ingredient Credential' })).toBeNull();
+    expect(submit).toHaveBeenCalledTimes(1);
     expect(posts).toEqual([]);
-  });
-
-  it('lets the Supplier revoke the credential of a dead order', async () => {
-    server = detail({ status: 'REGISTERED', orderDead: true, revocationRequired: true });
-    submit.mockImplementationOnce(mine({ status: 'REVOKED', orderDead: true }));
-    open('supplier', 1);
-    fireEvent.click(await screen.findByRole('button', { name: 'Revoke Ingredient Credential' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Revoke with MetaMask' }));
-    expect(await screen.findByText('Revoked')).toBeTruthy();
-    expect(screen.queryByText(/Pickup is blocked/)).toBeNull();
-    expect(posts[0]).toBe('ingredient-credentials/request/revoke/prepare');
-  });
-
-  it('lets the Supplier replace a revoked credential and says pickup is blocked', async () => {
-    server = detail({ status: 'REVOKED', replacementAvailable: true });
-    submit.mockImplementationOnce(mine({ status: 'REGISTERED' }));
-    open('supplier', 1);
-    expect(await screen.findByText(/Pickup is blocked/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Issue replacement' }));
-    expect(await screen.findByText('Registered')).toBeTruthy();
-  });
-
-  it('shows the Manufacturer a blocked pickup once, with no action', async () => {
-    server = detail({ status: 'PENDING' });
-    open('manufacturer', 1);
-    expect(await screen.findByText(/Waiting for Supplier to register/)).toBeTruthy();
-    expect(screen.getAllByRole('region', { name: 'Ingredient Credential' })).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: /Register|Retry|Revoke/ })).toBeNull();
-  });
-
-  it('shows the Manufacturer the checks and claims', async () => {
-    server = detail({
-      status: 'REGISTERED',
-      verification: {
-        verified: true,
-        checks: {
-          hashMatches: true,
-          credentialValid: true,
-          signedClaimsValid: true,
-          orderActive: true,
-        },
-      },
-      credential: {
-        sdJwt: 'secret.sd.jwt~',
-        claims: { ingredientName: 'Cocoa mass', allocatedQuantity: '12', unit: 'g' },
-      },
-    });
-    open('manufacturer', 1);
-    expect(
-      await screen.findByText('Verification passed. Evidence only; receipt is separate.'),
-    ).toBeTruthy();
-    const toggle = screen.getByText('View credential');
-    expect(toggle.closest('details')?.open).toBe(false);
-    fireEvent.click(toggle);
-    expect(screen.getByText('Cocoa mass')).toBeTruthy();
-    expect(screen.getAllByText('12 g').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Passed')).toHaveLength(4);
-    expect(document.body.textContent).not.toContain('secret.sd.jwt');
   });
 
   it('shows the row status in the order list', async () => {

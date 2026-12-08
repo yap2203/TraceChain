@@ -343,3 +343,43 @@ it('resumes only registration after approval confirms and the second wallet tran
   expect(mocks.send.mock.calls.filter(([, tx]) => tx.data === 'approval')).toHaveLength(1);
   expect(mocks.send.mock.calls.filter(([, tx]) => tx.data === 'registration')).toHaveLength(2);
 });
+
+it('lets Admin select a registration country when an available application omitted it, and locks it when provided', async () => {
+  mocks.status.mockResolvedValue({ state: 'NOT_APPROVED' });
+  mocks.provider.mockReturnValue({ request: vi.fn() });
+  mocks.issue.mockResolvedValue({
+    approvalTransaction: { chainId: 31337, data: 'approval' },
+    credentialRegistrationTransaction: { chainId: 31337, data: 'registration' },
+  });
+  mocks.send.mockResolvedValue({ wait: async () => ({ status: 1 }) });
+  const { rerender } = render(
+    <AppDetail
+      app={{ ...approvedApp, status: 'pending', registrationCountry: undefined }}
+      onBack={() => undefined}
+      onChanged={async () => undefined}
+    />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue credential & approve' }));
+  const submit = screen.getByRole('button', { name: 'Issue and approve' }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+
+  fireEvent.click(screen.getByRole('button', { name: /Registration country/ }));
+  fireEvent.click(screen.getByRole('option', { name: /Malaysia/ }));
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await waitFor(() => expect(mocks.issue).toHaveBeenCalledTimes(1));
+  expect(mocks.issue).toHaveBeenCalledWith(expect.objectContaining({ registrationCountry: 'MY' }));
+
+  rerender(
+    <AppDetail
+      app={{ ...approvedApp, status: 'pending', registrationCountry: 'MY' }}
+      onBack={() => undefined}
+      onChanged={async () => undefined}
+    />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Issue credential & approve' }));
+  const lockedButton = screen.getByRole('button', {
+    name: /Registration country \(from application\)/,
+  }) as HTMLButtonElement;
+  expect(lockedButton.disabled).toBe(true);
+});

@@ -1,12 +1,14 @@
 import { encodeTransferQrPayload } from '@tracechain/shared';
 import dotenv from 'dotenv';
 import {
+  AbiCoder,
   Contract,
   JsonRpcProvider,
   ZeroAddress,
   ZeroHash,
   getAddress,
   id,
+  keccak256,
   encodeBytes32String,
 } from 'ethers';
 import { readFileSync } from 'node:fs';
@@ -35,7 +37,7 @@ const custodyAbi = [
   'function stakeholders() view returns (address)',
   'function products() view returns (address)',
   'function createTransfer(bytes32,bytes32,address,uint256,uint64,bytes32,string)',
-  'function getTransfer(bytes32) view returns (tuple(bytes32 productBatchId,address sender,address recipient,uint256 quantity,bytes32 shipmentHash,string shipmentCid,uint64 dispatchedAt,uint64 expectedAt,uint8 status,uint256 usable,uint256 damaged,uint256 rejected))',
+  'function getTransfer(bytes32) view returns (tuple(bytes32 productBatchId,address sender,address recipient,uint256 quantity,bytes32 shipmentHash,string shipmentCid,uint64 dispatchedAt,uint64 expectedAt,uint8 status,uint256 usable,uint256 damaged,uint256 rejected,bytes32 senderCredentialId,bytes32 recipientCredentialId))',
 ] as const;
 const productAbi = [
   'function stakeholders() view returns (address)',
@@ -216,9 +218,22 @@ async function main() {
         'utf8',
       ),
     );
+    const deliveryArtifact = JSON.parse(
+      readFileSync(
+        new URL(
+          '../artifacts/contracts/traceability/IngredientDelivery.sol/IngredientDelivery.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    );
     const orders = new Contract(supplyOrdersAddress, artifact.abi, provider);
+    const deliveryAddress = getAddress(await orders.ingredientDelivery());
+    const delivery = new Contract(deliveryAddress, deliveryArtifact.abi, provider);
+    const distributorSigner = await provider.getSigner(distributor);
     const sourceLocation = id(`tracechain:dev:source-location:${run}`),
-      itemId = id(`tracechain:dev:item:${run}`),
+      warehouseLocation = id(`tracechain:dev:warehouse-location:${run}`),
+      intakeId = id(`tracechain:dev:intake:${run}`),
       orderId = id(`tracechain:dev:order:${run}`),
       deliveryId = id(`tracechain:dev:ingredient-delivery:${run}`);
     await wait(
@@ -229,6 +244,13 @@ async function main() {
       ),
     );
     await wait(
+      connected(orders, distributorSigner).registerLocation(
+        warehouseLocation,
+        id('local-dev:warehouse-location'),
+        'local-dev:warehouse-location',
+      ),
+    );
+    await wait(
       connected(orders, manufacturerSigner).registerLocation(
         productionLocation,
         id('local-dev:production-location'),
@@ -236,53 +258,74 @@ async function main() {
       ),
     );
     await wait(
-      connected(orders, supplierSigner).listItem(
-        itemId,
-        'Local custody-test ingredient',
-        1,
-        ingredientBatchId,
-        id('local-dev:item'),
+      connected(delivery, distributorSigner).registerWarehouse(warehouseLocation, 'Seed WH'),
+    );
+    await wait(
+      connected(delivery, supplierSigner).dispatchToWarehouse({
+        shipmentId: intakeId,
+        referenceId: ingredientBatchId,
+        quantity: 50,
+        fromLocation: sourceLocation,
+        toLocation: warehouseLocation,
+        vehicle: 'VAB 1234',
+        occurredAt: (await provider.getBlock('latest'))!.timestamp,
+        expectedAt: now + 3600,
+      }),
+    );
+    await wait(connected(delivery, distributorSigner).decideWarehouseShipment(intakeId, 1));
+    await wait(
+      connected(delivery, distributorSigner).receiveRoadShipmentWithVehicle(
+        id(`tracechain:dev:intake-receipt:${run}`),
+        intakeId,
+        50,
+        (await provider.getBlock('latest'))!.timestamp,
+        '',
+      ),
+    );
+    const positionId = keccak256(
+      AbiCoder.defaultAbiCoder().encode(
+        ['bytes32', 'address', 'bytes32'],
+        [ingredientBatchId, distributor, warehouseLocation],
       ),
     );
     await wait(
-      connected(orders, manufacturerSigner).requestOrder(
+      connected(delivery, manufacturerSigner).placeCustodyOrder(
         orderId,
-        itemId,
+        positionId,
         50,
-        encodeBytes32String('g'),
         productionLocation,
         now + 3600,
-        false,
         id('local-dev:order'),
         'local-dev://order',
       ),
     );
     await wait(
-      connected(orders, supplierSigner).propose(orderId, ingredientBatchId, sourceLocation),
-    );
-    await wait(connected(orders, supplierSigner).allocate(orderId, 50));
-    const dispatched = (await provider.getBlock('latest'))!.timestamp;
-    await wait(
-      connected(orders, supplierSigner).dispatch(
+      connected(orders, supplierSigner).decideRequest(
         orderId,
-        deliveryId,
-        50,
-        dispatched,
-        ZeroAddress,
-        ZeroHash,
-        now + 3600,
-        id('local-dev:delivery'),
-        'local-dev://delivery',
+        1,
+        id('local-dev:approve'),
+        'local-dev://approve',
       ),
     );
     await wait(
-      connected(orders, manufacturerSigner).receiveIngredient(
+      connected(delivery, distributorSigner).dispatchCustodyOrder({
+        shipmentId: deliveryId,
+        referenceId: orderId,
+        quantity: 50,
+        fromLocation: warehouseLocation,
+        toLocation: productionLocation,
+        vehicle: 'VAB 5678',
+        occurredAt: (await provider.getBlock('latest'))!.timestamp,
+        expectedAt: now + 3600,
+      }),
+    );
+    await wait(
+      connected(delivery, manufacturerSigner).receiveRoadShipmentWithVehicle(
+        id(`tracechain:dev:receipt:${run}`),
         deliveryId,
         50,
-        0,
-        0,
-        0,
         (await provider.getBlock('latest'))!.timestamp,
+        '',
       ),
     );
   }

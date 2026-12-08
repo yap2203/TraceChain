@@ -25,8 +25,32 @@ export class DisplaySnapshots<T> {
     private maxAgeMs = 120_000,
   ) {}
 
-  invalidate() {
-    this.entries.clear();
+  keys(): string[] {
+    return [...this.entries.keys()];
+  }
+
+  invalidate(predicate?: (key: string) => boolean) {
+    if (!predicate) {
+      this.entries.clear();
+      return;
+    }
+    for (const key of this.entries.keys()) {
+      if (predicate(key)) this.entries.delete(key);
+    }
+  }
+
+  invalidateWhere(predicate: (key: string, value: T | undefined) => boolean) {
+    for (const [key, entry] of this.entries) {
+      if (predicate(key, entry.value)) this.entries.delete(key);
+    }
+  }
+
+  updateEntry(key: string, updater: (current: T) => T): boolean {
+    const entry = this.entries.get(key);
+    if (!entry || entry.value === undefined) return false;
+    entry.value = structuredClone(updater(structuredClone(entry.value)));
+    entry.updatedAt = Date.now();
+    return true;
   }
 
   async get(key: string, load: () => Promise<T>, force = false) {

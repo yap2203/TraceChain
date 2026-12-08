@@ -3,6 +3,7 @@ import { createCipheriv } from 'node:crypto';
 import {
   ENVELOPE_CACHE_LIMITS,
   IpfsEncryptedCredentialStore,
+  MAX_ENVELOPE_RESPONSE_BYTES,
 } from './encrypted-credential.store.js';
 import { timeOrderRead } from '../blockchain/read-timing.js';
 
@@ -197,6 +198,57 @@ it('reports outbound downloads, hits and concurrent sharing without sensitive id
   expect(result.header).toContain('ipfs_cache;desc="1 hits 1 shared 0 blocked"');
   expect(result.header).not.toMatch(/fixture|gateway.invalid|pin.invalid/);
   expect(result.header).not.toContain(cid(1));
+});
+
+it('rejects oversized streamed IPFS responses before parsing JSON and allows valid large retries', async () => {
+  const { store } = sharedStores();
+  const parseSpy = vi.spyOn(JSON, 'parse');
+  const oversizedStream = (withFalseLength = false) => {
+    const chunk = new Uint8Array(4 * 1024 * 1024).fill(65);
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent > MAX_ENVELOPE_RESPONSE_BYTES + chunk.byteLength) {
+          controller.close();
+          return;
+        }
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      ...(withFalseLength ? { headers: { 'Content-Length': '128' } } : {}),
+    });
+  };
+  const validLarge = {
+    ...envelope(),
+    ciphertext: 'A'.repeat(17 * 1024 * 1024),
+  };
+  const download = vi
+    .fn()
+    .mockResolvedValueOnce(oversizedStream(false))
+    .mockResolvedValueOnce(oversizedStream(true))
+    .mockResolvedValueOnce(new Response(JSON.stringify(validLarge)));
+  vi.stubGlobal('fetch', download);
+
+  parseSpy.mockClear();
+  await expect(store().retrieveEnvelope(cid(30))).rejects.toMatchObject({
+    code: 'IPFS_RESPONSE_TOO_LARGE',
+    httpStatus: 413,
+  });
+  expect(parseSpy).not.toHaveBeenCalled();
+
+  await expect(store().retrieveEnvelope(cid(31))).rejects.toMatchObject({
+    code: 'IPFS_RESPONSE_TOO_LARGE',
+    httpStatus: 413,
+  });
+  expect(parseSpy).not.toHaveBeenCalled();
+
+  const recovered = await store().retrieveEnvelope(cid(32));
+  expect(recovered.ciphertext.length).toBe(17 * 1024 * 1024);
+  expect(download).toHaveBeenCalledTimes(3);
+  parseSpy.mockRestore();
 });
 afterEach(() => {
   vi.unstubAllGlobals();

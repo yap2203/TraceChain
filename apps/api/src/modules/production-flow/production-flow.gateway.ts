@@ -1,6 +1,7 @@
 import { CredentialStatusCode } from '@tracechain/shared';
-import { blockchainProvider } from '../blockchain/rpc-provider.js';
-import { queryContractEvents } from '../blockchain/contract-events.js';
+import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rpc-provider.js';
+import { queryContractEvents, syncContractEvents } from '../blockchain/contract-events.js';
+import { cachedDisplayRead, registerDisplayEventSync } from '../blockchain/display-read-cache.js';
 import { Contract, Interface, JsonRpcProvider, encodeBytes32String, getAddress, id } from 'ethers';
 
 import type { PreparedTransaction } from '../blockchain/blockchain-gateway.service.js';
@@ -51,13 +52,15 @@ const productAbi = [
   'function getProduct(bytes32) view returns (tuple(address manufacturer,bytes32 metadataHash,string publicCid,uint256 totalQuantity,bytes32 unit,uint64 producedAt,uint64 expiresAt,uint8 status))',
   'function getIngredientLinks(bytes32) view returns (tuple(bytes32 batchId,uint256 quantity)[])',
   'function isTransferable(bytes32) view returns (bool)',
+  'function productCredential(bytes32) view returns (bytes32)',
+  'function registerProductCredential(bytes32 batchId, bytes32 credentialId)',
   'function createProduct(bytes32 batchId, bytes32 metadataHash, string publicCid, uint256 quantity, bytes32 unit, uint64 producedAt, uint64 expiresAt, bytes32[] ingredientIds, uint256[] quantities)',
 ] as const;
 const custodyAbi = [
   'error InvalidInput()',
   'event InventoryInitialized(bytes32 indexed productBatchId,address indexed manufacturer,uint256 quantity)',
   'event TransferCreated(bytes32 indexed transferId,bytes32 indexed productBatchId,address indexed sender,address recipient,uint256 quantity,bytes32 shipmentHash,string shipmentCid)',
-  'function getTransfer(bytes32) view returns (tuple(bytes32 productBatchId,address sender,address recipient,uint256 quantity,bytes32 shipmentHash,string shipmentCid,uint64 dispatchedAt,uint64 expectedAt,uint8 status,uint256 usable,uint256 damaged,uint256 rejected))',
+  'function getTransfer(bytes32) view returns (tuple(bytes32 productBatchId,address sender,address recipient,uint256 quantity,bytes32 shipmentHash,string shipmentCid,uint64 dispatchedAt,uint64 expectedAt,uint8 status,uint256 usable,uint256 damaged,uint256 rejected,bytes32 senderCredentialId,bytes32 recipientCredentialId))',
   'function getInventory(bytes32,address) view returns (tuple(uint256 available,uint256 reserved,uint256 damaged,uint256 rejected))',
   'function createTransfer(bytes32 transferId, bytes32 productBatchId, address recipient, uint256 quantity, uint64 expectedAt, bytes32 shipmentHash, string shipmentCid)',
 ] as const;
@@ -233,6 +236,24 @@ export class EthersProductionFlowGateway implements ProductionFlowGateway {
     this.evidence = new Contract(addresses.evidence, evidenceAbi, this.provider);
     this.products = new Contract(addresses.product, productAbi, this.provider);
     this.custody = new Contract(addresses.custody, custodyAbi, this.provider);
+    for (const target of [
+      addresses.stakeholder,
+      addresses.credential,
+      addresses.ingredient,
+      addresses.evidence,
+      addresses.product,
+      addresses.custody,
+    ]) {
+      registerRpcMulticallTarget(this.provider, target);
+    }
+    for (const [address, contract] of [
+      [addresses.credential, this.credentials],
+      [addresses.ingredient, this.ingredients],
+      [addresses.evidence, this.evidence],
+      [addresses.product, this.products],
+      [addresses.custody, this.custody],
+    ] as const)
+      registerDisplayEventSync(`${chainId}:${address}:`, () => syncContractEvents(contract));
   }
 
   async assertDeployment() {
@@ -315,24 +336,29 @@ export class EthersProductionFlowGateway implements ProductionFlowGateway {
   }
 
   async getIngredient(batchId: string) {
-    try {
-      const r = await this.ingredients.getBatch(batchId);
-      return {
-        availableQuantity: BigInt(r.availableQuantity).toString(),
-        credentialId: String(r.credentialId),
-        encryptedCid: String(r.encryptedCid),
-        expiresAt: Number(r.expiresAt),
-        metadataHash: String(r.metadataHash),
-        producedAt: Number(r.producedAt),
-        status: Number(r.status),
-        supplier: getAddress(String(r.supplier)),
-        totalQuantity: BigInt(r.totalQuantity).toString(),
-        unit: String(r.unit),
-      };
-    } catch (error) {
-      if (isMissing(error, ingredientInterface)) return null;
-      throw error;
-    }
+    return cachedDisplayRead(
+      `${this.chainId}:${this.addresses.ingredient.toLowerCase()}:getBatch:${batchId.toLowerCase()}`,
+      async () => {
+        try {
+          const r = await this.ingredients.getBatch(batchId);
+          return {
+            availableQuantity: BigInt(r.availableQuantity).toString(),
+            credentialId: String(r.credentialId),
+            encryptedCid: String(r.encryptedCid),
+            expiresAt: Number(r.expiresAt),
+            metadataHash: String(r.metadataHash),
+            producedAt: Number(r.producedAt),
+            status: Number(r.status),
+            supplier: getAddress(String(r.supplier)),
+            totalQuantity: BigInt(r.totalQuantity).toString(),
+            unit: String(r.unit),
+          };
+        } catch (error) {
+          if (isMissing(error, ingredientInterface)) return null;
+          throw error;
+        }
+      },
+    );
   }
 
   async listIngredients() {
@@ -372,30 +398,42 @@ export class EthersProductionFlowGateway implements ProductionFlowGateway {
   }
 
   async getProduct(batchId: string) {
-    try {
-      const r = await this.products.getProduct(batchId);
-      return {
-        expiresAt: Number(r.expiresAt),
-        manufacturer: getAddress(String(r.manufacturer)),
-        metadataHash: String(r.metadataHash),
-        producedAt: Number(r.producedAt),
-        publicCid: String(r.publicCid),
-        status: Number(r.status),
-        totalQuantity: BigInt(r.totalQuantity).toString(),
-        unit: String(r.unit),
-      };
-    } catch (error) {
-      if (isMissing(error, productInterface)) return null;
-      throw error;
-    }
+    return cachedDisplayRead(
+      `${this.chainId}:${this.addresses.product.toLowerCase()}:getProduct:${batchId.toLowerCase()}`,
+      async () => {
+        try {
+          const r = await this.products.getProduct(batchId);
+          return {
+            expiresAt: Number(r.expiresAt),
+            manufacturer: getAddress(String(r.manufacturer)),
+            metadataHash: String(r.metadataHash),
+            producedAt: Number(r.producedAt),
+            publicCid: String(r.publicCid),
+            status: Number(r.status),
+            totalQuantity: BigInt(r.totalQuantity).toString(),
+            unit: String(r.unit),
+          };
+        } catch (error) {
+          if (isMissing(error, productInterface)) return null;
+          throw error;
+        }
+      },
+    );
   }
 
   async getProductLinks(batchId: string) {
-    const links = await this.products.getIngredientLinks(batchId);
-    return Array.from(links as ArrayLike<{ batchId: string; quantity: bigint }>).map((link) => ({
-      batchId: String(link.batchId),
-      quantity: BigInt(link.quantity).toString(),
-    }));
+    return cachedDisplayRead(
+      `${this.chainId}:${this.addresses.product.toLowerCase()}:getIngredientLinks:${batchId.toLowerCase()}`,
+      async () => {
+        const links = await this.products.getIngredientLinks(batchId);
+        return Array.from(links as ArrayLike<{ batchId: string; quantity: bigint }>).map(
+          (link) => ({
+            batchId: String(link.batchId),
+            quantity: BigInt(link.quantity).toString(),
+          }),
+        );
+      },
+    );
   }
 
   async isTransferable(batchId: string) {

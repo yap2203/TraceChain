@@ -78,27 +78,8 @@ export {
   findManufacturerIssuerDid,
 } from './did/manufacturer-issuer-did.service.js';
 export {
-  PRODUCT_SD_JWT_VCT,
   PRODUCT_SELECTIVE_CLAIMS,
   productQualitySchema,
   PRODUCT_QUALITY_MAX_BYTES,
-  issueProductSdJwt,
-  presentProductSdJwt,
-  verifyIssuedProductSdJwt,
-  verifyProductSdJwtPresentation,
-} from './credentials/product-sd-jwt.js';
-export type {
-  ProductCredentialClaims,
-  DisclosedProductClaims,
-} from './credentials/product-sd-jwt.js';
-export {
-  INGREDIENT_ORDER_SD_JWT_VCT,
-  INGREDIENT_ORDER_SELECTIVE_CLAIMS,
-  issueIngredientOrderSdJwt,
-  verifyIssuedIngredientOrderSdJwt,
-} from './credentials/ingredient-order-sd-jwt.js';
-export type {
-  IngredientOrderCredentialClaims,
-  DisclosedIngredientOrderClaims,
-} from './credentials/ingredient-order-sd-jwt.js';
+} from './credentials/product-details.js';
 export * from './credentials/batch-sd-jwt.js';

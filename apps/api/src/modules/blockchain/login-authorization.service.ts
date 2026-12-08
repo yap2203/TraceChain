@@ -112,7 +112,33 @@ export class GatewayLoginAuthorizationResolver implements LoginAuthorizationReso
         role,
         status: 'AUTHORIZED',
       };
-    } catch {
+    } catch (error) {
+      if (process.env.NODE_ENV !== 'test') {
+        const details = error as {
+          code?: unknown;
+          shortMessage?: unknown;
+          error?: { code?: unknown; message?: unknown };
+          info?: { error?: { code?: unknown; message?: unknown } };
+        };
+        const sanitize = (value: unknown) => {
+          if (typeof value !== 'string') return undefined;
+          const clean = value
+            .replace(/https?:\/\/\S+/gi, '[url]')
+            .replace(/0x[0-9a-fA-F]{16,}/g, '[hex]')
+            .trim();
+          if (!clean) return undefined;
+          return clean.length > 160 ? `${clean.slice(0, 157)}...` : clean;
+        };
+        console.error('[auth] On-chain authorization unavailable', {
+          name: error instanceof Error ? error.name : typeof error,
+          code: details?.code,
+          shortMessage: sanitize(
+            details?.shortMessage ?? (error instanceof Error ? error.message : undefined),
+          ),
+          rpcCode: details?.error?.code ?? details?.info?.error?.code,
+          rpcMessage: sanitize(details?.error?.message ?? details?.info?.error?.message),
+        });
+      }
       return { checkedAt, status: 'UNAVAILABLE' };
     }
   }

@@ -3,6 +3,7 @@ import { ZodError } from 'zod';
 
 import { AuthError } from '../auth/auth.service.js';
 import { ingredientBatchRequestSchema } from './ingredient-batch.schema.js';
+import { JsonCacheCorruptionError, JsonCacheStorageError } from '../storage/json-cache.js';
 import { IngredientBatchApiError, IngredientBatchService } from './ingredient-batch.service.js';
 
 export class IngredientBatchController {
@@ -22,7 +23,17 @@ export class IngredientBatchController {
 
   list = async (request: Request, response: Response, next: NextFunction) => {
     try {
-      response.json(await this.service.list(this.session(request)));
+      const page = request.query.page !== undefined ? Number(request.query.page) : undefined;
+      const pageSize =
+        request.query.pageSize !== undefined ? Number(request.query.pageSize) : undefined;
+      const refresh = request.query.refresh === '1' || request.query.refresh === 'true';
+      response.json(
+        await this.service.list(this.session(request), {
+          ...(Number.isSafeInteger(page) && page! >= 1 ? { page } : {}),
+          ...(Number.isSafeInteger(pageSize) && pageSize! >= 1 ? { pageSize } : {}),
+          ...(refresh ? { refresh: true } : {}),
+        }),
+      );
     } catch (error) {
       this.handle(error, response, next);
     }
@@ -65,6 +76,18 @@ export class IngredientBatchController {
     if (error instanceof ZodError) {
       response.status(400).json({
         error: { code: 'INVALID_REQUEST', message: error.issues[0]?.message ?? 'Invalid request.' },
+      });
+      return;
+    }
+    if (error instanceof JsonCacheCorruptionError || error instanceof JsonCacheStorageError) {
+      response.status(503).json({
+        error: {
+          code: error.code,
+          message:
+            error instanceof JsonCacheCorruptionError
+              ? 'The ingredient workflow cache is corrupted; its backup is preserved. Contact the administrator before retrying.'
+              : 'Ingredient workflow storage is unavailable. Retry later or contact the administrator.',
+        },
       });
       return;
     }

@@ -17,6 +17,10 @@ const requestSchema = z
     presenter: text,
     verifier: text,
     productBatchId: text,
+    processOrderId: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{64}$/)
+      .optional(),
     ecosystemId: text,
     purpose: text,
     requiredClaims: z.array(text).max(20),

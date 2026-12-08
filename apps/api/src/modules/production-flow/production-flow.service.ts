@@ -1,4 +1,7 @@
 import { isRpcUnavailableError } from '../blockchain/rpc-provider.js';
+import { withDisplayReadScope } from '../blockchain/display-read-cache.js';
+import { JsonCacheCorruptionError, JsonCacheStorageError } from '../storage/json-cache.js';
+import { ProductionFlowPersistenceError } from './production-flow.repository.js';
 import {
   parseProductRequest,
   PRODUCT_PROOF_KIND,
@@ -179,6 +182,13 @@ const untrustedCompanyProof = () =>
     409,
   );
 
+async function mapTwoAtATime<T, R>(items: T[], read: (item: T) => Promise<R>): Promise<R[]> {
+  const result: R[] = [];
+  for (let start = 0; start < items.length; start += 2)
+    result.push(...(await Promise.all(items.slice(start, start + 2).map(read))));
+  return result;
+}
+
 export class ProductionFlowService {
   private batchRuntime?: BatchRuntime;
   configureBatchRuntime(runtime: BatchRuntime) {
@@ -334,7 +344,9 @@ export class ProductionFlowService {
       claimsHash: id(canonical(context.requiredClaims)),
       dueAt: context.expiresAt,
       requestCid: stored.cid,
-      requestPayload: stored.payload,
+      ...(this.dependencies.contentStore.retrieveAndDecrypt
+        ? {}
+        : { requestPayload: stored.payload }),
       identityProof: proof,
     };
     // Without a registry there is no chain copy to rebuild from, so this is the only record.
@@ -459,6 +471,11 @@ export class ProductionFlowService {
         ),
       );
     }
+    if (
+      this.dependencies.gateway.companyCredential &&
+      this.dependencies.contentStore.retrieveAndDecrypt
+    )
+      throw this.recordMismatch('The Company Role Credential has no on-chain content reference.');
     const records = await this.dependencies.companyRoleRepository?.list().catch(() => {
       throw new ProductionFlowApiError(
         'IDENTITY_SOURCE_UNAVAILABLE',
@@ -477,7 +494,11 @@ export class ProductionFlowService {
       );
     return companyRoleCredentialSchema.parse(
       JSON.parse(
-        await this.dependencies.contentStore.decrypt(record.encryptedPayload).catch(() => {
+        await (
+          record.encryptedPayload
+            ? this.dependencies.contentStore.decrypt(record.encryptedPayload)
+            : this.dependencies.contentStore.retrieveAndDecrypt!(record.encryptedCredentialCid)
+        ).catch(() => {
           throw new ProductionFlowApiError(
             'IDENTITY_SOURCE_UNAVAILABLE',
             'The source credential could not be retrieved or decrypted.',
@@ -536,7 +557,7 @@ export class ProductionFlowService {
     const unavailable: Reference[] = [];
     const retryable: Reference[] = [];
     const result = { records, products, unavailable, retryable };
-    if (!this.dependencies.companyReferences) return result;
+    if (!this.dependencies.companyReferences) return undefined;
     const session = await this.dependencies.authService.requireSession(sessionId);
     const references = this.sharedCompanyReferences()!;
     const ids = await references.list(session.address);
@@ -745,7 +766,7 @@ export class ProductionFlowService {
     const batch = await this.dependencies.gateway.getIngredient(batchId);
     if (!batch) return undefined;
     const credential = await this.dependencies.gateway.getCredential(batch.credentialId);
-    if (!credential?.encryptedCid) return this.dependencies.ingredientRepository.find(batchId);
+    if (!credential?.encryptedCid) return undefined;
     let payload, serialized;
     try {
       payload = await this.dependencies.contentStore.retrieveEnvelope(credential.encryptedCid);
@@ -809,10 +830,10 @@ export class ProductionFlowService {
       CompanyRole.MANUFACTURER,
       purpose === 'production' ? 'REGISTER_PRODUCT' : 'REQUEST_EVIDENCE',
     );
-    const now = this.nowSeconds();
-    const records = await this.safeGateway(() => this.dependencies.gateway.listIngredients());
-    const batches = await Promise.all(
-      records.map(async (batch) => {
+    return withDisplayReadScope(async () => {
+      const now = this.nowSeconds();
+      const records = await this.safeGateway(() => this.dependencies.gateway.listIngredients());
+      const batches = await mapBounded(records, 8, async (batch) => {
         const credential = await this.safeGateway(() =>
           this.dependencies.gateway.getCredential(batch.credentialId),
         );
@@ -846,19 +867,86 @@ export class ProductionFlowService {
           supplier: batch.supplier,
           unit: /^0x[0-9a-f]{64}$/i.test(batch.unit) ? decodeBytes32String(batch.unit) : batch.unit,
         };
-      }),
-    );
-    const activeBatches = batches.filter((batch) => batch !== null);
-    const names = await this.identityNames(activeBatches.map((batch) => batch.supplier));
-    return {
-      batches: activeBatches.map((batch) => ({
-        ...batch,
-        supplierName: names.get(batch.supplier.toLowerCase()),
-      })),
-    };
+      });
+      const activeBatches = batches.filter((batch) => batch !== null);
+      const names = await this.identityNames(activeBatches.map((batch) => batch.supplier));
+      return {
+        batches: activeBatches.map((batch) => ({
+          ...batch,
+          supplierName: names.get(batch.supplier.toLowerCase()),
+        })),
+      };
+    });
   }
 
-  async listEvidence(sessionId?: string) {
+  private async hydrateEvidenceRequests(requestIds: string[], address: string) {
+    const relevant = (
+      await mapBounded(requestIds, 8, async (requestId) => {
+        try {
+          return await this.requireWorkflow(requestId, address);
+        } catch (error) {
+          if (
+            error instanceof ProductionFlowApiError &&
+            ['REQUEST_NOT_FOUND', 'ON_CHAIN_RECORD_MISMATCH'].includes(error.code)
+          )
+            return undefined;
+          throw error;
+        }
+      })
+    ).filter((record): record is EvidenceWorkflowRecord => Boolean(record));
+    const requests = await mapBounded(relevant, 8, async (record) => {
+      const chain = await this.safeGateway(() =>
+        this.dependencies.gateway.getEvidenceRequest(record.requestId),
+      );
+      if (
+        !chain ||
+        (!sameAddress(address, chain.requester) && !sameAddress(address, chain.supplier))
+      )
+        return null;
+      try {
+        this.assertRequestMatches(chain, record);
+      } catch {
+        return null;
+      }
+      let context: { productBatchId?: string; requesterRole?: CompanyRole } = {};
+      try {
+        const stored = JSON.parse(await this.requestContent(record)) as typeof context;
+        context = {
+          ...(typeof stored.productBatchId === 'string'
+            ? { productBatchId: stored.productBatchId }
+            : {}),
+          ...(stored.requesterRole ? { requesterRole: stored.requesterRole } : {}),
+        };
+      } catch {
+        // Legacy requests do not carry requester/product context.
+      }
+      return chain
+        ? {
+            ...chain,
+            ...context,
+            requestId: record.requestId,
+            verification: record.response?.verification ?? { state: 'NOT_VERIFIED' as const },
+            accepted:
+              chain.status === 3 &&
+              (await this.safeGateway(() =>
+                this.dependencies.gateway.getAccepted(record.batchId, record.requester),
+              )),
+          }
+        : null;
+    });
+    const visibleRequests = requests.filter((request) => request !== null);
+    const names = await this.identityNames(
+      visibleRequests.flatMap((request) => [request.requester, request.supplier]),
+    );
+    return visibleRequests.map((request) => ({
+      ...request,
+      manufacturerName: names.get(request.requester.toLowerCase()),
+      requesterName: names.get(request.requester.toLowerCase()),
+      supplierName: names.get(request.supplier.toLowerCase()),
+    }));
+  }
+
+  async listEvidence(sessionId?: string, options?: { page?: number; pageSize?: number }) {
     const session = await this.requireEitherRole(sessionId);
     const role =
       session.onChainAuthorization!.role === CompanyRole.SUPPLIER
@@ -869,98 +957,40 @@ export class ProductionFlowService {
     const requestIds = await this.safeGateway(() =>
       this.dependencies.gateway.listEvidenceRequestIds(session.address, role),
     );
-    const relevant = (
-      await Promise.all(
-        requestIds.map(async (requestId) => {
-          try {
-            return await this.requireWorkflow(requestId, session.address);
-          } catch (error) {
-            if (
-              error instanceof ProductionFlowApiError &&
-              ['REQUEST_NOT_FOUND', 'ON_CHAIN_RECORD_MISMATCH'].includes(error.code)
-            )
-              return undefined;
-            throw error;
-          }
-        }),
-      )
-    ).filter((record): record is EvidenceWorkflowRecord => Boolean(record));
-    const requests = await Promise.all(
-      relevant.map(async (record) => {
-        const chain = await this.safeGateway(() =>
-          this.dependencies.gateway.getEvidenceRequest(record.requestId),
-        );
-        if (
-          !chain ||
-          (!sameAddress(session.address, chain.requester) &&
-            !sameAddress(session.address, chain.supplier))
-        )
-          return null;
-        try {
-          this.assertRequestMatches(chain, record);
-        } catch {
-          return null;
-        }
-        let context: { productBatchId?: string; requesterRole?: CompanyRole } = {};
-        try {
-          const stored = JSON.parse(await this.requestContent(record)) as typeof context;
-          context = {
-            ...(typeof stored.productBatchId === 'string'
-              ? { productBatchId: stored.productBatchId }
-              : {}),
-            ...(stored.requesterRole ? { requesterRole: stored.requesterRole } : {}),
-          };
-        } catch {
-          // Legacy requests do not carry requester/product context.
-        }
-        return chain
-          ? {
-              ...chain,
-              ...context,
-              requestId: record.requestId,
-              verification: record.response?.verification ?? { state: 'NOT_VERIFIED' as const },
-              accepted:
-                chain.status === 3 &&
-                (await this.safeGateway(() =>
-                  this.dependencies.gateway.getAccepted(record.batchId, record.requester),
-                )),
-            }
-          : null;
-      }),
-    );
-    const visibleRequests = requests.filter((request) => request !== null);
-    const names = await this.identityNames(
-      visibleRequests.flatMap((request) => [request.requester, request.supplier]),
-    );
+    if (options?.page !== undefined || options?.pageSize !== undefined) {
+      const page = Math.max(1, Math.floor(options.page ?? 1));
+      const pageSize = Math.min(100, Math.max(1, Math.floor(options.pageSize ?? 25)));
+      const slicedIds = requestIds.slice((page - 1) * pageSize, page * pageSize);
+      return {
+        requests: await this.hydrateEvidenceRequests(slicedIds, session.address),
+        pagination: { page, pageSize, total: requestIds.length },
+      };
+    }
     return {
-      requests: visibleRequests.map((request) => ({
-        ...request,
-        manufacturerName: names.get(request.requester.toLowerCase()),
-        requesterName: names.get(request.requester.toLowerCase()),
-        supplierName: names.get(request.supplier.toLowerCase()),
-      })),
+      requests: await this.hydrateEvidenceRequests(requestIds, session.address),
     };
   }
 
   async listRetailerEvidenceOptions(sessionId?: string) {
     const session = await this.requireRole(sessionId, CompanyRole.RETAILER, 'REQUEST_EVIDENCE');
-    const productIds = await this.safeGateway(() =>
-      this.dependencies.gateway.listReceivedProductBatchIds(session.address),
-    );
-    const proposedIds =
-      (await this.dependencies.gateway.listProposedProductBatchIds?.(session.address)) ?? [];
-    const nested = await Promise.all(
-      [...new Set([...productIds, ...proposedIds])].map(async (productBatchId) => {
-        const product = await this.safeGateway(() =>
-          this.dependencies.gateway.getProduct(productBatchId),
-        );
-        if (!product || product.status !== 1 || product.expiresAt <= this.nowSeconds()) return [];
-        const links = await this.safeGateway(() =>
-          this.dependencies.gateway.getProductLinks(productBatchId),
-        );
-        const productPresentation = await this.productPresentation(productBatchId);
-        return Promise.all(
-          links.map(async (link) => {
+    return withDisplayReadScope(async () => {
+      const productIds = await this.safeGateway(() =>
+        this.dependencies.gateway.listReceivedProductBatchIds(session.address),
+      );
+      const proposedIds =
+        (await this.dependencies.gateway.listProposedProductBatchIds?.(session.address)) ?? [];
+      const nested = await mapTwoAtATime(
+        [...new Set([...productIds, ...proposedIds])],
+        async (productBatchId) => {
+          const product = await this.safeGateway(() =>
+            this.dependencies.gateway.getProduct(productBatchId),
+          );
+          if (!product || product.status !== 1 || product.expiresAt <= this.nowSeconds()) return [];
+          const links = await this.safeGateway(() =>
+            this.dependencies.gateway.getProductLinks(productBatchId),
+          );
+          const productPresentation = await this.productPresentation(productBatchId);
+          return mapTwoAtATime(links, async (link) => {
             const ingredient = await this.safeGateway(() =>
               this.dependencies.gateway.getIngredient(link.batchId),
             );
@@ -980,20 +1010,20 @@ export class ProductionFlowService {
                   supplier: ingredient.supplier,
                 }
               : null;
-          }),
-        );
-      }),
-    );
-    const options = nested
-      .flat()
-      .filter((option): option is NonNullable<typeof option> => Boolean(option));
-    const names = await this.identityNames(options.map((option) => option.supplier));
-    return {
-      options: options.map((option) => ({
-        ...option,
-        supplierName: names.get(option.supplier.toLowerCase()),
-      })),
-    };
+          });
+        },
+      );
+      const options = nested
+        .flat()
+        .filter((option): option is NonNullable<typeof option> => Boolean(option));
+      const names = await this.identityNames(options.map((option) => option.supplier));
+      return {
+        options: options.map((option) => ({
+          ...option,
+          supplierName: names.get(option.supplier.toLowerCase()),
+        })),
+      };
+    });
   }
 
   async getEvidenceDetails(sessionId: string | undefined, requestId: string) {
@@ -1028,7 +1058,9 @@ export class ProductionFlowService {
           supplierSource = { credentialFormat: 'SD_JWT_VC' };
         else {
           const stored = JSON.parse(
-            await this.dependencies.contentStore.decrypt(source.encryptedPayload),
+            source.encryptedPayload
+              ? await this.dependencies.contentStore.decrypt(source.encryptedPayload)
+              : await this.dependencies.contentStore.retrieveAndDecrypt!(source.encryptedCid),
           );
           supplierSource = {
             credentialFormat: 'JWT_VC',
@@ -1285,10 +1317,37 @@ export class ProductionFlowService {
           409,
         );
     }
-    const existing = await this.dependencies.repository.findEvidenceByOperation(
-      input.operationId,
-      session.address,
+    const remoteWorkflow = Boolean(
+      this.dependencies.walletCompanyExchange && this.dependencies.contentStore.retrieveAndDecrypt,
     );
+    const requestId = id(`${input.operationId}:${session.address}`);
+    const confirmed = remoteWorkflow
+      ? await this.safeGateway(() => this.dependencies.gateway.getEvidenceRequest(requestId))
+      : undefined;
+    if (confirmed) {
+      const workflow = await this.requireWorkflow(requestId, session.address);
+      if (
+        workflow.batchId.toLowerCase() !== input.batchId.toLowerCase() ||
+        workflow.dueAt !== dueAt
+      )
+        throw new ProductionFlowApiError(
+          'DUPLICATE_OPERATION',
+          'This operation ID is already bound to a different evidence request.',
+          409,
+        );
+      return {
+        actorWallet: session.address,
+        requestId,
+        state: 'COMPLETE' as const,
+        status: confirmed.status,
+      };
+    }
+    const existing = remoteWorkflow
+      ? undefined
+      : await this.dependencies.repository.findEvidenceByOperation(
+          input.operationId,
+          session.address,
+        );
     let workflow = existing;
     if (workflow) {
       if (workflow.batchId.toLowerCase() !== input.batchId.toLowerCase()) {
@@ -1302,9 +1361,11 @@ export class ProductionFlowService {
       workflow = await this.createEvidenceWorkflow(session, input, batch.supplier, dueAt);
     }
 
-    const chain = await this.safeGateway(() =>
-      this.dependencies.gateway.getEvidenceRequest(workflow!.requestId),
-    );
+    const chain = remoteWorkflow
+      ? undefined
+      : await this.safeGateway(() =>
+          this.dependencies.gateway.getEvidenceRequest(workflow!.requestId),
+        );
     if (chain) {
       this.assertRequestMatches(chain, workflow);
       return {
@@ -1460,7 +1521,13 @@ export class ProductionFlowService {
         404,
       );
     const credential = companyRoleCredentialSchema.parse(
-      JSON.parse(await this.dependencies.contentStore.decrypt(issuance.encryptedPayload)),
+      JSON.parse(
+        issuance.encryptedPayload
+          ? await this.dependencies.contentStore.decrypt(issuance.encryptedPayload)
+          : await this.dependencies.contentStore.retrieveAndDecrypt!(
+              issuance.encryptedCredentialCid,
+            ),
+      ),
     );
     if (proof.selectiveDisclosure) {
       const agent = await this.dependencies.agentProvider();
@@ -1613,7 +1680,9 @@ export class ProductionFlowService {
     workflow.identityProof = {
       ...workflow.identityProof!,
       presentationCid: stored.cid,
-      presentationPayload: stored.payload,
+      ...(this.dependencies.contentStore.retrieveAndDecrypt
+        ? {}
+        : { presentationPayload: stored.payload }),
       status: 'PRESENTED',
     };
     await this.dependencies.repository.saveEvidence(workflow);
@@ -1951,7 +2020,9 @@ export class ProductionFlowService {
     ) {
       const request = JSON.parse(await this.requestContent(workflow));
       const envelope = JSON.parse(
-        await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload),
+        ingredient.encryptedPayload
+          ? await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload)
+          : await this.dependencies.contentStore.retrieveAndDecrypt!(ingredient.encryptedCid),
       );
       return {
         actorWallet: session.address,
@@ -1987,7 +2058,9 @@ export class ProductionFlowService {
         reason?: string;
       };
       const envelope = JSON.parse(
-        await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload),
+        ingredient.encryptedPayload
+          ? await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload)
+          : await this.dependencies.contentStore.retrieveAndDecrypt!(ingredient.encryptedCid),
       ) as { sdJwt?: string };
       if (!request.challenge || !envelope.sdJwt || !ingredient.holderDid)
         throw this.recordMismatch('Selective presentation material is incomplete.');
@@ -2078,12 +2151,6 @@ export class ProductionFlowService {
         409,
       );
     }
-    if (workflow.response?.verification?.state !== 'PASSED')
-      throw new ProductionFlowApiError(
-        'EVIDENCE_VERIFICATION_REQUIRED',
-        'Verify the received evidence before making an acceptance decision.',
-        409,
-      );
     const credentialId = await this.verifyPersistedPresentation(workflow, chain);
     return {
       actorWallet: session.address,
@@ -2129,17 +2196,7 @@ export class ProductionFlowService {
       return [];
     }) as { id: string; sha256: string; cid: string; entryId?: string }[];
     const allowed = documents.find((file) => file.id === documentId);
-    const file = await this.dependencies.ingredientRepository.findAttachment?.(documentId);
-    if (
-      !allowed ||
-      !allowed.entryId ||
-      !allowed.cid ||
-      (file &&
-        (file.supplierWallet.toLowerCase() !== workflow.supplier.toLowerCase() ||
-          file.sha256 !== allowed.sha256 ||
-          file.cid !== allowed.cid ||
-          file.certificationId !== allowed.entryId))
-    )
+    if (!allowed || !allowed.entryId || !allowed.cid)
       throw new ProductionFlowApiError(
         'DOCUMENT_ACCESS_DENIED',
         'This document was not shared in this exact presentation.',
@@ -2148,9 +2205,7 @@ export class ProductionFlowService {
     let value;
     try {
       value = JSON.parse(
-        file
-          ? await this.dependencies.contentStore.decrypt(file.payload)
-          : await this.retrieveEncrypted(allowed.cid, 'SHARED_CERTIFICATION_DOCUMENT'),
+        await this.retrieveEncrypted(allowed.cid, 'SHARED_CERTIFICATION_DOCUMENT'),
       );
     } catch (error) {
       throw new ProductionFlowApiError(
@@ -2194,18 +2249,20 @@ export class ProductionFlowService {
       );
     const credentialId = await this.verifyPersistedPresentation(workflow, chain);
     const verifiedAt = this.clock().toISOString();
-    // Start from the stored copy so fields that reads ignore are not deleted.
-    const stored = await this.dependencies.repository.findEvidence(requestId).catch((error) => {
-      if (!this.dependencies.contentStore.retrieveAndDecrypt) throw error;
-      return undefined;
-    });
-    await this.dependencies.repository.saveEvidence({
-      ...(stored ?? workflow),
-      response: {
-        ...workflow.response!,
-        verification: { state: 'PASSED', verifiedAt },
-      },
-    });
+    if (!this.dependencies.walletCompanyExchange) {
+      // Keep the old workflow's review state without replacing unrelated fields.
+      const stored = await this.dependencies.repository.findEvidence(requestId).catch((error) => {
+        if (!this.dependencies.contentStore.retrieveAndDecrypt) throw error;
+        return undefined;
+      });
+      await this.dependencies.repository.saveEvidence({
+        ...(stored ?? workflow),
+        response: {
+          ...workflow.response!,
+          verification: { state: 'PASSED', verifiedAt },
+        },
+      });
+    }
     return {
       credentialId,
       requestId,
@@ -2475,26 +2532,24 @@ export class ProductionFlowService {
       this.dependencies.gateway.listReceivedProductBatchIds(session.address),
     );
     const products = (
-      await Promise.all(
-        batchIds.map(async (productBatchId) => {
-          const [inventory, product] = await Promise.all([
-            this.safeGateway(() =>
-              this.dependencies.gateway.getInventory(productBatchId, session.address),
-            ),
-            this.safeGateway(() => this.dependencies.gateway.getProduct(productBatchId)),
-          ]);
-          if (!product || BigInt(inventory.available) <= 0n) return null;
-          const presentation = await this.productPresentation(productBatchId);
-          return {
-            availableQuantity: inventory.available,
-            productBatchId,
-            productName: presentation?.productName,
-            productReference: presentation?.batchReference,
-            reservedQuantity: inventory.reserved,
-            unit: product.unit,
-          };
-        }),
-      )
+      await mapBounded(batchIds, 8, async (productBatchId) => {
+        const [inventory, product] = await Promise.all([
+          this.safeGateway(() =>
+            this.dependencies.gateway.getInventory(productBatchId, session.address),
+          ),
+          this.safeGateway(() => this.dependencies.gateway.getProduct(productBatchId)),
+        ]);
+        if (!product || BigInt(inventory.available) <= 0n) return null;
+        const presentation = await this.productPresentation(productBatchId);
+        return {
+          availableQuantity: inventory.available,
+          productBatchId,
+          productName: presentation?.productName,
+          productReference: presentation?.batchReference,
+          reservedQuantity: inventory.reserved,
+          unit: product.unit,
+        };
+      })
     ).filter((product) => product !== null);
     return { products };
   }
@@ -2523,282 +2578,13 @@ export class ProductionFlowService {
     );
   }
 
-  async prepareTransfer(sessionId: string | undefined, input: TransferRequestInput) {
-    const session = await this.requireRole(
-      sessionId,
-      CompanyRole.MANUFACTURER,
-      'INITIATE_TRANSFER',
-    );
-    const recipient = getAddress(input.recipient);
-    if (!(await this.safeGateway(() => this.dependencies.gateway.isRoleAuthorized(recipient, 4)))) {
-      throw new ProductionFlowApiError(
-        'INVALID_DISTRIBUTOR',
-        'The recipient is not an active Distributor.',
-        409,
-      );
-    }
-    const product = await this.safeGateway(() =>
-      this.dependencies.gateway.getProduct(input.productBatchId),
-    );
-    if (!product || product.status !== 1 || !sameAddress(product.manufacturer, session.address)) {
-      throw new ProductionFlowApiError(
-        'PRODUCT_NOT_TRANSFERABLE',
-        'This wallet cannot transfer the selected product.',
-        409,
-      );
-    }
-    if (
-      !(await this.safeGateway(() =>
-        this.dependencies.gateway.isTransferable(input.productBatchId),
-      ))
-    ) {
-      throw new ProductionFlowApiError(
-        'PRODUCT_NOT_TRANSFERABLE',
-        'The selected product is not transferable.',
-        409,
-      );
-    }
-    const inventory = await this.safeGateway(() =>
-      this.dependencies.gateway.getInventory(input.productBatchId, session.address),
-    );
-    await this.batchRuntime?.ready('product', input.productBatchId, product.manufacturer, true);
-    const available = inventory.initialized
-      ? BigInt(inventory.available)
-      : BigInt(product.totalQuantity);
-    if (BigInt(input.quantity) > available) {
-      throw new ProductionFlowApiError(
-        'INSUFFICIENT_INVENTORY',
-        'The Manufacturer inventory is insufficient.',
-        409,
-      );
-    }
-    const expectedAt = Math.floor(input.expectedAt.getTime() / 1_000);
-    if (expectedAt < this.nowSeconds())
-      throw new ProductionFlowApiError(
-        'INVALID_EXPECTED_AT',
-        'Expected arrival cannot be in the past.',
-        400,
-      );
-    const transferId = id(`${input.shipmentReference}:${session.address}:${recipient}`);
-    const shipment = canonical({
-      expectedAt,
-      productBatchId: input.productBatchId,
-      quantity: input.quantity,
-      recipient,
-      shipmentReference: input.shipmentReference,
-    });
-    const shipmentHash = sha256(shipment);
-    let workflow = await this.dependencies.repository.findPrivate('transfers', transferId);
-    const existing = await this.safeGateway(() =>
-      this.dependencies.gateway.getTransfer(transferId),
-    );
-    if (existing) {
-      if (
-        !workflow ||
-        existing.status !== 1 ||
-        !sameAddress(existing.sender, session.address) ||
-        !sameAddress(existing.recipient, recipient) ||
-        existing.productBatchId.toLowerCase() !== input.productBatchId.toLowerCase() ||
-        existing.quantity !== input.quantity ||
-        existing.expectedAt !== expectedAt ||
-        existing.shipmentHash.toLowerCase() !== shipmentHash.toLowerCase() ||
-        existing.shipmentCid !== workflow.cid
-      )
-        throw this.recordMismatch('Transfer record mismatch.');
-      return {
-        actorWallet: session.address,
-        state: 'COMPLETE' as const,
-        status: existing.status,
-        transferId,
-      };
-    }
-    if (!workflow) {
-      const stored = await this.store(shipment, transferId);
-      workflow = {
-        cid: stored.cid,
-        contentHash: shipmentHash,
-        id: transferId,
-        owner: session.address,
-        payload: stored.payload,
-      };
-      await this.dependencies.repository.savePrivate('transfers', workflow);
-    } else if (
-      workflow.contentHash !== shipmentHash ||
-      !sameAddress(workflow.owner, session.address)
-    ) {
-      throw new ProductionFlowApiError(
-        'TRANSFER_WORKFLOW_CONFLICT',
-        'This shipment reference is already in use.',
-        409,
-      );
-    }
-    return {
-      actorWallet: session.address,
-      state: 'TRANSACTION_REQUIRED' as const,
-      transferId,
-      transaction: this.dependencies.gateway.prepareTransfer({
-        expectedAt,
-        productBatchId: input.productBatchId,
-        quantity: input.quantity,
-        recipient,
-        shipmentCid: workflow.cid,
-        shipmentHash,
-        transferId,
-      }),
-    };
-  }
-
-  async prepareDistributorTransfer(
-    sessionId: string | undefined,
-    input: DistributorTransferRequestInput,
-  ) {
-    const session = await this.requireRole(sessionId, CompanyRole.DISTRIBUTOR, 'INITIATE_TRANSFER');
-    const recipient = getAddress(input.recipient);
-    const retailerWallets = await this.safeGateway(() =>
-      this.dependencies.gateway.listActiveRetailers(),
-    );
-    const identity = this.dependencies.stakeholderDirectory
-      ? (await this.dependencies.stakeholderDirectory.resolveMany([recipient]))[0]
-      : undefined;
-    if (
-      !retailerWallets.some((wallet) => sameAddress(wallet, recipient)) ||
-      identity?.role !== CompanyRole.RETAILER ||
-      !(await this.safeGateway(() => this.dependencies.gateway.isRoleAuthorized(recipient, 5))) ||
-      !(await this.safeGateway(() =>
-        this.dependencies.gateway.hasPermission(recipient, 'RECEIVE_TRANSFER'),
-      ))
-    ) {
-      throw new ProductionFlowApiError(
-        'INVALID_RETAILER',
-        'The recipient is not an active Retailer authorized to receive transfers.',
-        409,
-      );
-    }
-    const product = await this.safeGateway(() =>
-      this.dependencies.gateway.getProduct(input.productBatchId),
-    );
-    if (
-      !product ||
-      product.status !== 1 ||
-      !(await this.safeGateway(() =>
-        this.dependencies.gateway.isTransferable(input.productBatchId),
-      ))
-    ) {
-      throw new ProductionFlowApiError(
-        'PRODUCT_NOT_TRANSFERABLE',
-        'The selected product is not transferable.',
-        409,
-      );
-    }
-    await this.batchRuntime?.ready('product', input.productBatchId, product.manufacturer, true);
-    const expectedAt = Math.floor(input.expectedAt.getTime() / 1_000);
-    if (expectedAt < this.nowSeconds()) {
-      throw new ProductionFlowApiError(
-        'INVALID_EXPECTED_AT',
-        'Expected arrival cannot be in the past.',
-        400,
-      );
-    }
-    const transferId = id(`${input.operationId}:${session.address}`);
-    const shipment = canonical({
-      expectedAt,
-      handlingNotes: input.handlingNotes,
-      operationId: input.operationId,
-      productBatchId: input.productBatchId,
-      quantity: input.quantity,
-      recipient,
-      shipmentReference: input.shipmentReference,
-    });
-    const shipmentHash = sha256(shipment);
-    let workflow = await this.dependencies.repository.findPrivate('transfers', transferId);
-    const existing = await this.safeGateway(() =>
-      this.dependencies.gateway.getTransfer(transferId),
-    );
-    if (existing) {
-      if (
-        !workflow ||
-        existing.status !== 1 ||
-        !sameAddress(existing.sender, session.address) ||
-        !sameAddress(existing.recipient, recipient) ||
-        existing.productBatchId.toLowerCase() !== input.productBatchId.toLowerCase() ||
-        existing.quantity !== input.quantity ||
-        existing.expectedAt !== expectedAt ||
-        existing.shipmentHash.toLowerCase() !== shipmentHash.toLowerCase() ||
-        existing.shipmentCid !== workflow.cid
-      ) {
-        throw this.recordMismatch('Distributor transfer record mismatch.');
-      }
-      return {
-        actorWallet: session.address,
-        state: 'COMPLETE' as const,
-        status: existing.status,
-        transferId,
-      };
-    }
-    const inventory = await this.safeGateway(() =>
-      this.dependencies.gateway.getInventory(input.productBatchId, session.address),
-    );
-    if (!inventory.initialized || BigInt(input.quantity) > BigInt(inventory.available)) {
-      throw new ProductionFlowApiError(
-        'INSUFFICIENT_INVENTORY',
-        'The Distributor inventory is insufficient.',
-        409,
-      );
-    }
-    if (!workflow) {
-      const stored = await this.store(shipment, transferId);
-      workflow = {
-        cid: stored.cid,
-        contentHash: shipmentHash,
-        id: transferId,
-        owner: session.address,
-        payload: stored.payload,
-      };
-      await this.dependencies.repository.savePrivate('transfers', workflow);
-    } else if (
-      workflow.contentHash !== shipmentHash ||
-      !sameAddress(workflow.owner, session.address)
-    ) {
-      throw new ProductionFlowApiError(
-        'TRANSFER_WORKFLOW_CONFLICT',
-        'This transfer operation is already bound to different details.',
-        409,
-      );
-    }
-    return {
-      actorWallet: session.address,
-      state: 'TRANSACTION_REQUIRED' as const,
-      transferId,
-      transaction: this.dependencies.gateway.prepareTransfer({
-        expectedAt,
-        productBatchId: input.productBatchId,
-        quantity: input.quantity,
-        recipient,
-        shipmentCid: workflow.cid,
-        shipmentHash,
-        transferId,
-      }),
-    };
-  }
-
   private async productPresentation(productBatchId: string) {
     const chain = await this.safeGateway(() =>
       this.dependencies.gateway.getProduct(productBatchId),
     );
     if (!chain) return undefined;
-    const local = await this.dependencies.repository.findPrivate('products', productBatchId);
-    // A local record the chain does not confirm is stale and never read.
-    const workflow =
-      local &&
-      local.contentHash.toLowerCase() === chain.metadataHash.toLowerCase() &&
-      local.cid === chain.publicCid
-        ? local
-        : undefined;
     try {
-      if (!workflow && !this.dependencies.contentStore.retrieveAndDecrypt) return undefined;
-      const serialized = workflow
-        ? await this.dependencies.contentStore.decrypt(workflow.payload)
-        : await this.retrieveEncrypted(chain.publicCid, 'PRODUCT_METADATA');
+      const serialized = await this.retrieveEncrypted(chain.publicCid, 'PRODUCT_METADATA');
       if (sha256(serialized).toLowerCase() !== chain.metadataHash.toLowerCase())
         throw this.recordMismatch(
           'The encrypted product metadata does not match the blockchain hash.',
@@ -2824,24 +2610,10 @@ export class ProductionFlowService {
     }
   }
 
-  /** A local record the chain does not confirm is stale and never read. */
-  private async confirmedLocalIngredient(batchId: string, chain: ChainIngredientBatch) {
-    const local = await this.dependencies.ingredientRepository.find(batchId);
-    return local &&
-      local.metadataHash.toLowerCase() === chain.metadataHash.toLowerCase() &&
-      local.encryptedCid === chain.encryptedCid
-      ? local
-      : undefined;
-  }
-
   private async ingredientPresentation(batchId: string, chain: ChainIngredientBatch | null) {
     if (!chain) return undefined;
-    const workflow = await this.confirmedLocalIngredient(batchId, chain);
     try {
-      if (!workflow && !this.dependencies.contentStore.retrieveAndDecrypt) return undefined;
-      const serialized = workflow
-        ? await this.dependencies.contentStore.decrypt(workflow.encryptedPayload)
-        : await this.retrieveEncrypted(chain.encryptedCid, 'INGREDIENT_METADATA');
+      const serialized = await this.retrieveEncrypted(chain.encryptedCid, 'INGREDIENT_METADATA');
       const parsed = JSON.parse(serialized) as { metadata?: Record<string, unknown> };
       const metadata = parsed.metadata ?? {};
       const contentHash = chain.metadataHash;
@@ -2932,11 +2704,16 @@ export class ProductionFlowService {
       operationId: input.operationId,
       requestCid: stored.cid,
       requestId,
-      requestPayload: stored.payload,
+      ...(this.dependencies.contentStore.retrieveAndDecrypt
+        ? {}
+        : { requestPayload: stored.payload }),
       requester: session.address,
       supplier,
     };
-    await this.dependencies.repository.saveEvidence(record);
+    if (!(
+      this.dependencies.walletCompanyExchange && this.dependencies.contentStore.retrieveAndDecrypt
+    ))
+      await this.dependencies.repository.saveEvidence(record);
     return record;
   }
 
@@ -2955,7 +2732,9 @@ export class ProductionFlowService {
     }
     const agent = await this.dependencies.agentProvider();
     const envelope = JSON.parse(
-      await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload),
+      ingredient.encryptedPayload
+        ? await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload)
+        : await this.dependencies.contentStore.retrieveAndDecrypt!(ingredient.encryptedCid),
     ) as { credential?: unknown; sdJwt?: string };
     const request = JSON.parse(
       await this.requestContent(workflow),
@@ -3024,7 +2803,9 @@ export class ProductionFlowService {
         presentationCid: stored.cid,
         presentationExpiresAt,
         presentationHash,
-        presentationPayload: stored.payload,
+        ...(this.dependencies.contentStore.retrieveAndDecrypt
+          ? {}
+          : { presentationPayload: stored.payload }),
       };
     }
     const credential = ingredientCredentialSchema.parse(
@@ -3085,7 +2866,9 @@ export class ProductionFlowService {
       presentationCid: stored.cid,
       presentationHash: sha256(holderPresentation),
       presentationExpiresAt: wallet.proof.context.expiresAt,
-      presentationPayload: stored.payload,
+      ...(this.dependencies.contentStore.retrieveAndDecrypt
+        ? {}
+        : { presentationPayload: stored.payload }),
     };
   }
 
@@ -3153,7 +2936,9 @@ export class ProductionFlowService {
         requiredClaims?: string[];
       };
       const source = JSON.parse(
-        await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload),
+        ingredient.encryptedPayload
+          ? await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload)
+          : await this.dependencies.contentStore.retrieveAndDecrypt!(ingredient.encryptedCid),
       );
       if (
         !source.sdJwt ||
@@ -3192,7 +2977,9 @@ export class ProductionFlowService {
           'The selective presentation credential does not match the batch.',
         );
       const credentialEnvelope = JSON.parse(
-        await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload),
+        ingredient.encryptedPayload
+          ? await this.dependencies.contentStore.decrypt(ingredient.encryptedPayload)
+          : await this.dependencies.contentStore.retrieveAndDecrypt!(ingredient.encryptedCid),
       ) as { sdJwt?: string };
       if (!credentialEnvelope.sdJwt) throw this.recordMismatch('The SD-JWT credential is missing.');
       const credentialHash = `0x${createHash('sha256').update(credentialEnvelope.sdJwt).digest('hex')}`;
@@ -3594,7 +3381,8 @@ export class ProductionFlowService {
   }
 
   private async requestContent(workflow: EvidenceWorkflowRecord) {
-    const serialized = await (workflow.requestPayload
+    const serialized = await (!this.dependencies.contentStore.retrieveAndDecrypt &&
+    workflow.requestPayload
       ? this.dependencies.contentStore.decrypt(workflow.requestPayload)
       : this.retrieveEncrypted(workflow.requestCid, 'EVIDENCE_REQUEST'));
     if (!workflow.orderContext) {
@@ -3618,7 +3406,8 @@ export class ProductionFlowService {
         'No evidence response exists.',
         409,
       );
-    const serialized = await (workflow.response.presentationPayload
+    const serialized = await (!this.dependencies.contentStore.retrieveAndDecrypt &&
+    workflow.response.presentationPayload
       ? this.dependencies.contentStore.decrypt(workflow.response.presentationPayload)
       : this.retrieveEncrypted(workflow.response.presentationCid, 'EVIDENCE_RESPONSE'));
     if (sha256(serialized).toLowerCase() !== workflow.response.presentationHash.toLowerCase())
@@ -3745,12 +3534,10 @@ export class ProductionFlowService {
         503,
       );
     const ids = await references.list(session.address);
-    const rows = await Promise.all(
-      [...new Set(ids)].map(async (requestId) => ({
-        requestId,
-        reference: await references.get(requestId),
-      })),
-    );
+    const rows = await mapBounded([...new Set(ids)], 8, async (requestId) => ({
+      requestId,
+      reference: await references.get(requestId),
+    }));
     return rows.filter(
       (row) =>
         row.reference &&
@@ -3763,7 +3550,13 @@ export class ProductionFlowService {
     try {
       return await operation();
     } catch (error) {
-      if (error instanceof ProductionFlowApiError) throw error;
+      if (
+        error instanceof ProductionFlowApiError ||
+        error instanceof ProductionFlowPersistenceError ||
+        error instanceof JsonCacheCorruptionError ||
+        error instanceof JsonCacheStorageError
+      )
+        throw error;
       throw new ProductionFlowApiError(
         'BLOCKCHAIN_UNAVAILABLE',
         'The blockchain service is unavailable.',
@@ -4297,3 +4090,22 @@ function unmetIngredientClaims(payload: Record<string, unknown>, required: strin
     .map((claim) => `${ingredientClaimLabel(claim)} is required.`);
 }
 import type { BatchRuntime } from '../order-credentials/batch-runtime.js';
+
+async function mapBounded<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return [];
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        results[index] = await worker(items[index]!);
+      }
+    }),
+  );
+  return results;
+}

@@ -83,7 +83,13 @@ function fixture(
   const store = {
     encryptAndStore: vi.fn(async (text: string) => ({
       cid: 'encrypted-only',
-      payload: { ciphertext: text },
+      payload: {
+        version: 1,
+        algorithm: 'aes-256-gcm',
+        iv: 'test-iv',
+        authTag: 'test-tag',
+        ciphertext: text,
+      },
     })),
     decrypt: vi.fn(async (payload: any) => payload.ciphertext),
   };

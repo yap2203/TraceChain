@@ -28,6 +28,7 @@ import {
   presentBatchSdJwt,
   presentIngredientSdJwt,
   readIngredientSdJwtClaims,
+  TRACECHAIN_DEMO_AUTHORITY_NAME,
   verifyBatchDisclosure,
   verifyCompanyIdentitySdJwt,
   verifyCompanyRoleCredential,
@@ -822,30 +823,13 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
           if (request.credentialKind === 'COMPANY_ROLE') {
             const issDid =
               typeof disclosedClaims?.iss === 'string' ? disclosedClaims.iss : authorityDid;
-            let issName =
+            // The platform authority's name is known; other issuers stay unnamed.
+            const issName =
               typeof disclosedClaims?.issuerName === 'string'
                 ? disclosedClaims.issuerName
-                : undefined;
-            if (!issName && this.dependencies.companyRoleRepository) {
-              const issuanceRecords = await this.dependencies.companyRoleRepository
-                .list()
-                .catch(() => []);
-              const match = issuanceRecords.find((r) =>
-                same(r.applicantWallet, request.holderWallet),
-              );
-              if (match?.encryptedPayload) {
-                try {
-                  const decrypted = JSON.parse(
-                    await this.dependencies.contentStore.decrypt(match.encryptedPayload),
-                  ) as { issuer?: { name?: unknown } };
-                  if (typeof decrypted?.issuer?.name === 'string') {
-                    issName = decrypted.issuer.name;
-                  }
-                } catch {
-                  // Ignore decryption error for optional display label.
-                }
-              }
-            }
+                : same(issDid, authorityDid)
+                  ? TRACECHAIN_DEMO_AUTHORITY_NAME
+                  : undefined;
             if (issDid) {
               issuer = { did: issDid, ...(issName ? { name: issName } : {}) };
             }
@@ -972,10 +956,9 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
       ('onChainAuthorization' in session
         ? (session.onChainAuthorization as { credentialHash?: string } | undefined)?.credentialHash
         : undefined) ??
-      (await this.dependencies.gateway
-        .read('stakeholders', 'credentialHashOf', [actor])
-        .then((v) => (typeof v === 'string' && !same(v, ZeroHash) ? v : undefined))
-        .catch(() => undefined));
+      (await this.readChain('stakeholders', 'credentialHashOf', [actor]).then((v) =>
+        typeof v === 'string' && !same(v, ZeroHash) ? v : undefined,
+      ));
     if (!credentialHash) {
       throw new CustodyCredentialVpError(
         'COMPANY_CREDENTIAL_REQUIRED',
@@ -1457,18 +1440,13 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
     }
     if (resourceType === 'CUSTODY_TRANSFER') {
       const transfer = await this.readCustodyTransfer(resourceId);
-      const carrier = await this.dependencies.gateway
-        .read('custody', 'productDeliveryCarrier', [resourceId])
-        .catch(() => undefined);
-      const orderId = await this.dependencies.gateway
-        .read('custody', 'transferOrder', [resourceId])
-        .catch(() => undefined);
+      const carrier = await this.readChain('custody', 'productDeliveryCarrier', [resourceId]);
+      const orderId = await this.readChain('custody', 'transferOrder', [resourceId]);
       const seller =
         typeof orderId === 'string' && orderId !== ZeroHash
-          ? await this.dependencies.gateway
-              .read('orders', 'getOrder', [orderId])
-              .then((order) => String((order as { seller?: unknown }).seller ?? ''))
-              .catch(() => undefined)
+          ? await this.readChain('orders', 'getOrder', [orderId]).then((order) =>
+              order ? String((order as { seller?: unknown }).seller ?? '') : undefined,
+            )
           : undefined;
       return {
         wallets: [
@@ -1493,10 +1471,10 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
     candidates: readonly T[],
   ): Promise<T> {
     for (const candidate of candidates) {
-      const authorized = await this.dependencies.gateway
-        .read('stakeholders', 'isAuthorized', [wallet, ROLE_NUMBERS[candidate]])
-        .then((v) => Boolean(v))
-        .catch(() => false);
+      const authorized = await this.readChain('stakeholders', 'isAuthorized', [
+        wallet,
+        ROLE_NUMBERS[candidate],
+      ]).then((v) => Boolean(v));
       if (authorized) return candidate;
     }
     throw new CustodyCredentialVpError(
@@ -1507,10 +1485,10 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
   }
 
   private async assertOnChainRole(wallet: string, expectedRole: CredentialActorRole) {
-    const authorized = await this.dependencies.gateway
-      .read('stakeholders', 'isAuthorized', [wallet, ROLE_NUMBERS[expectedRole]])
-      .then((v) => Boolean(v))
-      .catch(() => false);
+    const authorized = await this.readChain('stakeholders', 'isAuthorized', [
+      wallet,
+      ROLE_NUMBERS[expectedRole],
+    ]).then((v) => Boolean(v));
     if (!authorized) {
       throw new CustodyCredentialVpError(
         'PERMISSION_DENIED',
@@ -1544,9 +1522,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
     const orderEvents = await gatewayWithEvents.events('orders', 'OrderRequested').catch(() => []);
     for (const event of orderEvents) {
       if (!same(String(event.buyer ?? ''), actor) || !event.orderId) continue;
-      const custodyOrder = await this.dependencies.gateway
-        .read('delivery', 'custodyOrders', [event.orderId])
-        .catch(() => undefined);
+      const custodyOrder = await this.readChain('delivery', 'custodyOrders', [event.orderId]);
       if (custodyOrder?.positionId && same(String(custodyOrder.positionId), positionId)) {
         return true;
       }
@@ -1554,10 +1530,37 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
     return false;
   }
 
+  /** A reverted or empty read means the record does not exist; any other failure is a temporary outage. */
+  private async readChain(contract: string, method: string, args: unknown[] = []) {
+    try {
+      return await this.dependencies.gateway.read(contract, method, args);
+    } catch (cause) {
+      const error = cause as { code?: string };
+      if (error.code === 'CALL_EXCEPTION' || error.code === 'BAD_DATA') return undefined;
+      throw new CustodyCredentialVpError(
+        'CHAIN_UNAVAILABLE',
+        'The blockchain could not be read right now. Try again shortly.',
+        503,
+      );
+    }
+  }
+
   private async readCustodyOffer(offerId: string) {
+    // On-chain offers hold their participants in the registry; the local journal is only a legacy path.
+    const chainOffer = await this.readChain('custodyOffers', 'getOffer', [offerId]);
+    if (chainOffer && Number(chainOffer.status ?? 0) !== 0 && chainOffer.sender) {
+      return {
+        kind: chainOffer.kind !== undefined ? Number(chainOffer.kind) : undefined,
+        sender: String(chainOffer.sender),
+        distributor: String(chainOffer.distributor),
+        batchId: chainOffer.batchId !== undefined ? String(chainOffer.batchId) : undefined,
+      };
+    }
     const record = await this.dependencies.repository?.findPrivate('transfers', offerId);
     if (record) {
-      const decrypted = await this.dependencies.contentStore.decrypt(record.payload);
+      const decrypted = record.payload
+        ? await this.dependencies.contentStore.decrypt(record.payload)
+        : await this.dependencies.contentStore.retrieveAndDecrypt!(record.cid);
       const parsed = JSON.parse(decrypted) as {
         kind?: number;
         sender?: string;
@@ -1577,9 +1580,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
   }
 
   private async readShipment(shipmentId: string) {
-    const road = await this.dependencies.gateway
-      .read('delivery', 'getRoadShipment', [shipmentId])
-      .catch(() => undefined);
+    const road = await this.readChain('delivery', 'getRoadShipment', [shipmentId]);
     if (road?.sender && road?.recipient) {
       // The final leg runs Distributor to Manufacturer; the order's Supplier still takes part.
       const supplier =
@@ -1594,9 +1595,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         batchId: typeof road.batchId === 'string' ? road.batchId : undefined,
       };
     }
-    const direct = await this.dependencies.gateway
-      .read('orders', 'getShipment', [shipmentId])
-      .catch(() => undefined);
+    const direct = await this.readChain('orders', 'getShipment', [shipmentId]);
     if (direct?.sender && direct?.recipient) {
       return {
         supplier: undefined as string | undefined,
@@ -1606,17 +1605,11 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         batchId: typeof direct.batchId === 'string' ? direct.batchId : undefined,
       };
     }
-    const pd = await this.dependencies.gateway
-      .read('productDelivery', 'get', [shipmentId])
-      .catch(() => undefined);
+    const pd = await this.readChain('productDelivery', 'get', [shipmentId]);
     if (pd && Number(pd.mode) > 0) {
-      const order = await this.dependencies.gateway
-        .read('orders', 'getOrder', [shipmentId])
-        .catch(() => undefined);
+      const order = await this.readChain('orders', 'getOrder', [shipmentId]);
       if (order?.buyer && order?.seller && !same(order.buyer, ZeroAddress)) {
-        const requestedBatch = await this.dependencies.gateway
-          .read('orders', 'requestedBatch', [shipmentId])
-          .catch(() => undefined);
+        const requestedBatch = await this.readChain('orders', 'requestedBatch', [shipmentId]);
         const batchId =
           typeof requestedBatch === 'string' && !same(requestedBatch, ZeroHash)
             ? requestedBatch
@@ -1635,9 +1628,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         };
       }
     }
-    const transfer = await this.dependencies.gateway
-      .read('custody', 'getTransfer', [shipmentId])
-      .catch(() => undefined);
+    const transfer = await this.readChain('custody', 'getTransfer', [shipmentId]);
     if (transfer?.sender && transfer?.recipient && !same(transfer.sender, ZeroAddress)) {
       return {
         supplier: undefined as string | undefined,
@@ -1651,9 +1642,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
   }
 
   private async readCustodyTransfer(transferId: string) {
-    const transfer = await this.dependencies.gateway
-      .read('custody', 'getTransfer', [transferId])
-      .catch(() => undefined);
+    const transfer = await this.readChain('custody', 'getTransfer', [transferId]);
     if (!transfer?.sender || !transfer?.recipient || same(transfer.sender, ZeroAddress)) {
       throw new CustodyCredentialVpError('RESOURCE_NOT_FOUND', 'Custody transfer not found.', 404);
     }
@@ -1665,9 +1654,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
   }
 
   private async tryReadCustodyPosition(positionId: string) {
-    const raw = await this.dependencies.gateway
-      .read('delivery', 'getPosition', [positionId])
-      .catch(() => undefined);
+    const raw = await this.readChain('delivery', 'getPosition', [positionId]);
     const pos = raw?.position ?? raw;
     if (!pos?.supplier || !pos?.distributor || same(pos.supplier, ZeroAddress)) {
       return undefined;
@@ -1693,9 +1680,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
 
   private async readProductManufacturer(batchId: string | undefined) {
     if (!batchId || same(batchId, ZeroHash)) return undefined;
-    const product = await this.dependencies.gateway
-      .read('products', 'getProduct', [batchId])
-      .catch(() => undefined);
+    const product = await this.readChain('products', 'getProduct', [batchId]);
     if (!product?.manufacturer || same(String(product.manufacturer), ZeroAddress)) {
       return undefined;
     }
@@ -1704,9 +1689,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
 
   private async readProductPosition(resourceId: string, batchId?: string) {
     const productBatchId = batchId ?? resourceId;
-    const product = await this.dependencies.gateway
-      .read('products', 'getProduct', [productBatchId])
-      .catch(() => undefined);
+    const product = await this.readChain('products', 'getProduct', [productBatchId]);
     if (!product?.manufacturer || same(String(product.manufacturer), ZeroAddress)) {
       throw new CustodyCredentialVpError('RESOURCE_NOT_FOUND', 'Custody position not found.', 404);
     }
@@ -1720,44 +1703,32 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
 
   private async hasProductStock(batchId: string, holder: string, location?: string) {
     if (location) {
-      const stock = await this.dependencies.gateway
-        .read('custody', 'locationStock', [batchId, holder, location])
-        .catch(() => 0n);
+      const stock = await this.readChain('custody', 'locationStock', [batchId, holder, location]);
       if (BigInt(stock ?? 0) > 0n) return true;
     }
-    const inv = await this.dependencies.gateway
-      .read('custody', 'getInventory', [batchId, holder])
-      .catch(() => undefined);
+    const inv = await this.readChain('custody', 'getInventory', [batchId, holder]);
     return BigInt(inv?.available ?? 0) > 0n || BigInt(inv?.reserved ?? 0) > 0n;
   }
 
   private async readOrderParticipants(orderId: string) {
-    const order = await this.dependencies.gateway
-      .read('orders', 'getOrder', [orderId])
-      .catch(() => undefined);
+    const order = await this.readChain('orders', 'getOrder', [orderId]);
     if (!order?.buyer || !order?.seller || same(order.buyer, ZeroAddress)) {
       throw new CustodyCredentialVpError('RESOURCE_NOT_FOUND', 'Order not found.', 404);
     }
-    const requestedBatch = await this.dependencies.gateway
-      .read('orders', 'requestedBatch', [orderId])
-      .catch(() => undefined);
+    const requestedBatch = await this.readChain('orders', 'requestedBatch', [orderId]);
     const batchId =
       typeof requestedBatch === 'string' && !same(requestedBatch, ZeroHash)
         ? requestedBatch
         : typeof order.proposedBatch === 'string' && !same(order.proposedBatch, ZeroHash)
           ? order.proposedBatch
           : undefined;
-    const delivery = await this.dependencies.gateway
-      .read('delivery', 'get', [orderId])
-      .catch(() => undefined);
+    const delivery = await this.readChain('delivery', 'get', [orderId]);
     let distributor: string | undefined =
       typeof delivery?.distributor === 'string' && !same(delivery.distributor, ZeroAddress)
         ? delivery.distributor
         : undefined;
     if (!distributor) {
-      const productDelivery = await this.dependencies.gateway
-        .read('productDelivery', 'get', [orderId])
-        .catch(() => undefined);
+      const productDelivery = await this.readChain('productDelivery', 'get', [orderId]);
       if (
         typeof productDelivery?.distributor === 'string' &&
         !same(productDelivery.distributor, ZeroAddress)
@@ -1766,9 +1737,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
       }
     }
     if (!distributor) {
-      const custodyOrder = await this.dependencies.gateway
-        .read('delivery', 'custodyOrders', [orderId])
-        .catch(() => undefined);
+      const custodyOrder = await this.readChain('delivery', 'custodyOrders', [orderId]);
       if (custodyOrder?.positionId && !same(custodyOrder.positionId, ZeroHash)) {
         const pos = await this.tryReadCustodyPosition(String(custodyOrder.positionId));
         distributor = pos?.distributor;
@@ -1821,9 +1790,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
 
     if (request.credentialKind === 'INGREDIENT_BATCH') {
       const batchId = request.batchId ?? request.resourceId;
-      const batch = await this.dependencies.gateway
-        .read('ingredients', 'getBatch', [batchId])
-        .catch(() => undefined);
+      const batch = await this.readChain('ingredients', 'getBatch', [batchId]);
       if (!batch || !batch.supplier || !same(String(batch.supplier), request.holderWallet)) {
         return {
           valid: false,
@@ -1839,9 +1806,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
           reason: 'Ingredient credential is not registered on-chain.',
         };
       }
-      const onChainValid = await this.dependencies.gateway
-        .read('credentials', 'isCredentialValid', [credentialId])
-        .catch(() => false);
+      const onChainValid = await this.readChain('credentials', 'isCredentialValid', [credentialId]);
       if (onChainValid !== true) {
         return { valid: false, revoked: true, reason: 'Ingredient credential is revoked.' };
       }
@@ -1894,9 +1859,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
 
     if (request.credentialKind === 'PRODUCT_BATCH') {
       const batchId = request.batchId ?? request.resourceId;
-      const product = await this.dependencies.gateway
-        .read('products', 'getProduct', [batchId])
-        .catch(() => undefined);
+      const product = await this.readChain('products', 'getProduct', [batchId]);
       if (
         !product ||
         !product.manufacturer ||
@@ -1908,9 +1871,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
           reason: 'Product batch is missing or not owned by the holder.',
         };
       }
-      const transferable = await this.dependencies.gateway
-        .read('products', 'isTransferable', [batchId])
-        .catch(() => false);
+      const transferable = await this.readChain('products', 'isTransferable', [batchId]);
       if (transferable !== true) {
         return {
           valid: false,
@@ -1936,9 +1897,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
           reason: 'Product batch credential is not registered in verified metadata.',
         };
       }
-      const onChainValid = await this.dependencies.gateway
-        .read('credentials', 'isCredentialValid', [credentialId])
-        .catch(() => false);
+      const onChainValid = await this.readChain('credentials', 'isCredentialValid', [credentialId]);
       if (onChainValid !== true) {
         return {
           valid: false,
@@ -1955,17 +1914,14 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
           Buffer.from(parsedProof.presentation.split('.')[1] ?? '', 'base64url').toString('utf8'),
         ) as Record<string, unknown>;
         const batchRegistry =
-          (await this.dependencies.gateway
-            .read('orders', 'products')
-            .then((v) => (typeof v === 'string' && !same(v, ZeroAddress) ? v : undefined))
-            .catch(() => undefined)) ?? String(sdJwtPayload.batchRegistry ?? '');
+          (await this.readChain('orders', 'products').then((v) =>
+            typeof v === 'string' && !same(v, ZeroAddress) ? v : undefined,
+          )) ?? String(sdJwtPayload.batchRegistry ?? '');
         const credentialRegistry =
           typeof batchCredential.credentialRegistry === 'string'
             ? batchCredential.credentialRegistry
             : String(sdJwtPayload.credentialRegistry ?? '');
-        const onChainLinks = await this.dependencies.gateway
-          .read('products', 'getIngredientLinks', [batchId])
-          .catch(() => undefined);
+        const onChainLinks = await this.readChain('products', 'getIngredientLinks', [batchId]);
         const ingredientLinks = Array.isArray(onChainLinks)
           ? onChainLinks.map((link: Record<string, unknown>) => ({
               batchId: String(link.batchId),
@@ -2071,10 +2027,9 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
           reason: 'Company role credential hash is missing.',
         };
       }
-      const credentialId = await this.dependencies.gateway
-        .read('credentials', 'credentialIdByHash', [sourceCredentialHash])
-        .then((v) => (typeof v === 'string' ? v : undefined))
-        .catch(() => undefined);
+      const credentialId = await this.readChain('credentials', 'credentialIdByHash', [
+        sourceCredentialHash,
+      ]).then((v) => (typeof v === 'string' ? v : undefined));
       if (!credentialId || same(credentialId, ZeroHash)) {
         return {
           valid: false,
@@ -2082,9 +2037,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
           reason: 'Company role credential is not registered on-chain.',
         };
       }
-      const onChainValid = await this.dependencies.gateway
-        .read('credentials', 'isCredentialValid', [credentialId])
-        .catch(() => false);
+      const onChainValid = await this.readChain('credentials', 'isCredentialValid', [credentialId]);
       if (onChainValid !== true) {
         return {
           valid: false,
@@ -2109,19 +2062,21 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
   }
 
   private async loadIngredientBatchSdJwt(batchId: string, supplierWallet: string) {
-    const localRecord = await this.dependencies.ingredientRecords?.find(batchId);
-    if (localRecord?.encryptedPayload) {
-      const decrypted = await this.dependencies.contentStore.decrypt(localRecord.encryptedPayload);
-      const parsed = JSON.parse(decrypted) as { sdJwt?: string };
-      if (parsed.sdJwt) {
-        const claims = await readIngredientSdJwtClaims(parsed.sdJwt);
-        return { fullSdJwt: parsed.sdJwt, claims };
+    if (!this.dependencies.contentStore.retrieveAndDecrypt) {
+      const localRecord = await this.dependencies.ingredientRecords?.find(batchId);
+      if (localRecord?.encryptedPayload) {
+        const decrypted = await this.dependencies.contentStore.decrypt(
+          localRecord.encryptedPayload,
+        );
+        const parsed = JSON.parse(decrypted) as { sdJwt?: string };
+        if (parsed.sdJwt) {
+          const claims = await readIngredientSdJwtClaims(parsed.sdJwt);
+          return { fullSdJwt: parsed.sdJwt, claims };
+        }
       }
     }
 
-    const batch = await this.dependencies.gateway
-      .read('ingredients', 'getBatch', [batchId])
-      .catch(() => undefined);
+    const batch = await this.readChain('ingredients', 'getBatch', [batchId]);
     if (!batch || !same(String(batch.supplier), supplierWallet)) {
       throw new CustodyCredentialVpError(
         'INGREDIENT_CREDENTIAL_NOT_FOUND',
@@ -2129,9 +2084,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         404,
       );
     }
-    const credential = await this.dependencies.gateway
-      .read('credentials', 'getCredential', [batch.credentialId])
-      .catch(() => undefined);
+    const credential = await this.readChain('credentials', 'getCredential', [batch.credentialId]);
     const cid = typeof credential?.encryptedCid === 'string' ? credential.encryptedCid : '';
     if (!cid) {
       throw new CustodyCredentialVpError(
@@ -2181,9 +2134,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
   }
 
   private async loadProductBatchSdJwt(batchId: string, manufacturerWallet: string) {
-    const product = await this.dependencies.gateway
-      .read('products', 'getProduct', [batchId])
-      .catch(() => undefined);
+    const product = await this.readChain('products', 'getProduct', [batchId]);
     if (!product || !same(String(product.manufacturer), manufacturerWallet)) {
       throw new CustodyCredentialVpError(
         'PRODUCT_CREDENTIAL_NOT_FOUND',
@@ -2230,10 +2181,9 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
     wallet: string,
     expectedHash: string,
   ): Promise<CompanyRoleCredential> {
-    const credentialId = await this.dependencies.gateway
-      .read('credentials', 'credentialIdByHash', [expectedHash])
-      .then((v) => (typeof v === 'string' && !same(v, ZeroHash) ? v : undefined))
-      .catch(() => undefined);
+    const credentialId = await this.readChain('credentials', 'credentialIdByHash', [
+      expectedHash,
+    ]).then((v) => (typeof v === 'string' && !same(v, ZeroHash) ? v : undefined));
     if (!credentialId) {
       throw new CustodyCredentialVpError(
         'COMPANY_CREDENTIAL_REVOKED',
@@ -2241,9 +2191,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         409,
       );
     }
-    const onChainValid = await this.dependencies.gateway
-      .read('credentials', 'isCredentialValid', [credentialId])
-      .catch(() => false);
+    const onChainValid = await this.readChain('credentials', 'isCredentialValid', [credentialId]);
     if (onChainValid !== true) {
       throw new CustodyCredentialVpError(
         'COMPANY_CREDENTIAL_REVOKED',
@@ -2251,28 +2199,16 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         409,
       );
     }
-    const onChain = await this.dependencies.gateway
-      .read('credentials', 'getCredential', [credentialId])
-      .catch(() => undefined);
-    if (onChain?.encryptedCid) {
-      const raw = await this.retrieveRaw(String(onChain.encryptedCid));
-      return companyRoleCredentialSchema.parse(JSON.parse(raw));
-    }
-    const records = await this.dependencies.companyRoleRepository?.list();
-    const record = records?.find(
-      (r) =>
-        same(r.applicantWallet, wallet) &&
-        normalizeHash(r.credentialHash) === normalizeHash(expectedHash),
-    );
-    if (!record) {
+    const onChain = await this.readChain('credentials', 'getCredential', [credentialId]);
+    if (!onChain?.encryptedCid) {
       throw new CustodyCredentialVpError(
         'COMPANY_CREDENTIAL_NOT_FOUND',
-        'The Company Role Credential source could not be found.',
-        404,
+        'The Company Role Credential has no on-chain content reference.',
+        409,
       );
     }
-    const decrypted = await this.dependencies.contentStore.decrypt(record.encryptedPayload);
-    return companyRoleCredentialSchema.parse(JSON.parse(decrypted));
+    const raw = await this.retrieveRaw(String(onChain.encryptedCid));
+    return companyRoleCredentialSchema.parse(JSON.parse(raw));
   }
 
   private requireWalletPresentation(presentation: string) {

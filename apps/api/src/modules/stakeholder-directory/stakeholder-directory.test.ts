@@ -1,13 +1,16 @@
+import express from 'express';
+import request from 'supertest';
+import { StakeholderDirectoryController } from './stakeholder-directory.controller.js';
+import { createStakeholderDirectoryRouter } from './stakeholder-directory.routes.js';
 import { CompanyRole } from '@tracechain/shared';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { OnChainAuthorizationSummary } from '../auth/auth.types.js';
 import type { LoginAuthorizationResolver } from '../blockchain/login-authorization.service.js';
-import type {
-  CompanyRoleIssuanceRecord,
-  CompanyRoleIssuanceRepository,
-} from '../ssi/issuance.repository.js';
-import { VerifiedStakeholderDirectory } from './stakeholder-directory.service.js';
+import {
+  VerifiedStakeholderDirectory,
+  type ApplicationIdentitySource,
+} from './stakeholder-directory.service.js';
 
 const WALLETS = [
   '0x1000000000000000000000000000000000000001',
@@ -15,28 +18,19 @@ const WALLETS = [
   '0x3000000000000000000000000000000000000003',
 ] as const;
 
-function record(
-  wallet: string,
-  companyName: string | undefined,
-  role = CompanyRole.DISTRIBUTOR,
-  credentialId = `0x${'11'.repeat(32)}`,
-) {
+function record(wallet: string, companyName: string | undefined, role = CompanyRole.DISTRIBUTOR) {
   return {
-    applicantWallet: wallet,
+    walletAddress: wallet,
     applicationId: `0x${wallet.slice(2).padEnd(64, '0')}`,
-    companyName,
-    credentialId,
-    issuedAt: '2026-11-07T00:00:00.000Z',
+    companyName: companyName ?? '',
     role,
-  } as CompanyRoleIssuanceRecord;
+  };
 }
 
-function repository(records: CompanyRoleIssuanceRecord[]): CompanyRoleIssuanceRepository {
-  return {
-    find: async () => undefined,
-    list: async () => records,
-    save: async () => undefined,
-  };
+function applications(
+  records: Awaited<ReturnType<ApplicationIdentitySource['list']>>,
+): ApplicationIdentitySource {
+  return { list: async () => records };
 }
 
 function resolver(
@@ -62,11 +56,7 @@ describe('verified stakeholder directory', () => {
     };
     const resolve = vi.fn(async () => authorization);
     const list = vi.fn(async () => []);
-    const directory = new VerifiedStakeholderDirectory(
-      repository(WALLETS.map((wallet) => record(wallet, 'Test company'))),
-      { resolve },
-      { list },
-    );
+    const directory = new VerifiedStakeholderDirectory({ resolve }, { list });
     await directory.resolve(WALLETS[0], authorization);
     expect(resolve).not.toHaveBeenCalled();
     expect(list).toHaveBeenCalledWith([WALLETS[0]]);
@@ -74,10 +64,10 @@ describe('verified stakeholder directory', () => {
     expect(resolve).toHaveBeenCalledTimes(1);
     expect(resolve).toHaveBeenCalledWith(WALLETS[1]);
   });
-  it('resolves a verified wallet to its credential-issued company name', async () => {
+  it('resolves a verified wallet to its confirmed manifest company name', async () => {
     const directory = new VerifiedStakeholderDirectory(
-      repository([record(WALLETS[0], 'Swift Distribution Sdn. Bhd.')]),
       resolver(),
+      applications([record(WALLETS[0], 'Swift Distribution Sdn. Bhd.')]),
     );
     await expect(directory.resolve(WALLETS[0])).resolves.toEqual({
       active: true,
@@ -90,16 +80,16 @@ describe('verified stakeholder directory', () => {
 
   it('excludes a revoked on-chain stakeholder', async () => {
     const directory = new VerifiedStakeholderDirectory(
-      repository([record(WALLETS[0], 'Revoked Company')]),
       resolver({ [WALLETS[0].toLowerCase()]: 'REVOKED' }),
+      applications([record(WALLETS[0], 'Revoked Company')]),
     );
     await expect(directory.list()).resolves.toEqual([]);
   });
 
-  it('uses a safe role fallback when an old issuance record has no name', async () => {
+  it('uses a safe role fallback when the confirmed profile has no usable display name', async () => {
     const directory = new VerifiedStakeholderDirectory(
-      repository([record(WALLETS[0], undefined)]),
       resolver(),
+      applications([record(WALLETS[0], undefined)]),
     );
     await expect(directory.resolve(WALLETS[0])).resolves.toMatchObject({
       companyName: 'Verified Distributor',
@@ -108,11 +98,11 @@ describe('verified stakeholder directory', () => {
 
   it('adds shortened wallets when active companies share a display name', async () => {
     const directory = new VerifiedStakeholderDirectory(
-      repository([
+      resolver(),
+      applications([
         record(WALLETS[0], 'Shared Name Sdn. Bhd.'),
         record(WALLETS[1], 'Shared Name Sdn. Bhd.'),
       ]),
-      resolver(),
     );
     const entries = await directory.list();
     expect(entries.map((entry) => entry.companyName)).toEqual([
@@ -121,14 +111,14 @@ describe('verified stakeholder directory', () => {
     ]);
   });
 
-  it('discovers an approved company identity when the local issuance journal is empty', async () => {
+  it('discovers an approved company identity without any local issuance repository', async () => {
     const application = {
       applicationId: `0x${'44'.repeat(32)}`,
       companyName: 'Remote Manifest Company',
       role: CompanyRole.DISTRIBUTOR,
       walletAddress: WALLETS[2],
     };
-    const directory = new VerifiedStakeholderDirectory(repository([]), resolver(), {
+    const directory = new VerifiedStakeholderDirectory(resolver(), {
       list: async () => [application],
     });
 
@@ -137,4 +127,66 @@ describe('verified stakeholder directory', () => {
       ...application,
     });
   });
+});
+
+it('does not hide a failed authoritative manifest listing behind an issuance journal', async () => {
+  const source = { list: vi.fn().mockRejectedValue(new Error('Manifest source unavailable')) };
+  const directory = new VerifiedStakeholderDirectory(resolver(), source);
+  await expect(directory.list()).rejects.toThrow('Manifest source unavailable');
+  await expect(directory.resolve(WALLETS[0])).rejects.toThrow('Manifest source unavailable');
+  await expect(directory.resolveMany([WALLETS[0]])).rejects.toThrow('Manifest source unavailable');
+});
+
+it('returns a safe retryable HTTP failure rather than a successful empty directory on source failure', async () => {
+  const directory = new VerifiedStakeholderDirectory(resolver(), {
+    list: async () => {
+      throw new Error('private RPC URL or document');
+    },
+  });
+  const controller = new StakeholderDirectoryController(
+    { requireSession: async () => ({ onChainAuthorization: { status: 'AUTHORIZED' } }) } as never,
+    directory,
+    'session',
+  );
+  const app = express().use(createStakeholderDirectoryRouter(controller));
+  const response = await request(app).get('/').expect(503);
+  expect(response.body.error.code).toBe('STAKEHOLDER_DIRECTORY_UNAVAILABLE');
+  expect(JSON.stringify(response.body)).not.toContain('private RPC');
+  expect(response.body).not.toHaveProperty('stakeholders');
+});
+
+it('reports an IPFS or issuer-key outage from the actual application manifest source', async () => {
+  const { ApplicationManifestService } = await import('../blockchain/application-manifest.js');
+  const resolve = vi
+    .spyOn(ApplicationManifestService.prototype, 'resolve')
+    .mockRejectedValue(new Error('Private content provider unavailable'));
+  try {
+    const { createApp } = await import('../../app.js');
+    const app = createApp({
+      authService: {
+        requireSession: async () => ({ onChainAuthorization: { status: 'AUTHORIZED' } }),
+      } as never,
+      blockchainGateway: {
+        getRegistryReferences: () => ({
+          stakeholderRegistry: WALLETS[0],
+          credentialRegistry: WALLETS[1],
+        }),
+        listApplications: async () => [
+          {
+            id: 'approved-application',
+            applicant: WALLETS[0],
+            requestedRole: 'Distributor',
+            status: 'approved',
+            encryptedProfileCid: 'ipfs://confirmed-manifest',
+          },
+        ],
+      } as never,
+    });
+    const response = await request(app).get('/api/stakeholders').expect(503);
+    expect(response.body.error.code).toBe('STAKEHOLDER_DIRECTORY_UNAVAILABLE');
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(response.body)).not.toContain('Private content');
+  } finally {
+    resolve.mockRestore();
+  }
 });

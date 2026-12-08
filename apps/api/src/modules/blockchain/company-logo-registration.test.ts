@@ -72,10 +72,11 @@ describe('company application ownership and logos', () => {
       .get(`/api/orders/branding/${fixture.applicant.address}/logo`)
       .expect(404);
     fixture.activeApplicationId = withLogo.applicationId;
+    vi.mocked(fixture.repository.findPrivate).mockClear();
     await request(fixture.app)
       .get(`/api/orders/branding/${fixture.applicant.address}/logo`)
-      .expect(200)
-      .expect('Content-Type', 'image/png');
+      .expect(404);
+    expect(fixture.repository.findPrivate).not.toHaveBeenCalled();
   });
 
   it('rejects tampering, forged ownership and invalid image bytes without persisting records', async () => {
@@ -204,8 +205,6 @@ function createFixture() {
     undefined,
     undefined,
     directory,
-    undefined,
-    applicationMetadata,
   );
   const applicationId = id('application');
   const gateway = {
@@ -256,6 +255,7 @@ function createFixture() {
     applicationId,
     metadata,
     presentationRecords,
+    repository,
   });
 }
 

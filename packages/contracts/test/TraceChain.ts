@@ -140,7 +140,20 @@ describe('TraceChain integration', function () {
       [system.ingredientId],
       [50],
     );
-    return { ...system, productId };
+    const productCredentialId = ethers.id('FULLY-CONSUMED-PRODUCT-CRED');
+    await asSigner(system.credentials, system.manufacturer).registerCredential(
+      productCredentialId,
+      ethers.id('fully-consumed-product-cred-hash'),
+      'encrypted-product-credential-cid',
+      system.manufacturer.address,
+      4,
+      system.now + 86_400,
+    );
+    await asSigner(system.products, system.manufacturer).registerProductCredential(
+      productId,
+      productCredentialId,
+    );
+    return { ...system, productId, productCredentialId };
   }
 
   it('denies role access until application approval and credential registration', async function () {
@@ -672,6 +685,19 @@ describe('TraceChain integration', function () {
       now + 86_400,
       [ingredientId],
       [50],
+    );
+    const prodCredId = ethers.id('PROD-001-CRED');
+    await asSigner(system.credentials, system.manufacturer).registerCredential(
+      prodCredId,
+      ethers.id('prod-001-cred-hash'),
+      'encrypted-prod-001-cid',
+      system.manufacturer.address,
+      4,
+      now + 86_400,
+    );
+    await asSigner(system.products, system.manufacturer).registerProductCredential(
+      productId,
+      prodCredId,
     );
     const transferId = ethers.id('TRANSFER-001');
     await asSigner(system.custody, system.manufacturer).createTransfer(

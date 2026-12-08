@@ -50,6 +50,39 @@ describe('encrypted company application manifests', () => {
     expect(storage.values.size).toBe(5); // three documents, logo and manifest
   });
 
+  it('recovers initial location from the latest approved own manifest without a company JSON record', async () => {
+    const storage = memoryContentStore(),
+      wallet = Wallet.createRandom();
+    const applications: ChainApplicationRecord[] = [];
+    const writer = service(storage, applications);
+    const prepared = await writer.create(
+      await signedInput(wallet, {
+        initialLocationName: 'Production site',
+        initialLocationAddress: 'Private site road',
+      }),
+    );
+    applications.push({ ...chainRecord(prepared, wallet.address), status: 'approved' });
+    const reader = service(storage, applications);
+    expect(await reader.readInitialLocation(wallet.address)).toEqual({
+      name: 'Production site',
+      address: 'Private site road',
+    });
+    expect(await reader.readInitialLocation(Wallet.createRandom().address)).toBeUndefined();
+    const legacy = {
+      ...applications[0],
+      encryptedProfileCid: 'local://retired-profile',
+      submittedAt: 2,
+    } as ChainApplicationRecord;
+    applications.push(legacy);
+    expect(
+      await service(storage, applications).readInitialLocation(wallet.address),
+    ).toBeUndefined();
+    applications[1] = { ...legacy, encryptedProfileCid: 'ipfs://b' + 'z'.repeat(49) };
+    await expect(
+      service(storage, applications).readInitialLocation(wallet.address),
+    ).rejects.toMatchObject({ code: 'APPLICATION_CONTENT_UNAVAILABLE' });
+  });
+
   it('reuses the authoritative manifest after a confirmed transaction instead of uploading again', async () => {
     const storage = memoryContentStore();
     const wallet = Wallet.createRandom();

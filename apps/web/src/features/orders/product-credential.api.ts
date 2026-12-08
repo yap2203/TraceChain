@@ -1,6 +1,7 @@
 import type { WalletProofContext } from '@tracechain/shared';
-import { readableError } from '../../components/ui/feedback';
+import { authRequestScope } from '../auth/auth-request-scope';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
+import { deduplicatedRead, invalidateReadCache } from '../workspaces/shared/read-cache';
 import {
   apiBase as base,
   failRequest as fail,
@@ -10,18 +11,16 @@ import {
 
 export type ProductCredentialDetail = OrderCredentialDetail;
 
-export const {
-  get: getProductCredential,
-  register: registerProductCredential,
-  revoke: revokeProductCredential,
-  awaitingConfirmation,
-} = orderCredentialApi('product-credentials', 'Product Credential');
+export const { get: getProductCredential } = orderCredentialApi(
+  'product-credentials',
+  'Product Credential',
+);
 
 export interface ProductPresentationRequest {
   requestId: string;
   status: 'REQUESTED' | 'PRESENTED' | 'VERIFIED' | 'DECLINED' | 'REJECTED' | 'EXPIRED';
   productBatchId: string;
-  retailerWallet: string;
+  presenterWallet: string;
   requesterWallet: string;
   purpose: string;
   requiredClaims: string[];
@@ -37,7 +36,7 @@ export interface ProductPresentationCredential {
   walletContext: WalletProofContext;
 }
 export interface ProductPresentationVerification extends ProductPresentationRequest {
-  model?: 'batch-v1' | 'legacy-order';
+  model?: 'batch-v1';
   verified: boolean;
   checks: Record<string, boolean>;
   productStatus?: ProductCredentialDetail['productStatus'];
@@ -48,20 +47,30 @@ export interface ProductPresentationVerification extends ProductPresentationRequ
 }
 
 async function presentation<T>(path: string, method = 'POST', body: object = {}): Promise<T> {
+  if (method === 'GET') {
+    return deduplicatedRead('product-presentation', `${authRequestScope()}:${path}`, async () => {
+      const response = await fetch(`${base}/api/product-credentials/presentation-requests${path}`, {
+        method,
+        credentials: 'include',
+      });
+      if (!response.ok) await fail(response, 'The product field request service is unavailable.');
+      return response.json() as Promise<T>;
+    });
+  }
   const response = await fetch(`${base}/api/product-credentials/presentation-requests${path}`, {
     method,
     credentials: 'include',
-    ...(method === 'POST'
-      ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-      : {}),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
   });
   if (!response.ok) await fail(response, 'The product field request service is unavailable.');
+  invalidateReadCache('product-presentation');
   return response.json();
 }
 const one = (requestId: string, action = '') => `/${encodeURIComponent(requestId)}${action}`;
 
 export const createProductPresentationRequest = (input: {
-  retailerWallet: string;
+  presenterWallet: string;
   productBatchId: string;
   requiredClaims: string[];
   optionalClaims: string[];
@@ -95,70 +104,3 @@ export const declineProductPresentation = (requestId: string) =>
   presentation<{ transaction: PreparedTransaction }>(one(requestId, '/decline'));
 export const rejectProductPresentation = (requestId: string, reason: string) =>
   presentation<{ transaction: PreparedTransaction }>(one(requestId, '/reject'), 'POST', { reason });
-
-export interface ProductAccessGrantState {
-  model?: 'batch-v1';
-  available: boolean;
-  assignedDistributorWallet?: string | null;
-  grant: null | {
-    grantId: string;
-    distributorWallet: string;
-    claims: string[];
-    active: boolean;
-    revokedAt: number | null;
-    credentialExpired?: boolean;
-    accessUntil?: number | null;
-  };
-}
-export interface SharedProductCredential {
-  model?: 'batch-v1';
-  orderedQuantity?: string;
-  orderId: string;
-  productBatchId: string;
-  status: string;
-  expired?: boolean;
-  validUntil?: number;
-  productStatus?: ProductCredentialDetail['productStatus'];
-  productTransferable?: boolean;
-  verification: NonNullable<ProductCredentialDetail['verification']>;
-  claims?: Record<string, unknown>;
-}
-
-/** null means the API has no such route (older server), so the screen hides the feature. */
-async function accessRequest<T>(orderId: string, path: string, body?: object): Promise<T | null> {
-  const response = await fetch(
-    `${base}/api/product-credentials/${encodeURIComponent(orderId)}${path}`,
-    {
-      method: body ? 'POST' : 'GET',
-      credentials: 'include',
-      ...(body
-        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-        : {}),
-    },
-  );
-  if (response.ok) return response.json();
-  const error = (await response.json().catch(() => ({}))).error;
-  if (response.status === 404 && !error?.code) return null;
-  // Not thrown through failRequest: these states are shown in place and must not toast.
-  throw Object.assign(
-    new Error(readableError(error?.message, 'Carrier access is unavailable right now.')),
-    { code: error?.code as string | undefined },
-  );
-}
-export const getProductAccessGrant = (orderId: string) =>
-  accessRequest<ProductAccessGrantState>(orderId, '/access-grant');
-export const saveProductAccessGrant = (orderId: string, claims: string[]) =>
-  accessRequest<ProductAccessGrantState>(orderId, '/access-grant', { claims });
-export const revokeProductAccessGrant = (orderId: string) =>
-  accessRequest<ProductAccessGrantState>(orderId, '/access-grant/revoke', {});
-export async function getSharedProductCredential(
-  orderId: string,
-): Promise<SharedProductCredential | null> {
-  const result = await accessRequest<
-    Omit<SharedProductCredential, 'claims'> & { credential?: { claims: Record<string, unknown> } }
-  >(orderId, '/shared');
-  if (!result) return null;
-  // The SD-JWT is dropped here so it never reaches component state.
-  const { credential, ...shared } = result;
-  return { ...shared, claims: credential?.claims };
-}

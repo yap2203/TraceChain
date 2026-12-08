@@ -11,10 +11,13 @@ loadEnvironment({
 });
 
 export default defineConfig({
-  plugins: [hardhatToolboxMochaEthersPlugin, definePlugin({
-    id: 'tracechain-sepolia-transactions',
-    hookHandlers: { network: () => import('./plugins/sepolia-transactions.js') },
-  })],
+  plugins: [
+    hardhatToolboxMochaEthersPlugin,
+    definePlugin({
+      id: 'tracechain-sepolia-transactions',
+      hookHandlers: { network: () => import('./plugins/sepolia-transactions.js') },
+    }),
+  ],
   solidity: {
     profiles: {
       default: {

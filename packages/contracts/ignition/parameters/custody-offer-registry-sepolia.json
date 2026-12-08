@@ -1,0 +1,10 @@
+{
+  "CustodyOfferRegistry": {
+    "stakeholderRegistry": "0x116d623111792D752f2AF89939A02077C8AF2524",
+    "ingredientRegistry": "0x8f51997266711D306B9698EAE4032aCeb957Ed1F",
+    "productRegistry": "0xF90b3dE24177FCBC59347b871E993C66e47EdE96",
+    "supplyChainOrders": "0xffa288244Cb4d5Ef6b3A69A1733d3CAa44ad3257",
+    "ingredientDelivery": "0x01e7A416d1Ed63cb195dAf2dC0BE0E4355364494",
+    "custodyTransfer": "0x6d0eE2dAe53F30fb0b4d4398828BaD0B81A5DD8C"
+  }
+}

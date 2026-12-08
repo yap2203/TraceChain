@@ -21,11 +21,44 @@ import {
 import { timeOrderRead } from '../blockchain/read-timing.js';
 import { BlockchainTimeWaitError, COMPANY_EVIDENCE_CLAIM_IDS } from '@tracechain/shared';
 import { IssuanceJournalError } from '../ssi/issuance.repository.js';
+import { ReceiptWorkflowPersistenceError } from '../custody-transfers/custody-transfer.repository.js';
+import { ProductionFlowPersistenceError } from '../production-flow/production-flow.repository.js';
+import { JsonCacheCorruptionError, JsonCacheStorageError } from '../storage/json-cache.js';
+
+function sanitizeDiagnosticText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value
+    .replace(/https?:\/\/\S+/gi, '[url]')
+    .replace(/0x[0-9a-fA-F]{16,}/g, '[hex]')
+    .trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > 160 ? `${trimmed.slice(0, 157)}...` : trimmed;
+}
+
+function firstAppFrame(error: unknown): string | undefined {
+  if (!(error instanceof Error) || typeof error.stack !== 'string') return undefined;
+  const lines = error.stack
+    .split(/\r?\n/)
+    .slice(1)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const appLine = lines.find((line) => /[\\/]apps[\\/]api[\\/]src[\\/]/i.test(line)) ?? lines[0];
+  if (!appLine) return undefined;
+  const match = /([^\\/():]+:\d+)(?::\d+)?\)?$/.exec(appLine);
+  return match?.[1] ?? appLine.slice(0, 80);
+}
+
+const REVALIDATED_PATHS = new Set(['/', '/action-counts', '/custody-offers']);
 
 export function createOrdersRouter(resolve: () => OrdersService, cookieName: string) {
   const router = Router();
-  router.use((_request, response, next) => {
-    response.setHeader('Cache-Control', 'no-store');
+  // Read-only dashboard lists may be revalidated: the browser still asks every time, and Express
+  // answers 304 when the body is unchanged. Everything else, including media, is never stored.
+  router.use((request, response, next) => {
+    if (request.method === 'GET' && REVALIDATED_PATHS.has(request.path)) {
+      response.setHeader('Cache-Control', 'private, no-cache');
+      response.vary('Cookie');
+    } else response.setHeader('Cache-Control', 'no-store');
     next();
   });
   const action =
@@ -45,7 +78,14 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
         response.setHeader('Server-Timing', timed.header);
         response.json(timed.result);
       } catch (error) {
-        if (error instanceof IssuanceJournalError) return next(error);
+        if (
+          error instanceof IssuanceJournalError ||
+          error instanceof ProductionFlowPersistenceError ||
+          error instanceof ReceiptWorkflowPersistenceError ||
+          error instanceof JsonCacheCorruptionError ||
+          error instanceof JsonCacheStorageError
+        )
+          return next(error);
         if (error instanceof ZodError)
           return response
             .status(400)
@@ -64,6 +104,31 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
             .status(error.status)
             .json({ error: { code: error.code, message: error.message } });
         // No RPC URLs, calldata or private documents are reflected to clients/logs.
+        if (process.env.NODE_ENV !== 'test') {
+          const details = error as {
+            code?: unknown;
+            shortMessage?: unknown;
+            error?: { code?: unknown; message?: unknown };
+            info?: {
+              error?: { code?: unknown; message?: unknown };
+              payload?: { method?: unknown };
+            };
+          };
+          console.error('[orders] Order service unavailable', {
+            path: request.path,
+            name: error instanceof Error ? error.name : typeof error,
+            code: details?.code,
+            shortMessage: sanitizeDiagnosticText(
+              details?.shortMessage ?? (error instanceof Error ? error.message : undefined),
+            ),
+            rpcCode: details?.error?.code ?? details?.info?.error?.code,
+            rpcMessage: sanitizeDiagnosticText(
+              details?.error?.message ?? details?.info?.error?.message,
+            ),
+            rpcMethod: details?.info?.payload?.method,
+            where: firstAppFrame(error),
+          });
+        }
         return response.status(503).json({
           error: {
             code: 'ORDER_SERVICE_UNAVAILABLE',
@@ -195,28 +260,14 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
         hash.parse(request.params.location),
         z
           .object({
+            expectedHash: hash,
             label: z.string().trim().min(1).max(160),
             address: z.string().trim().min(1).max(1000).optional(),
           })
           .strict()
           .parse(request.body).label,
         request.body.address,
-      ),
-    ),
-  );
-  router.get(
-    '/:referenceId/pickup',
-    action((service, session, request) =>
-      service.pickupPlan(session, hash.parse(request.params.referenceId)),
-    ),
-  );
-  router.put(
-    '/:referenceId/pickup',
-    action((service, session, request) =>
-      service.pickupPlan(
-        session,
-        hash.parse(request.params.referenceId),
-        z.object({ pickupAt: z.number().int().positive() }).strict().parse(request.body),
+        request.body.expectedHash,
       ),
     ),
   );
@@ -234,7 +285,20 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     .regex(/^(?=.*[A-Z0-9])[A-Z0-9 -]+$/);
   router.get(
     '/custody-offers',
-    action((service, session) => service.listCustodyOffers(session)),
+    action((service, session, request) => {
+      const page = request.query.page !== undefined ? Number(request.query.page) : undefined;
+      const pageSize =
+        request.query.pageSize !== undefined ? Number(request.query.pageSize) : undefined;
+      return service.listCustodyOffers(
+        session,
+        Number.isSafeInteger(page) || Number.isSafeInteger(pageSize)
+          ? {
+              ...(Number.isSafeInteger(page) && page! >= 1 ? { page } : {}),
+              ...(Number.isSafeInteger(pageSize) && pageSize! >= 1 ? { pageSize } : {}),
+            }
+          : undefined,
+      );
+    }),
   );
   router.get(
     '/custody-offers/:offerId',

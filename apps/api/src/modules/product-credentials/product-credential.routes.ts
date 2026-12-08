@@ -11,21 +11,13 @@ import type { ProductCredentialService } from './product-credential.service.js';
 import type { ProductPresentationService } from './product-presentation.service.js';
 
 const claims = z
-  .array(z.enum(PRODUCT_SELECTIVE_CLAIMS as [string, ...string[]]))
+  .array(z.enum(PRODUCT_SELECTIVE_CLAIMS))
   .max(PRODUCT_SELECTIVE_CLAIMS.length)
   .default([]);
-const grantRequest = z
-  .object({
-    claims: z
-      .array(z.enum(PRODUCT_SELECTIVE_CLAIMS as [string, ...string[]]))
-      .max(PRODUCT_SELECTIVE_CLAIMS.length),
-  })
-  .strict();
 const wallet = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const createRequest = z
   .object({
-    retailerWallet: wallet.optional(),
-    presenterWallet: wallet.optional(),
+    presenterWallet: wallet,
     productBatchId: reference,
     purpose: z.string().trim().min(1).max(200).optional(),
     expiresAt: z.number().int().positive().optional(),
@@ -33,9 +25,6 @@ const createRequest = z
     optionalClaims: claims,
   })
   .strict()
-  .refine((v) => Boolean(v.retailerWallet || v.presenterWallet), {
-    message: 'Provide presenterWallet or retailerWallet.',
-  })
   .refine(
     ({ requiredClaims, optionalClaims }) => {
       const all = [...requiredClaims, ...optionalClaims];
@@ -53,28 +42,6 @@ export function createProductCredentialRouter(
     message: 'The Product Credential service is unavailable. Retry.',
   };
   return createOrderCredentialRouter(resolve, cookieName, unavailable, (router, handle) => {
-    const order = (request: Request) => reference.parse(request.params.orderId);
-    router.get(
-      '/:orderId/access-grant',
-      handle((request, session) => resolve().accessGrant(session, order(request))),
-    );
-    router.post(
-      '/:orderId/access-grant',
-      handle((request, session) =>
-        resolve().saveAccessGrant(session, order(request), grantRequest.parse(request.body).claims),
-      ),
-    );
-    router.post(
-      '/:orderId/access-grant/revoke',
-      handle((request, session) => {
-        noBody.parse(request.body ?? {});
-        return resolve().revokeAccessGrant(session, order(request));
-      }),
-    );
-    router.get(
-      '/:orderId/shared',
-      handle((request, session) => resolve().shared(session, order(request))),
-    );
     if (presentations) {
       const base = '/presentation-requests';
       const key = (request: Request) => reference.parse(request.params.requestId);

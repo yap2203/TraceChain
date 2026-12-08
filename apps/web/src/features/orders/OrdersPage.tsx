@@ -67,7 +67,6 @@ import { SupplierStockSummary } from './SupplierStockSummary';
 import { ReadModelStatus } from './ReadModelStatus';
 import { ListPageHeader, ListToolbarLoading } from '../workspaces/shared/ui/ListPage';
 import { EvidenceRequestModal } from './EvidenceRequestModal';
-import { IngredientDeliveryPanel } from './IngredientDeliveryPanel';
 import { ProductDeliveryPanel } from './ProductDeliveryPanel';
 import { IngredientCredentialPanel, ProductCredentialPanel } from './ProductCredentialPanel';
 import { OptionalCompanyVcSection, OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
@@ -160,10 +159,8 @@ export function OrdersPage({
     attach: false,
     credentialId: null,
   });
-  const [receiptConfirmed, setReceiptConfirmed] = useState(false);
   const [companyRequestOpen, setCompanyRequestOpen] = useState(false);
   useEffect(() => {
-    setReceiptConfirmed(false);
     setCompanyRequestOpen(false);
   }, [selected]);
   const [form, setForm] = useState<Record<string, string>>({
@@ -355,16 +352,6 @@ export function OrdersPage({
       );
     }
   };
-  const releaseDelivery = async (orderId: string) => {
-    const prepared = await prepareLogistics({
-      ...(releasesProduct
-        ? { action: 'product-order-select', mode: 2, ...productRoute }
-        : { action: 'arrange-delivery' }),
-      operationId: crypto.randomUUID(),
-      orderId,
-    });
-    await submitProductionTransaction(prepared.transaction, data!.actor);
-  };
   const submit = (
     action: string,
     values: Record<string, unknown>,
@@ -444,7 +431,6 @@ export function OrdersPage({
         return;
       }
       await sign(prepared.transaction);
-      if (action === 'approved-receipt') setReceiptConfirmed(false);
     });
   const recordedOrder = data?.orders.find((entry) => entry.orderId === selected);
   const order =
@@ -482,35 +468,20 @@ export function OrdersPage({
       <>
         <IngredientCredentialPanel
           onResolved={resolveBatchPreview}
-          compact
           issuerName={order.sellerName}
-          holderName={order.buyerName}
           key={order.orderId}
           orderId={order.orderId}
           actor={data.actor}
           seller={seller}
           revision={data}
-          busy={busy}
         />
       </>
     );
-  // The contracts need a second seller transaction before the Distributor can dispatch.
-  const productRoute = {
-    distributor: order?.details?.custodySource?.distributor,
-    fromLocation: order?.details?.custodySource?.location,
-    toLocation: order?.deliveryReceivingLocation ?? order?.details?.receivingLocation,
-  };
-  const releasesProduct =
-    Number(item?.kind) === 2 &&
-    Object.values(productRoute).every(Boolean) &&
-    !order?.productDelivery &&
-    !!data?.productDeliverySupported;
   const activeOrder =
     !!order &&
     Number(order.status) < 3 &&
     Number(order.expiresAt) > now() &&
     Number(order.delivery?.stage) !== 6;
-  const receiptOccurredAt = form.receivedAt ? Math.floor(Date.parse(form.receivedAt) / 1000) : 0;
   const managedOrders =
     data?.orders.filter((entry) =>
       role === 'distributor'
@@ -1015,15 +986,12 @@ export function OrdersPage({
                     <OrderDetailRegion area="credential">
                       <ProductCredentialPanel
                         onResolved={resolveBatchPreview}
-                        compact
                         issuerName={order.sellerName}
-                        holderName={order.buyerName}
                         key={`product-credential:${order.orderId}`}
                         orderId={order.orderId}
                         actor={data.actor}
                         seller={seller}
                         revision={data}
-                        busy={busy}
                       />
                     </OrderDetailRegion>
                   )}
@@ -1079,15 +1047,7 @@ export function OrdersPage({
                   <OrderDetailRegion area="action">
                     <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-1">
                       <Btn
-                        variant={
-                          !evidenceOnly &&
-                          seller &&
-                          Number(order.decision?.status) === 1 &&
-                          !order.custodyOrder.arranged &&
-                          activeOrder
-                            ? 'outline'
-                            : 'primary'
-                        }
+                        variant="primary"
                         onClick={() =>
                           navigate(
                             workspacePath(role, 'shipments') +
@@ -1098,174 +1058,9 @@ export function OrdersPage({
                       >
                         View shipments & receipt
                       </Btn>
-                      {!evidenceOnly &&
-                        seller &&
-                        Number(order.decision?.status) === 1 &&
-                        !order.custodyOrder.arranged &&
-                        activeOrder &&
-                        (batchPreview?.orderId !== order.orderId ||
-                          batchPreview?.model !== 'batch-v1' ||
-                          (!!batchPreview.attached && !!batchPreview.verification?.verified)) && (
-                          <Btn
-                            disabled={busy || !data.shipmentReviewSupported}
-                            onClick={() =>
-                              void run(async () => {
-                                await releaseDelivery(order.orderId);
-                                await load();
-                              })
-                            }
-                          >
-                            Release delivery to Distributor
-                          </Btn>
-                        )}
                     </div>
                   </OrderDetailRegion>
                 )}
-                {order.delivery && !order.custodyOrder && (
-                  <OrderDetailRegion area="action">
-                    <IngredientDeliveryPanel
-                      credentialReady={
-                        batchPreview?.orderId !== order.orderId ||
-                        batchPreview?.model !== 'batch-v1' ||
-                        (!!batchPreview.attached && !!batchPreview.verification?.verified)
-                      }
-                      embedded
-                      key={order.orderId}
-                      data={data}
-                      order={order}
-                      item={item}
-                      onChanged={async () => {
-                        await load();
-                      }}
-                    />
-                  </OrderDetailRegion>
-                )}
-                {buyer &&
-                  role === 'manufacturer' &&
-                  mode === 'manage' &&
-                  !evidenceOnly &&
-                  !order.delivery &&
-                  !order.custodyOrder && (
-                    <OrderDetailRegion
-                      area={Number(order.decision?.status) === 1 ? 'action' : 'secondary'}
-                    >
-                      <section className="orders-stage grid gap-[12px]">
-                        {Number(order.decision?.status) === 1 && (
-                          <h4>Confirm ingredient receipt</h4>
-                        )}
-                        {Number(order.decision?.status) !== 1 ? (
-                          <Alert
-                            type="info"
-                            message="Receipt confirmation becomes available after the Supplier approves this quantity request."
-                          />
-                        ) : !data.approvedReceiptsSupported ? (
-                          <Alert
-                            type="warning"
-                            message="Deploy the updated registry suite to enable receipt confirmation for approved requests."
-                          />
-                        ) : Number(item?.kind) !== 1 ? (
-                          <Alert
-                            type="warning"
-                            message="Ingredient details are unavailable. Refresh before confirming receipt."
-                          />
-                        ) : (
-                          activeOrder && (
-                            <>
-                              <SelectField
-                                label="Receiving / production location"
-                                loading={loading}
-                                loadError={
-                                  refreshFailed ? 'Locations could not be refreshed.' : undefined
-                                }
-                                loadingLabel="Loading locations…"
-                                emptyLabel="No registered locations"
-                                onRetry={() =>
-                                  void load().catch((cause) => setError(cause.message))
-                                }
-                                value={form.receiptLocation ?? ''}
-                                onChange={change('receiptLocation')}
-                                required
-                                options={[
-                                  { value: '', label: 'Select your receiving location' },
-                                  ...data.locations
-                                    .filter((location) => same(location.company, data.actor))
-                                    .map((location) => ({
-                                      value: location.location,
-                                      label: formatLocationLabel(
-                                        location,
-                                        short(location.location),
-                                      ),
-                                    })),
-                                ]}
-                              />
-                              {!data.locations.some((location) =>
-                                same(location.company, data.actor),
-                              ) && (
-                                <a href={workspacePath(role, 'profile')}>
-                                  Add a receiving location in Profile
-                                </a>
-                              )}
-                              <Input
-                                label={`Quantity received (${item?.unit})`}
-                                type="number"
-                                min="1"
-                                max={(
-                                  BigInt(order.requested) -
-                                  BigInt(order.approvedReceivedQuantity ?? '0')
-                                ).toString()}
-                                step="1"
-                                value={form.receiptQuantity ?? ''}
-                                onChange={change('receiptQuantity')}
-                                required
-                              />
-                              <Input
-                                label="Actual receipt date and time"
-                                type="datetime-local"
-                                step="1"
-                                value={form.receivedAt ?? ''}
-                                onChange={change('receivedAt')}
-                                required
-                              />
-                              <label className="flex items-start gap-[8px]">
-                                <input
-                                  type="checkbox"
-                                  disabled={busy}
-                                  checked={receiptConfirmed}
-                                  onChange={(event) => setReceiptConfirmed(event.target.checked)}
-                                />
-                                I confirm these ingredients physically arrived at my receiving
-                                location.
-                              </label>
-                              <Btn
-                                disabled={
-                                  busy ||
-                                  !receiptConfirmed ||
-                                  !form.receiptLocation ||
-                                  !/^[1-9]\d*$/.test(form.receiptQuantity ?? '') ||
-                                  !form.receivedAt ||
-                                  !Number.isFinite(receiptOccurredAt) ||
-                                  receiptOccurredAt > now() ||
-                                  BigInt(form.receiptQuantity || '0') >
-                                    BigInt(order.requested) -
-                                      BigInt(order.approvedReceivedQuantity ?? '0')
-                                }
-                                onClick={() =>
-                                  void submit('approved-receipt', {
-                                    orderId: order.orderId,
-                                    quantity: form.receiptQuantity,
-                                    location: form.receiptLocation,
-                                    occurredAt: receiptOccurredAt,
-                                  })
-                                }
-                              >
-                                Confirm receipt with MetaMask
-                              </Btn>
-                            </>
-                          )
-                        )}
-                      </section>
-                    </OrderDetailRegion>
-                  )}
                 {order.decision?.reason && <p>Seller decision reason: {order.decision.reason}</p>}
                 {!buyerOrderDetail && (
                   <p>
@@ -1393,10 +1188,9 @@ export function OrdersPage({
                       >
                         {error && <Alert type="error" announce={false} message={error} />}
                         <p>
-                          {pendingDecision === 1 &&
-                          ((order.custodyOrder && !order.custodyOrder.arranged) || releasesProduct)
-                            ? 'Approves this request and releases it to the Distributor. MetaMask asks you to confirm each step. No stock moves yet.'
-                            : 'Records your decision. No stock moves.'}
+                          {pendingDecision === 1
+                            ? 'Approves this request and authorizes the Distributor to deliver in one transaction. No stock moves yet.'
+                            : 'Records your rejection. No stock moves.'}
                         </p>
                         <Input
                           label="Decision reason"
@@ -1456,18 +1250,6 @@ export function OrdersPage({
                                       });
                                     } catch {
                                       followUps.push('Your Company Role VC was not attached.');
-                                    }
-                                  }
-                                  if (
-                                    (order.custodyOrder && !order.custodyOrder.arranged) ||
-                                    releasesProduct
-                                  ) {
-                                    try {
-                                      await releaseDelivery(order.orderId);
-                                    } catch {
-                                      followUps.push(
-                                        'Delivery was not released. Use “Release delivery to Distributor”.',
-                                      );
                                     }
                                   }
                                 }

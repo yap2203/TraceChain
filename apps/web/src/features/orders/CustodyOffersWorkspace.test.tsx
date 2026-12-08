@@ -838,3 +838,28 @@ it('omits the Ingredient Batch VC notice for Manufacturer product custody offers
     screen.queryByText(/Ingredient Batch VC reference is mandatory and included automatically/i),
   ).toBeNull();
 });
+
+it('displays unavailable custody offers with their failure reason alongside valid offers', async () => {
+  cleanup();
+  api.list.mockResolvedValue({
+    offers: [structuredClone(offer)],
+    unavailableOffers: [
+      {
+        offerId: '0x' + 'de'.repeat(32),
+        code: 'OFFER_UNAVAILABLE',
+        reason: 'Custody request data is temporarily unavailable.',
+      },
+    ],
+  });
+
+  render(
+    <MemoryRouter initialEntries={['/distributor/intake']}>
+      <CustodyOffersWorkspace role="distributor" receiver />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText(/1 custody offer is temporarily unavailable:/i)).toBeTruthy();
+  expect(screen.getByText(new RegExp('0x' + 'de'.repeat(32)))).toBeTruthy();
+  expect(screen.getByText(/Custody request data is temporarily unavailable\./)).toBeTruthy();
+  expect(screen.getByText(offer.itemName)).toBeTruthy();
+});

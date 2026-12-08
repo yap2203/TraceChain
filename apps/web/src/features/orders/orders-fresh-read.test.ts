@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { resetAuthRequestScope, synchronizeAuthRequestScope } from '../auth/auth-request-scope';
 import {
   getOrders,
+  getCustodyOffers,
+  getInformationRequests,
   getConfirmedCompanyLocation,
   invalidateLocationCaches,
   invalidateOrderCaches,
@@ -9,8 +12,45 @@ import {
 import { beginTransaction, dismissTransactionResult } from '../blockchain/transaction-progress';
 
 afterEach(() => {
+  resetAuthRequestScope();
   dismissTransactionResult();
   vi.unstubAllGlobals();
+});
+
+it('coalesces same-session reads only while they are in flight', async () => {
+  const completions: ((response: Response) => void)[] = [];
+  const fetch = vi.fn(() => new Promise<Response>((resolve) => completions.push(resolve)));
+  vi.stubGlobal('fetch', fetch);
+
+  const firstOffers = getCustodyOffers();
+  const duplicateOffers = getCustodyOffers();
+  const firstRequests = getInformationRequests();
+  const duplicateRequests = getInformationRequests();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  completions[0](Response.json({ offers: [] }));
+  completions[1](Response.json({ requests: [] }));
+  await Promise.all([firstOffers, duplicateOffers, firstRequests, duplicateRequests]);
+
+  synchronizeAuthRequestScope('0x' + '1'.repeat(40));
+  const otherSessionOffers = getCustodyOffers();
+  expect(fetch).toHaveBeenCalledTimes(3);
+  completions[2](Response.json({ offers: [] }));
+  await otherSessionOffers;
+
+  const freshOffers = getCustodyOffers();
+  expect(fetch).toHaveBeenCalledTimes(4);
+  completions[3](Response.json({ offers: [] }));
+  await freshOffers;
+
+  const failedOffers = getCustodyOffers();
+  const duplicateFailedOffers = getCustodyOffers();
+  expect(fetch).toHaveBeenCalledTimes(5);
+  completions[4](Response.json({ error: { message: 'Unavailable' } }, { status: 503 }));
+  await expect(Promise.all([failedOffers, duplicateFailedOffers])).rejects.toThrow('Unavailable');
+  const retryOffers = getCustodyOffers();
+  expect(fetch).toHaveBeenCalledTimes(6);
+  completions[5](Response.json({ offers: [] }));
+  await retryOffers;
 });
 
 it('invalidates stale order-list reads after a write and reconciles via an authenticated GET', async () => {

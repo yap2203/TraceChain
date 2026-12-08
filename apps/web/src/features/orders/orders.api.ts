@@ -6,6 +6,7 @@ import {
 } from '../workspaces/action-counts';
 import { apiErrorMessage } from '../../components/ui/feedback';
 import { authRequestScope } from '../auth/auth-request-scope';
+import { deduplicatedRead, invalidateReadCache } from '../workspaces/shared/read-cache';
 import type {
   AttachedCompanyCredentialView as SharedAttachedCompanyCredentialView,
   CredentialPanelData,
@@ -17,7 +18,11 @@ import type {
   WalletProofContext,
 } from '@tracechain/shared';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
-import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
+import {
+  submitProductionTransaction,
+  completePreparedWorkflow,
+  WorkflowRefreshPendingError,
+} from '../production-flow/production-flow.transaction';
 import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 export type OrderRecord = Record<string, any>;
 export interface SupplierStock {
@@ -51,7 +56,6 @@ export interface OrdersState {
   ordersAddress?: string;
   distributors?: Array<{ wallet: string; companyName: string; logoPath?: string }>;
   supplierStock?: SupplierStock[];
-  approvedReceiptsSupported?: boolean;
   listingBatches?: Array<{ batchId: string; unit: string; eligible: boolean; reason: string }>;
   actor: string;
   role: string;
@@ -73,33 +77,38 @@ async function request<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const countScope = authRequestScope();
-  if (method === 'GET') beginNavigationData(path, countScope);
-  const response = await fetch(`${base}/api/orders${path}`, {
-    credentials: 'include',
-    signal,
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  }).catch((cause) => {
-    observeNavigationData(path, undefined, countScope, true);
-    throw cause;
-  });
-  if (!response.ok) {
-    observeNavigationData(path, undefined, countScope, true);
-    const error = await response.json().catch(() => ({}));
-    throw Object.assign(
-      new Error(apiErrorMessage(error.error?.message, 'The order service is unavailable.')),
-      { status: response.status, code: error.error?.code },
-    );
-  }
-  const result = await response.json().catch((cause) => {
-    observeNavigationData(path, undefined, countScope, true);
-    throw cause;
-  });
-  if (method === 'GET') observeNavigationData(path, result, countScope);
-  else if (path === '/custody-offers' || /\/custody-offers\/[^/]+\/action$/.test(path))
-    invalidateNavigationActions(countScope);
-  return result;
+  if (method !== 'GET') invalidateReadCache(countScope);
+  const execute = async () => {
+    if (method === 'GET') beginNavigationData(path, countScope);
+    const response = await fetch(base + '/api/orders' + path, {
+      credentials: 'include',
+      signal,
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    }).catch((cause) => {
+      observeNavigationData(path, undefined, countScope, true);
+      throw cause;
+    });
+    if (!response.ok) {
+      observeNavigationData(path, undefined, countScope, true);
+      const error = await response.json().catch(() => ({}));
+      throw Object.assign(
+        new Error(apiErrorMessage(error.error?.message, 'The order service is unavailable.')),
+        { status: response.status, code: error.error?.code },
+      );
+    }
+    const result = await response.json().catch((cause) => {
+      observeNavigationData(path, undefined, countScope, true);
+      throw cause;
+    });
+    if (method === 'GET') observeNavigationData(path, result, countScope);
+    else if (path === '/custody-offers' || /\/custody-offers\/[^/]+\/action$/.test(path))
+      invalidateNavigationActions(countScope);
+    return result as T;
+  };
+  if (method !== 'GET' || signal) return execute();
+  return deduplicatedRead<T>(countScope, `orders:${path}`, execute);
 }
 const ordersRequests = new Map<string, Promise<OrdersState>>();
 export interface OrderListOptions {
@@ -118,6 +127,7 @@ export function invalidateOrderCaches() {
   locationRevision += 1;
   freshViews.clear();
   ordersRequests.clear();
+  invalidateReadCache();
 }
 export function invalidateLocationCaches() {
   invalidateOrderCaches();
@@ -186,6 +196,7 @@ export const getOrders = (
 };
 export interface CompanyLocation {
   location: string;
+  contentHash: string;
   registeredLabel: string;
   address?: string;
   label: string;
@@ -223,31 +234,22 @@ export const getConfirmedCompanyLocation = (
     signal,
   );
 };
-export const updateLocationLabel = async (location: string, label: string, address?: string) => {
-  const update = () =>
+export const updateLocationLabel = async (
+  location: string,
+  expectedHash: string,
+  label: string,
+  address?: string,
+) => {
+  const result = await completePreparedWorkflow(() =>
     request<MediaUpdateResult & { location: string; label: string; address?: string }>(
       `/profile/locations/${encodeURIComponent(location)}`,
-      { label, ...(address !== undefined ? { address } : {}) },
+      { expectedHash, label, ...(address !== undefined ? { address } : {}) },
       'PATCH',
-    );
-  let result = await update();
-  if (result.transaction) {
-    await submitProductionTransaction(result.transaction, result.actorWallet);
-    result = await update();
-  }
-  if (result.state && result.state !== 'COMPLETE')
-    throw new Error('The location update transaction was not confirmed.');
+    ),
+  );
+  invalidateLocationCaches();
   return result;
 };
-export interface PickupPlan {
-  pickupAt: number;
-  arrangedAt: string;
-  distributor: string;
-}
-export const getPickupPlan = (referenceId: string) =>
-  request<{ plan: PickupPlan | null }>(`/${encodeURIComponent(referenceId)}/pickup`);
-export const savePickupPlan = (referenceId: string, pickupAt: number) =>
-  request<{ plan: PickupPlan }>(`/${encodeURIComponent(referenceId)}/pickup`, { pickupAt }, 'PUT');
 export interface TraceStage {
   id: string;
   title: string;
@@ -316,7 +318,27 @@ export interface CustodyOffer {
   credentialPanel?: CredentialPanelData;
   companyCredentials?: AttachedCompanyCredentialView[];
 }
-export const getCustodyOffers = () => request<{ offers: CustodyOffer[] }>('/custody-offers');
+export interface UnavailableCustodyOffer {
+  offerId: string;
+  code: string;
+  reason: string;
+}
+export const getCustodyOffers = (options?: {
+  page?: number;
+  pageSize?: number;
+  refresh?: boolean;
+}) => {
+  const params = new URLSearchParams();
+  if (options?.page !== undefined) params.set('page', String(options.page));
+  if (options?.pageSize !== undefined) params.set('pageSize', String(options.pageSize));
+  if (options?.refresh) params.set('refresh', '1');
+  const query = params.toString();
+  return request<{
+    offers: CustodyOffer[];
+    unavailableOffers?: UnavailableCustodyOffer[];
+    pagination?: { page: number; pageSize: number; total: number };
+  }>(query ? `/custody-offers?${query}` : '/custody-offers');
+};
 export const getCustodyOffer = (offerId: string) =>
   request<{ offer: CustodyOffer }>(`/custody-offers/${encodeURIComponent(offerId)}`);
 export const createCustodyOffer = (input: Record<string, unknown>) =>
@@ -388,7 +410,6 @@ export const prepareOrder = (input: Record<string, unknown>) =>
     resultId: string;
     transaction: PreparedTransaction;
     /** Present when an approval asked for the delivery release to batch with it. */
-    releaseTransaction?: PreparedTransaction;
   }>('/prepare', input);
 export const orderIdentity = (orderId: string, input: Record<string, unknown>) =>
   request<any>(`/${orderId}/identity`, input);
@@ -479,13 +500,22 @@ export const getMyCompanyBranding = () =>
 
 export interface OrganisationProfile {
   actorWallet: string;
+  contentHash: string;
   branding: { companyName: string; logoPath?: string; role: string };
 }
 export const getOrganisationProfile = () => request<OrganisationProfile>('/organisation');
-export const saveOrganisationProfile = (input: {
+export const saveOrganisationProfile = async (input: {
+  expectedHash: string;
   displayName: string;
   logo?: CatalogueImageUpload | null;
-}) => request<OrganisationProfile>('/organisation', input, 'PUT');
+}) => {
+  await completePreparedWorkflow(() => request<MediaUpdateResult>('/organisation', input, 'PUT'));
+  try {
+    return await getOrganisationProfile();
+  } catch {
+    throw new WorkflowRefreshPendingError();
+  }
+};
 export class CatalogueMediaError extends Error {
   constructor(
     readonly reason: 'missing' | 'denied' | 'unavailable',

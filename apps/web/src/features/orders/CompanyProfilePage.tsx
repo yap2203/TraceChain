@@ -64,6 +64,8 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
     [busy, setBusy] = useState(false),
     [adding, setAdding] = useState(false),
     [editing, setEditing] = useState<string>(),
+    [editHash, setEditHash] = useState(''),
+    [editPending, setEditPending] = useState(false),
     [editName, setEditName] = useState('');
   const lock = useRef(false);
   const scope = useSyncExternalStore(subscribeAuthRequestScope, authRequestScope, authRequestScope);
@@ -577,6 +579,8 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
                       icon={<Pencil size={14} />}
                       onClick={() => {
                         setEditing(location.location);
+                        setEditPending(false);
+                        setEditHash(location.contentHash);
                         setEditName(location.label);
                         setEditAddress(location.address ?? '');
                       }}
@@ -694,17 +698,45 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
               not move stock or rewrite historical location identifiers.
             </p>
             <div className="action-row">
+              {editPending && (
+                <Btn
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      if (await load()) {
+                        setEditing(undefined);
+                        setEditPending(false);
+                        setNotice('Location records refreshed.');
+                      }
+                    })
+                  }
+                >
+                  Refresh saved location
+                </Btn>
+              )}
               <Btn
-                disabled={busy || !editName.trim() || !editAddress.trim()}
+                disabled={editPending || busy || !editName.trim() || !editAddress.trim()}
                 onClick={() =>
                   void run(async () => {
-                    await updateLocationLabel(editing, editName.trim(), editAddress.trim());
+                    try {
+                      await updateLocationLabel(
+                        editing,
+                        editHash,
+                        editName.trim(),
+                        editAddress.trim(),
+                      );
+                    } catch (cause) {
+                      if ((cause as { confirmationSucceeded?: boolean }).confirmationSucceeded)
+                        setEditPending(true);
+                      throw cause;
+                    }
                     setEditing(undefined);
                     setNotice('Location details updated.');
                   })
                 }
               >
-                Save location
+                Save location with MetaMask
               </Btn>
             </div>
           </div>

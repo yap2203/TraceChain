@@ -319,13 +319,7 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
       },
     ];
 
-    render(
-      <CredentialAttachmentPanel
-        actor={DISTRIBUTOR}
-        items={items}
-        onRequestVp={vi.fn()}
-      />,
-    );
+    render(<CredentialAttachmentPanel actor={DISTRIBUTOR} items={items} onRequestVp={vi.fn()} />);
 
     expect(screen.queryByRole('button', { name: 'Request VP' })).toBeNull();
   });

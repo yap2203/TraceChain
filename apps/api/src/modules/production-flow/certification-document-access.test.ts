@@ -9,7 +9,7 @@ it.each([
   'not disclosed',
   'wrong hash',
   'wrong CID',
-  'wrong entry',
+  'entry omitted',
   'expired',
   'supplier inactive',
   'verification failed',
@@ -20,18 +20,19 @@ it.each([
     cid: 'encrypted-cid',
     sha256,
     supplierWallet: 'supplier',
-    certificationId: condition === 'wrong entry' ? 'another-entry' : 'entry',
+    certificationId: 'entry',
     payload: { ciphertext: 'encrypted-file' },
   };
-  const decrypt = vi
-    .fn()
-    .mockResolvedValue(
-      JSON.stringify({ fileName: 'certificate.png', mimeType: 'image/png', data: valid }),
-    );
+  const decrypt = vi.fn().mockRejectedValue(new Error('local attachment must not be read'));
+  const retrieveAndDecrypt = vi.fn(async (cid: string) => {
+    if (cid !== file.cid) throw new Error('CID unavailable');
+    return JSON.stringify({ fileName: 'certificate.png', mimeType: 'image/png', data: valid });
+  });
+  const findAttachment = vi.fn().mockRejectedValue(new Error('local attachment must not be read'));
   const service = new ProductionFlowService({
     clock: () => new Date(1000000),
-    contentStore: { decrypt },
-    ingredientRepository: { findAttachment: vi.fn().mockResolvedValue(file) },
+    contentStore: { decrypt, retrieveAndDecrypt },
+    ingredientRepository: { findAttachment },
     gateway: { isRoleAuthorized: vi.fn().mockResolvedValue(condition !== 'supplier inactive') },
   } as any);
   vi.spyOn(service, 'reviewEvidence').mockResolvedValue({
@@ -40,7 +41,7 @@ it.each([
         ? {}
         : {
             certificationDocuments_entry: {
-              certificationId: 'entry',
+              certificationId: condition === 'entry omitted' ? undefined : 'entry',
               documents: [
                 {
                   id: 'document',
@@ -67,10 +68,12 @@ it.each([
       data: valid,
     });
     expect(verify).toHaveBeenCalledTimes(1);
+    expect(retrieveAndDecrypt).toHaveBeenCalledWith(file.cid);
   } else {
     await expect(
       service.certificationDocument('session', 'request', 'document'),
     ).rejects.toBeDefined();
     expect(decrypt).not.toHaveBeenCalled();
   }
+  expect(findAttachment).not.toHaveBeenCalled();
 });

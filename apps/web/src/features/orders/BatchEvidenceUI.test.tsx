@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 const mock = vi.hoisted(() => ({
@@ -32,15 +32,13 @@ vi.mock('./ingredient-credential.api', () => ({
 vi.mock('../auth/auth.api', () => ({
   getMyCompanyIdentity: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('./ProductAccessGrant', () => ({
-  ProductAccessGrant: () => null,
-  SharedProductDetails: () => null,
-}));
+
 vi.mock('../production-flow/production-flow.transaction', () => ({
   submitProductionTransaction: mock.submit,
 }));
 import { OrdersPage } from './OrdersPage';
 import { ProductCredentialPanel } from './ProductCredentialPanel';
+import { resetAuthRequestScope } from '../auth/auth-request-scope';
 const actor = '0x1000000000000000000000000000000000000001',
   buyer = '0x2000000000000000000000000000000000000002';
 const base = {
@@ -81,6 +79,28 @@ beforeEach(() => {
   mock.submit.mockResolvedValue({});
 });
 afterEach(cleanup);
+it('clears previous actor claims immediately when the connected company changes', async () => {
+  const view = render(
+    <ProductCredentialPanel orderId="request" actor={actor} seller revision={1} />,
+  );
+  await screen.findByText('Chocolate');
+  mock.credential.mockImplementation(() => new Promise(() => {}));
+  view.rerender(
+    <ProductCredentialPanel orderId="request" actor={buyer} seller={false} revision={1} />,
+  );
+  expect(screen.queryByText('Chocolate')).toBeNull();
+});
+it.each([{ status: 'REVOKED' }, { expired: true }])(
+  'withholds batch claims for %o even if the response includes them',
+  async (extra) => {
+    mock.credential.mockResolvedValue({ ...base, ...extra });
+    render(<ProductCredentialPanel orderId="request" actor={actor} seller revision={1} />);
+    await screen.findByRole('heading', { name: 'Product credential' });
+    expect(screen.queryByText('Chocolate')).toBeNull();
+    expect(screen.queryByText('Verified')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Register|Revoke|Replace/ })).toBeNull();
+  },
+);
 it.each([
   ['manufacturer', 2],
   ['supplier', 1],
@@ -146,16 +166,7 @@ it.each([
   },
 );
 it('keeps signed batch quantity distinct from purchased quantity and hides detailed claims initially', async () => {
-  render(
-    <ProductCredentialPanel
-      orderId="request"
-      actor={buyer}
-      seller={false}
-      revision={1}
-      busy={false}
-      compact
-    />,
-  );
+  render(<ProductCredentialPanel orderId="request" actor={buyer} seller={false} revision={1} />);
   await screen.findByText('Total batch quantity');
   expect(screen.getByText('123 each')).toBeTruthy();
   expect(screen.getByText('2 each')).toBeTruthy();
@@ -165,26 +176,12 @@ it('keeps signed batch quantity distinct from purchased quantity and hides detai
 });
 it('does not retain a passed badge when background verification fails', async () => {
   const view = render(
-    <ProductCredentialPanel
-      orderId="request"
-      actor={buyer}
-      seller={false}
-      revision={1}
-      busy={false}
-      compact
-    />,
+    <ProductCredentialPanel orderId="request" actor={buyer} seller={false} revision={1} />,
   );
   await screen.findByText('Verified');
   mock.credential.mockRejectedValue(new Error('Evidence service unavailable'));
   view.rerender(
-    <ProductCredentialPanel
-      orderId="request"
-      actor={buyer}
-      seller={false}
-      revision={2}
-      busy={false}
-      compact
-    />,
+    <ProductCredentialPanel orderId="request" actor={buyer} seller={false} revision={2} />,
   );
   await screen.findByText('Unavailable');
   expect(screen.queryByText('Verified')).toBeNull();
@@ -248,13 +245,55 @@ it('reconciles batch-v1 attachmentPending and notifies onResolved once attached'
       actor={actor}
       seller
       revision={1}
-      busy={false}
-      compact
       onResolved={onResolved}
     />,
   );
   await screen.findByText(/Attached to this order\./);
   expect(onResolved).toHaveBeenLastCalledWith(
     expect.objectContaining({ attached: true, attachmentPending: false }),
+  );
+});
+
+it('clears same-wallet claims when the authentication session changes without a parent rerender', async () => {
+  render(<ProductCredentialPanel orderId="request" actor={actor} seller revision={1} />);
+  await screen.findByText('Chocolate');
+  mock.credential.mockImplementation(() => new Promise(() => {}));
+  act(() => resetAuthRequestScope());
+  expect(screen.queryByText('Chocolate')).toBeNull();
+});
+it('ignores a late previous-company response and never publishes its evidence to the parent', async () => {
+  let resolveOld!: (value: typeof base) => void;
+  mock.credential.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveOld = resolve;
+      }),
+  );
+  const onResolved = vi.fn();
+  const view = render(
+    <ProductCredentialPanel
+      orderId="request"
+      actor={actor}
+      seller
+      revision={1}
+      onResolved={onResolved}
+    />,
+  );
+  mock.credential.mockResolvedValue({ ...base, credential: { claims: { name: 'Buyer summary' } } });
+  view.rerender(
+    <ProductCredentialPanel
+      orderId="request"
+      actor={buyer}
+      seller={false}
+      revision={1}
+      onResolved={onResolved}
+    />,
+  );
+  await screen.findByText('Buyer summary');
+  await act(async () => resolveOld(base));
+  expect(screen.queryByText('Chocolate')).toBeNull();
+  expect(onResolved).toHaveBeenCalledTimes(1);
+  expect(onResolved).toHaveBeenCalledWith(
+    expect.objectContaining({ credential: { claims: { name: 'Buyer summary' } } }),
   );
 });

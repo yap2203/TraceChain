@@ -161,4 +161,33 @@ describe('Orders deployment verification cache', () => {
     await expect(gateway.assertDeployment()).resolves.toBeUndefined();
     expect(provider.send).toHaveBeenCalledTimes(2);
   });
+
+  it('falls back from pending to latest when non-handoff simulation hits a no-data CALL_EXCEPTION', async () => {
+    const { gateway } = fixture();
+    const iface = new Interface(['function createOffer(bytes32 offerId)']);
+    const simulate = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('missing revert data'), { code: 'CALL_EXCEPTION', data: '0x' }),
+      )
+      .mockResolvedValueOnce(undefined);
+    (gateway as any).contracts.set('custodyOffers', {
+      target: addresses.custody,
+      interface: iface,
+      getFunction: () => ({ staticCall: simulate }),
+    });
+    const prepared = await gateway.prepare(addresses.products, 'custodyOffers', 'createOffer', [
+      '0x' + '11'.repeat(32),
+    ]);
+    expect(simulate).toHaveBeenCalledTimes(2);
+    expect(simulate).toHaveBeenNthCalledWith(1, '0x' + '11'.repeat(32), {
+      from: addresses.products,
+      blockTag: 'pending',
+    });
+    expect(simulate).toHaveBeenNthCalledWith(2, '0x' + '11'.repeat(32), {
+      from: addresses.products,
+      blockTag: 'latest',
+    });
+    expect(prepared.to).toBe(addresses.custody);
+  });
 });

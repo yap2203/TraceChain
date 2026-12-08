@@ -57,7 +57,13 @@
     line-height: 1;
     @apply cursor-pointer;
   }
-  :is(.transfer-qr-button, .transfer-qr-secondary, .transfer-scanner-close, .transfer-scanner-tabs button) > svg {
+  :is(
+      .transfer-qr-button,
+      .transfer-qr-secondary,
+      .transfer-scanner-close,
+      .transfer-scanner-tabs button
+    )
+    > svg {
     @apply block shrink-0 m-0;
   }
   .transfer-qr-button,

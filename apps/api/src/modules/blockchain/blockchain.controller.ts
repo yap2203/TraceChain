@@ -24,6 +24,7 @@ import type { CompanyRoleIssuanceRepository } from '../ssi/issuance.repository.j
 import type { StakeholderDirectory } from '../stakeholder-directory/stakeholder-directory.service.js';
 import { OrdersError } from '../orders/orders.service.js';
 import { isRpcRateLimitError } from './rpc-provider.js';
+import { JsonCacheCorruptionError, JsonCacheStorageError } from '../storage/json-cache.js';
 import { timeOrderRead } from './read-timing.js';
 import type { CatalogueImageInput, StoredCatalogueImage } from '../orders/catalogue-media.js';
 import {
@@ -162,6 +163,90 @@ export class BlockchainController {
     }
   };
 
+  private async evaluateWalletRegistrationEligibility(rawWallet: string): Promise<{
+    eligible: boolean;
+    code?: string;
+    reason?: string;
+    previousApplicationId?: string;
+  }> {
+    const wallet = getAddress(rawWallet);
+    try {
+      if (typeof this.gateway.getStakeholder === 'function') {
+        const stakeholder = await this.gateway.getStakeholder(wallet);
+        if (stakeholder && (stakeholder.status !== 0 || stakeholder.role !== 0)) {
+          return {
+            eligible: false,
+            code: 'WALLET_ALREADY_REGISTERED',
+            reason: 'This wallet is already registered on TraceChain. Use a different wallet.',
+          };
+        }
+      }
+      const applications =
+        typeof this.gateway.listApplicationsForApplicant === 'function'
+          ? await this.gateway.listApplicationsForApplicant(wallet)
+          : [];
+      const sorted = [...applications].sort((a, b) => b.submittedAt - a.submittedAt);
+      const latest = sorted[0];
+      if (latest && latest.status !== 'rejected') {
+        if (latest.status === 'pending' || latest.status === 'additional evidence required') {
+          return {
+            eligible: false,
+            code: 'WALLET_APPLICATION_PENDING',
+            reason:
+              'This wallet already has a pending company application. You can only register again with this wallet if your application is rejected.',
+          };
+        }
+        return {
+          eligible: false,
+          code: 'WALLET_APPLICATION_EXISTS',
+          reason:
+            'This wallet already has an existing company application. You can only register again with this wallet if your application is rejected.',
+        };
+      }
+      return {
+        eligible: true,
+        ...(latest?.status === 'rejected' ? { previousApplicationId: latest.id } : {}),
+      };
+    } catch (error) {
+      if (error instanceof JsonCacheCorruptionError || error instanceof JsonCacheStorageError) {
+        throw error;
+      }
+      throw new BlockchainApiError(
+        'BLOCKCHAIN_UNAVAILABLE',
+        'The blockchain could not be checked. Try again shortly.',
+        503,
+      );
+    }
+  }
+
+  private async assertWalletCanRegister(wallet: string) {
+    const eligibility = await this.evaluateWalletRegistrationEligibility(wallet);
+    if (!eligibility.eligible) {
+      throw new BlockchainApiError(
+        eligibility.code ?? 'WALLET_APPLICATION_EXISTS',
+        eligibility.reason ??
+          'This wallet cannot submit a new company application unless its previous application was rejected.',
+        409,
+      );
+    }
+  }
+
+  checkApplicationEligibility = async (
+    request: Request,
+    response: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const wallet = z
+        .string()
+        .regex(/^0x[0-9a-fA-F]{40}$/)
+        .parse(request.params.wallet);
+      response.json(await this.evaluateWalletRegistrationEligibility(wallet));
+    } catch (error) {
+      this.handleError(error, response, next);
+    }
+  };
+
   prepareApplicationManifest = async (request: Request, response: Response, next: NextFunction) => {
     try {
       if (!this.applicationManifests)
@@ -170,6 +255,13 @@ export class BlockchainController {
           'Encrypted application storage is unavailable.',
           503,
         );
+      const body = request.body as { applicantWallet?: unknown } | undefined;
+      if (
+        typeof body?.applicantWallet === 'string' &&
+        /^0x[0-9a-fA-F]{40}$/.test(body.applicantWallet)
+      ) {
+        await this.assertWalletCanRegister(body.applicantWallet);
+      }
       response.json(await this.applicationManifests.create(request.body));
     } catch (error) {
       this.handleError(error, response, next);
@@ -183,10 +275,9 @@ export class BlockchainController {
       response.json({
         applications: await Promise.all(
           applications.map(async (application) => {
-            let metadata = await this.applicationMetadata.find(application.id);
-            let contentStatus: 'available' | 'legacy-local' | 'unavailable' = metadata
-              ? 'legacy-local'
-              : 'unavailable';
+            let metadata: Awaited<ReturnType<ApplicationMetadataRepository['find']>>;
+            let contentStatus: 'available' | 'legacy-local' | 'unavailable' = 'unavailable';
+            let hasPendingLogo = false;
             let contentError: string | undefined;
             let manifestDetails: Record<string, string | undefined> = {};
             if (
@@ -214,6 +305,7 @@ export class BlockchainController {
                   representativePosition: manifest.representative.position,
                 };
                 contentStatus = 'available';
+                hasPendingLogo = Boolean(manifest.logo);
               } catch (error) {
                 contentStatus = 'unavailable';
                 contentError =
@@ -221,24 +313,26 @@ export class BlockchainController {
                     ? error.message
                     : 'Encrypted application content is unavailable.';
               }
-            } else if (application.encryptedProfileCid.startsWith('local://')) {
+            } else {
+              metadata = await this.applicationMetadata.find(application.id);
               contentStatus = metadata ? 'legacy-local' : 'unavailable';
               if (!metadata)
                 contentError =
                   'This legacy application can only be resolved by its original backend storage.';
             }
-            const hasPendingLogo = Boolean(
-              contentStatus === 'available'
-                ? (await this.applicationManifests!.resolve(application)).manifest.logo
-                : application.encryptedProfileCid.startsWith('local://') &&
-                    metadata?.applicantWallet &&
-                    application.applicant.toLowerCase() ===
-                      metadata.applicantWallet.toLowerCase() &&
-                    (await this.applicationBranding?.hasPendingCompanyLogo(
-                      application.id,
-                      application.applicant,
-                    )),
-            );
+            if (
+              contentStatus === 'legacy-local' &&
+              application.encryptedProfileCid.startsWith('local://') &&
+              metadata?.applicantWallet &&
+              application.applicant.toLowerCase() === metadata.applicantWallet.toLowerCase()
+            ) {
+              hasPendingLogo = Boolean(
+                await this.applicationBranding?.hasPendingCompanyLogo(
+                  application.id,
+                  application.applicant,
+                ),
+              );
+            }
             return {
               ...application,
               ...metadata,
@@ -260,7 +354,7 @@ export class BlockchainController {
   listCredentials = async (request: Request, response: Response, next: NextFunction) => {
     try {
       await this.requireAdministrator(request);
-      const records = await this.issuanceRepository.list();
+      const records = this.applicationManifests ? [] : await this.issuanceRepository.list();
       const credentialResults = await Promise.all(
         records.map(async (issuance) => {
           let chain;
@@ -391,7 +485,17 @@ export class BlockchainController {
         );
       }
       const credential = await this.gateway.getCredential(state.credentialId);
-      const issuance = (await this.issuanceRepository.list()).find(
+      if (
+        credential.credentialType !== CredentialTypeCode.COMPANY_ROLE ||
+        credential.subject.toLowerCase() !== session.address.toLowerCase() ||
+        credential.credentialHash.toLowerCase() !== stakeholder.credentialHash.toLowerCase()
+      )
+        throw new BlockchainApiError(
+          'CREDENTIAL_CONTEXT_MISMATCH',
+          'The registered Company Role credential does not match this wallet and its current reference.',
+          403,
+        );
+      const issuance = (this.applicationManifests ? [] : await this.issuanceRepository.list()).find(
         (record) =>
           record.applicantWallet.toLowerCase() === session.address.toLowerCase() &&
           record.credentialHash.toLowerCase() === credential.credentialHash.toLowerCase(),
@@ -629,19 +733,24 @@ export class BlockchainController {
           );
         // No signature is needed here, so a submitted application's public fields must not be
         // usable to test guesses against its encrypted content.
-        const submitted = await this.gateway.applicationExists(input.applicationId).catch(() => {
-          throw new BlockchainApiError(
-            'BLOCKCHAIN_UNAVAILABLE',
-            'The blockchain could not be checked. Try again shortly.',
-            503,
-          );
-        });
+        const submitted = await this.gateway
+          .applicationExists(input.applicationId)
+          .catch((error) => {
+            if (error instanceof JsonCacheCorruptionError || error instanceof JsonCacheStorageError)
+              throw error;
+            throw new BlockchainApiError(
+              'BLOCKCHAIN_UNAVAILABLE',
+              'The blockchain could not be checked. Try again shortly.',
+              503,
+            );
+          });
         if (submitted)
           throw new BlockchainApiError(
             'APPLICATION_ALREADY_SUBMITTED',
             'This application is already submitted. Sign in to check its status.',
             409,
           );
+        await this.assertWalletCanRegister(input.applicantWallet);
         const manifest = await this.applicationManifests.validatePreparedApplication(input);
         if (
           manifest.company.companyName !== input.companyName ||
@@ -653,20 +762,6 @@ export class BlockchainController {
             'The submitted company summary differs from the signed encrypted manifest.',
             409,
           );
-        // Remote manifests are authoritative. This local record is a legacy-compatible cache and
-        // must never make a valid cross-device registration depend on one backend's filesystem.
-        await this.applicationMetadata
-          .save({
-            applicationId: input.applicationId,
-            applicantWallet: input.applicantWallet,
-            companyName: manifest.company.companyName,
-            companyRegistrationNumber: manifest.company.companyRegistrationNumber,
-            registrationCountry: manifest.company.registrationCountry,
-            initialLocationName: manifest.initialLocation?.name,
-            profileHash: input.profileHash,
-            submissionDigest: manifest.authorization.contentDigest,
-          })
-          .catch(() => undefined);
         response.json(
           this.gateway.prepareApplication({
             applicationId: input.applicationId,
@@ -726,6 +821,7 @@ export class BlockchainController {
           'The company application must be signed by the applicant wallet.',
           403,
         );
+      await this.assertWalletCanRegister(input.applicantWallet);
       let initialLocationDetails;
       if (input.initialLocationAddress) {
         if (!this.applicationContent)
@@ -803,21 +899,26 @@ export class BlockchainController {
       const application = (await this.gateway.listApplications()).find(
         (record) => record.id.toLowerCase() === applicationId.toLowerCase(),
       );
-      const metadata = await this.applicationMetadata.find(applicationId);
       if (!application)
         throw new BlockchainApiError('MEDIA_NOT_FOUND', 'Company logo was not found.', 404);
       const remote =
         this.applicationManifests && !application.encryptedProfileCid.startsWith('local://');
-      if (
-        !remote &&
-        (!this.applicationBranding ||
+      let logo;
+      if (remote) {
+        logo = await this.applicationManifests!.readLogo(application);
+      } else {
+        const metadata = await this.applicationMetadata.find(applicationId);
+        if (
+          !this.applicationBranding ||
           !metadata?.applicantWallet ||
-          application.applicant.toLowerCase() !== metadata.applicantWallet.toLowerCase())
-      )
-        throw new BlockchainApiError('MEDIA_NOT_FOUND', 'Company logo was not found.', 404);
-      const logo = remote
-        ? await this.applicationManifests.readLogo(application)
-        : await this.applicationBranding!.pendingCompanyLogo(applicationId, application.applicant);
+          application.applicant.toLowerCase() !== metadata.applicantWallet.toLowerCase()
+        )
+          throw new BlockchainApiError('MEDIA_NOT_FOUND', 'Company logo was not found.', 404);
+        logo = await this.applicationBranding.pendingCompanyLogo(
+          applicationId,
+          application.applicant,
+        );
+      }
       response.setHeader('Cache-Control', 'private, no-store');
       response.setHeader('Content-Type', logo.mimeType);
       response.setHeader('Content-Disposition', `inline; filename="${logo.fileName}"`);
@@ -918,6 +1019,10 @@ export class BlockchainController {
     }
     if (error instanceof ApplicationMetadataConflictError) {
       response.status(409).json({ error: { code: error.code, message: error.message } });
+      return;
+    }
+    if (error instanceof JsonCacheCorruptionError || error instanceof JsonCacheStorageError) {
+      response.status(503).json({ error: { code: error.code, message: error.message } });
       return;
     }
     next(error);

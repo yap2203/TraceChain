@@ -137,7 +137,7 @@ describe('Manufacturer-selected Retailer product delivery', () => {
           retailer: buyer,
           distributor: outsider,
           batchId,
-          mode: 1,
+          mode: 2,
           stage: 3,
         };
       if (m === 'getOrder') return { ...(await previous(c, m)), requested: '10', expiresAt };
@@ -159,44 +159,63 @@ describe('Manufacturer-selected Retailer product delivery', () => {
     fromLocation: id('manufacturer-location'),
     toLocation: id('retailer-location'),
   };
-  it('rejects Direct Delivery (mode === 1) for new Retailer product orders', async () => {
-    const f = product();
-    await expect(f.service.prepareLogistics('session', selection)).rejects.toThrow(
-      'Direct delivery is no longer supported for new orders.',
-    );
-    expect(f.gateway.prepare).not.toHaveBeenCalled();
-    expect(f.store.encryptAndStore).not.toHaveBeenCalled();
-  });
+  it.each(['product-order-select', 'product-order-respond'])(
+    'rejects retired %s logistics actions',
+    async (action) => {
+      const f = product();
+      await request(f.app)
+        .post('/api/orders/logistics/prepare')
+        .send({ ...selection, action })
+        .expect(400);
+      expect(f.gateway.prepare).not.toHaveBeenCalled();
+      expect(f.store.encryptAndStore).not.toHaveBeenCalled();
+    },
+  );
   it('lets the product Distributor attach on the transfer that stocked its warehouse', async () => {
     const f = product(outsider, CompanyRole.DISTRIBUTOR),
       previous = f.gateway.read.getMockImplementation()!,
-      inbound = id('inbound-transfer');
+      previousEvents = f.gateway.events.getMockImplementation()!,
+      inbound = id('inbound-transfer'),
+      warehouseLoc = id('manufacturer-location');
+    f.gateway.events.mockImplementation(async (c, e) => {
+      if (c === 'custody' && e === 'TransferCreated') {
+        return [
+          { transferId: inbound, productBatchId: batchId, sender: seller, recipient: outsider },
+        ];
+      }
+      if (c === 'delivery' && e === 'WarehouseRegistered') {
+        return [{ location: warehouseLoc }];
+      }
+      return previousEvents(c, e);
+    });
     f.gateway.read.mockImplementation(async (c, m, args) => {
       if (c === 'productDelivery' && m === 'get')
         return {
           ...(await previous(c, m, args)),
           mode: 2,
-          fromLocation: id('manufacturer-location'),
+          fromLocation: warehouseLoc,
         };
+      if (c === 'delivery' && m === 'custodyPolicy') return 1;
+      if (c === 'delivery' && m === 'custodyOrders') return { positionId: ZeroHash, quantity: '0' };
+      if (c === 'delivery' && m === 'get') return { stage: 0 };
+      if (c === 'delivery' && m === 'warehouses') return { distributor: outsider };
+      if (c === 'custody' && ['productDeliveryCarrier', 'dispatchConfirmedBy'].includes(m))
+        return ZeroAddress;
+      if (c === 'custody' && m === 'vehicleRegistration') return '';
+      if (c === 'custody' && m === 'dispatchLocation') return ZeroHash;
+      if (c === 'custody' && m === 'reportedDispatchAt') return 0;
+      if (c === 'custody' && m === 'transferOrder') return ZeroHash;
+      if (c === 'custody' && m === 'receivingLocation') return warehouseLoc;
       if (c === 'custody' && m === 'getTransfer')
         return {
+          status: 2,
+          sender: seller,
           recipient: outsider,
           productBatchId: batchId,
           recipientCredentialId: id('distributor-vc'),
         };
       return previous(c, m, args);
     });
-    vi.spyOn(f.service as any, 'loadStoredCustodyOffers').mockResolvedValue([
-      {
-        kind: 2,
-        status: 'SCHEDULED',
-        shipmentId: inbound,
-        batchId,
-        sender: seller,
-        distributor: outsider,
-        toLocation: id('manufacturer-location'),
-      },
-    ]);
     const [order] = (await f.service.state('session')).orders;
     expect(
       order!.companyCredentials?.find((entry: any) => entry.roleLabel === 'Distributor'),
@@ -205,28 +224,7 @@ describe('Manufacturer-selected Retailer product delivery', () => {
       attachTo: { resourceType: 'CUSTODY_TRANSFER', resourceId: inbound },
     });
   });
-  it('rejects a foreign Manufacturer and product custody shortages', async () => {
-    await expect(
-      product(buyer).service.prepareLogistics('session', selection),
-    ).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
-    const f = product(),
-      previous = f.gateway.read.getMockImplementation()!;
-    f.gateway.read.mockImplementation(async (c, m, args) =>
-      m === 'locationOwner'
-        ? args?.[0] === selection.toLocation
-          ? buyer
-          : outsider
-        : m === 'locationStock'
-          ? '9'
-          : previous(c, m, args),
-    );
-    await expect(
-      f.service.prepareLogistics('session', { ...selection, mode: 2 }),
-    ).rejects.toMatchObject({ code: 'INSUFFICIENT_PRODUCT_CUSTODY' });
-    expect(f.gateway.prepare).not.toHaveBeenCalled();
-  });
-  it('requires the exact product-order QR for assigned direct carrier pickup', async () => {
-    vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
+  it('dispatches only an approved custody assignment and rejects a retired direct assignment', async () => {
     const f = product(outsider, CompanyRole.DISTRIBUTOR);
     const input = {
       action: 'product-order-dispatch' as const,
@@ -236,23 +234,18 @@ describe('Manufacturer-selected Retailer product delivery', () => {
       occurredAt: Math.floor(Date.now() / 1000) - 1,
       expectedAt: Math.floor(Date.now() / 1000) + 600,
     };
+    const read = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (c, m, args) =>
+      c === 'productDelivery' && m === 'get'
+        ? { ...(await read(c, m, args)), mode: 1 }
+        : read(c, m, args),
+    );
     await expect(f.service.prepareLogistics('session', input)).rejects.toMatchObject({
-      code: 'SHIPMENT_QR_INVALID',
+      code: 'PRODUCT_DELIVERY_NOT_READY',
     });
-    const qrPayload = encodeShipmentQr({
-      shipmentId: orderId,
-      kind: 'product',
-      chainId: 31337,
-      ordersAddress: seller,
-      publicAppUrl: 'http://localhost:5173',
-    });
-    await expect(
-      f.service.prepareLogistics('session', { ...input, qrPayload }),
-    ).rejects.toMatchObject({ code: 'PICKUP_PLAN_REQUIRED' });
-    await f.service.pickupPlan('session', orderId, {
-      pickupAt: Math.floor(Date.now() / 1000) + 300,
-    });
-    await f.service.prepareLogistics('session', { ...input, qrPayload });
+    expect(f.gateway.prepare).not.toHaveBeenCalled();
+    f.gateway.read.mockImplementation(read);
+    await f.service.prepareLogistics('session', input);
     expect(f.gateway.prepare).toHaveBeenCalledWith(outsider, 'productDelivery', 'dispatch', [
       orderId,
       expect.objectContaining({ vehicle: 'VAB 1234' }),
@@ -304,42 +297,9 @@ describe('Supplier-selected direct or custody fulfilment', () => {
     positionId: id('stock'),
     receivingLocation: id('factory'),
   };
-  it('prepares custody selection only for approved owned orders with sufficient exact-batch stock', async () => {
+  it('removes the separate Supplier custody selection route', async () => {
     const f = selection();
-    await f.service.prepareLogistics('session', input);
-    expect(f.gateway.prepare).toHaveBeenCalledWith(seller, 'delivery', 'arrangeFromCustody', [
-      orderId,
-      input.positionId,
-      input.receivingLocation,
-    ]);
-    expect(f.store.encryptAndStore).not.toHaveBeenCalled();
-  });
-  it.each([
-    [
-      'getPosition',
-      { position: { supplier: outsider, batchId }, available: '100' },
-      'INSUFFICIENT_CUSTODY_STOCK',
-    ],
-    [
-      'getPosition',
-      { position: { supplier: seller, batchId: id('foreign') }, available: '100' },
-      'INSUFFICIENT_CUSTODY_STOCK',
-    ],
-    [
-      'getPosition',
-      { position: { supplier: seller, batchId }, available: '9' },
-      'INSUFFICIENT_CUSTODY_STOCK',
-    ],
-    ['get', { stage: 2 }, 'FULFILMENT_SELECTION_CLOSED'],
-    ['requestDecision', { status: 0 }, 'FULFILMENT_SELECTION_CLOSED'],
-    ['locationOwner', outsider, 'RESOURCE_NOT_FOUND'],
-    ['getOrder', { seller: outsider }, 'RESOURCE_NOT_FOUND'],
-    ['fulfilmentPolicy', 1, 'FULFILMENT_UPGRADE_REQUIRED'],
-  ])('rejects substituted or unavailable selection: %s %j', async (method, value, code) => {
-    const f = selection(),
-      read = f.gateway.read.getMockImplementation()!;
-    f.gateway.read.mockImplementation(async (c, m) => (m === method ? value : read(c, m)));
-    await expect(f.service.prepareLogistics('session', input)).rejects.toMatchObject({ code });
+    await request(f.app).post('/api/orders/logistics/prepare').send(input).expect(400);
     expect(f.gateway.prepare).not.toHaveBeenCalled();
   });
   it('rejects an ingredient request that names no Distributor warehouse stock', async () => {
@@ -375,93 +335,122 @@ describe('Supplier-selected direct or custody fulfilment', () => {
     expect(f.gateway.prepare).not.toHaveBeenCalled();
   });
 });
-describe('approval prepared with its delivery release', () => {
-  const approve = (decision: 1 | 2, withRelease = true) => ({
+describe('single-transaction seller approval', () => {
+  const approve = (decision: 1 | 2) => ({
     action: 'decide-request' as const,
     operationId,
     orderId,
     decision,
     reason: 'Checked',
-    withRelease,
   });
-  function approvalFixture(
-    role: CompanyRole,
-    overrides: Record<string, unknown> = {},
-    actor = seller,
-  ) {
+  function approvalFixture(role: CompanyRole, actor = seller) {
     const f = fixture(actor, true, role),
       read = f.gateway.read.getMockImplementation()!;
-    f.gateway.read.mockImplementation(async (c: string, m: string) => {
-      if (m in overrides) return overrides[m];
-      if (m === 'supplierManagementPolicy' || m === 'requestOnly') return 1;
-      if (m === 'requestDecision') return { status: 0 };
-      return read(c, m);
-    });
-    return f;
-  }
-  const custody = {
-    reviewPolicy: 1,
-    custodyOrders: { quantity: '10' },
-    deliveryArranged: false,
-  };
-
-  it('simulates the approval and only encodes the Supplier release', async () => {
-    const f = approvalFixture(CompanyRole.SUPPLIER, custody);
-    const prepared = await f.service.prepare('session', approve(1));
-    expect(f.gateway.prepare).toHaveBeenCalledTimes(1);
-    expect(f.gateway.encode).toHaveBeenCalledWith('delivery', 'arrangeDelivery', [orderId]);
-    expect(prepared).toHaveProperty('releaseTransaction');
-  });
-  it.each([
-    ['a rejection', custody, approve(2)],
-    ['a request that did not ask for it', custody, approve(1, false)],
-    ['an already released order', { ...custody, deliveryArranged: true }, approve(1)],
-    [
-      'an order without custody stock',
-      { ...custody, custodyOrders: { quantity: '0' } },
-      approve(1),
-    ],
-  ])('returns no release for %s', async (_name, reads, input) => {
-    const f = approvalFixture(CompanyRole.SUPPLIER, reads);
-    expect(await f.service.prepare('session', input)).not.toHaveProperty('releaseTransaction');
-    expect(f.gateway.encode).not.toHaveBeenCalled();
-  });
-  it('takes the product route from the stored Retailer request', async () => {
-    const f = approvalFixture(CompanyRole.MANUFACTURER),
-      read = f.gateway.read.getMockImplementation()!,
-      warehouse = id('warehouse'),
-      shop = id('shop');
     f.gateway.read.mockImplementation(async (c: string, m: string, args?: unknown[]) => {
-      if (m === 'productDeliveryPolicy') return 1;
-      if (c === 'productDelivery' && m === 'get') return { mode: '0' };
+      if (m === 'supplierManagementPolicy') return 2;
+      if (['ingredientDeliveryPolicy', 'requestOnly'].includes(m)) return 1;
+      if (m === 'requestDecision') return { status: 0 };
       if (m === 'requestedBatch') return batchId;
       if (m === 'getProduct') return { manufacturer: seller };
-      if (m === 'locationOwner') return args?.[0] === warehouse ? outsider : buyer;
+      if (m === 'locationOwner') return args?.[0] === id('warehouse') ? outsider : buyer;
       if (m === 'getInventory') return { available: '1000000000' };
       if (m === 'locationStock') return '1000000000';
       return (read as (...input: unknown[]) => unknown)(c, m, args);
     });
-    vi.spyOn(f.service as any, 'readOptionalPrivateRecord').mockResolvedValue({
-      custodySource: { distributor: outsider, location: warehouse },
-      receivingLocation: shop,
-    });
-    await f.service.prepare('session', approve(1));
-    expect(f.gateway.encode).toHaveBeenCalledWith('productDelivery', 'select', [
-      orderId,
-      2,
-      outsider,
-      warehouse,
-      shop,
+    return f;
+  }
+  it('prepares one Supplier approval and no separate release transaction', async () => {
+    const f = approvalFixture(CompanyRole.SUPPLIER);
+    const prepared = await f.service.prepare('session', approve(1));
+    expect(f.gateway.prepare).toHaveBeenCalledTimes(1);
+    expect(f.gateway.prepare.mock.calls[0].slice(0, 3)).toEqual([
+      seller,
+      'orders',
+      'decideRequest',
     ]);
+    expect(f.gateway.encode).not.toHaveBeenCalled();
+    expect(prepared).not.toHaveProperty('releaseTransaction');
   });
-  it('rejects another company before encoding anything', async () => {
-    const f = approvalFixture(CompanyRole.SUPPLIER, custody, outsider);
+  it('prepares atomic Product approval using the stored Retailer custody selection', async () => {
+    const f = approvalFixture(CompanyRole.MANUFACTURER);
+    const content = vi.spyOn(f.service as any, 'readOptionalPrivateRecord').mockResolvedValue({
+      custodySource: { distributor: outsider, location: id('warehouse') },
+      receivingLocation: id('shop'),
+    });
+    const prepared = await f.service.prepare('session', approve(1));
+    expect(f.gateway.prepare).toHaveBeenCalledWith(seller, 'orders', 'approveProductDelivery', [
+      orderId,
+      expect.any(String),
+      expect.any(String),
+      outsider,
+      id('warehouse'),
+      id('shop'),
+    ]);
+    expect(f.gateway.encode).not.toHaveBeenCalled();
+    expect(prepared).not.toHaveProperty('releaseTransaction');
+    expect(content).toHaveBeenCalledTimes(1);
+  });
+  it('rejects the previous deployment before preparing an approval or uploading', async () => {
+    const f = approvalFixture(CompanyRole.SUPPLIER),
+      read = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (c, m, args) =>
+      m === 'supplierManagementPolicy' ? 1 : read(c, m, args),
+    );
+    await expect(f.service.prepare('session', approve(1))).rejects.toMatchObject({
+      code: 'REQUEST_DECISION_UPGRADE_REQUIRED',
+    });
+    expect(f.gateway.prepare).not.toHaveBeenCalled();
+    expect(f.store.encryptAndStore).not.toHaveBeenCalled();
+  });
+  it('refuses Product approval without a recoverable custody source before uploading', async () => {
+    const f = approvalFixture(CompanyRole.MANUFACTURER);
+    vi.spyOn(f.service as any, 'readOptionalPrivateRecord').mockResolvedValue(undefined);
+    await expect(f.service.prepare('session', approve(1))).rejects.toMatchObject({
+      code: 'CUSTODY_STOCK_REQUIRED',
+    });
+    expect(f.store.encryptAndStore).not.toHaveBeenCalled();
+    expect(f.gateway.prepare).not.toHaveBeenCalled();
+  });
+  it('does not arrange delivery or fetch the custody source for a rejection', async () => {
+    const f = approvalFixture(CompanyRole.MANUFACTURER);
+    const content = vi.spyOn(f.service as any, 'readOptionalPrivateRecord');
+    await f.service.prepare('session', approve(2));
+    expect(f.gateway.prepare.mock.calls[0].slice(0, 3)).toEqual([
+      seller,
+      'orders',
+      'decideRequest',
+    ]);
+    expect(content).not.toHaveBeenCalled();
+    expect(f.gateway.encode).not.toHaveBeenCalled();
+  });
+  it('rejects another company before preparing or uploading', async () => {
+    const f = approvalFixture(CompanyRole.SUPPLIER, outsider);
     await expect(f.service.prepare('session', approve(1))).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
-    expect(f.gateway.encode).not.toHaveBeenCalled();
+    expect(f.gateway.prepare).not.toHaveBeenCalled();
+    expect(f.store.encryptAndStore).not.toHaveBeenCalled();
   });
+  it.each([CompanyRole.SUPPLIER, CompanyRole.MANUFACTURER])(
+    'requires current verified batch evidence before approval or upload: %s',
+    async (role) => {
+      const f = approvalFixture(role);
+      const approvalState = vi.fn().mockRejectedValue(new Error('Batch credential revoked'));
+      Object.assign(f.service, {
+        [role === CompanyRole.SUPPLIER ? 'ingredientCredentials' : 'productCredentials']: {
+          approvalState,
+        },
+      });
+      await expect(f.service.prepare('session', approve(1))).rejects.toThrow(
+        'Batch credential revoked',
+      );
+      expect(approvalState).toHaveBeenCalledWith('session', orderId);
+      expect(f.store.encryptAndStore).not.toHaveBeenCalled();
+      expect(f.gateway.prepare).not.toHaveBeenCalled();
+    },
+  );
 });
+
 describe('custody-only product requests', () => {
   it('rejects a Retailer request that names no Distributor warehouse stock', async () => {
     const f = fixture(buyer, true, CompanyRole.RETAILER),
@@ -556,7 +545,6 @@ describe('cross-company management denial', () => {
     },
   );
   it.each([
-    'propose',
     'close',
     'evidence',
     'bind-evidence',
@@ -586,7 +574,6 @@ describe('cross-company management denial', () => {
     'stock-dispatch',
     'product-dispatch',
     'warehouse-decision',
-    'arrange-delivery',
     'order-dispatch',
     'shipment-vehicle',
     'warehouse',
@@ -594,7 +581,7 @@ describe('cross-company management denial', () => {
     const role =
       action === 'product-dispatch'
         ? CompanyRole.MANUFACTURER
-        : ['stock-dispatch', 'arrange-delivery'].includes(action)
+        : action === 'stock-dispatch'
           ? CompanyRole.SUPPLIER
           : CompanyRole.DISTRIBUTOR;
     const f = fixture(outsider, true, role),
@@ -662,6 +649,58 @@ describe('cross-company management denial', () => {
     ).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
     expect(f.gateway.prepare).not.toHaveBeenCalled();
   });
+  it('prepares ingredient receipt with the retained ABI when no replacement vehicle is entered', async () => {
+    vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
+    const f = fixture(buyer, true, CompanyRole.MANUFACTURER);
+    const read = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (contract, method, ...args) =>
+      method === 'custodyPolicy'
+        ? 1
+        : method === 'getRoadShipment'
+          ? { recipient: buyer }
+          : read(contract, method, ...args),
+    );
+    const shipmentId = id('receipt-no-new-vehicle');
+    const qrPayload = encodeShipmentQr({
+      shipmentId,
+      kind: 'ingredient',
+      chainId: 31337,
+      ordersAddress: seller,
+      publicAppUrl: 'http://localhost:5173',
+    });
+    await f.service.prepareLogistics('session', {
+      action: 'shipment-receive',
+      operationId,
+      shipmentId,
+      kind: 'ingredient',
+      quantity: '10',
+      occurredAt: Math.floor(Date.now() / 1000),
+      qrPayload,
+    });
+    expect(f.gateway.prepare).toHaveBeenCalledWith(
+      buyer,
+      'delivery',
+      'receiveRoadShipmentWithVehicle',
+      expect.arrayContaining([shipmentId, '10', '']),
+    );
+    f.gateway.prepare.mockClear();
+    await f.service.prepareLogistics('session', {
+      action: 'shipment-receive',
+      operationId: id('receipt-with-new-vehicle'),
+      shipmentId,
+      kind: 'ingredient',
+      quantity: '10',
+      occurredAt: Math.floor(Date.now() / 1000),
+      qrPayload,
+      vehicle: 'VAB 1234',
+    });
+    expect(f.gateway.prepare).toHaveBeenCalledWith(
+      buyer,
+      'delivery',
+      'receiveRoadShipmentWithVehicle',
+      expect.arrayContaining([shipmentId, '10', 'VAB 1234']),
+    );
+  });
 });
 describe('private custody and company proof inbox', () => {
   it('marks a proof from a missing or reset chain context unavailable without reusing its presentation', async () => {
@@ -697,7 +736,9 @@ describe('private custody and company proof inbox', () => {
   });
   it('lists shared company requests from their single verified load, without reloading each one', async () => {
     const f = fixture(seller, true, CompanyRole.SUPPLIER);
-    Object.assign(f.repository, { listEvidence: vi.fn().mockResolvedValue([]) });
+    Object.assign(f.repository, {
+      listEvidence: vi.fn().mockRejectedValue(new Error('stale journal')),
+    });
     const shared = (n: string, status: string) => ({
       requestId: id(n),
       requester: buyer,
@@ -723,6 +764,7 @@ describe('private custody and company proof inbox', () => {
       ['b', 'PRESENTED'],
     ]);
     expect(outcome).not.toHaveBeenCalled();
+    expect(f.repository.listEvidence).not.toHaveBeenCalled();
   });
   it('never puts product quality in a catalogue or traceability summary', async () => {
     const f = fixture(seller, true, CompanyRole.SUPPLIER);
@@ -734,21 +776,27 @@ describe('private custody and company proof inbox', () => {
     const contentHash = `0x${createHash('sha256').update(serialized).digest('hex')}`;
     const record = { owner: seller, cid: 'cid', contentHash, payload: serialized };
     Object.assign(f.repository, { findPrivate: vi.fn().mockResolvedValue(record) });
-    Object.assign((f.service as any).store, { decrypt: vi.fn().mockResolvedValue(serialized) });
+    Object.assign((f.service as any).store, {
+      decrypt: vi.fn().mockResolvedValue(serialized),
+      retrieveAndDecrypt: vi.fn().mockResolvedValue(serialized),
+    });
     const catalogue = await (f.service as any).discoverBatch(2, id('Q-1'), {
       manufacturer: seller,
       metadataHash: contentHash,
       publicCid: 'cid',
     });
     const trace = await new RepositoryTraceabilityMetadataReader(
-      { findPrivate: async () => record } as never,
-      {} as never,
-      { decrypt: async () => serialized } as never,
+      { retrieveAndDecrypt: async () => serialized } as never,
+      {
+        ingredient: async () => undefined,
+        product: async () => ({ cid: 'cid', contentHash }),
+      },
     ).product(id('Q-1'));
     for (const summary of [catalogue, trace]) {
       expect(summary.name).toBe('Bar');
       expect(JSON.stringify(summary)).not.toContain('quality');
     }
+    expect(f.repository.findPrivate).not.toHaveBeenCalled();
   });
   it.each([
     ['retryable', 'RETRYABLE'],
@@ -1000,20 +1048,12 @@ describe('warehouse-first transport preparation', () => {
     await expect(act('status')).resolves.not.toHaveProperty('unfinished');
     await expect(act('finish')).resolves.toEqual({ state: 'COMPLETE' });
   });
-  it('prepares custody decisions and Supplier arrangement only through the updated child contract', async () => {
+  it('prepares custody decisions only through the updated child contract', async () => {
     const f = fixture(seller, true, CompanyRole.SUPPLIER),
       previous = f.gateway.read.getMockImplementation()!;
     f.gateway.read.mockImplementation(async (contract, method) =>
       method === 'custodyPolicy' || method === 'reviewPolicy' ? 1 : previous(contract, method),
     );
-    await f.service.prepareLogistics('session', {
-      action: 'arrange-delivery',
-      operationId,
-      orderId,
-    });
-    expect(f.gateway.prepare).toHaveBeenCalledWith(seller, 'delivery', 'arrangeDelivery', [
-      orderId,
-    ]);
     await expect(
       f.service.prepareLogistics('session', {
         action: 'warehouse-decision',
@@ -1261,7 +1301,7 @@ function fixture(
   actor = buyer,
   authorized = true,
   role = CompanyRole.MANUFACTURER,
-  applicationLogos?: ConstructorParameters<typeof OrdersService>[9],
+  applicationLogos?: ConstructorParameters<typeof OrdersService>[8],
 ) {
   const auth = {
     getSession: vi.fn().mockResolvedValue({
@@ -1314,7 +1354,7 @@ function fixture(
       if (method === 'fulfilmentPolicy') return 2;
       if (method === 'locationOwner') return actor;
       if (method === 'custodyPolicy' || method === 'reviewPolicy') return 0;
-      if (method === 'approvedReceiptPolicy' || method === 'ingredientDeliveryPolicy') return 0;
+      if (method === 'ingredientDeliveryPolicy') return 0;
       if (method === 'getItem')
         return {
           seller,
@@ -1348,6 +1388,8 @@ function fixture(
         return { metadataHash: `0x${'0'.repeat(64)}`, encryptedCid: '', archived: false };
       if (method === 'getInventory')
         return { available: '0', reserved: '0', damaged: '0', rejected: '0' };
+      if (method === 'locationDetailsHash') return ZeroHash;
+      if (method === 'locationDetailsCid') return '';
       if (method === 'getMedia' || method === 'getCompanyBranding')
         return { contentHash: ZeroHash, encryptedCid: '', updatedAt: '0' };
       if (method === 'locationTracked') return false;
@@ -1360,7 +1402,10 @@ function fixture(
           recordedAt: '0',
         };
       if (method === 'requestOnly') return true;
-      if (method === 'listingManagementPolicy' || method === 'supplierManagementPolicy') return 1;
+      if (method === 'requestedBatch') return batchId;
+      if (method === 'approvedReceivedQuantity') return '0';
+      if (method === 'supplierManagementPolicy') return 2;
+      if (method === 'listingManagementPolicy') return 1;
       if (method === 'isUsable') return true;
       if (method === 'isTransferable') return true;
       if (method === 'hasPermission') return true;
@@ -1403,7 +1448,6 @@ function fixture(
       ),
       list: vi.fn(async () => []),
     } as unknown as StakeholderDirectory,
-    undefined,
     undefined,
     applicationLogos,
   );
@@ -1741,6 +1785,7 @@ describe('order API and private metadata', () => {
       owner: seller,
       payload: { ciphertext: metadata },
     });
+    Object.assign(f.store, { retrieveAndDecrypt: vi.fn(async () => metadata) });
     const previousRead = f.gateway.read.getMockImplementation()!;
     f.gateway.read.mockImplementation(async (contract, method) => {
       if (method === 'getItem')
@@ -1792,7 +1837,7 @@ describe('order API and private metadata', () => {
     const f = fixture(actor, true, role),
       read = f.gateway.read.getMockImplementation()!;
     f.gateway.read.mockImplementation(async (contract, method, args) => {
-      if (method === 'ingredientDeliveryPolicy' || method === 'approvedReceiptPolicy') return 1;
+      if (method === 'ingredientDeliveryPolicy') return 1;
       if (method === 'get')
         return {
           stage,
@@ -1810,145 +1855,6 @@ describe('order API and private metadata', () => {
     });
     return f;
   }
-  it('exposes delivery records to the exact assigned Distributor and hides them from unrelated companies', async () => {
-    const allowed = await deliveryFixture(outsider, CompanyRole.DISTRIBUTOR, 2).service.state(
-      'session',
-    );
-    // The VP attachment gate finds this order's panel through the real order-detail view.
-    const gated = deliveryFixture(outsider, CompanyRole.DISTRIBUTOR, 2).service;
-    const panel = await (gated as any).credentialPanelFor('session', {
-      resourceType: 'ORDER',
-      resourceId: allowed.orders[0].orderId,
-    });
-    expect(panel?.items.length).toBeGreaterThan(0);
-    expect(allowed.orders).toHaveLength(1);
-    expect(allowed.orders[0].delivery.stage).toBe(2);
-    const denied = await deliveryFixture(
-      '0x4000000000000000000000000000000000000004',
-      CompanyRole.DISTRIBUTOR,
-      2,
-    ).service.state('session');
-    expect(denied.orders).toEqual([]);
-  });
-  it('prepares assignment and carrier acceptance for the module, never as an untrusted forwarded actor', async () => {
-    const f = deliveryFixture();
-    await f.service.prepare('session', {
-      action: 'delivery-assign',
-      orderId,
-      operationId,
-      distributor: outsider,
-    });
-    expect(f.gateway.prepare).toHaveBeenCalledWith(
-      seller,
-      'delivery',
-      'act',
-      expect.arrayContaining([1, seller, orderId, outsider]),
-    );
-    const carrier = deliveryFixture(outsider, CompanyRole.DISTRIBUTOR, 2);
-    await carrier.service.prepare('session', {
-      action: 'delivery-respond',
-      orderId,
-      operationId,
-      accept: true,
-    });
-    expect(carrier.gateway.prepare).toHaveBeenCalledWith(
-      outsider,
-      'delivery',
-      'act',
-      expect.arrayContaining([2, outsider, orderId]),
-    );
-    await expect(
-      deliveryFixture(buyer, CompanyRole.MANUFACTURER, 2).service.prepare('session', {
-        action: 'delivery-respond',
-        orderId,
-        operationId,
-        accept: true,
-      }),
-    ).rejects.toMatchObject({ code: 'DELIVERY_RESPONSE_UNAVAILABLE' });
-  });
-  it('requires an exact scanned delivery locator before preparing pickup or receipt', async () => {
-    const carrier = deliveryFixture(outsider, CompanyRole.DISTRIBUTOR, 3);
-    await expect(
-      carrier.service.prepare('session', {
-        action: 'delivery-pickup',
-        orderId,
-        operationId,
-        occurredAt: 1,
-        qrPayload: 'https://attacker.example',
-      }),
-    ).rejects.toMatchObject({ code: 'DELIVERY_QR_INVALID' });
-    expect(carrier.gateway.prepare).not.toHaveBeenCalled();
-    const manufacturer = deliveryFixture(buyer, CompanyRole.MANUFACTURER, 4);
-    await expect(
-      manufacturer.service.prepare('session', {
-        action: 'approved-receipt',
-        orderId,
-        operationId,
-        quantity: '10',
-        location: id('factory'),
-        occurredAt: 1,
-      }),
-    ).rejects.toMatchObject({ code: 'DELIVERY_QR_INVALID' });
-  });
-  it('refuses to prepare pickup until the Ingredient Credential is registered', async () => {
-    const carrier = deliveryFixture(outsider, CompanyRole.DISTRIBUTOR, 3);
-    const dispatchState = vi.fn(async () => 'REQUIRED');
-    Object.assign(carrier.service, {
-      ingredientCredentials: { dispatchState },
-      pickupPlan: async () => ({ plan: {} }),
-      assertDeliveryQr: () => undefined,
-    });
-    const pickup = () =>
-      carrier.service.prepare('session', {
-        action: 'delivery-pickup',
-        orderId,
-        operationId,
-        occurredAt: 1,
-        qrPayload: 'scanned',
-      });
-    await expect(pickup()).rejects.toMatchObject({ code: 'INGREDIENT_CREDENTIAL_REQUIRED' });
-    expect(carrier.gateway.prepare).not.toHaveBeenCalled();
-    dispatchState.mockResolvedValue('ALLOWED');
-    await pickup();
-    expect(carrier.gateway.prepare).toHaveBeenCalled();
-  });
-  it('uses reserved transit stock at receipt instead of requiring the same stock still available at the Supplier', async () => {
-    const f = deliveryFixture(buyer, CompanyRole.MANUFACTURER, 4),
-      read = f.gateway.read.getMockImplementation()!;
-    f.gateway.read.mockImplementation(async (contract, method, args) =>
-      method === 'getBatch'
-        ? { ...(await read(contract, method, args)), availableQuantity: '0' }
-        : read(contract, method, args),
-    );
-    const previous = process.env.VITE_PUBLIC_APP_URL;
-    process.env.VITE_PUBLIC_APP_URL = 'https://tracechain.example';
-    try {
-      const qrPayload = encodeIngredientDeliveryQr({
-        orderId: orderId as `0x${string}`,
-        chainId: 31337,
-        ordersAddress: seller,
-        publicAppUrl: process.env.VITE_PUBLIC_APP_URL,
-      });
-      await f.service.prepare('session', {
-        action: 'approved-receipt',
-        operationId,
-        orderId,
-        quantity: '10',
-        location: id('factory'),
-        occurredAt: 1,
-        qrPayload,
-      });
-      expect(f.gateway.prepare).toHaveBeenCalledWith(
-        buyer,
-        'orders',
-        'confirmApprovedIngredientReceipt',
-        expect.arrayContaining([orderId, '10']),
-      );
-    } finally {
-      if (previous === undefined) delete process.env.VITE_PUBLIC_APP_URL;
-      else process.env.VITE_PUBLIC_APP_URL = previous;
-    }
-  });
   it('includes demand-adjusted stock only for the authenticated Supplier', async () => {
     const supplier = fixture(seller, true, CompanyRole.SUPPLIER);
     const response = await request(supplier.app).get('/api/orders');
@@ -1966,58 +1872,19 @@ describe('order API and private metadata', () => {
     expect(buyerResponse.status).toBe(200);
     expect(buyerResponse.body).not.toHaveProperty('supplierStock');
   });
-  it('prepares approved receipt only for the intended Manufacturer and outstanding quantity', async () => {
-    const f = fixture(),
-      read = f.gateway.read.getMockImplementation()!;
-    f.gateway.read.mockImplementation(async (contract, method, args) => {
-      if (method === 'approvedReceiptPolicy') return 1;
-      if (method === 'requestDecision') return { status: '1', recordedAt: '1' };
-      if (method === 'approvedReceivedQuantity') return '99500';
-      if (method === 'requestedBatch') return batchId;
-      if (method === 'locationOwner') return buyer;
-      return read(contract, method, args);
-    });
-    const input = {
-      action: 'approved-receipt' as const,
-      operationId,
-      orderId,
-      quantity: '500',
-      location: id('factory'),
-      occurredAt: Math.floor(Date.now() / 1000) - 60,
-    };
-    await f.service.prepare('session', input);
-    expect(f.gateway.prepare).toHaveBeenCalledWith(
-      buyer,
-      'orders',
-      'confirmApprovedIngredientReceipt',
-      expect.arrayContaining([orderId, '500', id('factory')]),
-    );
-    f.gateway.prepare.mockClear();
-    await expect(f.service.prepare('session', { ...input, quantity: '501' })).rejects.toMatchObject(
-      { code: 'RECEIPT_EXCEEDS_APPROVAL' },
-    );
-    expect(f.gateway.prepare).not.toHaveBeenCalled();
-    const unauthorized = fixture(outsider);
-    const otherRead = unauthorized.gateway.read.getMockImplementation()!;
-    unauthorized.gateway.read.mockImplementation(async (contract, method, args) =>
-      method === 'approvedReceiptPolicy' ? 1 : otherRead(contract, method, args),
-    );
-    await expect(unauthorized.service.prepare('session', input)).rejects.toMatchObject({
-      code: 'NOT_FOUND',
-    });
-  });
-  it('reports the required receipt deployment update instead of inventing received stock', async () => {
+  it('rejects the retired direct receipt action at the HTTP boundary', async () => {
     const f = fixture();
-    await expect(
-      f.service.prepare('session', {
+    const response = await request(f.app)
+      .post('/api/orders/prepare')
+      .send({
         action: 'approved-receipt',
         operationId,
         orderId,
         quantity: '1',
         location: id('factory'),
         occurredAt: 1,
-      }),
-    ).rejects.toMatchObject({ code: 'APPROVED_RECEIPT_UPGRADE_REQUIRED' });
+      });
+    expect(response.status).toBe(400);
     expect(f.gateway.prepare).not.toHaveBeenCalled();
   });
   const png =
@@ -2065,7 +1932,7 @@ describe('order API and private metadata', () => {
       .expect(403);
   });
 
-  it('serves a confirmed ingredient image from IPFS on an API with no local media record', async () => {
+  it('serves a confirmed ingredient image from IPFS despite a corrupt local media journal', async () => {
     const deviceA = fixture(seller, true, CompanyRole.SUPPLIER);
     await request(deviceA.app)
       .post(`/api/orders/catalogue/ingredients/${batchId}/image`)
@@ -2079,6 +1946,7 @@ describe('order API and private metadata', () => {
       return serialized;
     });
     Object.assign(deviceB.store, { retrieveAndDecrypt });
+    deviceB.repository.findPrivate.mockRejectedValue(new SyntaxError('Corrupt local journal'));
     const read = deviceB.gateway.read.getMockImplementation()!;
     deviceB.gateway.read.mockImplementation(async (contract, method, args) =>
       method === 'getMedia'
@@ -2093,7 +1961,7 @@ describe('order API and private metadata', () => {
 
     expect(image.body).toEqual(Buffer.from(png, 'base64'));
     expect(retrieveAndDecrypt).toHaveBeenCalledWith(mediaArgs[2]);
-    expect(deviceB.repository.findPrivate).toHaveBeenCalled();
+    expect(deviceB.repository.findPrivate).not.toHaveBeenCalled();
     expect(deviceB.repository.savePrivate).not.toHaveBeenCalled();
     expect(deviceB.gateway.prepare).not.toHaveBeenCalled();
     retrieveAndDecrypt.mockRejectedValueOnce(new Error('Encrypted image unavailable'));
@@ -2118,6 +1986,11 @@ describe('order API and private metadata', () => {
       .get(`/api/orders/catalogue/ingredients/${batchId}/image`)
       .expect(409);
     expect(altered.body.error.code).toBe('ENCRYPTED_RECORD_INTEGRITY_MISMATCH');
+    retrieveAndDecrypt.mockResolvedValueOnce('{invalid-json');
+    const malformed = await request(deviceB.app)
+      .get(`/api/orders/catalogue/ingredients/${batchId}/image`)
+      .expect(409);
+    expect(malformed.body.error.code).toBe('ENCRYPTED_RECORD_INTEGRITY_MISMATCH');
   });
 
   it('stores and serves an authorized Manufacturer product image without exposing storage references', async () => {
@@ -2138,6 +2011,7 @@ describe('order API and private metadata', () => {
       productionLocationName: 'Shah Alam Chocolate Plant',
     });
     const metadataHash = `0x${createHash('sha256').update(metadata).digest('hex')}`;
+    await f.store.encryptAndStore(metadata);
     f.gateway.read.mockImplementation(async (contract, method, args) =>
       method === 'getProduct'
         ? {
@@ -2346,12 +2220,22 @@ describe('order API and private metadata', () => {
           }
         : method === 'getCompanyBranding' && args?.[0] === seller
           ? {
-              contentHash: companyMediaArgs[0],
-              encryptedCid: companyMediaArgs[1],
+              contentHash: companyMediaArgs[1],
+              encryptedCid: companyMediaArgs[2],
               updatedAt: '1',
             }
           : mediaRead(contract, method, args),
     );
+    const uploadsBeforeConfirmedRetry = f.store.encryptAndStore.mock.calls.length;
+    expect(
+      (
+        await request(f.app)
+          .post(`/api/orders/branding/${seller}/logo`)
+          .send({ data: png, fileName: 'logo.png', mimeType: 'image/png' })
+          .expect(200)
+      ).body.state,
+    ).toBe('COMPLETE');
+    expect(f.store.encryptAndStore).toHaveBeenCalledTimes(uploadsBeforeConfirmedRetry);
     const events = f.gateway.events.getMockImplementation()!;
     f.gateway.events.mockImplementation(async (contract, name) =>
       name === 'IngredientBatchRegistered'
@@ -2623,33 +2507,12 @@ describe('order API and private metadata', () => {
           }
         : originalRead(contract, method),
     );
-    const service = new OrdersService(
-      {
-        getSession: async () => ({
-          authenticated: true,
-          authorizationReady: true,
-          address: buyer,
-          role: CompanyRole.MANUFACTURER,
-        }),
-      } as any,
-      f.gateway as any,
-      f.store as any,
-      f.repository as any,
-      undefined,
-      undefined,
-      undefined,
-      {
-        find: async () => ({
-          supplierWallet: seller,
-          metadataHash: hash,
-          encryptedCid: 'source-cid',
-          encryptedPayload: {
-            ciphertext: JSON.stringify({ metadata, sdJwt: 'PRIVATE-CREDENTIAL' }),
-          },
-        }),
-      } as any,
-    );
-    const state = await service.state('session');
+    Object.assign(f.store, {
+      retrieveAndDecrypt: vi.fn(async () =>
+        JSON.stringify({ metadata, sdJwt: 'PRIVATE-CREDENTIAL' }),
+      ),
+    });
+    const state = await f.service.state('session');
     const entry = state.catalogue.find((item) => item.registeredBatch);
     expect(entry).toMatchObject({
       name: 'Registered item',
@@ -2728,155 +2591,52 @@ describe('order API and private metadata', () => {
     }
     expect(productRequestSchema.safeParse({ ...product, currency: 'my' }).success).toBe(false);
   });
-  const dispatchInput = () => ({
-    action: 'dispatch',
-    operationId,
-    orderId,
-    quantity: '100',
-    occurredAt: Math.floor(Date.now() / 1000) - 60,
-    expectedAt: Math.floor(Date.now() / 1000) + 3600,
-  });
-  function dispatchFixture(changes: Record<string, unknown> = {}, kind = 1) {
-    const result = fixture(seller, true, CompanyRole.SUPPLIER);
-    const original = result.gateway.read.getMockImplementation()!;
-    result.gateway.read.mockImplementation(async (contract, method) => {
-      const value = await original(contract, method);
-      if (method === 'getOrder') return { ...value, allocated: '100000', status: '2', ...changes };
-      if (method === 'getItem') return { ...value, kind };
-      return value;
-    });
-    return result;
-  }
   it.each([
-    [{ allocated: '0' }, 'ORDER_RESERVATION_REQUIRED', 409],
-    [{ allocated: '50' }, 'ORDER_DISPATCH_EXCEEDS_RESERVATION', 400],
-    [{ expiresAt: '1' }, 'ORDER_DISPATCH_CLOSED', 409],
-    [{ evidenceRequired: true }, 'ORDER_EVIDENCE_REQUIRED', 409],
-    [{ identityRequired: true, identityValidUntil: '1' }, 'ORDER_IDENTITY_REQUIRED', 409],
-  ])(
-    'explains dispatch blocker %j without storing shipment data',
-    async (changes, code, status) => {
-      const { app, gateway, store } = dispatchFixture(changes);
-      const response = await request(app)
-        .post('/api/orders/prepare')
-        .send(dispatchInput())
-        .expect(status as number);
-      expect(response.body.error.code).toBe(code);
-      expect(gateway.prepare).not.toHaveBeenCalled();
-      expect(store.encryptAndStore).not.toHaveBeenCalled();
-    },
-  );
-  it('checks all linked evidence expiry even when evidence is optional', async () => {
-    const { app, gateway } = dispatchFixture();
-    const original = gateway.read.getMockImplementation()!;
-    gateway.read.mockImplementation(async (contract, method) => {
-      if (method === 'getOrderEvidence') return [id('proof')];
-      if (method === 'getRequest')
-        return {
-          requester: buyer,
-          supplier: seller,
-          ingredientBatchId: batchId,
-          status: '3',
-          presentationExpiresAt: '1',
-        };
-      return original(contract, method);
-    });
-    const response = await request(app)
-      .post('/api/orders/prepare')
-      .send(dispatchInput())
-      .expect(409);
-    expect(response.body.error.code).toBe('ORDER_EVIDENCE_EXPIRED');
-    expect(gateway.prepare).not.toHaveBeenCalled();
-  });
-  it('dispatches reserved ingredients with zero unreserved stock using source validity', async () => {
-    const { app, gateway } = dispatchFixture();
-    const original = gateway.read.getMockImplementation()!;
-    gateway.read.mockImplementation(async (contract, method) => {
-      if (method === 'isUsable') return false;
-      if (method === 'getBatch') return { availableQuantity: '0' };
-      return original(contract, method);
-    });
-    await request(app).post('/api/orders/prepare').send(dispatchInput()).expect(200);
-    expect(gateway.read).toHaveBeenCalledWith('ingredients', 'isValidTraceabilitySource', [
-      batchId,
-    ]);
-    expect(gateway.prepare).toHaveBeenCalled();
-    expect(gateway.read.mock.calls.some(([, method]) => method === 'isUsable')).toBe(false);
-  });
-  it('requires a Distributor location for finished products', async () => {
-    const { app, gateway } = dispatchFixture({}, 2);
-    const response = await request(app)
-      .post('/api/orders/prepare')
-      .send(dispatchInput())
-      .expect(400);
-    expect(response.body.error.code).toBe('ORDER_DISTRIBUTOR_REQUIRED');
-    expect(gateway.prepare).not.toHaveBeenCalled();
-  });
-  it.each([
+    ['propose', { action: 'propose', operationId, orderId, batchId, location: id('loc') }],
+    ['allocate', { action: 'allocate', operationId, orderId, quantity: '100' }],
     [
-      'missing proposal',
-      { proposedBatch: `0x${'0'.repeat(64)}` },
-      '100000',
-      'ORDER_PROPOSAL_REQUIRED',
-      409,
+      'dispatch',
+      {
+        action: 'dispatch',
+        operationId,
+        orderId,
+        quantity: '100',
+        occurredAt: Math.floor(Date.now() / 1000) - 60,
+        expectedAt: Math.floor(Date.now() / 1000) + 3600,
+      },
     ],
-    ['existing reservation', { allocated: '100000' }, '100000', 'ORDER_ALREADY_RESERVED', 409],
-    ['expired order', { expiresAt: '1' }, '100000', 'ORDER_EXPIRED', 409],
-    ['closed order', { status: '3' }, '100000', 'ORDER_NOT_OPEN', 409],
-    ['excess order quantity', {}, '100001', 'ORDER_ALLOCATION_EXCEEDS_REQUEST', 400],
-  ])(
-    'explains %s before preparing another reservation',
-    async (_name, changes, quantity, code, status) => {
-      const { app, gateway } = fixture(seller, true, CompanyRole.SUPPLIER);
-      const original = gateway.read.getMockImplementation()!;
-      gateway.read.mockImplementation(async (contract, method) => {
-        const value = await original(contract, method);
-        return method === 'getOrder' ? { ...value, ...changes } : value;
-      });
-      const response = await request(app)
-        .post('/api/orders/prepare')
-        .send({ action: 'allocate', operationId, orderId, quantity })
-        .expect(status as number);
-      expect(response.body.error.code).toBe(code);
-      expect(gateway.prepare).not.toHaveBeenCalled();
-    },
-  );
-  it('explains insufficient batch stock and unusable credentials without preparing a transaction', async () => {
-    const { app, gateway } = fixture(seller, true, CompanyRole.SUPPLIER);
-    const original = gateway.read.getMockImplementation()!;
-    gateway.read.mockImplementation(async (contract, method) => {
-      const value = await original(contract, method);
-      return method === 'getBatch' ? { ...value, availableQuantity: '10' } : value;
-    });
-    const response = await request(app)
-      .post('/api/orders/prepare')
-      .send({ action: 'allocate', operationId, orderId, quantity: '100000' })
-      .expect(409);
-    expect(response.body.error.code).toBe('ORDER_INSUFFICIENT_STOCK');
-    gateway.read.mockImplementation(async (contract, method) =>
-      method === 'isUsable' ? false : original(contract, method),
-    );
-    const unusable = await request(app)
-      .post('/api/orders/prepare')
-      .send({ action: 'allocate', operationId, orderId, quantity: '100000' })
-      .expect(409);
-    expect(unusable.body.error.code).toBe('ORDER_BATCH_UNUSABLE');
+    [
+      'non-product receipt',
+      {
+        action: 'receipt',
+        operationId,
+        shipmentId: id('ship'),
+        accepted: '10',
+        damaged: '0',
+        rejected: '0',
+        missing: '0',
+        occurredAt: Math.floor(Date.now() / 1000) - 60,
+        product: false,
+      },
+    ],
+    [
+      'forward',
+      {
+        action: 'forward',
+        operationId,
+        shipmentId: id('ship'),
+        quantity: '10',
+        expectedAt: Math.floor(Date.now() / 1000) + 3600,
+        occurredAt: Math.floor(Date.now() / 1000) - 60,
+        fromLocation: id('from-loc'),
+        toLocation: id('to-loc'),
+      },
+    ],
+  ])('rejects retired %s action before preparing or uploading', async (_label, body) => {
+    const { app, gateway, store } = fixture(seller, true, CompanyRole.SUPPLIER);
+    await request(app).post('/api/orders/prepare').send(body).expect(400);
     expect(gateway.prepare).not.toHaveBeenCalled();
-  });
-  it('prepares a valid partial reservation and denies a buyer trying to reserve seller stock', async () => {
-    const { app, gateway } = fixture(seller, true, CompanyRole.SUPPLIER);
-    await request(app)
-      .post('/api/orders/prepare')
-      .send({ action: 'allocate', operationId, orderId, quantity: '50000' })
-      .expect(200);
-    expect(gateway.prepare).toHaveBeenCalledWith(seller, 'orders', 'allocate', [orderId, '50000']);
-    const other = fixture();
-    const denied = await request(other.app)
-      .post('/api/orders/prepare')
-      .send({ action: 'allocate', operationId, orderId, quantity: '50000' })
-      .expect(403);
-    expect(denied.body.error.code).toBe('ORDER_SELLER_REQUIRED');
-    expect(other.gateway.prepare).not.toHaveBeenCalled();
+    expect(store.encryptAndStore).not.toHaveBeenCalled();
   });
   it('rejects an unreadable hashed unit instead of inventing a unit label', async () => {
     const { app, gateway } = fixture(seller, true, CompanyRole.SUPPLIER);
@@ -3013,7 +2773,7 @@ describe('order API and private metadata', () => {
     await request(app).get('/api/orders').expect(403);
     await request(app)
       .post('/api/orders/prepare')
-      .send({ action: 'allocate', operationId, orderId, quantity: '100000' })
+      .send({ action: 'close', operationId, orderId })
       .expect(403);
     expect(gateway.prepare).not.toHaveBeenCalled();
     expect(gateway.events).not.toHaveBeenCalled();
@@ -3024,7 +2784,18 @@ describe('order API and private metadata', () => {
       const { app, gateway } = fixture();
       await request(app)
         .post('/api/orders/prepare')
-        .send({ action: 'allocate', operationId, orderId, quantity })
+        .send({
+          action: 'request-batch',
+          operationId,
+          batchId,
+          kind: 1,
+          quantity,
+          unit: 'g',
+          location: id('receiving'),
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+          evidenceRequired: false,
+          note: 'Test',
+        })
         .expect(400);
       expect(gateway.prepare).not.toHaveBeenCalled();
     },
@@ -3124,7 +2895,7 @@ describe('order API and private metadata', () => {
     gateway.prepare.mockRejectedValue(new Error('Private RPC details'));
     const response = await request(app)
       .post('/api/orders/prepare')
-      .send({ action: 'allocate', operationId, orderId, quantity: '100000' })
+      .send({ action: 'close', operationId, orderId })
       .expect(409);
     expect(response.body.error.code).toBe('ORDER_TRANSITION_REJECTED');
     expect(JSON.stringify(response.body)).not.toContain('Private RPC');
@@ -3548,6 +3319,25 @@ describe('Workspace action summary authorization', () => {
     f.auth.getSession.mockResolvedValue({ authenticated: false, authorizationReady: false });
     await request(f.app).get('/api/orders/action-counts').expect(403);
   });
+
+  it('lets the browser revalidate dashboard counts but never stores other reads', async () => {
+    const f = fixture();
+    const first = await request(f.app).get('/api/orders/action-counts').expect(200);
+    expect(first.headers['cache-control']).toBe('private, no-cache');
+    expect(first.headers.vary).toContain('Cookie');
+    expect(first.headers.etag).toBeTruthy();
+    await request(f.app)
+      .get('/api/orders/action-counts')
+      .set('If-None-Match', first.headers.etag)
+      .expect(304);
+    f.auth.getSession.mockResolvedValue({ authenticated: false, authorizationReady: false });
+    await request(f.app)
+      .get('/api/orders/action-counts')
+      .set('If-None-Match', first.headers.etag)
+      .expect(403);
+    const other = await request(f.app).get('/api/orders/information-requests');
+    expect(other.headers['cache-control']).toBe('no-store');
+  });
 });
 
 it('does not advertise complete counts before the confirmed event watermark reaches the receipt', async () => {
@@ -3708,26 +3498,30 @@ it('carries a Distributor VC held only on the custody offer into the onward ship
     distributorCredentialId: id('distributor-vc'),
   });
 
-  f.repository.listPrivate = vi.fn().mockResolvedValue([
-    {
-      id: offerId,
-      owner: seller,
-      recordType: 'custody-offer',
-      participants: [seller, outsider],
-      contentHash: `0x${createHash('sha256').update(serializedOffer).digest('hex')}`,
-      cid: 'CID_OFFER',
-      payload: { iv: '0x', ciphertext: serializedOffer, tag: '0x', algorithm: 'aes-256-gcm' },
-    },
-  ]);
-  f.store.decrypt = vi.fn().mockResolvedValue(serializedOffer);
+  const offerHash = `0x${createHash('sha256').update(serializedOffer).digest('hex')}`;
+  const intakeShipmentId = id('intake-shipment-carry');
+  f.gateway.hasContract = vi.fn((name: string) => name === 'custodyOffers');
+  f.store.retrieveAndDecrypt = vi.fn().mockResolvedValue(serializedOffer);
   f.gateway.events.mockImplementation(async (contract, event) =>
     event === 'RoadShipmentDispatched'
-      ? [{ shipmentId }]
+      ? [{ shipmentId }, { shipmentId: intakeShipmentId }]
       : event === 'CustodyPositionCreated'
         ? [{ positionId }]
         : events(contract, event),
   );
   f.gateway.read.mockImplementation(async (contract, method, args = []) => {
+    if (contract === 'custodyOffers' && method === 'shipmentToOffer') {
+      return args[0] === intakeShipmentId ? offerId : ZeroHash;
+    }
+    if (contract === 'custodyOffers' && method === 'getOffer') {
+      return {
+        offerId,
+        sender: seller,
+        distributor: outsider,
+        detailsHash: offerHash,
+        encryptedCid: 'CID_OFFER',
+      };
+    }
     if (method === 'ingredientDeliveryPolicy' || method === 'custodyPolicy') return 1;
     if (method === 'get') return { stage: 0 };
     if (method === 'custodyOrders') return { positionId: id('other'), quantity: '0' };
@@ -3742,6 +3536,21 @@ it('carries a Distributor VC held only on the custody offer into the onward ship
     }
     if (contract === 'credentials' && method === 'isCredentialValid') return true;
     if (method === 'getRoadShipment') {
+      if (args[0] === intakeShipmentId) {
+        return {
+          shipmentId: intakeShipmentId,
+          sender: seller,
+          recipient: outsider,
+          positionId,
+          orderId: ZeroHash,
+          batchId,
+          fromLocation: id('supplier-loc'),
+          toLocation: warehouseLocation,
+          quantity: '40',
+          status: 2,
+          leg: 1,
+        };
+      }
       return {
         shipmentId,
         sender: outsider,
@@ -3821,18 +3630,9 @@ it('carries attached custody-offer company VCs forward to RoadShipment and Posit
     supplierCredentialId,
   });
 
-  f.repository.listPrivate = vi.fn().mockResolvedValue([
-    {
-      id: offerId,
-      owner: seller,
-      recordType: 'custody-offer',
-      participants: [seller, outsider],
-      contentHash: `0x${createHash('sha256').update(serializedOffer).digest('hex')}`,
-      cid: 'CID_OFFER',
-      payload: { iv: '0x', ciphertext: serializedOffer, tag: '0x', algorithm: 'aes-256-gcm' },
-    },
-  ]);
-  f.store.decrypt = vi.fn().mockResolvedValue(serializedOffer);
+  const offerHash = `0x${createHash('sha256').update(serializedOffer).digest('hex')}`;
+  f.gateway.hasContract = vi.fn((name: string) => name === 'custodyOffers');
+  f.store.retrieveAndDecrypt = vi.fn().mockResolvedValue(serializedOffer);
   f.gateway.events.mockImplementation(async (contract, event) =>
     event === 'RoadShipmentDispatched'
       ? [{ shipmentId }]
@@ -3841,6 +3641,18 @@ it('carries attached custody-offer company VCs forward to RoadShipment and Posit
         : events(contract, event),
   );
   f.gateway.read.mockImplementation(async (contract, method, args = []) => {
+    if (contract === 'custodyOffers' && method === 'shipmentToOffer') {
+      return args[0] === shipmentId ? offerId : ZeroHash;
+    }
+    if (contract === 'custodyOffers' && method === 'getOffer') {
+      return {
+        offerId,
+        sender: seller,
+        distributor: outsider,
+        detailsHash: offerHash,
+        encryptedCid: 'CID_OFFER',
+      };
+    }
     if (method === 'ingredientDeliveryPolicy' || method === 'custodyPolicy') return 1;
     if (method === 'get') return { stage: 0 };
     if (method === 'custodyOrders') return { positionId: id('other'), quantity: '0' };
@@ -3857,6 +3669,7 @@ it('carries attached custody-offer company VCs forward to RoadShipment and Posit
     if (method === 'getRoadShipment') {
       return {
         shipmentId,
+        positionId,
         sender: seller,
         recipient: outsider,
         batchId,
@@ -3985,29 +3798,56 @@ it('enriches Manufacturer catalogue custodyPositions with credentialPanel showin
     supplierCredentialId,
   });
 
+  const offerHash = `0x${createHash('sha256').update(serializedOffer).digest('hex')}`;
+  const intakeShipmentId = id('mfg-intake-shipment');
   Object.assign(f.service, {
     custodyCredentialVp: { listForActor: vi.fn().mockResolvedValue([]) },
   });
-  f.repository.listPrivate = vi.fn().mockResolvedValue([
-    {
-      id: offerId,
-      owner: seller,
-      recordType: 'custody-offer',
-      participants: [seller, outsider],
-      contentHash: `0x${createHash('sha256').update(serializedOffer).digest('hex')}`,
-      cid: 'CID_OFFER',
-      payload: { iv: '0x', ciphertext: serializedOffer, tag: '0x', algorithm: 'aes-256-gcm' },
-    },
-  ]);
-  f.store.decrypt = vi.fn().mockResolvedValue(serializedOffer);
+  f.gateway.hasContract = vi.fn((name: string) => name === 'custodyOffers');
+  f.store.retrieveAndDecrypt = vi.fn().mockResolvedValue(serializedOffer);
   f.gateway.events.mockImplementation(async (contract, event) =>
-    event === 'CustodyPositionCreated' ? [{ positionId }] : events(contract, event),
+    event === 'CustodyPositionCreated'
+      ? [{ positionId }]
+      : event === 'RoadShipmentDispatched'
+        ? [{ shipmentId: intakeShipmentId }]
+        : events(contract, event),
   );
   f.gateway.read.mockImplementation(async (contract, method, args = []) => {
+    if (contract === 'custodyOffers' && method === 'shipmentToOffer') {
+      return args[0] === intakeShipmentId ? offerId : ZeroHash;
+    }
+    if (contract === 'custodyOffers' && method === 'getOffer') {
+      return {
+        offerId,
+        sender: seller,
+        distributor: outsider,
+        detailsHash: offerHash,
+        encryptedCid: 'CID_OFFER',
+      };
+    }
+    if (method === 'getRoadShipment') {
+      return {
+        shipmentId: intakeShipmentId,
+        sender: seller,
+        recipient: outsider,
+        positionId,
+        orderId: ZeroHash,
+        batchId,
+        fromLocation: id('supplier-loc'),
+        toLocation: warehouseLocation,
+        quantity: '40',
+        status: 2,
+        leg: 1,
+      };
+    }
     if (method === 'ingredientDeliveryPolicy' || method === 'custodyPolicy') return 1;
     if (method === 'get') return { stage: 0 };
     if (method === 'custodyOrders') return { positionId: id('other'), quantity: '0' };
-    if (method === 'attachedCredentials') return ZeroHash;
+    if (method === 'attachedCredentials') {
+      return args[0] === positionId && args[1]?.toLowerCase() === seller.toLowerCase()
+        ? supplierCredentialId
+        : ZeroHash;
+    }
     if (contract === 'ingredients' && method === 'getBatch') {
       const base = await read(contract, method, args);
       return { ...base, credentialId: ingredientCredentialId };

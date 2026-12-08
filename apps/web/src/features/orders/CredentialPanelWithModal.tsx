@@ -137,9 +137,7 @@ export function CredentialVpRequestModal({
   const claims = claimOptionsFor(item.credentialKind);
   const toggleClaim = (id: string) => {
     if (item.credentialKind === 'COMPANY_ROLE') {
-      setSelectedClaims((current) =>
-        toggleCompanyDisclosure(current, id, !current.includes(id)),
-      );
+      setSelectedClaims((current) => toggleCompanyDisclosure(current, id, !current.includes(id)));
       return;
     }
     setSelectedClaims((current) =>
@@ -326,7 +324,8 @@ export function CredentialPanelWithModal({
   const panelById = new Map(panel.items.map((entry) => [entry.id, entry]));
   const resolvedActorRole = (
     actorRole ??
-    panel.items.find((entry) => entry.holderWallet.toLowerCase() === actor.toLowerCase())?.holderRole
+    panel.items.find((entry) => entry.holderWallet.toLowerCase() === actor.toLowerCase())
+      ?.holderRole
   )?.toUpperCase();
 
   const workspaceRole =
@@ -334,7 +333,8 @@ export function CredentialPanelWithModal({
     resolvedActorRole === 'DISTRIBUTOR' ||
     resolvedActorRole === 'MANUFACTURER' ||
     resolvedActorRole === 'RETAILER'
-      ? (resolvedActorRole.toLowerCase() as 'supplier' | 'distributor' | 'manufacturer' | 'retailer')
+      ? (resolvedActorRole.toLowerCase() as
+          'supplier' | 'distributor' | 'manufacturer' | 'retailer')
       : undefined;
 
   const items: CredentialAttachmentItem[] = panel.items.map((item) => ({
@@ -422,8 +422,7 @@ export function CredentialPanelWithModal({
         });
       } else {
         await attachCompanyCredential({
-          target:
-            target.resourceType === 'ORDER' ? 0 : target.resourceType === 'SHIPMENT' ? 1 : 2,
+          target: target.resourceType === 'ORDER' ? 0 : target.resourceType === 'SHIPMENT' ? 1 : 2,
           resourceId: target.resourceId,
           credentialId: identity.registryCredentialId,
           actor,
@@ -446,9 +445,7 @@ export function CredentialPanelWithModal({
         actor={actor}
         items={items}
         attachingItemId={attachingId}
-        onAttachCompanyRole={
-          resourceType !== 'CUSTODY_OFFER' ? handleAttachCompanyRole : undefined
-        }
+        onAttachCompanyRole={resourceType !== 'CUSTODY_OFFER' ? handleAttachCompanyRole : undefined}
         verifyingItemId={verifyingId}
         onVerifyVp={handleVerifyVp}
         onRequestVp={(item) => {

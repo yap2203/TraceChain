@@ -3,6 +3,7 @@ import { ZeroHash, decodeBytes32String, id } from 'ethers';
 import { CompanyRole } from '@tracechain/shared';
 import type { ProductionFlowRepository } from '../production-flow/production-flow.repository.js';
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
+import { CredentialRetrievalError } from '../ssi/encrypted-credential.store.js';
 import type { OrdersGateway, ChainRecord } from './orders.gateway.js';
 import type { PreparedTransaction } from '../blockchain/blockchain-gateway.service.js';
 import { readProductAvailableAtLocation } from './product-inventory.js';
@@ -16,6 +17,32 @@ export class CustodyOfferError extends Error {
   ) {
     super(message);
   }
+}
+
+export interface UnavailableCustodyOffer {
+  offerId: string;
+  code: string;
+  reason: string;
+}
+
+const OFFER_LOOKUP_CONCURRENCY = 8;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return [];
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await worker(items[index]!);
+    }
+  });
+  await Promise.all(runners);
+  return results;
 }
 export interface CustodyOffer {
   offerId: string;
@@ -77,21 +104,6 @@ export class CustodyOffers {
   private isOnChain() {
     return Boolean(this.dependencies.gateway.hasContract?.('custodyOffers'));
   }
-  private async cacheLocally(offer: CustodyOffer, contentHash: string, cid: string, payload: any) {
-    try {
-      await this.dependencies.repository.savePrivate('transfers', {
-        id: offer.offerId,
-        owner: offer.sender,
-        recordType: 'custody-offer',
-        participants: [offer.sender, offer.distributor],
-        contentHash,
-        cid,
-        payload,
-      });
-    } catch {
-      /* On-chain + IPFS remain authoritative; local write failure must not block or duplicate actions. */
-    }
-  }
   private async registration(
     kind: 1 | 2,
     batchId: string,
@@ -132,7 +144,7 @@ export class CustodyOffers {
       participants: [offer.sender, offer.distributor],
       contentHash,
       cid: encrypted.cid,
-      payload: encrypted.payload,
+      ...(this.dependencies.store.retrieveAndDecrypt ? {} : { payload: encrypted.payload }),
     });
   }
   async lookup(
@@ -162,11 +174,18 @@ export class CustodyOffers {
       };
       chainStatus = statusMap[statusCode];
       if (!chainStatus) return undefined;
-      const cached = await repository.findPrivate('transfers', offerId).catch(() => undefined);
-      if (cached && same(cached.contentHash, onChainOffer.detailsHash)) {
-        serialized = await store.decrypt(cached.payload);
-      } else if (store.retrieveAndDecrypt) {
-        serialized = await store.retrieveAndDecrypt(String(onChainOffer.encryptedCid));
+      if (store.retrieveAndDecrypt) {
+        try {
+          serialized = await store.retrieveAndDecrypt(String(onChainOffer.encryptedCid));
+        } catch (error) {
+          throw new CustodyOfferError(
+            'OFFER_UNAVAILABLE',
+            error instanceof CredentialRetrievalError
+              ? error.message
+              : 'Custody request data is temporarily unavailable.',
+            503,
+          );
+        }
       } else {
         throw new CustodyOfferError(
           'OFFER_STORAGE_UNAVAILABLE',
@@ -193,7 +212,19 @@ export class CustodyOffers {
         (actor && !record.participants?.some((wallet) => same(wallet, actor)))
       )
         return undefined;
-      serialized = await store.decrypt(record.payload);
+      try {
+        serialized = record.payload
+          ? await store.decrypt(record.payload)
+          : await store.retrieveAndDecrypt!(record.cid);
+      } catch (error) {
+        throw new CustodyOfferError(
+          'OFFER_UNAVAILABLE',
+          error instanceof CredentialRetrievalError
+            ? error.message
+            : 'Custody request data could not be decrypted or decoded.',
+          503,
+        );
+      }
       if (!same(record.contentHash, `0x${createHash('sha256').update(serialized).digest('hex')}`))
         throw new CustodyOfferError(
           'OFFER_UNAVAILABLE',
@@ -342,15 +373,46 @@ export class CustodyOffers {
     else delete offer.needsShipmentLink;
     return offer;
   }
-  async list(sessionId?: string) {
+  async list(sessionId?: string, options?: { page?: number; pageSize?: number }) {
     const session = await this.dependencies.session(sessionId);
     const registrations = new Map<1 | 2, Promise<ChainRecord[]>>();
+    const unavailableOffers: UnavailableCustodyOffer[] = [];
+    const safeLookup = async (offerId: string) => {
+      try {
+        return await this.lookup(offerId, session.address, registrations);
+      } catch (error) {
+        const isOfferDataError =
+          error instanceof CredentialRetrievalError ||
+          error instanceof SyntaxError ||
+          (error instanceof CustodyOfferError &&
+            (error.code === 'OFFER_UNAVAILABLE' || error.code === 'OFFER_STORAGE_UNAVAILABLE'));
+        if (!isOfferDataError) throw error;
+        unavailableOffers.push({
+          offerId,
+          code: error instanceof CustodyOfferError ? error.code : 'OFFER_UNAVAILABLE',
+          reason:
+            error instanceof CustodyOfferError
+              ? error.message
+              : 'Custody request data is temporarily unavailable.',
+        });
+        return undefined;
+      }
+    };
     if (this.isOnChain()) {
-      const created = await this.dependencies.gateway.events(
-        'custodyOffers',
-        'CustodyOfferCreated',
-      );
-      const offerIds = [
+      let created: ChainRecord[];
+      try {
+        created = await this.dependencies.gateway.events('custodyOffers', 'CustodyOfferCreated');
+      } catch (error) {
+        if (error instanceof Error && /not deployed/i.test(error.message)) {
+          throw new CustodyOfferError(
+            'CUSTODY_OFFER_REGISTRY_NOT_DEPLOYED',
+            'The configured CustodyOfferRegistry contract is not deployed on this network. Deploy it or clear CUSTODY_OFFER_REGISTRY_ADDRESS.',
+            503,
+          );
+        }
+        throw error;
+      }
+      const allOfferIds = [
         ...new Set(
           created
             .filter(
@@ -360,12 +422,23 @@ export class CustodyOffers {
             .map((event) => String(event.offerId)),
         ),
       ];
+      const paginated = options?.page !== undefined || options?.pageSize !== undefined;
+      const pageSize = Math.min(100, Math.max(1, options?.pageSize ?? 25));
+      const page = Math.min(
+        Math.max(1, options?.page ?? 1),
+        Math.max(1, Math.ceil(allOfferIds.length / pageSize)),
+      );
+      const offerIds = paginated
+        ? [...allOfferIds].reverse().slice((page - 1) * pageSize, page * pageSize)
+        : allOfferIds;
       const rows = (
-        await Promise.all(
-          offerIds.map((offerId) => this.lookup(offerId, session.address, registrations)),
-        )
+        await mapWithConcurrency(offerIds, OFFER_LOOKUP_CONCURRENCY, safeLookup)
       ).filter((offer): offer is CustodyOffer => offer !== undefined);
-      return { offers: rows.sort((left, right) => right.createdAt.localeCompare(left.createdAt)) };
+      return {
+        offers: rows.sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
+        unavailableOffers,
+        ...(paginated ? { pagination: { page, pageSize, total: allOfferIds.length } } : {}),
+      };
     }
     if (!this.dependencies.repository.listPrivate)
       throw new CustodyOfferError(
@@ -373,19 +446,34 @@ export class CustodyOffers {
         'Custody request storage is unavailable.',
         503,
       );
-    const records = (await this.dependencies.repository.listPrivate('transfers')).filter(
+    const allRecords = (await this.dependencies.repository.listPrivate('transfers')).filter(
       (record) =>
         record.recordType === 'custody-offer' &&
         record.participants?.some((wallet) => same(wallet, session.address)),
     );
+    const paginated = options?.page !== undefined || options?.pageSize !== undefined;
+    const pageSize = Math.min(100, Math.max(1, options?.pageSize ?? 25));
+    const page = Math.min(
+      Math.max(1, options?.page ?? 1),
+      Math.max(1, Math.ceil(allRecords.length / pageSize)),
+    );
+    const records = paginated
+      ? [...allRecords].reverse().slice((page - 1) * pageSize, page * pageSize)
+      : allRecords;
     // Offers are independent; their chain reads batch through multicall when issued together.
     // Share event decoding only for this authenticated list. Actions/details still read afresh.
     const rows = (
-      await Promise.all(
-        records.map((record) => this.lookup(record.id, session.address, registrations)),
+      await mapWithConcurrency(
+        records.map((record) => record.id),
+        OFFER_LOOKUP_CONCURRENCY,
+        safeLookup,
       )
     ).filter((offer): offer is CustodyOffer => offer !== undefined);
-    return { offers: rows.sort((left, right) => right.createdAt.localeCompare(left.createdAt)) };
+    return {
+      offers: rows.sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
+      unavailableOffers,
+      ...(paginated ? { pagination: { page, pageSize, total: allRecords.length } } : {}),
+    };
   }
   /** Same derivation as the logistics dispatch (orders.service), so a printed label matches. */
   private shipmentIdFor(
@@ -430,6 +518,55 @@ export class CustodyOffers {
       )
         return undefined;
       throw cause;
+    }
+  }
+  private async prepareOfferTransaction(actor: string, method: string, args: unknown[]) {
+    try {
+      return await this.dependencies.gateway.prepare(actor, 'custodyOffers', method, args);
+    } catch (error) {
+      const failure = error as {
+        code?: unknown;
+        data?: unknown;
+        revert?: { name?: unknown };
+      };
+      if (failure?.code !== 'CALL_EXCEPTION') throw error;
+      const revertName = typeof failure.revert?.name === 'string' ? failure.revert.name : undefined;
+      if (revertName === 'Unauthorized') {
+        throw new CustodyOfferError(
+          'OFFER_UNAUTHORIZED',
+          'Your wallet does not have on-chain permission for this custody offer.',
+          403,
+        );
+      }
+      if (revertName === 'AlreadyExists') {
+        throw new CustodyOfferError(
+          'OFFER_ALREADY_EXISTS',
+          'This custody offer already exists on chain.',
+          409,
+        );
+      }
+      if (revertName === 'InvalidInput') {
+        throw new CustodyOfferError(
+          'INVALID_OFFER_INPUT',
+          'The custody offer parameters are invalid.',
+          400,
+        );
+      }
+      if (revertName === 'InvalidState' || revertName === 'ShipmentMismatch') {
+        throw new CustodyOfferError(
+          'OFFER_STATE_CONFLICT',
+          'This custody offer or batch is no longer in a valid state on chain.',
+          409,
+        );
+      }
+      if (!failure.data || failure.data === '0x') {
+        throw new CustodyOfferError(
+          'CUSTODY_OFFER_CONTRACT_MISMATCH',
+          'The configured CustodyOfferRegistry contract could not simulate this offer. Check that CUSTODY_OFFER_REGISTRY_ADDRESS matches the current deployment.',
+          503,
+        );
+      }
+      throw error;
     }
   }
   async create(
@@ -591,7 +728,7 @@ export class CustodyOffers {
         const serialized = JSON.stringify(offer);
         const contentHash = `0x${createHash('sha256').update(serialized).digest('hex')}`;
         const encrypted = await this.dependencies.store.encryptAndStore(serialized, offer.offerId);
-        const transaction = await gateway.prepare(session.address, 'custodyOffers', 'createOffer', [
+        const transaction = await this.prepareOfferTransaction(session.address, 'createOffer', [
           offer.offerId,
           offer.kind,
           offer.batchId,
@@ -603,7 +740,6 @@ export class CustodyOffers {
           contentHash,
           encrypted.cid,
         ]);
-        await this.cacheLocally(offer, contentHash, encrypted.cid, encrypted.payload);
         return { offer, transaction };
       }
       await this.save(offer);
@@ -737,13 +873,7 @@ export class CustodyOffers {
           method === 'scheduleOffer'
             ? [offerId, offer.pickupAt, offer.expectedAt, contentHash, encrypted.cid]
             : [offerId, contentHash, encrypted.cid];
-        const transaction = await this.dependencies.gateway.prepare(
-          session.address,
-          'custodyOffers',
-          method,
-          args,
-        );
-        await this.cacheLocally(offer, contentHash, encrypted.cid, encrypted.payload);
+        const transaction = await this.prepareOfferTransaction(session.address, method, args);
         return { offer, transaction };
       }
       await this.save(offer);
@@ -793,12 +923,10 @@ export class CustodyOffers {
         409,
       );
     }
-    const transaction = await this.dependencies.gateway.prepare(
-      session.address,
-      'custodyOffers',
-      'linkShipment',
-      [offerId, targetShipmentId],
-    );
+    const transaction = await this.prepareOfferTransaction(session.address, 'linkShipment', [
+      offerId,
+      targetShipmentId,
+    ]);
     return {
       offerId,
       shipmentId: targetShipmentId,

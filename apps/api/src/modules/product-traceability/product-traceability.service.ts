@@ -7,6 +7,7 @@ import {
   isActiveCredential,
 } from '@tracechain/shared';
 import { getAddress } from 'ethers';
+import { withDisplayReadScope } from '../blockchain/display-read-cache.js';
 
 import type { AuthService } from '../auth/auth.service.js';
 import type { StakeholderDirectory } from '../stakeholder-directory/stakeholder-directory.service.js';
@@ -94,30 +95,30 @@ export class ProductTraceabilityService {
       );
 
     const viewer = await this.authorizedViewer(sessionId);
-    try {
-      const product = await this.dependencies.gateway.getProduct(qr.batchId);
-      if (!product)
-        throw new ProductTraceabilityApiError(
-          'PRODUCT_NOT_FOUND',
-          'The referenced product batch was not found.',
-          404,
-        );
-      const [metadata, ingredientIds, transfers] = await Promise.all([
-        this.dependencies.metadata.product(qr.batchId),
-        this.dependencies.gateway.getIngredientLinks(qr.batchId),
-        this.dependencies.gateway.listTransfers(qr.batchId),
-      ]);
-      const authorized =
-        !!viewer &&
-        (viewer.role === CompanyRole.SYSTEM_ADMIN ||
-          sameAddress(viewer.address, product.manufacturer) ||
-          transfers.some(
-            (transfer) =>
-              sameAddress(viewer.address, transfer.sender) ||
-              sameAddress(viewer.address, transfer.recipient),
-          ));
-      const ingredientRecords = await Promise.all(
-        ingredientIds.map(async (batchId) => {
+    return withDisplayReadScope(async () => {
+      try {
+        const product = await this.dependencies.gateway.getProduct(qr.batchId);
+        if (!product)
+          throw new ProductTraceabilityApiError(
+            'PRODUCT_NOT_FOUND',
+            'The referenced product batch was not found.',
+            404,
+          );
+        const [metadata, ingredientIds, transfers] = await Promise.all([
+          this.dependencies.metadata.product(qr.batchId),
+          this.dependencies.gateway.getIngredientLinks(qr.batchId),
+          this.dependencies.gateway.listTransfers(qr.batchId),
+        ]);
+        const authorized =
+          !!viewer &&
+          (viewer.role === CompanyRole.SYSTEM_ADMIN ||
+            sameAddress(viewer.address, product.manufacturer) ||
+            transfers.some(
+              (transfer) =>
+                sameAddress(viewer.address, transfer.sender) ||
+                sameAddress(viewer.address, transfer.recipient),
+            ));
+        const ingredientRecords = await mapWithConcurrency(ingredientIds, 8, async (batchId) => {
           const batch = await this.dependencies.gateway.getIngredient(batchId);
           if (!batch) return null;
           const [credential, reference] = await Promise.all([
@@ -127,118 +128,118 @@ export class ProductTraceabilityService {
               : Promise.resolve(undefined),
           ]);
           return { batchId, batch, credential, reference };
-        }),
-      );
-      const validIngredients = ingredientRecords.filter((record) => record !== null);
-      const wallets = [
-        product.manufacturer,
-        ...validIngredients.map((record) => record.batch.supplier),
-        ...transfers.flatMap((transfer) => [transfer.sender, transfer.recipient]),
-      ];
-      const identities = await this.dependencies.stakeholderDirectory.resolveMany(wallets);
-      const names = new Map(
-        identities.map((identity) => [identity.walletAddress.toLowerCase(), identity]),
-      );
-      const now = Math.floor(this.clock().getTime() / 1_000);
-      const ingredients = validIngredients.map(({ batchId, batch, credential, reference }) => {
-        const supplier = names.get(batch.supplier.toLowerCase());
-        const credentialActive =
-          isActiveCredential(credential, CredentialTypeCode.INGREDIENT, now) &&
-          sameAddress(credential.subject, batch.supplier) &&
-          sameAddress(credential.issuer, batch.supplier);
-        const verified =
-          batch.status === 1 &&
-          batch.expiresAt > now &&
-          credentialActive &&
-          supplier?.role === CompanyRole.SUPPLIER;
+        });
+        const validIngredients = ingredientRecords.filter((record) => record !== null);
+        const wallets = [
+          product.manufacturer,
+          ...validIngredients.map((record) => record.batch.supplier),
+          ...transfers.flatMap((transfer) => [transfer.sender, transfer.recipient]),
+        ];
+        const identities = await this.dependencies.stakeholderDirectory.resolveMany(wallets);
+        const names = new Map(
+          identities.map((identity) => [identity.walletAddress.toLowerCase(), identity]),
+        );
+        const now = Math.floor(this.clock().getTime() / 1_000);
+        const ingredients = validIngredients.map(({ batchId, batch, credential, reference }) => {
+          const supplier = names.get(batch.supplier.toLowerCase());
+          const credentialActive =
+            isActiveCredential(credential, CredentialTypeCode.INGREDIENT, now) &&
+            sameAddress(credential.subject, batch.supplier) &&
+            sameAddress(credential.issuer, batch.supplier);
+          const verified =
+            batch.status === 1 &&
+            batch.expiresAt > now &&
+            credentialActive &&
+            supplier?.role === CompanyRole.SUPPLIER;
+          return {
+            credentialStatus: credentialLifecycle(credential, now),
+            reference: reference ?? `Ingredient ${shortIdentifier(batchId)}`,
+            status: recordStatus(batch.status, batch.expiresAt, now),
+            supplierName: supplier?.companyName ?? 'Verified Supplier record unavailable',
+            verified,
+            ...(authorized
+              ? {
+                  technical: {
+                    batchId,
+                    credentialId: batch.credentialId,
+                    supplierWallet: batch.supplier,
+                  },
+                }
+              : {}),
+          };
+        });
+        const sortedTransfers = [...transfers].sort(
+          (left, right) => left.dispatchedAt - right.dispatchedAt,
+        );
+        const timeline = this.timeline(
+          product.manufacturer,
+          product.producedAt,
+          sortedTransfers,
+          names,
+        );
+        const currentCustodian = determineCurrentCustodian(product.manufacturer, sortedTransfers);
+        const currentIdentity = names.get(currentCustodian.toLowerCase());
+        const manufacturerIdentity = names.get(product.manufacturer.toLowerCase());
+        const state = recordStatus(product.status, product.expiresAt, now);
         return {
-          credentialStatus: credentialLifecycle(credential, now),
-          reference: reference ?? `Ingredient ${shortIdentifier(batchId)}`,
-          status: recordStatus(batch.status, batch.expiresAt, now),
-          supplierName: supplier?.companyName ?? 'Verified Supplier record unavailable',
-          verified,
+          accessLevel: authorized ? ('AUTHORIZED' as const) : ('PUBLIC' as const),
+          verificationMessage: 'Blockchain traceability record verified',
+          disclaimer:
+            'This verifies the recorded blockchain history; it does not by itself prove the physical product is genuine.',
+          product: {
+            category: metadata?.category,
+            currency: metadata?.currency,
+            description: metadata?.description,
+            expiresAt: product.expiresAt,
+            manufacturerName:
+              manufacturerIdentity?.companyName ?? 'Verified Manufacturer record unavailable',
+            name: metadata?.name ?? 'Registered product',
+            price: metadata?.price,
+            producedAt: product.producedAt,
+            productionLocationName: metadata?.productionLocationName,
+            reference: metadata?.reference ?? 'Batch reference unavailable',
+            status: state,
+            unit: metadata?.unit,
+          },
+          ingredients,
+          credentialSummary: {
+            active: ingredients.filter((ingredient) => ingredient.verified).length,
+            total: ingredients.length,
+            verified:
+              ingredients.length > 0 && ingredients.every((ingredient) => ingredient.verified),
+          },
+          currentCustodianName:
+            currentIdentity?.companyName ?? 'Current custodian record unavailable',
+          timeline,
           ...(authorized
             ? {
                 technical: {
-                  batchId,
-                  credentialId: batch.credentialId,
-                  supplierWallet: batch.supplier,
+                  batchId: qr.batchId,
+                  chainId: configuration.chainId,
+                  currentCustodianWallet: currentCustodian,
+                  manufacturerWallet: product.manufacturer,
+                  productRegistryAddress: configuration.productRegistryAddress,
+                  transfers: sortedTransfers.map((transfer) => ({
+                    dispatchTransactionHash: transfer.dispatchTransactionHash,
+                    quantity: transfer.quantity,
+                    receiptTransactionHash: transfer.receiptTransactionHash,
+                    recipientWallet: transfer.recipient,
+                    senderWallet: transfer.sender,
+                    transferId: transfer.transferId,
+                  })),
                 },
               }
             : {}),
         };
-      });
-      const sortedTransfers = [...transfers].sort(
-        (left, right) => left.dispatchedAt - right.dispatchedAt,
-      );
-      const timeline = this.timeline(
-        product.manufacturer,
-        product.producedAt,
-        sortedTransfers,
-        names,
-      );
-      const currentCustodian = determineCurrentCustodian(product.manufacturer, sortedTransfers);
-      const currentIdentity = names.get(currentCustodian.toLowerCase());
-      const manufacturerIdentity = names.get(product.manufacturer.toLowerCase());
-      const state = recordStatus(product.status, product.expiresAt, now);
-      return {
-        accessLevel: authorized ? ('AUTHORIZED' as const) : ('PUBLIC' as const),
-        verificationMessage: 'Blockchain traceability record verified',
-        disclaimer:
-          'This verifies the recorded blockchain history; it does not by itself prove the physical product is genuine.',
-        product: {
-          category: metadata?.category,
-          currency: metadata?.currency,
-          description: metadata?.description,
-          expiresAt: product.expiresAt,
-          manufacturerName:
-            manufacturerIdentity?.companyName ?? 'Verified Manufacturer record unavailable',
-          name: metadata?.name ?? 'Registered product',
-          price: metadata?.price,
-          producedAt: product.producedAt,
-          productionLocationName: metadata?.productionLocationName,
-          reference: metadata?.reference ?? 'Batch reference unavailable',
-          status: state,
-          unit: metadata?.unit,
-        },
-        ingredients,
-        credentialSummary: {
-          active: ingredients.filter((ingredient) => ingredient.verified).length,
-          total: ingredients.length,
-          verified:
-            ingredients.length > 0 && ingredients.every((ingredient) => ingredient.verified),
-        },
-        currentCustodianName:
-          currentIdentity?.companyName ?? 'Current custodian record unavailable',
-        timeline,
-        ...(authorized
-          ? {
-              technical: {
-                batchId: qr.batchId,
-                chainId: configuration.chainId,
-                currentCustodianWallet: currentCustodian,
-                manufacturerWallet: product.manufacturer,
-                productRegistryAddress: configuration.productRegistryAddress,
-                transfers: sortedTransfers.map((transfer) => ({
-                  dispatchTransactionHash: transfer.dispatchTransactionHash,
-                  quantity: transfer.quantity,
-                  receiptTransactionHash: transfer.receiptTransactionHash,
-                  recipientWallet: transfer.recipient,
-                  senderWallet: transfer.sender,
-                  transferId: transfer.transferId,
-                })),
-              },
-            }
-          : {}),
-      };
-    } catch (error) {
-      if (error instanceof ProductTraceabilityApiError) throw error;
-      throw new ProductTraceabilityApiError(
-        'TRACEABILITY_UNAVAILABLE',
-        'The product traceability record is temporarily unavailable.',
-        502,
-      );
-    }
+      } catch (error) {
+        if (error instanceof ProductTraceabilityApiError) throw error;
+        throw new ProductTraceabilityApiError(
+          'TRACEABILITY_UNAVAILABLE',
+          'The product traceability record is temporarily unavailable.',
+          502,
+        );
+      }
+    });
   }
 
   private timeline(
@@ -355,4 +356,23 @@ function sameAddress(left: string, right: string) {
   } catch {
     return false;
   }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return [];
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        results[index] = await worker(items[index]!);
+      }
+    }),
+  );
+  return results;
 }

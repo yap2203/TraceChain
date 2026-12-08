@@ -1,5 +1,6 @@
-import { blockchainProvider } from '../blockchain/rpc-provider.js';
-import { queryContractEvents } from '../blockchain/contract-events.js';
+import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rpc-provider.js';
+import { queryContractEvents, syncContractEvents } from '../blockchain/contract-events.js';
+import { cachedDisplayRead, registerDisplayEventSync } from '../blockchain/display-read-cache.js';
 import { Contract, Interface, JsonRpcProvider, getAddress } from 'ethers';
 
 import type {
@@ -78,34 +79,49 @@ export class EthersCustodyTransferGateway implements CustodyTransferGateway {
   private readonly provider: JsonRpcProvider;
   private readonly contract: Contract;
 
-  constructor(chainId: number, rpcUrl: string, contractAddress: string) {
+  constructor(
+    private readonly chainId: number,
+    rpcUrl: string,
+    private readonly contractAddress: string,
+  ) {
     this.provider = blockchainProvider(rpcUrl, chainId);
     this.contract = new Contract(contractAddress, custodyTransferAbi, this.provider);
+    registerRpcMulticallTarget(this.provider, contractAddress);
+    registerDisplayEventSync(`${this.chainId}:${contractAddress}:`, () =>
+      syncContractEvents(this.contract),
+    );
   }
 
   async getTransfer(transferId: string): Promise<CustodyTransferRecord | null> {
-    try {
-      const transfer = await this.contract.getTransfer(transferId);
-      return {
-        damaged: BigInt(transfer.damaged),
-        dispatchedAt: BigInt(transfer.dispatchedAt),
-        expectedAt: BigInt(transfer.expectedAt),
-        productBatchId: String(transfer.productBatchId),
-        quantity: BigInt(transfer.quantity),
-        recipient: getAddress(String(transfer.recipient)),
-        rejected: BigInt(transfer.rejected),
-        sender: getAddress(String(transfer.sender)),
-        status: Number(transfer.status),
-        usable: BigInt(transfer.usable),
-        ...(transfer.senderCredentialId ? { senderCredentialId: String(transfer.senderCredentialId) } : {}),
-        ...(transfer.recipientCredentialId
-          ? { recipientCredentialId: String(transfer.recipientCredentialId) }
-          : {}),
-      };
-    } catch (error) {
-      if (isMissingTransferError(error)) return null;
-      throw error;
-    }
+    return cachedDisplayRead(
+      `${this.chainId}:${this.contractAddress.toLowerCase()}:getTransfer:${transferId.toLowerCase()}`,
+      async () => {
+        try {
+          const transfer = await this.contract.getTransfer(transferId);
+          return {
+            damaged: BigInt(transfer.damaged),
+            dispatchedAt: BigInt(transfer.dispatchedAt),
+            expectedAt: BigInt(transfer.expectedAt),
+            productBatchId: String(transfer.productBatchId),
+            quantity: BigInt(transfer.quantity),
+            recipient: getAddress(String(transfer.recipient)),
+            rejected: BigInt(transfer.rejected),
+            sender: getAddress(String(transfer.sender)),
+            status: Number(transfer.status),
+            usable: BigInt(transfer.usable),
+            ...(transfer.senderCredentialId
+              ? { senderCredentialId: String(transfer.senderCredentialId) }
+              : {}),
+            ...(transfer.recipientCredentialId
+              ? { recipientCredentialId: String(transfer.recipientCredentialId) }
+              : {}),
+          };
+        } catch (error) {
+          if (isMissingTransferError(error)) return null;
+          throw error;
+        }
+      },
+    );
   }
 
   async getReceiptEvidenceReference(transferId: string) {

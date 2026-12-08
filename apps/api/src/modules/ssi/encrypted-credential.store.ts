@@ -1,4 +1,6 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { countRead, measureRead } from '../blockchain/read-timing.js';
 import {
   uploadFilebaseEnvelope,
@@ -43,12 +45,213 @@ export type EncryptedEnvelopeCache = Map<
   string,
   { value: Promise<EncryptedCredentialPayload>; until: number; bytes?: number }
 >;
+export const MAX_ENVELOPE_RESPONSE_BYTES = 24 * 1024 * 1024;
 export const ENVELOPE_CACHE_LIMITS = {
   ttlMs: 24 * 60 * 60 * 1000,
   entries: 512,
   bytes: 64 * 1024 * 1024,
   entryBytes: 16 * 1024 * 1024,
 } as const;
+
+const ENVELOPE_SAVE_DELAY_MS = 1_000;
+const sharedEnvelopeCache: EncryptedEnvelopeCache = new Map();
+const sharedCidByPlaintextHash = new Map<
+  string,
+  { cid: string; payload: EncryptedCredentialPayload; until: number }
+>();
+let envelopeStoreFile: string | undefined;
+let envelopeSaveTimer: NodeJS.Timeout | undefined;
+
+export function sharedIpfsEnvelopeCache(): EncryptedEnvelopeCache {
+  return sharedEnvelopeCache;
+}
+
+export function clearIpfsEnvelopeCache() {
+  sharedEnvelopeCache.clear();
+  sharedCidByPlaintextHash.clear();
+  if (envelopeSaveTimer) {
+    clearTimeout(envelopeSaveTimer);
+    envelopeSaveTimer = undefined;
+  }
+  scheduleEnvelopeCacheSave();
+}
+
+export function configureIpfsEnvelopeCacheStore(directory: string | undefined) {
+  if (envelopeSaveTimer) {
+    clearTimeout(envelopeSaveTimer);
+    envelopeSaveTimer = undefined;
+  }
+  envelopeStoreFile = directory ? join(directory, 'cache', 'ipfs-envelopes.json') : undefined;
+  if (!envelopeStoreFile) return;
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(envelopeStoreFile);
+  } catch {
+    return;
+  }
+  if (bytes.length === 0 || bytes.toString('utf8').trim().length === 0) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    preserveCorruptEnvelopeCache(envelopeStoreFile, bytes);
+    return;
+  }
+  if (!isPersistedEnvelopeCache(parsed)) {
+    preserveCorruptEnvelopeCache(envelopeStoreFile, bytes);
+    return;
+  }
+  const now = Date.now();
+  sharedEnvelopeCache.clear();
+  sharedCidByPlaintextHash.clear();
+  let total = 0;
+  for (const [key, item] of parsed.entries) {
+    if (item.until <= now || item.bytes > ENVELOPE_CACHE_LIMITS.entryBytes) continue;
+    sharedEnvelopeCache.set(key, {
+      value: Promise.resolve(item.payload),
+      until: item.until,
+      bytes: item.bytes,
+    });
+    total += item.bytes;
+  }
+  for (const [key, entry] of sharedEnvelopeCache) {
+    if (
+      sharedEnvelopeCache.size <= ENVELOPE_CACHE_LIMITS.entries &&
+      total <= ENVELOPE_CACHE_LIMITS.bytes
+    )
+      break;
+    sharedEnvelopeCache.delete(key);
+    total -= entry.bytes ?? 0;
+  }
+  if (Array.isArray(parsed.cidIndex)) {
+    for (const [plaintextKey, entry] of parsed.cidIndex) {
+      if (entry.until > now) {
+        sharedCidByPlaintextHash.set(plaintextKey, entry);
+      }
+    }
+  }
+}
+
+async function flushEnvelopeCacheNow() {
+  if (!envelopeStoreFile) return;
+  const file = envelopeStoreFile;
+  const now = Date.now();
+  const entries: Array<
+    [string, { payload: EncryptedCredentialPayload; until: number; bytes: number }]
+  > = [];
+  for (const [key, entry] of sharedEnvelopeCache) {
+    if (entry.until <= now) continue;
+    const payload = await entry.value.catch(() => undefined);
+    if (!payload) continue;
+    entries.push([
+      key,
+      {
+        payload,
+        until: entry.until,
+        bytes: entry.bytes ?? Buffer.byteLength(JSON.stringify(payload)),
+      },
+    ]);
+  }
+  const cidIndex = [...sharedCidByPlaintextHash.entries()].filter(([, entry]) => entry.until > now);
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    mkdirSync(join(file, '..'), { recursive: true });
+    writeFileSync(temporary, JSON.stringify({ version: 1, entries, cidIndex }), {
+      encoding: 'utf8',
+      flush: true,
+      mode: 0o600,
+    });
+    renameSync(temporary, file);
+  } catch {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // Best-effort cleanup of temp file.
+    }
+  }
+}
+
+export async function flushIpfsEnvelopeCache() {
+  if (envelopeSaveTimer) {
+    clearTimeout(envelopeSaveTimer);
+    envelopeSaveTimer = undefined;
+  }
+  await flushEnvelopeCacheNow();
+}
+
+function scheduleEnvelopeCacheSave() {
+  if (!envelopeStoreFile || envelopeSaveTimer) return;
+  envelopeSaveTimer = setTimeout(() => {
+    envelopeSaveTimer = undefined;
+    void flushEnvelopeCacheNow();
+  }, ENVELOPE_SAVE_DELAY_MS);
+  envelopeSaveTimer.unref?.();
+}
+
+function preserveCorruptEnvelopeCache(filePath: string, bytes: Buffer) {
+  const backupPath = `${filePath}.corrupt-${Date.now()}-${randomUUID()}.bak`;
+  const temporary = `${backupPath}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, bytes, { flag: 'wx', flush: true, mode: 0o600 });
+    renameSync(temporary, backupPath);
+  } catch {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+}
+
+function isValidEnvelopePayload(payload: unknown): payload is EncryptedCredentialPayload {
+  const record = payload as Record<string, unknown> | null;
+  return (
+    !!record &&
+    typeof record === 'object' &&
+    record.version === 1 &&
+    record.algorithm === 'aes-256-gcm' &&
+    typeof record.iv === 'string' &&
+    typeof record.authTag === 'string' &&
+    typeof record.ciphertext === 'string'
+  );
+}
+
+function isPersistedEnvelopeCache(value: unknown): value is {
+  version: 1;
+  entries: Array<[string, { payload: EncryptedCredentialPayload; until: number; bytes: number }]>;
+  cidIndex?: Array<[string, { cid: string; payload: EncryptedCredentialPayload; until: number }]>;
+} {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (record.version !== 1 || !Array.isArray(record.entries)) return false;
+  if (
+    record.cidIndex !== undefined &&
+    (!Array.isArray(record.cidIndex) ||
+      !record.cidIndex.every((pair) => {
+        if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string') return false;
+        const item = pair[1] as Record<string, unknown> | null;
+        return (
+          !!item &&
+          typeof item === 'object' &&
+          !Array.isArray(item) &&
+          typeof item.cid === 'string' &&
+          typeof item.until === 'number' &&
+          Number.isFinite(item.until) &&
+          isValidEnvelopePayload(item.payload)
+        );
+      }))
+  ) {
+    return false;
+  }
+  return record.entries.every((item) => {
+    if (!Array.isArray(item) || item.length !== 2 || typeof item[0] !== 'string') return false;
+    const entry = item[1] as Record<string, unknown> | null;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+    if (typeof entry.until !== 'number' || !Number.isFinite(entry.until)) return false;
+    if (typeof entry.bytes !== 'number' || !Number.isFinite(entry.bytes)) return false;
+    return isValidEnvelopePayload(entry.payload);
+  });
+}
 
 type DownloadState = {
   active: number;
@@ -80,10 +283,20 @@ function downloadState(cache: EncryptedEnvelopeCache) {
   }
   return state;
 }
+const PLAINTEXT_MEMO_TTL_MS = 15_000;
+const PLAINTEXT_MEMO_MAX_ENTRIES = 256;
+const PLAINTEXT_MEMO_MAX_CHARS = 262_144;
+
 export class IpfsEncryptedCredentialStore implements CredentialContentStore {
-  // Immutable encrypted envelopes only. Authorization, decryption and hash/context checks
-  // remain in their callers on every access; no plaintext or authorization grants are cached.
+  // Immutable encrypted envelopes are cached. Authorization and hash/context checks remain in
+  // their callers on every access. Decrypted text is memoized only briefly in this instance's
+  // memory (never on disk, no authorization grants) so repeated warm reads skip AES-GCM work.
   private readonly envelopeReads: EncryptedEnvelopeCache;
+  private readonly plaintextMemo = new Map<string, { text: string; until: number }>();
+  private readonly cidIndex: Map<
+    string,
+    { cid: string; payload: EncryptedCredentialPayload; until: number }
+  >;
   private readonly cacheScope: string;
   private readonly downloads: DownloadState;
   constructor(
@@ -96,6 +309,8 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
   ) {
     if (encryptionKey.length !== 32) throw new Error('Credential encryption key must be 32 bytes.');
     this.envelopeReads = cache ?? new Map();
+    this.cidIndex =
+      this.envelopeReads === sharedEnvelopeCache ? sharedCidByPlaintextHash : new Map();
     this.downloads = downloadState(this.envelopeReads);
     this.cacheScope = createHash('sha256')
       .update(encryptionKey)
@@ -104,9 +319,22 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
   }
 
   async retrieveAndDecrypt(reference: string) {
+    const memoKey = reference.replace(/^ipfs:\/\//, '');
+    const memo = this.plaintextMemo.get(memoKey);
+    if (memo && memo.until > Date.now()) return memo.text;
+    this.plaintextMemo.delete(memoKey);
     const payload = await this.retrieveEnvelope(reference);
     try {
-      return await this.decrypt(payload);
+      const text = await this.decrypt(payload);
+      if (text.length <= PLAINTEXT_MEMO_MAX_CHARS) {
+        this.plaintextMemo.set(memoKey, { text, until: Date.now() + PLAINTEXT_MEMO_TTL_MS });
+        while (this.plaintextMemo.size > PLAINTEXT_MEMO_MAX_ENTRIES) {
+          const oldest = this.plaintextMemo.keys().next().value;
+          if (oldest === undefined) break;
+          this.plaintextMemo.delete(oldest);
+        }
+      }
+      return text;
     } catch (error) {
       this.invalidateEnvelope(reference);
       throw error;
@@ -114,7 +342,15 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
   }
 
   invalidateEnvelope(reference: string) {
-    this.envelopeReads.delete(`${this.cacheScope}:${reference.replace(/^ipfs:\/\//, '')}`);
+    const cid = reference.replace(/^ipfs:\/\//, '');
+    this.plaintextMemo.delete(cid);
+    this.envelopeReads.delete(`${this.cacheScope}:${cid}`);
+    for (const [plaintextKey, mapped] of this.cidIndex) {
+      if (mapped.cid === cid && plaintextKey.startsWith(`${this.cacheScope}:`)) {
+        this.cidIndex.delete(plaintextKey);
+      }
+    }
+    if (this.envelopeReads === sharedEnvelopeCache) scheduleEnvelopeCacheSave();
   }
 
   /** Aggregate operational counters only; never includes content or identifiers. */
@@ -191,25 +427,7 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
     this.downloads.pending.set(cacheKey, pending);
     try {
       const result = await pending;
-      const bytes = Buffer.byteLength(JSON.stringify(result));
-      if (bytes <= ENVELOPE_CACHE_LIMITS.entryBytes) {
-        this.envelopeReads.set(cacheKey, {
-          value: Promise.resolve(result),
-          until: Date.now() + ENVELOPE_CACHE_LIMITS.ttlMs,
-          bytes,
-        });
-        let total = this.retrievalMetrics().bytes;
-        for (const [key, entry] of this.envelopeReads) {
-          if (
-            this.envelopeReads.size <= ENVELOPE_CACHE_LIMITS.entries &&
-            total <= ENVELOPE_CACHE_LIMITS.bytes
-          )
-            break;
-          this.envelopeReads.delete(key);
-          total -= entry.bytes ?? 0;
-          this.downloads.metrics.evictions++;
-        }
-      }
+      this.recordCachedEnvelope(cid, result);
       return structuredClone(result);
     } finally {
       this.downloads.pending.delete(cacheKey);
@@ -285,7 +503,52 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
         response.status,
       );
     }
-    const payload = (await response.json()) as EncryptedCredentialPayload;
+    const contentLengthHeader = response.headers.get('content-length');
+    const declaredBytes = contentLengthHeader === null ? NaN : Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_ENVELOPE_RESPONSE_BYTES) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new CredentialRetrievalError(
+        'IPFS_RESPONSE_TOO_LARGE',
+        'The pinned content exceeds the maximum allowed size.',
+        413,
+      );
+    }
+    let rawText: string;
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_ENVELOPE_RESPONSE_BYTES) {
+            await reader.cancel().catch(() => {});
+            throw new CredentialRetrievalError(
+              'IPFS_RESPONSE_TOO_LARGE',
+              'The pinned content exceeds the maximum allowed size.',
+              413,
+            );
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      rawText = Buffer.concat(chunks, totalBytes).toString('utf8');
+    } else {
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (buffer.byteLength > MAX_ENVELOPE_RESPONSE_BYTES)
+        throw new CredentialRetrievalError(
+          'IPFS_RESPONSE_TOO_LARGE',
+          'The pinned content exceeds the maximum allowed size.',
+          413,
+        );
+      rawText = buffer.toString('utf8');
+    }
+    const payload = JSON.parse(rawText) as EncryptedCredentialPayload;
     if (
       !payload ||
       payload.algorithm !== 'aes-256-gcm' ||
@@ -304,7 +567,37 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
     };
   }
 
+  private recordCachedEnvelope(cid: string, payload: EncryptedCredentialPayload) {
+    const cacheKey = `${this.cacheScope}:${cid}`;
+    const bytes = Buffer.byteLength(JSON.stringify(payload));
+    if (bytes <= ENVELOPE_CACHE_LIMITS.entryBytes) {
+      this.envelopeReads.set(cacheKey, {
+        value: Promise.resolve(payload),
+        until: Date.now() + ENVELOPE_CACHE_LIMITS.ttlMs,
+        bytes,
+      });
+      let total = this.retrievalMetrics().bytes;
+      for (const [key, entry] of this.envelopeReads) {
+        if (
+          this.envelopeReads.size <= ENVELOPE_CACHE_LIMITS.entries &&
+          total <= ENVELOPE_CACHE_LIMITS.bytes
+        )
+          break;
+        this.envelopeReads.delete(key);
+        total -= entry.bytes ?? 0;
+        this.downloads.metrics.evictions++;
+      }
+      if (this.envelopeReads === sharedEnvelopeCache) scheduleEnvelopeCacheSave();
+    }
+  }
+
   async encryptAndStore(serializedCredential: string, credentialId: string) {
+    const plaintextKey = `${this.cacheScope}:${createHash('sha256').update(serializedCredential).digest('hex')}`;
+    const existing = this.cidIndex.get(plaintextKey);
+    if (existing && existing.until > Date.now()) {
+      return { cid: existing.cid, payload: structuredClone(existing.payload) };
+    }
+    if (existing) this.cidIndex.delete(plaintextKey);
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.encryptionKey, iv);
     const ciphertext = Buffer.concat([cipher.update(serializedCredential, 'utf8'), cipher.final()]);
@@ -315,9 +608,25 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
       iv: iv.toString('base64'),
       version: 1,
     };
+    const cacheAndReturn = (cid: string) => {
+      if (Buffer.byteLength(JSON.stringify(payload)) <= ENVELOPE_CACHE_LIMITS.entryBytes) {
+        this.cidIndex.set(plaintextKey, {
+          cid,
+          payload,
+          until: Date.now() + ENVELOPE_CACHE_LIMITS.ttlMs,
+        });
+        while (this.cidIndex.size > ENVELOPE_CACHE_LIMITS.entries) {
+          const oldest = this.cidIndex.keys().next().value;
+          if (!oldest) break;
+          this.cidIndex.delete(oldest);
+        }
+        if (this.envelopeReads === sharedEnvelopeCache) scheduleEnvelopeCacheSave();
+      }
+      return { cid, payload };
+    };
     if (this.filebase) {
       const cid = await uploadFilebaseEnvelope(JSON.stringify(payload), this.filebase);
-      return { cid, payload };
+      return cacheAndReturn(cid);
     }
     const form = new FormData();
     form.append(
@@ -337,7 +646,7 @@ export class IpfsEncryptedCredentialStore implements CredentialContentStore {
     const cid = result.IpfsHash ?? result.cid ?? result.Hash;
     if (typeof cid !== 'string' || !cid)
       throw new Error('The pinning provider did not return an IPFS CID.');
-    return { cid, payload };
+    return cacheAndReturn(cid);
   }
 
   async decrypt(payload: EncryptedCredentialPayload) {

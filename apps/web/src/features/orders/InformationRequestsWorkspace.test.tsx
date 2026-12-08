@@ -558,12 +558,7 @@ it('lets a Supplier review, selectively disclose, and approve or reject Custody 
     ['countryOfOrigin'],
     expect.objectContaining({ holder: supplier }),
   );
-  expect(api.vpRespond).toHaveBeenCalledWith(
-    requestId,
-    'signed-wallet-vp',
-    supplier,
-    undefined,
-  );
+  expect(api.vpRespond).toHaveBeenCalledWith(requestId, 'signed-wallet-vp', supplier, undefined);
 
   // Now verify Reject flow
   fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
@@ -657,10 +652,14 @@ it('surfaces Custody VP list errors and formats structured claims, friendly labe
   expect(await screen.findByText('Select claims to disclose')).toBeTruthy();
 
   // Mandatory always-claims (ingredientName) are shown as locked required switches
-  const ingredientSwitch = screen.getByRole('switch', { name: /Share Ingredient name/i }) as HTMLButtonElement;
+  const ingredientSwitch = screen.getByRole('switch', {
+    name: /Share Ingredient name/i,
+  }) as HTMLButtonElement;
   expect(ingredientSwitch.disabled).toBe(true);
   expect(ingredientSwitch.getAttribute('aria-checked')).toBe('true');
-  expect(screen.getByRole('switch', { name: /Share Country of origin/i }).getAttribute('aria-checked')).toBe('true');
+  expect(
+    screen.getByRole('switch', { name: /Share Country of origin/i }).getAttribute('aria-checked'),
+  ).toBe('true');
 
   // Structured claims are formatted cleanly without [object Object]
   expect(screen.getByText(/No allergens declared \(Nut-free facility\)/)).toBeTruthy();

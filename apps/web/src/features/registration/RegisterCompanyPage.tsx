@@ -31,6 +31,7 @@ import { Brand } from '../../components/brand/Brand';
 import { Button, Card, Input, Modal, Select, StatusBadge } from '../../components/ui';
 import { chainConfig, targetChainId } from '../../config/chain';
 import {
+  checkCompanyRegistrationEligibility,
   getApplicationManifestConfiguration,
   prepareApplicationManifest,
   prepareCompanyApplication,
@@ -197,6 +198,8 @@ export function RegisterCompanyPage() {
   const [connecting, setConnecting] = useState(false);
   const connectionPending = useRef(false);
   const [walletFeedback, setWalletFeedback] = useState('');
+  const [walletEligibilityError, setWalletEligibilityError] = useState('');
+  const [previousApplicationId, setPreviousApplicationId] = useState<string>(ZeroHash);
   const [submitting, setSubmitting] = useState(false);
   const [submissionStage, setSubmissionStage] = useState('');
   const [transaction, setTransaction] = useState<{
@@ -262,8 +265,12 @@ export function RegisterCompanyPage() {
       !Object.hasOwn(roleValues, data.requestedRole)
     )
       return 'Select a supported supply-chain role.';
+    if ((currentStep === undefined || currentStep === 0) && !data.registrationCountry.trim())
+      return 'Select a company registration country.';
     if ((currentStep === undefined || currentStep === 2) && !isAddress(data.wallet))
       return 'Connect a valid company wallet.';
+    if ((currentStep === undefined || currentStep === 2) && walletEligibilityError)
+      return walletEligibilityError;
     if (
       (currentStep === undefined || currentStep === 2) &&
       data.companyDid &&
@@ -303,8 +310,32 @@ export function RegisterCompanyPage() {
       const account = Array.isArray(accounts) ? accounts[0] : undefined;
       if (typeof account !== 'string' || !isAddress(account))
         throw new Error('No account was selected. Open MetaMask and select a company account.');
+      let eligibilityError = '';
+      let rejectedPreviousId = ZeroHash;
+      let feedback = 'Wallet connected. Check the address before continuing.';
+      try {
+        const eligibility = await checkCompanyRegistrationEligibility(account);
+        if (!eligibility.eligible) {
+          eligibilityError =
+            eligibility.reason ??
+            'This wallet cannot register again unless its previous application was rejected.';
+          feedback = '';
+        } else if (eligibility.previousApplicationId) {
+          rejectedPreviousId = eligibility.previousApplicationId;
+          feedback =
+            'Previous application was rejected. Re-application is allowed for this wallet.';
+        }
+      } catch {
+        // Offline/test environments without API fall back to backend enforcement on submit.
+      }
       update('wallet', account);
-      setWalletFeedback('Wallet connected. Check the address before continuing.');
+      setWalletEligibilityError(eligibilityError);
+      setPreviousApplicationId(rejectedPreviousId);
+      setWalletFeedback(feedback);
+      if (eligibilityError) {
+        setError(eligibilityError);
+        return;
+      }
       notify('Company wallet connected successfully.', 'success');
     } catch (cause) {
       const error = cause as { code?: number | string; info?: { error?: { code?: number } } };
@@ -476,7 +507,7 @@ export function RegisterCompanyPage() {
           declarationVersion: configuration.declarationVersion,
           documents: descriptors,
           ...(logoDescriptor ? { logo: logoDescriptor } : {}),
-          previousApplicationId: ZeroHash,
+          previousApplicationId,
           registryAddress: configuration.registryAddress,
           ...(data.registrationCountry ? { registrationCountry: data.registrationCountry } : {}),
           representativeName: data.representativeName.trim(),
@@ -504,7 +535,7 @@ export function RegisterCompanyPage() {
           declarationVersion: configuration.declarationVersion,
           documents: documentPayloads.map(({ contentHash: _hash, size: _size, ...file }) => file),
           ...(logoPayload ? { logo: logoPayload } : {}),
-          previousApplicationId: ZeroHash,
+          previousApplicationId,
           ...(data.registrationCountry ? { registrationCountry: data.registrationCountry } : {}),
           representativeName: data.representativeName.trim(),
           representativePosition: data.representativePosition.trim(),
@@ -637,6 +668,7 @@ export function RegisterCompanyPage() {
                           />
                           <CountryField
                             label="Company registration country (Admin will verify)"
+                            required
                             value={data.registrationCountry}
                             onChange={(country) => update('registrationCountry', country)}
                           />
@@ -916,6 +948,12 @@ export function RegisterCompanyPage() {
                     <dt>Registration no.</dt>
                     <dd>{data.registrationNumber}</dd>
                   </div>
+                  {data.registrationCountry && (
+                    <div>
+                      <dt>Registration country</dt>
+                      <dd>{data.registrationCountry}</dd>
+                    </div>
+                  )}
                   <div>
                     <dt>Requested role</dt>
                     <dd>

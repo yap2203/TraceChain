@@ -51,7 +51,7 @@ export function OrderLifecycle({
     next = order.custodyOrder?.arranged
       ? 'The Distributor will arrange dispatch from warehouse stock.'
       : order.custodyOrder
-        ? `${wording.waiting} to release the delivery to the Distributor.`
+        ? 'Approval authorizes delivery. Refresh to load the confirmed assignment.'
         : Number(delivery?.stage) === 2
           ? 'Waiting for the Distributor to accept the delivery.'
           : Number(delivery?.stage) === 3
@@ -59,8 +59,8 @@ export function OrderLifecycle({
             : Number(delivery?.stage) === 4
               ? 'Delivery is in transit. The receiver scans the shipment QR on arrival.'
               : same(order.seller, actor)
-                ? 'Choose or complete the delivery arrangement below.'
-                : `The ${wording.role} is preparing the delivery arrangement.`;
+                ? 'Refresh to load the delivery authorized by your approval.'
+                : 'Refresh to load the approved delivery assignment.';
   if (received)
     next =
       role === 'manufacturer'

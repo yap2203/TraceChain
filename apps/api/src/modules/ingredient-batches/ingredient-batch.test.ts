@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BatchRuntime } from '../order-credentials/batch-runtime.js';
 import { JsonProductionFlowRepository } from '../production-flow/production-flow.repository.js';
-import { JsonProductAccessRepository } from '../product-credentials/product-access.repository.js';
 import { ingredientBatchRequestSchema } from './ingredient-batch.schema.js';
 import {
   certificationClaim,
@@ -14,7 +13,7 @@ import {
   issueIngredientSdJwt,
   canonicalIngredientMetadata,
 } from '@tracechain/ssi';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -188,6 +187,9 @@ describe('Supplier ingredient-batch API', () => {
         status: 1,
       }),
       listBatchIds: vi.fn().mockResolvedValue([]),
+      listIngredientCredentialIds: vi.fn(async () =>
+        [...records.values()].map((record) => record.credentialId),
+      ),
       prepareBatchRegistration: (input) => transactionGateway.prepareBatchRegistration(input),
       prepareIngredientCredentialRegistration: (input) =>
         transactionGateway.prepareIngredientCredentialRegistration(input),
@@ -216,6 +218,11 @@ describe('Supplier ingredient-batch API', () => {
       clock: () => NOW,
       contentStore: {
         decrypt: async (stored) => contents.get(stored.ciphertext) ?? serialized,
+        retrieveAndDecrypt: async (cid) => {
+          const value = contents.get(cid);
+          if (!value) throw new Error('IPFS object unavailable');
+          return value;
+        },
         retrieveEnvelope: async (cid) => ({ ...payload, ciphertext: cid }),
         encryptAndStore: vi.fn(async (value: string) => {
           serialized = value;
@@ -390,6 +397,8 @@ describe('Supplier ingredient-batch API', () => {
     const a = id('ingredient-order-A'),
       b = id('ingredient-order-B');
     let cancelled = false;
+    let deliveryStage = 0;
+    let orderExpiresAt = record.expiresAt;
     const chain: any = {
       chainId: CHAIN_ID,
       address: STAKEHOLDER_ADDRESS,
@@ -418,11 +427,12 @@ describe('Supplier ingredient-batch API', () => {
             seller: SUPPLIER,
             buyer: '0x6000000000000000000000000000000000000006',
             itemId: id('item'),
-            status: cancelled && args[0] === a ? 3 : 1,
+            status: (cancelled && args[0] === a) || deliveryStage === 5 ? 3 : 1,
             requested: '2',
             dispatched: '0',
-            expiresAt: record.expiresAt,
+            expiresAt: orderExpiresAt,
           };
+        if (_c === 'delivery' && method === 'get') return { stage: deliveryStage };
         if (method === 'getItem') return { kind: 1 };
         if (method === 'requestedBatch') return record.batchId;
         if (method === 'requestDecision') return { status: 1 };
@@ -444,7 +454,6 @@ describe('Supplier ingredient-batch API', () => {
       } as any,
       contentStore: { ...dependencies.contentStore, retrieveAndDecrypt: async () => serialized },
       repository: new JsonProductionFlowRepository(join(directory, 'batch-runtime-empty.json')),
-      grants: new JsonProductAccessRepository(join(directory, 'batch-runtime-grants.json')),
       ecosystemId: () => 'test-food',
       clock: () => NOW.getTime() / 1000,
     });
@@ -462,6 +471,15 @@ describe('Supplier ingredient-batch API', () => {
       }),
     ).toBe('REQUIRED');
     expect((await runtime.detail('session', b)).verification.verified).toBe(true);
+    cancelled = false;
+    orderExpiresAt = NOW.getTime() / 1000 - 1;
+    for (deliveryStage of [4, 5]) {
+      const history = await runtime.detail('session', a);
+      expect(history.orderDead).toBe(false);
+      expect(history.verification.verified).toBe(true);
+    }
+    deliveryStage = 6;
+    expect((await runtime.detail('session', a)).orderDead).toBe(true);
     expect(store).toHaveBeenCalledTimes(1);
     expect(chain.prepare).not.toHaveBeenCalled();
   });
@@ -680,9 +698,9 @@ describe('Supplier ingredient-batch API', () => {
     expect(visibleIngredientClaims(JSON.parse(hashed)).quality).toEqual(quality);
   });
   it('loads legacy metadata while omitting retired fields from the ingredient response', async () => {
-    const batchId = `0x${'71'.repeat(32)}`;
+    const batchId = id('LEGACY-001');
     const credentialId = `0x${'72'.repeat(32)}`;
-    const metadataHash = `0x${'73'.repeat(32)}`;
+    let metadataHash = '';
     const encryptedCid = 'bafy-legacy-ingredient';
     serialized = JSON.stringify({
       metadata: {
@@ -709,6 +727,10 @@ describe('Supplier ingredient-batch API', () => {
         unit: 'kg',
       },
     });
+    metadataHash = `0x${createHash('sha256')
+      .update(JSON.stringify(JSON.parse(serialized).metadata))
+      .digest('hex')}`;
+    Object.assign(dependencies.contentStore, { retrieveAndDecrypt: async () => serialized });
     await dependencies.repository.save({
       batchId,
       credentialHash: `0x${'74'.repeat(32)}`,
@@ -784,6 +806,7 @@ describe('Supplier ingredient-batch API', () => {
         };
       }),
       decrypt: async (payload: any) => contents.get(payload.ciphertext)!,
+      retrieveAndDecrypt: async (cid: string) => contents.get(cid.slice('bafy-'.length))!,
       retrieveEnvelope: async (cid: string) => ({
         algorithm: 'aes-256-gcm' as const,
         version: 1 as const,
@@ -852,8 +875,21 @@ describe('Supplier ingredient-batch API', () => {
     ).toBe(false);
     const result = await prepareAndAnchor(issuing, input);
     const record = [...records.values()][0]!;
-    const envelope = JSON.parse(await store.decrypt(record.encryptedPayload));
+    const envelope = JSON.parse(
+      record.encryptedPayload
+        ? await store.decrypt(record.encryptedPayload)
+        : await store.retrieveAndDecrypt(record.encryptedCid),
+    );
     expect(record.certificationDocumentIds).toEqual([first.id, second.id, otherDocument.id]);
+    expect((await issuing.drafts('session')).workflows[0]?.input).not.toHaveProperty(
+      'supplierWallet',
+    );
+    batch = {
+      supplier: SUPPLIER,
+      credentialId: record.credentialId,
+      metadataHash: record.metadataHash,
+      encryptedCid: record.encryptedCid,
+    } as ChainIngredientBatch;
     expect((await issuing.certificationDocument('session', result.batchId, first.id)).data).toBe(
       data,
     );
@@ -1020,9 +1056,6 @@ describe('Supplier ingredient-batch API', () => {
     expect(await browser.readSelectiveIngredientClaims(sharedFiles)).not.toHaveProperty(
       certificationDocumentsClaim(second.id),
     );
-    expect((await issuing.drafts('session')).workflows[0]?.input).not.toHaveProperty(
-      'supplierWallet',
-    );
     const foreign = new IngredientBatchService({
       ...dependencies,
       repository: repo,
@@ -1110,7 +1143,7 @@ describe('Supplier ingredient-batch API', () => {
     expect(await readIngredientSdJwtClaims(envelope.sdJwt)).not.toHaveProperty('quality');
   });
 
-  it('does not decrypt another Supplier stored metadata when a batch ID is reused on chain', async () => {
+  it('uses confirmed remote metadata even when another Supplier has a local record', async () => {
     await prepareAndAnchor(service, parsedBody());
     const record = [...records.values()][0]!;
     record.supplierWallet = '0x5000000000000000000000000000000000000005';
@@ -1127,8 +1160,51 @@ describe('Supplier ingredient-batch API', () => {
       contentStore: { ...dependencies.contentStore, decrypt },
     });
     const result = await reader.list('session');
-    expect(result.batches[0].ingredientName).toBe('Registered ingredient');
+    expect(result.batches[0].ingredientName).toBe(BODY.ingredientName);
     expect(decrypt).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when confirmed metadata is unavailable despite a matching local record', async () => {
+    await prepareAndAnchor(service, parsedBody());
+    const record = [...records.values()][0]!;
+    batch = {
+      supplier: SUPPLIER,
+      credentialId: record.credentialId,
+      metadataHash: record.metadataHash,
+      encryptedCid: record.encryptedCid,
+    } as ChainIngredientBatch;
+    vi.mocked(gateway.listBatchIds).mockResolvedValue([record.batchId]);
+    const decrypt = vi.fn();
+    const reader = new IngredientBatchService({
+      ...dependencies,
+      contentStore: {
+        ...dependencies.contentStore,
+        decrypt,
+        retrieveAndDecrypt: async () => {
+          throw new Error('IPFS unavailable');
+        },
+      },
+    });
+    await expect(reader.list('session')).rejects.toMatchObject({
+      code: 'INGREDIENT_METADATA_UNAVAILABLE',
+    });
+    expect(decrypt).not.toHaveBeenCalled();
+  });
+
+  it('bounds concurrent registry reads when a Supplier has many batches', async () => {
+    const ids = Array.from({ length: 17 }, (_, index) => id(`supplier-batch-${index}`));
+    vi.mocked(gateway.listBatchIds).mockResolvedValue(ids);
+    let active = 0;
+    let peak = 0;
+    vi.mocked(gateway.getBatch).mockImplementation(async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      active--;
+      return null;
+    });
+    expect((await service.list('session')).batches).toEqual([]);
+    expect(peak).toBe(8);
   });
 
   it('requires an authenticated SIWE session and authorized Supplier credential', async () => {
@@ -1277,7 +1353,7 @@ describe('Supplier ingredient-batch API', () => {
     ]);
   });
 
-  it('rejects a stored credential not signed by the recorded issuer', async () => {
+  it('rebuilds confirmed credential metadata from IPFS despite a modified local issuer', async () => {
     const input = {
       ...BODY,
       expiryDate: new Date(BODY.expiryDate),
@@ -1286,9 +1362,83 @@ describe('Supplier ingredient-batch API', () => {
     await prepareAndAnchor(service, input);
     const record = [...records.values()][0]!;
     records.set(record.batchId, { ...record, issuerDid: 'did:example:other' });
-    await expect(service.prepare('test-session', input)).rejects.toMatchObject({
-      code: 'PERSISTED_CREDENTIAL_INVALID',
+    expect((await service.prepare('test-session', input)).state).toBe(
+      'BATCH_REGISTRATION_REQUIRED',
+    );
+  });
+
+  it('does not accept edited registration metadata from a local confirmed-credential cache', async () => {
+    const input = parsedBody();
+    await prepareAndAnchor(service, input);
+    const record = [...records.values()][0]!;
+    const edited = { ...input, ingredientName: 'Edited after signing' };
+    const envelope = JSON.parse(
+      record.encryptedPayload
+        ? await dependencies.contentStore.decrypt(record.encryptedPayload)
+        : await dependencies.contentStore.retrieveAndDecrypt!(record.encryptedCid),
+    );
+    records.set(record.batchId, {
+      ...record,
+      metadataHash: `0x${createHash('sha256')
+        .update(JSON.stringify({ ...envelope.metadata, ingredientName: edited.ingredientName }))
+        .digest('hex')}`,
     });
+    await expect(service.prepare('session', edited)).rejects.toMatchObject({
+      code: 'WORKFLOW_CONFLICT',
+    });
+  });
+
+  it.each(['deleted', 'empty', 'malformed'])(
+    'rebuilds confirmed drafts from encrypted IPFS when the local cache is %s',
+    async (cacheState) => {
+      const first = await service.prepare('session', parsedBody());
+      anchor(first);
+      await service.prepare('session', parsedBody());
+      const record = [...records.values()][0]!;
+      const filePath = join(directory, 'recovery-' + cacheState, 'ingredient-batches.json');
+      const repository = new JsonIngredientBatchWorkflowRepository(filePath);
+      await repository.save(record);
+      if (cacheState === 'deleted') await rm(filePath);
+      else await writeFile(filePath, cacheState === 'empty' ? '' : '{truncated');
+
+      vi.mocked(gateway.listIngredientCredentialIds).mockResolvedValue([record.credentialId]);
+      const recovered = new IngredientBatchService({ ...dependencies, repository });
+
+      await expect(recovered.drafts('session')).resolves.toMatchObject({
+        workflows: [
+          expect.objectContaining({
+            batchId: record.batchId,
+            input: expect.objectContaining({ batchReference: BODY.batchReference }),
+          }),
+        ],
+      });
+      if (cacheState === 'deleted' || cacheState === 'empty') {
+        await expect(repository.listForSupplier(SUPPLIER)).resolves.toHaveLength(1);
+      } else {
+        await expect(repository.listForSupplier(SUPPLIER)).rejects.toMatchObject({
+          code: 'LOCAL_CACHE_CORRUPTED',
+        });
+        await expect(readFile(filePath)).resolves.toEqual(Buffer.from('{truncated'));
+        const files = await readdir(join(directory, 'recovery-' + cacheState));
+        const backup = files.find((name) => name.endsWith('.bak'));
+        expect(backup).toBeDefined();
+        await expect(readFile(join(directory, 'recovery-' + cacheState, backup!))).resolves.toEqual(
+          Buffer.from('{truncated'),
+        );
+      }
+    },
+  );
+
+  it('recovers a confirmed credential when the local workflow journal is unreadable', async () => {
+    const input = parsedBody();
+    await prepareAndAnchor(service, input);
+    dependencies.repository.find = async () => {
+      throw new Error('corrupt local journal');
+    };
+    dependencies.repository.save = async () => {
+      throw new Error('local cache must not be written');
+    };
+    expect((await service.prepare('session', input)).state).toBe('BATCH_REGISTRATION_REQUIRED');
   });
 
   it('starts a fresh registration after a cancelled and edited first transaction', async () => {
@@ -1393,18 +1543,112 @@ describe('Supplier ingredient-batch API', () => {
     const issuer = new IngredientBatchService({ ...dependencies, repository });
     const first = await issuer.prepare('session', parsedBody());
     anchor(first);
-    await repository.save({
-      ...({} as IngredientBatchWorkflowRecord),
-      batchId: first.batchId,
-      credentialId: id('urn:uuid:old'),
-      credentialHash: id('old'),
-      encryptedCid: 'bafy-old',
-      supplierWallet: getAddress(SUPPLIER),
-    });
+    await issuer.prepare('session', parsedBody());
+    const confirmed = (await repository.find(first.batchId))!;
+    await repository.save(
+      {
+        ...confirmed,
+        credentialId: id('urn:uuid:old'),
+        credentialHash: id('old'),
+        encryptedCid: 'bafy-old',
+      },
+      first.credentialId,
+    );
     expect((await issuer.prepare('session', parsedBody())).state).toBe(
       'BATCH_REGISTRATION_REQUIRED',
     );
     expect((await repository.find(first.batchId))?.credentialId).toBe(first.credentialId);
+  });
+
+  it('serializes read-modify-write updates across repository instances', async () => {
+    await prepareAndAnchor(service, parsedBody());
+    const first = [...records.values()][0]!;
+    const second = {
+      ...first,
+      batchId: id('concurrent-batch'),
+      credentialId: id('concurrent-credential'),
+      credentialHash: id('concurrent-hash'),
+    };
+    const filePath = join(directory, 'concurrent', 'ingredient-batches.json');
+    const firstRepository = new JsonIngredientBatchWorkflowRepository(filePath);
+    const secondRepository = new JsonIngredientBatchWorkflowRepository(filePath);
+
+    await Promise.all([firstRepository.save(first), secondRepository.save(second)]);
+
+    await expect(firstRepository.listForSupplier(SUPPLIER)).resolves.toHaveLength(2);
+  });
+
+  it('preserves a corrupt attachment journal instead of overwriting pending uploads', async () => {
+    const filePath = join(directory, 'attachments', 'ingredient-batches.json');
+    await mkdir(join(directory, 'attachments'), { recursive: true });
+    const original = Buffer.from('{pending upload metadata truncated');
+    await writeFile(filePath + '.attachments', original);
+    const repository = new JsonIngredientBatchWorkflowRepository(filePath);
+
+    await expect(
+      repository.saveAttachment!({
+        id: randomUUID(),
+        operationId: randomUUID(),
+        certificationId: randomUUID(),
+        supplierWallet: getAddress(SUPPLIER),
+        sha256: 'a'.repeat(64),
+        cid: 'bafy-pending-document',
+        payload: {
+          algorithm: 'aes-256-gcm',
+          authTag: 'test-tag',
+          ciphertext: 'encrypted-payload',
+          iv: 'test-iv',
+          version: 1,
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'LOCAL_CACHE_CORRUPTED' });
+    await expect(readFile(filePath + '.attachments')).resolves.toEqual(original);
+    const backups = await readdir(join(directory, 'attachments'));
+    const backup = backups.find((name) => name.endsWith('.bak'));
+    expect(backup).toBeDefined();
+    await expect(readFile(join(directory, 'attachments', backup!))).resolves.toEqual(original);
+  });
+
+  it('reports corrupt workflow storage separately from blockchain outages while initializing empty files cleanly', async () => {
+    const emptyDirectory = join(directory, 'http-empty');
+    const emptyFilePath = join(emptyDirectory, 'ingredient-batches.json');
+    await mkdir(emptyDirectory, { recursive: true });
+    await writeFile(emptyFilePath, '');
+    const emptyRepository = new JsonIngredientBatchWorkflowRepository(emptyFilePath);
+    const emptyApp = createApp({
+      ingredientBatchService: new IngredientBatchService({
+        ...dependencies,
+        repository: emptyRepository,
+      }),
+    });
+    const emptyResponse = await request(emptyApp)
+      .post('/api/ingredient-batches/prepare')
+      .set('Cookie', 'tracechain_session=test-session')
+      .send(BODY)
+      .expect(200);
+    expect(emptyResponse.body.state).toBe('CREDENTIAL_REGISTRATION_REQUIRED');
+    const emptyDirFiles = await readdir(emptyDirectory);
+    expect(emptyDirFiles.some((name) => name.endsWith('.bak'))).toBe(false);
+
+    const directoryPath = join(directory, 'http-corruption');
+    const filePath = join(directoryPath, 'ingredient-batches.json');
+    await mkdir(directoryPath, { recursive: true });
+    await writeFile(filePath, '{corrupt');
+    const repository = new JsonIngredientBatchWorkflowRepository(filePath);
+    const app = createApp({
+      ingredientBatchService: new IngredientBatchService({ ...dependencies, repository }),
+    });
+
+    const response = await request(app)
+      .post('/api/ingredient-batches/prepare')
+      .set('Cookie', 'tracechain_session=test-session')
+      .send(BODY)
+      .expect(503);
+
+    expect(response.body.error.code).toBe('LOCAL_CACHE_CORRUPTED');
+    await expect(readFile(filePath)).resolves.toEqual(Buffer.from('{corrupt'));
+    const backups = await readdir(directoryPath);
+    expect(backups.some((name) => name.endsWith('.bak'))).toBe(true);
   });
 
   it('never treats an unreadable chain as an empty one', async () => {
@@ -1457,6 +1701,65 @@ describe('Supplier ingredient-batch API', () => {
     expect(uploaded).not.toContain('sensitive-jwt');
     expect(uploaded).not.toContain('credential');
     expect(await store.decrypt(stored.payload)).toBe(plaintext);
+  });
+
+  it('verifies certification attachments from encrypted IPFS when local attachment index is absent', async () => {
+    const operationId = randomUUID();
+    const certificationId = randomUUID();
+    const documentId = randomUUID();
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jDfsAAAAASUVORK5CYII=';
+    const uploadPayload = {
+      id: documentId,
+      operationId,
+      certificationId,
+      fileName: 'cert.png',
+      mimeType: 'image/png',
+      data: pngBase64,
+    };
+    const sha256 = createHash('sha256').update(Buffer.from(pngBase64, 'base64')).digest('hex');
+    const remoteCid = 'bafy-remote-attachment';
+    const remoteService = new IngredientBatchService({
+      ...dependencies,
+      repository: {
+        ...dependencies.repository,
+        findAttachment: async () => undefined,
+      },
+      contentStore: {
+        ...dependencies.contentStore,
+        retrieveAndDecrypt: async (cid: string) => {
+          if (cid === remoteCid) return JSON.stringify(uploadPayload);
+          throw new Error('Unexpected CID');
+        },
+      },
+    });
+
+    const prepared = await remoteService.prepare('session', {
+      ...parsedBody(),
+      operationId,
+      certificationEntries: [
+        {
+          id: certificationId,
+          name: 'GMP',
+          issuer: 'SGS',
+          reference: 'CERT-1',
+          noExpiry: true,
+          scope: 'Company',
+          documents: [
+            {
+              id: documentId,
+              fileName: 'cert.png',
+              mimeType: 'image/png',
+              size: Buffer.from(pngBase64, 'base64').length,
+              sha256,
+              cid: remoteCid,
+            },
+          ],
+        },
+      ],
+    });
+    expect(prepared.state).toBe('CREDENTIAL_REGISTRATION_REQUIRED');
+    expect(prepared.credentialId).toMatch(/^0x/);
   });
 });
 

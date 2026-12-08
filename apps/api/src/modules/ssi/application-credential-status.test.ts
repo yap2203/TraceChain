@@ -53,7 +53,10 @@ function fixture() {
     issuanceRepository: repository,
     clock: () => new Date('2026-12-03T00:00:00Z'),
   } as unknown as ConstructorParameters<typeof CompanyRoleSsiService>[0]);
-  return { gateway, auth, repository, record, service };
+  const anchoredSpy = vi
+    .spyOn(service as any, 'anchoredIssuance')
+    .mockImplementation(async () => record);
+  return { anchoredSpy, gateway, auth, repository, record, service };
 }
 describe('Authoritative application credential status', () => {
   it('provides a protected read-only endpoint and safe unavailable errors', async () => {
@@ -109,7 +112,7 @@ describe('Authoritative application credential status', () => {
       f.service.applicationCredentialStatus('session', applicationId),
     ).rejects.toMatchObject({ code: 'ISSUANCE_STATUS_UNAVAILABLE', status: 503 });
     f.gateway.getCredentialState.mockResolvedValue({ credentialId: ZeroHash, status: 0 });
-    f.repository.find.mockResolvedValue(undefined as any);
+    f.anchoredSpy.mockRejectedValueOnce(new Error('missing'));
     await expect(
       f.service.applicationCredentialStatus('session', applicationId),
     ).rejects.toMatchObject({ code: 'ISSUANCE_STATUS_UNAVAILABLE' });

@@ -36,6 +36,11 @@ export function AppDetail({
   const [companyId, setCompanyId] = useState(app.companyRegistrationNumber ?? '');
   const [registrationCountry, setRegistrationCountry] = useState(app.registrationCountry ?? '');
   const [companyName, setCompanyName] = useState(app.companyName ?? '');
+  useEffect(() => {
+    setCompanyId(app.companyRegistrationNumber ?? '');
+    setRegistrationCountry(app.registrationCountry ?? '');
+    setCompanyName(app.companyName ?? '');
+  }, [app.id, app.companyRegistrationNumber, app.registrationCountry, app.companyName]);
   const [expirationDate, setExpirationDate] = useState(() => {
     const date = new Date();
     date.setFullYear(date.getFullYear() + 1);
@@ -379,12 +384,15 @@ export function AppDetail({
               required
             />
             <CountryField
-              label="Registration country (verified by Admin)"
-              required
-              value={registrationCountry}
-              onChange={
-                app.contentStatus === 'available' ? () => undefined : setRegistrationCountry
+              label={
+                app.registrationCountry
+                  ? 'Registration country (from application)'
+                  : 'Registration country (verified by Admin)'
               }
+              required
+              readOnly={Boolean(app.registrationCountry)}
+              value={registrationCountry}
+              onChange={app.registrationCountry ? () => undefined : setRegistrationCountry}
             />
             {!registrationCountry && (
               <p>

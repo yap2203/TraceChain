@@ -1,8 +1,13 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { id } from 'ethers';
 import { Router } from 'express';
 import { z, ZodError } from 'zod';
+import {
+  JsonCacheCorruptionError,
+  JsonCacheStorageError,
+  readJsonCache,
+  withJsonFileWrite,
+  writeJsonAtomically,
+} from '../storage/json-cache.js';
 import { CompanyRole } from '@tracechain/shared';
 import type { AuthService } from '../auth/auth.service.js';
 import type { BlockchainGateway } from './blockchain-gateway.service.js';
@@ -39,7 +44,6 @@ class DocumentError extends Error {
 
 /** Encrypted IPFS copy plus an encrypted local cache; no readable document bytes on disk. */
 export class ApplicationDocuments {
-  private writes: Promise<unknown> = Promise.resolve();
   constructor(
     private readonly path: string,
     private readonly content: () => CredentialContentStore,
@@ -47,19 +51,14 @@ export class ApplicationDocuments {
     private readonly gateway?: Pick<BlockchainGateway, 'listApplications'>,
   ) {}
   private async records(): Promise<Record<string, StoredDocuments>> {
-    try {
-      return JSON.parse(await readFile(this.path, 'utf8'));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-      throw error;
-    }
+    return readJsonCache(this.path, () => ({}), isStoredDocumentsState);
   }
   async save(applicationId: string, wallet: string, documents: Documents) {
     const files = applicationDocumentsSchema.parse(documents);
     const serialized = JSON.stringify(files),
       digest = id(serialized),
       key = applicationId.toLowerCase();
-    const operation = this.writes.then(async () => {
+    return withJsonFileWrite(this.path, async () => {
       const records = await this.records(),
         existing = records[key];
       if (existing) {
@@ -72,15 +71,8 @@ export class ApplicationDocuments {
       }
       const stored = await this.content().encryptAndStore(serialized, `${key}-documents`);
       records[key] = { wallet, digest, cid: stored.cid, payload: stored.payload };
-      await mkdir(dirname(this.path), { recursive: true });
-      await writeFile(`${this.path}.tmp`, JSON.stringify(records), {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
-      await rename(`${this.path}.tmp`, this.path);
+      await writeJsonAtomically(this.path, records);
     });
-    this.writes = operation.catch(() => undefined);
-    return operation;
   }
   async read(applicationId: string, wallet: string) {
     if (this.manifests && this.gateway) {
@@ -108,6 +100,28 @@ export class ApplicationDocuments {
   }
 }
 
+function isStoredDocumentsState(value: unknown): value is Record<string, StoredDocuments> {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.values(value).every(
+      (record) =>
+        record !== null &&
+        typeof record === 'object' &&
+        'wallet' in record &&
+        typeof record.wallet === 'string' &&
+        'digest' in record &&
+        typeof record.digest === 'string' &&
+        'cid' in record &&
+        typeof record.cid === 'string' &&
+        'payload' in record &&
+        record.payload !== null &&
+        typeof record.payload === 'object',
+    )
+  );
+}
+
 export function applicationDocumentsRouter(
   service: ApplicationDocuments,
   auth: AuthService,
@@ -129,6 +143,15 @@ export function applicationDocumentsRouter(
     try {
       await run(req, res);
     } catch (error) {
+      if (error instanceof JsonCacheCorruptionError || error instanceof JsonCacheStorageError) {
+        res.status(503).json({
+          error: {
+            code: error.code,
+            message: error.message,
+          },
+        });
+        return;
+      }
       const status =
         error instanceof ZodError
           ? 400

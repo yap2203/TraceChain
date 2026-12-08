@@ -29,7 +29,7 @@ const blockchainEnvironmentSchema = z
     RPC_BATCH_STALL_TIME_MS: z.coerce.number().int().min(0).max(1000).default(10),
     RPC_BULK_READ_CONCURRENCY: z.coerce.number().int().min(1).max(64).default(2),
     RPC_BULK_MIN_REQUEST_INTERVAL_MS: z.coerce.number().int().min(0).max(10_000).default(1000),
-    RPC_MULTICALL_ENABLED: z.enum(['true', 'false']).default('false'),
+    RPC_MULTICALL_ENABLED: z.enum(['true', 'false']).default('true'),
     RPC_MIN_REQUEST_INTERVAL_MS: z.coerce.number().int().min(0).max(10_000).default(100),
     RPC_READ_CONCURRENCY: z.coerce.number().int().min(1).max(64).default(4),
     RPC_READ_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(3),

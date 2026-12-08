@@ -336,6 +336,7 @@ async function setup(companyExtra: { businessAddress?: string; ecosystemId?: str
           presentationExpiresAt: input.expiresAt,
         }),
       ),
+    prepareAccept: () => prepare(() => {}),
     getAccepted: async () => false,
   };
   const auth: any = {
@@ -618,10 +619,31 @@ describe('Wallet exchange across independent API data directories', () => {
     ).resolves.toMatchObject({ state: 'COMPLETE' });
     const view = await a.reviewEvidence(f.manufacturer.address, prepared.requestId);
     expect(view.sharedClaims).toHaveProperty('countryOfOrigin');
-    // Verifying saves a result without deleting a stale proof that reads ignore.
+    const fresh = f.service('API-C', f.agentA);
+    const acceptance = await fresh.prepareEvidenceAcceptance(
+      f.manufacturer.address,
+      prepared.requestId,
+    );
+    expect(acceptance.state).toBe('TRANSACTION_REQUIRED');
+    expect(
+      await (fresh as any).dependencies.repository.findEvidence(prepared.requestId),
+    ).toBeUndefined();
+    const unavailableJournal = (fresh as any).dependencies.repository;
+    unavailableJournal.findEvidence = vi.fn().mockRejectedValue(new Error('corrupt local journal'));
+    unavailableJournal.saveEvidence = vi.fn().mockRejectedValue(new Error('corrupt local journal'));
+    await expect(
+      fresh.verifyEvidence(f.manufacturer.address, prepared.requestId),
+    ).resolves.toMatchObject({
+      requestId: prepared.requestId,
+    });
+    expect(unavailableJournal.saveEvidence).not.toHaveBeenCalled();
+    // Modern verification leaves a stale compatibility record untouched.
     const own = (a as any).dependencies.repository;
     const identityProof = { challenge: 'stale', status: 'REQUESTED' };
-    await own.saveEvidence({ ...(await own.findEvidence(prepared.requestId)), identityProof });
+    await own.saveEvidence({
+      ...(await (a as any).requireWorkflow(prepared.requestId)),
+      identityProof,
+    });
     await a.verifyEvidence(f.manufacturer.address, prepared.requestId);
     expect((await own.findEvidence(prepared.requestId)).identityProof).toEqual(identityProof);
   });

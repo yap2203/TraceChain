@@ -232,7 +232,9 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
             batchId={activeId}
             onBack={backToList}
             onTransfer={() =>
-              navigate(workspacePath(role, 'transfers') + '?batchId=' + encodeURIComponent(activeId))
+              navigate(
+                workspacePath(role, 'transfers') + '?batchId=' + encodeURIComponent(activeId),
+              )
             }
             onIngredientDetail={(batchId) =>
               navigate(

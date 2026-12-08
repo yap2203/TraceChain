@@ -1,16 +1,15 @@
 import { apiErrorMessage, readableError } from '../../components/ui/feedback';
-import type { PreparedTransaction } from '../blockchain/blockchain.api';
-import { completePreparedWorkflow } from '../production-flow/production-flow.transaction';
 import { authRequestScope } from '../auth/auth-request-scope';
+import { deduplicatedRead } from '../workspaces/shared/read-cache';
 
-/** Fields shared by the per-order Product and Ingredient Credential detail responses. */
+/** Existing batch evidence attached to an order; issuance belongs to the batch. */
 export interface OrderCredentialDetail {
-  model?: 'batch-v1' | 'legacy-order';
-  readOnly?: boolean;
+  model?: 'batch-v1';
   attached?: boolean;
   attachmentPending?: boolean;
   orderedQuantity?: string;
   issuerWallet?: string;
+  holderWallet?: string;
   batchValid?: boolean;
   orderId: string;
   supported: boolean;
@@ -20,16 +19,11 @@ export interface OrderCredentialDetail {
   validUntil?: number;
   expired?: boolean;
   orderDead: boolean;
-  revocationRequired: boolean;
   /** Product only; both omitted when the order has no batch. */
   productStatus?: 'NONE' | 'ACTIVE' | 'SUSPENDED' | 'RECALLED';
   productTransferable?: boolean;
   /** Ingredient only. */
   ingredientSourceValid?: boolean;
-  /** A revoked credential on a live order; the same prepare call issues the new one. */
-  replacementAvailable?: boolean;
-  /** Why a revoked credential cannot be replaced. */
-  replacementBlockedReason?: string | null;
   verification: null | {
     verified: boolean;
     checks: Record<
@@ -37,15 +31,9 @@ export interface OrderCredentialDetail {
       boolean
     >;
   };
-  /** Product: permitted claims for issuer/holder, no SD-JWT. Ingredient: existing holder signing material. */
-  credential?: { sdJwt?: string; claims: Record<string, unknown> };
+  /** Permitted business summary; signing material uses separate holder-controlled routes. */
+  credential?: { claims: Record<string, unknown> };
 }
-interface Prepared {
-  state: 'REGISTRATION_REQUIRED' | 'REVOCATION_REQUIRED' | 'REGISTERED' | 'SUSPENDED' | 'REVOKED';
-  credentialId: string;
-  transaction?: PreparedTransaction;
-}
-
 export const apiBase = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(
   /\/$/,
   '',
@@ -60,65 +48,27 @@ export async function failRequest(response: Response, fallback: string): Promise
 }
 
 export function orderCredentialApi(segment: string, label: string) {
-  async function request<T>(orderId: string, path = '', method = 'GET'): Promise<T> {
-    const response = await fetch(
-      `${apiBase}/api/${segment}/${encodeURIComponent(orderId)}${path}`,
-      {
-        method,
-        credentials: 'include',
-        ...(method === 'POST'
-          ? { headers: { 'Content-Type': 'application/json' }, body: '{}' }
-          : {}),
+  async function request<T>(orderId: string): Promise<T> {
+    return deduplicatedRead(
+      'order-credential',
+      `${authRequestScope()}:${segment}:${orderId}`,
+      async () => {
+        const response = await fetch(`${apiBase}/api/${segment}/${encodeURIComponent(orderId)}`, {
+          method: 'GET',
+          credentials: 'include',
+        });
+        if (!response.ok) await failRequest(response, `The ${label} service is unavailable.`);
+        return response.json() as Promise<T>;
       },
     );
-    if (!response.ok) await failRequest(response, `The ${label} service is unavailable.`);
-    return response.json();
-  }
-
-  // Mined but not yet visible to the API: these must not be offered for signing again.
-  const mined = new Set<string>();
-  const mark = (orderId: string, path: string) => `${authRequestScope()}:${orderId}:${path}`;
-
-  /** At most one wallet request; the second prepare call only confirms it. */
-  async function complete(
-    orderId: string,
-    path: string,
-    actorWallet: string,
-    done: Prepared['state'][],
-  ) {
-    const confirmationKey = mark(orderId, path);
-    try {
-      await completePreparedWorkflow(async () => {
-        const result = await request<Prepared>(orderId, path, 'POST');
-        return {
-          actorWallet,
-          transaction: result.transaction,
-          state: done.includes(result.state) ? 'COMPLETE' : result.state,
-        };
-      });
-    } catch (cause) {
-      if ((cause as { confirmationSucceeded?: boolean }).confirmationSucceeded)
-        mined.add(confirmationKey);
-      throw cause;
-    }
   }
 
   return {
     get: async (orderId: string) => {
       const detail = await request<OrderCredentialDetail>(orderId);
-      if (segment === 'product-credentials' && detail.credential)
-        return { ...detail, credential: { claims: detail.credential.claims } };
-      return detail;
+      return detail.credential
+        ? { ...detail, credential: { claims: detail.credential.claims } }
+        : detail;
     },
-    awaitingConfirmation(orderId: string, status: OrderCredentialDetail['status']) {
-      // Forget a mark once the server shows its result, so a later replacement is not blocked by it.
-      if (status === 'REGISTERED') mined.delete(mark(orderId, '/prepare'));
-      if (status === 'REVOKED') mined.delete(mark(orderId, '/revoke/prepare'));
-      return mined.has(mark(orderId, `${status === 'REGISTERED' ? '/revoke' : ''}/prepare`));
-    },
-    register: (orderId: string, actorWallet: string) =>
-      complete(orderId, '/prepare', actorWallet, ['REGISTERED', 'SUSPENDED', 'REVOKED']),
-    revoke: (orderId: string, actorWallet: string) =>
-      complete(orderId, '/revoke/prepare', actorWallet, ['REVOKED']),
   };
 }

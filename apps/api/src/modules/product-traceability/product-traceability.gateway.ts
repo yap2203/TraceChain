@@ -1,5 +1,6 @@
-import { blockchainProvider } from '../blockchain/rpc-provider.js';
-import { queryContractEvents } from '../blockchain/contract-events.js';
+import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rpc-provider.js';
+import { queryContractEvents, syncContractEvents } from '../blockchain/contract-events.js';
+import { cachedDisplayRead, registerDisplayEventSync } from '../blockchain/display-read-cache.js';
 import { Contract, Interface, JsonRpcProvider, getAddress } from 'ethers';
 
 import type {
@@ -50,72 +51,112 @@ export class EthersProductTraceabilityGateway implements ProductTraceabilityGate
   private readonly custody: Contract;
 
   constructor(
-    chainId: number,
+    private readonly chainId: number,
     rpcUrl: string,
-    addresses: { product: string; ingredient: string; credential: string; custody: string },
+    private readonly addresses: {
+      product: string;
+      ingredient: string;
+      credential: string;
+      custody: string;
+    },
   ) {
     this.provider = blockchainProvider(rpcUrl, chainId);
     this.products = new Contract(addresses.product, productAbi, this.provider);
     this.ingredients = new Contract(addresses.ingredient, ingredientAbi, this.provider);
     this.credentials = new Contract(addresses.credential, credentialAbi, this.provider);
     this.custody = new Contract(addresses.custody, custodyAbi, this.provider);
+    for (const target of [
+      addresses.product,
+      addresses.ingredient,
+      addresses.credential,
+      addresses.custody,
+    ]) {
+      registerRpcMulticallTarget(this.provider, target);
+    }
+    for (const [address, contract] of [
+      [addresses.product, this.products],
+      [addresses.ingredient, this.ingredients],
+      [addresses.credential, this.credentials],
+      [addresses.custody, this.custody],
+    ] as const)
+      registerDisplayEventSync(`${this.chainId}:${address}:`, () => syncContractEvents(contract));
   }
 
   async getProduct(batchId: string) {
-    try {
-      const record = await this.products.getProduct(batchId);
-      return {
-        expiresAt: Number(record.expiresAt),
-        manufacturer: getAddress(String(record.manufacturer)),
-        metadataHash: String(record.metadataHash),
-        publicCid: String(record.publicCid),
-        producedAt: Number(record.producedAt),
-        status: Number(record.status),
-      };
-    } catch (error) {
-      if (isMissing(error, productInterface)) return null;
-      throw error;
-    }
+    return cachedDisplayRead(
+      `${this.chainId}:${this.addresses.product.toLowerCase()}:getProduct:${batchId.toLowerCase()}`,
+      async () => {
+        try {
+          const record = await this.products.getProduct(batchId);
+          return {
+            expiresAt: Number(record.expiresAt),
+            manufacturer: getAddress(String(record.manufacturer)),
+            metadataHash: String(record.metadataHash),
+            publicCid: String(record.publicCid),
+            producedAt: Number(record.producedAt),
+            status: Number(record.status),
+          };
+        } catch (error) {
+          if (isMissing(error, productInterface)) return null;
+          throw error;
+        }
+      },
+    );
   }
 
   async getIngredientLinks(batchId: string) {
-    const records = await this.products.getIngredientLinks(batchId);
-    return Array.from(records as ArrayLike<{ batchId: string }>).map((record) =>
-      String(record.batchId),
+    return cachedDisplayRead(
+      `${this.chainId}:${this.addresses.product.toLowerCase()}:getIngredientLinks:${batchId.toLowerCase()}`,
+      async () => {
+        const records = await this.products.getIngredientLinks(batchId);
+        return Array.from(records as ArrayLike<{ batchId: string }>).map((record) =>
+          String(record.batchId),
+        );
+      },
     );
   }
 
   async getIngredient(batchId: string) {
-    try {
-      const record = await this.ingredients.getBatch(batchId);
-      return {
-        credentialId: String(record.credentialId),
-        encryptedCid: String(record.encryptedCid),
-        expiresAt: Number(record.expiresAt),
-        status: Number(record.status),
-        supplier: getAddress(String(record.supplier)),
-        metadataHash: String(record.metadataHash),
-      };
-    } catch (error) {
-      if (isMissing(error, ingredientInterface)) return null;
-      throw error;
-    }
+    return cachedDisplayRead(
+      `${this.chainId}:${this.addresses.ingredient.toLowerCase()}:getBatch:${batchId.toLowerCase()}`,
+      async () => {
+        try {
+          const record = await this.ingredients.getBatch(batchId);
+          return {
+            credentialId: String(record.credentialId),
+            encryptedCid: String(record.encryptedCid),
+            expiresAt: Number(record.expiresAt),
+            status: Number(record.status),
+            supplier: getAddress(String(record.supplier)),
+            metadataHash: String(record.metadataHash),
+          };
+        } catch (error) {
+          if (isMissing(error, ingredientInterface)) return null;
+          throw error;
+        }
+      },
+    );
   }
 
   async getCredential(credentialId: string) {
-    try {
-      const record = await this.credentials.getCredential(credentialId);
-      return {
-        credentialType: Number(record.credentialType),
-        expiresAt: Number(record.expiresAt),
-        issuer: getAddress(String(record.issuer)),
-        status: Number(record.status),
-        subject: getAddress(String(record.subject)),
-      };
-    } catch (error) {
-      if (isMissing(error, credentialInterface)) return null;
-      throw error;
-    }
+    return cachedDisplayRead(
+      `${this.chainId}:${this.addresses.credential.toLowerCase()}:getCredential:${credentialId.toLowerCase()}`,
+      async () => {
+        try {
+          const record = await this.credentials.getCredential(credentialId);
+          return {
+            credentialType: Number(record.credentialType),
+            expiresAt: Number(record.expiresAt),
+            issuer: getAddress(String(record.issuer)),
+            status: Number(record.status),
+            subject: getAddress(String(record.subject)),
+          };
+        } catch (error) {
+          if (isMissing(error, credentialInterface)) return null;
+          throw error;
+        }
+      },
+    );
   }
 
   async listTransfers(batchId: string) {

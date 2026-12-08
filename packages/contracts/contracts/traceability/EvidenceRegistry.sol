@@ -84,7 +84,9 @@ contract EvidenceRegistry {
         if (!stakeholders.hasPermission(msg.sender, keccak256('REQUEST_EVIDENCE')))
             revert Unauthorized(msg.sender);
         if (address(ingredients) == address(0)) revert InvalidState();
-        (address batchSupplier,, bool validSource) = ingredients.evidenceDetails(ingredientBatchId);
+        (address batchSupplier, , bool validSource) = ingredients.evidenceDetails(
+            ingredientBatchId
+        );
         if (
             !stakeholders.isAuthorized(supplier, 2) ||
             batchSupplier != supplier ||
@@ -148,8 +150,8 @@ contract EvidenceRegistry {
         Request storage request = _request(requestId);
         if (msg.sender != request.requester) revert Unauthorized(msg.sender);
         if (address(ingredients) == address(0)) revert InvalidState();
-        (address batchSupplier, bytes32 registeredCredentialId, bool validSource) =
-            ingredients.evidenceDetails(request.ingredientBatchId);
+        (address batchSupplier, bytes32 registeredCredentialId, bool validSource) = ingredients
+            .evidenceDetails(request.ingredientBatchId);
         if (
             request.status != RequestStatus.EvidenceReceived ||
             request.presentationExpiresAt <= block.timestamp ||

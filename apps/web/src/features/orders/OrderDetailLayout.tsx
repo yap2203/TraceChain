@@ -167,11 +167,15 @@ export function OrderDetailLayout({
                   <dd className="m-0 font-semibold">{order.buyerName ?? 'Requesting company'}</dd>
                 </div>
                 <div>
-                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">{wording.company}</dt>
+                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">
+                    {wording.company}
+                  </dt>
                   <dd className="m-0 font-semibold">{order.sellerName ?? wording.company}</dd>
                 </div>
                 <div>
-                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">Destination</dt>
+                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">
+                    Destination
+                  </dt>
                   <dd className="m-0 font-semibold">
                     {destination?.label ??
                       destination?.name ??
@@ -186,9 +190,7 @@ export function OrderDetailLayout({
         <OrderLifecycle order={order} item={item} actor={data.actor} role={role} embedded />
         <div
           className={`grid min-w-0 gap-4 lg:items-stretch ${
-            sections.credential.length > 0
-              ? 'lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]'
-              : ''
+            sections.credential.length > 0 ? 'lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]' : ''
           }`}
         >
           {sections.credential.length > 0 && (
