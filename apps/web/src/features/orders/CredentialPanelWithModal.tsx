@@ -18,6 +18,7 @@ import {
 import {
   attachCompanyCredential,
   attachTransferCompanyCredential,
+  getUnavailableVpClaims,
   rejectCustodyCredentialVp,
   requestCustodyCredentialVp,
   verifyCustodyCredentialVp,
@@ -116,6 +117,7 @@ export function CredentialVpRequestModal({
   const [purpose, setPurpose] = useState('');
   const [expiry, setExpiry] = useState(() => defaultExpiryLocal(24));
   const [selectedClaims, setSelectedClaims] = useState<string[]>([]);
+  const [unavailable, setUnavailable] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -137,12 +139,31 @@ export function CredentialVpRequestModal({
           : ['companyName', 'companyRegistrationNumber', 'registrationCountry', 'role'],
     );
     setError('');
-  }, [open, item]);
+    setUnavailable([]);
+    let active = true;
+    void getUnavailableVpClaims({
+      resourceType,
+      resourceId,
+      holderWallet: item.holderWallet,
+      credentialKind: item.credentialKind,
+      batchId: item.credentialKind !== 'COMPANY_ROLE' ? batchId : undefined,
+    })
+      .then((missing) => {
+        if (!active) return;
+        setUnavailable(missing);
+        setSelectedClaims((current) => current.filter((claim) => !missing.includes(claim)));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [open, item, resourceType, resourceId, batchId]);
 
   if (!open || !item) return null;
 
   const claims = claimOptionsFor(item.credentialKind);
   const toggleClaim = (id: string) => {
+    if (unavailable.includes(id)) return;
     if (item.credentialKind === 'COMPANY_ROLE') {
       setSelectedClaims((current) => toggleCompanyDisclosure(current, id, !current.includes(id)));
       return;
@@ -264,18 +285,24 @@ export function CredentialVpRequestModal({
           >
             {claims.map((claim) => {
               const checked = selectedClaims.includes(claim.id);
+              const missing = unavailable.includes(claim.id);
               return (
                 <div
                   key={claim.id}
                   className={`cred-claim-toggle${checked ? ' is-selected' : ''}`}
+                  style={missing ? { opacity: 0.55, cursor: 'not-allowed' } : undefined}
                   onClick={() => toggleClaim(claim.id)}
                 >
-                  <span className="cred-claim-toggle__label">{claim.label}</span>
+                  <span className="cred-claim-toggle__label">
+                    {claim.label}
+                    {missing && <small style={{ display: 'block' }}>Not in this credential</small>}
+                  </span>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={checked}
                     aria-label={claim.label}
+                    disabled={missing}
                     onClick={(event) => {
                       event.stopPropagation();
                       toggleClaim(claim.id);

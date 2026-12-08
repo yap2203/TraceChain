@@ -470,6 +470,14 @@ export function createApp({
     () => lazyCredentialContentStore,
     applicationManifests,
   );
+  let adminWallet: string | undefined;
+  // The on-chain ecosystem administrator, read once; the authority DID signs on its behalf.
+  const ecosystemAdminWallet = async () => {
+    if (adminWallet) return adminWallet;
+    const value = await resolveOrdersGateway().read('stakeholders', 'administrator', []);
+    if (typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value)) adminWallet = value;
+    return adminWallet;
+  };
   let ordersGateway: ReadModelGateway | undefined;
   const resolveOrdersGateway = () => {
     if (!ordersGateway) {
@@ -530,6 +538,8 @@ export function createApp({
           ).did;
         },
         ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
+        ecosystemAdminWallet,
+        companyName: async (wallet) => (await stakeholderDirectory.resolve(wallet))?.companyName,
       });
     }
     return custodyCredentialVpService;
@@ -688,6 +698,7 @@ export function createApp({
       didCommRepository,
       lazyIssuanceRepository,
       (record) => resolveOrders().deliveryIdentityParticipants(record),
+      ecosystemAdminWallet,
     );
   const productionFlowController = new ProductionFlowController(
     resolvedProductionFlowService,
@@ -1263,6 +1274,7 @@ function createDefaultProductionFlowService(
   validateDeliveryIdentity: (
     record: import('./modules/production-flow/production-flow.repository.js').EvidenceWorkflowRecord,
   ) => Promise<boolean>,
+  ecosystemAdminWallet: () => Promise<string | undefined>,
 ) {
   let gateway: ProductionFlowGateway | undefined;
   let repository: ProductionFlowRepository | undefined;
@@ -1342,6 +1354,7 @@ function createDefaultProductionFlowService(
     agentProvider,
     trustedAuthorityDid,
     ecosystemId: () => loadEcosystemEnvironment().ecosystemId,
+    ecosystemAdminWallet,
     authService,
     companyRoleRepository,
     contentStore,

@@ -14,6 +14,7 @@ vi.mock('./orders.api', () => ({
   prepareLogistics: m.prepare,
   deliveryIdentity: vi.fn(async () => ({ status: 'NOT_REQUESTED' })),
   requestCustodyCredentialVp: m.requestVp,
+  getUnavailableVpClaims: vi.fn().mockResolvedValue([]),
   verifyCustodyCredentialVp: m.verifyVp,
   rejectCustodyCredentialVp: m.rejectVp,
   getPickupPlan: vi.fn(async () => ({

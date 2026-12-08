@@ -83,7 +83,7 @@ function Values({
   batch?: boolean;
 }) {
   return (
-    <dl className="request-detail-facts">
+    <dl className="request-detail-facts is-rows">
       {keys.map((key) => (
         <div key={key}>
           <dt>{batch && key === 'quantity' ? 'Total batch quantity' : productClaimLabel(key)}</dt>

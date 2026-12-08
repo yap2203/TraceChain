@@ -51,10 +51,23 @@ it('shortens an identifier for display but copies and expands the full value', a
 it('marks the issuer and never names an unrecognised company issuer as the authority', () => {
   const { rerender } = render(<IssuerCard issuer={{ did: 'did:ethr:sepolia:0x1' }} />);
   expect(screen.getByText('Unrecognised issuer')).toBeTruthy();
-  rerender(
-    <IssuerCard issuer={{ did: 'did:ethr:sepolia:0x1', name: 'TraceChain Demo Authority' }} />,
-  );
-  expect(screen.getByText('TraceChain authority')).toBeTruthy();
-  expect(screen.getByText('TraceChain Demo Authority')).toBeTruthy();
+  rerender(<IssuerCard issuer={{ did: 'did:ethr:sepolia:0x1', role: 'ECOSYSTEM_ADMIN' }} />);
+  expect(screen.getByText('Ecosystem authority')).toBeTruthy();
+  expect(screen.getByText('Ecosystem admin')).toBeTruthy();
   expect(screen.getByText('Issuer DID', { selector: 'dt' })).toBeTruthy();
+});
+
+it('shows the administrator wallet next to the authority DID', () => {
+  render(
+    <IssuerCard
+      issuer={{
+        did: 'did:ethr:sepolia:0x' + 'a'.repeat(40),
+        role: 'ECOSYSTEM_ADMIN',
+        wallet: '0x' + 'b'.repeat(40),
+      }}
+      mark="Ecosystem: test-111"
+    />,
+  );
+  expect(screen.getByText('Administrator wallet')).toBeTruthy();
+  expect(screen.getByText('Ecosystem: test-111')).toBeTruthy();
 });

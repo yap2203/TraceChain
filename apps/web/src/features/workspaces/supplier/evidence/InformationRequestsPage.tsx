@@ -1,10 +1,10 @@
 import { useListState, useRecordId } from '../../../../components/ui/ListNavigation';
 import { PaginatedRecords } from '../../../../components/ui/PaginatedTable';
-import { ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
+import { ListToolbar, ListResultCount, SiblingListContext } from '../../shared/ui/ListPage';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useState } from 'react';
 import { Inbox, Send, RefreshCw, Search } from 'lucide-react';
 import {
   listEvidenceRequests,
@@ -77,6 +77,7 @@ export function InformationRequests({
   onClearSelection?: () => void;
   hideDirection?: boolean;
 }) {
+  const sibling = useContext(SiblingListContext);
   const [requests, setRequests] = useState<ProductionEvidenceRequest[]>([]);
   const [sent, setSent] = useState<Sent[]>([]),
     [selectedOrder, setSelectedOrder] = useState(initialOrderId);
@@ -87,11 +88,13 @@ export function InformationRequests({
   const [loading, setLoading] = useState(true),
     [error, setError] = useState(''),
     [sentError, setSentError] = useState(''),
-    [search, setSearch] = useListState('InformationRequestsPage.search', ''),
-    [status, setStatus] = useListState<EvidenceStatusFilter>(
+    [ownSearch, setSearch] = useListState('InformationRequestsPage.search', ''),
+    [ownStatus, setStatus] = useListState<EvidenceStatusFilter>(
       'InformationRequestsPage.status',
       'all',
     );
+  const search = sibling ? sibling.search : ownSearch;
+  const status: EvidenceStatusFilter = sibling ? sibling.status : ownStatus;
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -238,39 +241,49 @@ export function InformationRequests({
       </section>
     );
   // Inside Evidence Exchange: the page already has a title and refresh, so show a compact table.
+  if (
+    hideDirection &&
+    direction === 'received' &&
+    sibling &&
+    !error &&
+    (loading || !requests.length)
+  )
+    return null;
   if (hideDirection && direction === 'received')
     return (
       <div className="information-requests-page">
-        <ListToolbar
-          label="Ingredient evidence filters"
-          search={
-            <Input
-              label="Search ingredient evidence requests"
-              type="search"
-              icon={<Search size={16} />}
-              placeholder="Search ingredient evidence…"
-              value={search}
-              onChange={setSearch}
-            />
-          }
-          filters={
-            <EvidenceStatusSelect
-              value={status}
-              onChange={setStatus}
-              actionCount={
-                requests.filter(
-                  (request) => ingredientRequestGroup(request, 'received') === 'action',
-                ).length
-              }
-            />
-          }
-          clear={!!search || status !== 'all'}
-          onClear={() => {
-            setSearch('');
-            setStatus('all');
-          }}
-        />
-        {!error && (
+        {!sibling && (
+          <ListToolbar
+            label="Ingredient evidence filters"
+            search={
+              <Input
+                label="Search ingredient evidence requests"
+                type="search"
+                icon={<Search size={16} />}
+                placeholder="Search ingredient evidence…"
+                value={search}
+                onChange={setSearch}
+              />
+            }
+            filters={
+              <EvidenceStatusSelect
+                value={status}
+                onChange={setStatus}
+                actionCount={
+                  requests.filter(
+                    (request) => ingredientRequestGroup(request, 'received') === 'action',
+                  ).length
+                }
+              />
+            }
+            clear={!!search || status !== 'all'}
+            onClear={() => {
+              setSearch('');
+              setStatus('all');
+            }}
+          />
+        )}
+        {!error && !sibling && (
           <ListResultCount
             count={loading ? undefined : receivedShown.length}
             singular="request"

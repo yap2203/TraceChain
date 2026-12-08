@@ -1,6 +1,6 @@
 import { useListState, useRecordId } from '../../../../components/ui/ListNavigation';
 import { PaginatedRecords } from '../../../../components/ui/PaginatedTable';
-import { ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
+import { ListToolbar, ListResultCount, SiblingListContext } from '../../shared/ui/ListPage';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { IngredientEvidenceReview } from '../../../production-flow/IngredientEvidenceReview';
 import {
@@ -11,9 +11,9 @@ import {
 import { IngredientRequestPolicyFields } from '../../../production-flow/IngredientRequestPolicyFields';
 import { EvidenceClaimSelector } from '../../../production-flow/EvidenceClaimSelector';
 import { reportError } from '../../../../components/ui/feedback';
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
-import { FileCheck } from 'lucide-react';
+import { FileCheck, Search } from 'lucide-react';
 import { PaginatedTable } from '../../../../components/ui/PaginatedTable';
 import {
   EvidenceDecision,
@@ -74,10 +74,14 @@ export function IngredientEvidence({
   const [notice, setNotice] = useState('');
   const [verified, setVerified] = useState<Record<string, string>>({});
   const [review, setReview] = useState<EvidenceReview>();
-  const [statusFilter, setStatusFilter] = useListState<EvidenceStatusFilter>(
+  const sibling = useContext(SiblingListContext);
+  const [ownStatusFilter, setStatusFilter] = useListState<EvidenceStatusFilter>(
     'IngredientEvidencePage.statusFilter',
     'all',
   );
+  const [ownSearch, setSearch] = useListState('IngredientEvidencePage.search', '');
+  const statusFilter: EvidenceStatusFilter = sibling ? sibling.status : ownStatusFilter;
+  const search = (sibling ? sibling.search : ownSearch).trim().toLowerCase();
   const [details, setDetails] =
     useState<Pick<EvidenceDetails, 'batchId' | 'reason' | 'claims' | 'requiredClaims'>>();
   useEffect(() => {
@@ -272,6 +276,7 @@ export function IngredientEvidence({
     }
   };
 
+  if (loading && sibling) return null;
   if (loading)
     return <LoadingIndicator page layout="table" label="Loading ingredient evidence requests…" />;
   const nameFor = (id?: string) => (id ? catalogueItem(catalogue.data, id) : undefined);
@@ -379,6 +384,14 @@ export function IngredientEvidence({
 
   const ordered = requests
     .filter((request) => matchesStatusFilter(statusFilter, ingredientRequestGroup(request, 'sent')))
+    .filter(
+      (request) =>
+        !search ||
+        [request.supplierName, request.requestId, nameFor(request.ingredientBatchId)?.name]
+          .join(' ')
+          .toLowerCase()
+          .includes(search),
+    )
     .sort((a, b) => b.updatedAt - a.updatedAt || b.dueAt - a.dueAt);
   return (
     <div className="information-requests-page">
@@ -495,24 +508,41 @@ export function IngredientEvidence({
           </div>
         </section>
       )}
-      <ListToolbar
-        label="Ingredient evidence filters"
-        filters={
-          <EvidenceStatusSelect
-            value={statusFilter}
-            onChange={setStatusFilter}
-            actionCount={
-              requests.filter((request) => ingredientRequestGroup(request, 'sent') === 'action')
-                .length
-            }
-          />
-        }
-        clear={statusFilter !== 'all'}
-        onClear={() => setStatusFilter('all')}
-      />
-      <ListResultCount count={ordered.length} singular="request" plural="requests" />
-      {(!error || requests.length > 0) && (
-        <PaginatedRecords records={ordered} resetKey={statusFilter}>
+      {!sibling && (
+        <ListToolbar
+          label="Ingredient evidence filters"
+          search={
+            sibling ? undefined : (
+              <Input
+                label="Search ingredient evidence requests"
+                type="search"
+                icon={<Search size={16} />}
+                placeholder="Search ingredient evidence…"
+                value={ownSearch}
+                onChange={setSearch}
+              />
+            )
+          }
+          filters={
+            <EvidenceStatusSelect
+              value={statusFilter}
+              onChange={setStatusFilter}
+              actionCount={
+                requests.filter((request) => ingredientRequestGroup(request, 'sent') === 'action')
+                  .length
+              }
+            />
+          }
+          clear={statusFilter !== 'all' || !!ownSearch}
+          onClear={() => {
+            setStatusFilter('all');
+            setSearch('');
+          }}
+        />
+      )}
+      {!sibling && <ListResultCount count={ordered.length} singular="request" plural="requests" />}
+      {(!error || requests.length > 0) && !(sibling && !requests.length) && (
+        <PaginatedRecords records={ordered} resetKey={[statusFilter, search]}>
           {(page) => (
             <>
               {ordered.length === 0 ? (

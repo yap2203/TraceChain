@@ -792,6 +792,29 @@
     font-size: var(--text-value);
     font-weight: 600;
   }
+  .evidence-field-pairs.is-rows {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .evidence-field-pairs.is-rows > div {
+    display: grid;
+    grid-template-columns: minmax(160px, 30%) minmax(0, 1fr);
+    gap: 4px 24px;
+    padding: 10px 0;
+    border-top: 1px solid var(--c-border);
+  }
+  .evidence-field-pairs.is-rows > div:first-child {
+    border-top: 0;
+  }
+  .evidence-field-pairs.is-rows dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 640px) {
+    .evidence-field-pairs.is-rows > div {
+      grid-template-columns: 1fr;
+    }
+  }
   .evidence-field-pairs dd small {
     color: var(--c-text3);
     font-size: var(--text-meta);

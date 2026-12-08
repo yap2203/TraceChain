@@ -1,8 +1,5 @@
 import { useListState, ParentListNavigation } from '../../components/ui/ListNavigation';
-import {
-  companyEvidenceNeedsAction,
-  ingredientEvidenceActionGroup,
-} from '../workspaces/action-counts';
+import { companyEvidenceNeedsAction } from '../workspaces/action-counts';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import {
@@ -21,8 +18,14 @@ import { reportError } from '../../components/ui/feedback';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { BadgeCheck, Inbox, Layers, RefreshCw, Search } from 'lucide-react';
-import { ListPageHeader, ListToolbar, ListResultCount } from '../workspaces/shared/ui/ListPage';
+import { BadgeCheck, Inbox, RefreshCw, Search, Send } from 'lucide-react';
+import {
+  ListPageHeader,
+  ListToolbar,
+  ListToolbarExtraContext,
+  SiblingListContext,
+  ListResultCount,
+} from '../workspaces/shared/ui/ListPage';
 import { ClaimRow } from '../workspaces/shared/ui/ClaimRow';
 import { ReadModelStatus } from './ReadModelStatus';
 import { createWalletPresentation } from '../production-flow/wallet-presentation';
@@ -53,7 +56,6 @@ import { productClaimLabel } from './product-claims';
 import { CompanyIdentityProofAction } from '../production-flow/CompanyIdentityProofAction';
 import {
   getCompanyIdentityProofStatus,
-  listEvidenceRequests,
   rejectCompanyIdentityProof,
   requestCompanyIdentityProof,
   verifyCompanyIdentityProof,
@@ -190,20 +192,8 @@ export function InformationRequestsWorkspace({
   useEffect(() => {
     void load();
   }, [load]);
-  const [ingredientRows, setIngredientRows] =
-    useState<Array<{ status: number; dueAt: number; supplier: string; requester: string }>>();
-  const [ingredientLoading, setIngredientLoading] = useState(true);
-  // Clicking the category tab remounts the ingredient list, closing any open review.
+  // Clicking the ingredient type remounts the ingredient list, closing any open review.
   const [ingredientMount, setIngredientMount] = useState(0);
-  const hasIngredientTab = Boolean(children);
-  useEffect(() => {
-    // Only the category tab badge needs this; the ingredient list loads its own rows.
-    if (!hasIngredientTab) return;
-    void listEvidenceRequests()
-      .then((result) => setIngredientRows(result.requests))
-      .catch(() => setIngredientRows(undefined))
-      .finally(() => setIngredientLoading(false));
-  }, [hasIngredientTab]);
   const selected = rows.find((row) => same(row.referenceId, reference) && row.context === context);
   const shipment = data?.logistics?.shipments.find(
     (entry) => same(entry.shipmentId, reference) && Number(entry.leg) === 1,
@@ -244,6 +234,28 @@ export function InformationRequestsWorkspace({
         : same(req.requester, data.actor),
     );
   }, [custodyVpRequests, data?.actor, direction]);
+  const matchesVp = useCallback(
+    (req: CustodyVpRequest) => {
+      if (!matchesStatusFilter(status, vpRequestGroup(req, direction))) return false;
+      const query = search.trim().toLocaleLowerCase();
+      if (!query) return true;
+      const counterparty = resolveVpCounterparty(req, direction, data?.companies);
+      return [
+        counterparty.name,
+        counterparty.wallet,
+        counterparty.roleLabel,
+        req.purpose,
+        vpCategoryLabel(req.credentialKind),
+        vpStatusLabel(req.status),
+        RESOURCE_TYPE_LABELS[req.resourceType] ?? req.resourceType,
+        ...req.requestedClaims.map((c) => vpClaimLabel(req.credentialKind, c)),
+      ]
+        .join(' ')
+        .toLocaleLowerCase()
+        .includes(query);
+    },
+    [data?.companies, direction, search, status],
+  );
   const visibleItems = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
     const companyItems: UnifiedEvidenceItem[] = directionRows
@@ -265,25 +277,8 @@ export function InformationRequestsWorkspace({
         row,
       }));
     const vpItems: UnifiedEvidenceItem[] = directionVpRequests
-      .filter((req) => {
-        const group = vpRequestGroup(req, direction);
-        if (!matchesStatusFilter(status, group)) return false;
-        if (!query) return true;
-        const counterparty = resolveVpCounterparty(req, direction, data?.companies);
-        return [
-          counterparty.name,
-          counterparty.wallet,
-          counterparty.roleLabel,
-          req.purpose,
-          vpCategoryLabel(req.credentialKind),
-          vpStatusLabel(req.status),
-          RESOURCE_TYPE_LABELS[req.resourceType] ?? req.resourceType,
-          ...req.requestedClaims.map((c) => vpClaimLabel(req.credentialKind, c)),
-        ]
-          .join(' ')
-          .toLocaleLowerCase()
-          .includes(query);
-      })
+      .filter((req) => !(children && req.credentialKind === 'INGREDIENT_BATCH'))
+      .filter((req) => matchesVp(req))
       .map((req) => ({
         kind: 'custodyVp',
         requestId: `custody-vp:${req.requestId}`,
@@ -292,7 +287,7 @@ export function InformationRequestsWorkspace({
       }));
     // Newest first; the API has no request time, so the latest deadline stands in for it.
     return [...companyItems, ...vpItems].sort((a, b) => b.expiresAt - a.expiresAt);
-  }, [data?.companies, direction, directionRows, directionVpRequests, search, status]);
+  }, [children, direction, directionRows, directionVpRequests, matchesVp, search, status]);
   const pagination = usePagination(
     visibleItems.map((item) => item.requestId),
     [search, status],
@@ -300,9 +295,25 @@ export function InformationRequestsWorkspace({
     'company-evidence-pagination',
   );
 
+  const ingredientVpAll = directionVpRequests.filter(
+    (req) => req.credentialKind === 'INGREDIENT_BATCH',
+  );
+  const ingredientVpRequests = ingredientVpAll.filter(matchesVp);
+  const ingredientPagination = usePagination(
+    ingredientVpRequests.map((req) => req.requestId),
+    [search, status],
+    direction,
+    'ingredient-evidence-pagination',
+  );
+  const ingredientActionCount = ingredientVpAll.filter(
+    (req) => vpRequestGroup(req, direction) === 'action',
+  ).length;
   const actionCount =
     directionRows.filter((row) => requestGroup(row, direction) === 'action').length +
-    directionVpRequests.filter((req) => vpRequestGroup(req, direction) === 'action').length;
+    directionVpRequests.filter(
+      (req) =>
+        req.credentialKind !== 'INGREDIENT_BATCH' && vpRequestGroup(req, direction) === 'action',
+    ).length;
 
   if (params.get('new') === 'product' && role !== 'admin')
     return (
@@ -332,7 +343,9 @@ export function InformationRequestsWorkspace({
           ? 'received'
           : 'sent'
         : direction;
-    const vpListPath = `${workspacePath(role, 'requests')}?direction=${vpDirection}`;
+    const vpListPath = `${workspacePath(role, 'requests')}?direction=${vpDirection}${
+      children && vpReq?.credentialKind === 'INGREDIENT_BATCH' ? '&tab=evidence' : ''
+    }`;
     return (
       <div className="information-requests-page is-detail">
         <BackNavigation to={vpListPath}>Back to evidence requests</BackNavigation>
@@ -481,6 +494,41 @@ export function InformationRequestsWorkspace({
       </div>
     );
 
+  const kindSwitch = children ? (
+    <div className="evidence-segmented" role="group" aria-label="Evidence type">
+      {(
+        [
+          ['company', 'Company identity'],
+          ['ingredient', 'Ingredient evidence'],
+        ] as const
+      ).map(([value, label]) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={(showEvidence ? 'ingredient' : 'company') === value}
+          onClick={() => {
+            setIngredientMount((count) => count + 1);
+            setParams({
+              ...(direction === 'sent' ? { direction: 'sent' } : {}),
+              ...(value === 'ingredient' ? { tab: 'evidence' } : {}),
+            });
+          }}
+        >
+          {label}
+          {!error && data && (
+            <strong>{value === 'company' ? actionCount : ingredientActionCount}</strong>
+          )}
+        </button>
+      ))}
+    </div>
+  ) : undefined;
+  // The ingredient list brings its own toolbar unless credential requests need the page's search and status filters.
+  const ingredientListShown =
+    showEvidence &&
+    !ingredientVpAll.length &&
+    direction === (role === 'supplier' ? 'received' : 'sent') &&
+    !params.get('requestId');
+
   return (
     <div className="information-requests-page workspace-page">
       <ListPageHeader
@@ -500,104 +548,77 @@ export function InformationRequestsWorkspace({
           )
         }
       />
-      {children && (
-        <ParentListNavigation>
-          <StatusTabs
-            label="Information request category"
-            value={showEvidence ? 'ingredient' : 'company'}
-            onChange={(value) => {
-              setIngredientMount((count) => count + 1);
-              setParams({
-                ...(direction === 'sent' ? { direction: 'sent' } : {}),
-                ...(value === 'ingredient' ? { tab: 'evidence' } : {}),
-              });
-            }}
-            variant="tabs"
-            tabs={[
-              {
-                value: 'company',
-                label: 'Company evidence',
-                icon: <BadgeCheck size={16} />,
-                actionCount: error ? null : loading && !data ? 'loading' : actionCount,
-              },
-              {
-                value: 'ingredient',
-                label: 'Ingredient evidence',
-                icon: <Layers size={16} />,
-                actionCount: ingredientLoading
-                  ? 'loading'
-                  : !ingredientRows || !data
-                    ? null
-                    : ingredientRows.filter((row) =>
-                        same(row.supplier, data.actor)
-                          ? ingredientEvidenceActionGroup(row, 'received') === 'action'
-                          : same(row.requester, data.actor) &&
-                            ingredientEvidenceActionGroup(row, 'sent') === 'action',
-                      ).length,
-              },
-            ]}
-          />
-        </ParentListNavigation>
-      )}
-      {!showEvidence && (
+      <ParentListNavigation>
+        <StatusTabs
+          label="Request direction"
+          value={direction}
+          onChange={(value) => {
+            navigate(workspacePath(role, value === 'sent' ? 'sent-requests' : 'requests'));
+          }}
+          variant="tabs"
+          tabs={[
+            {
+              value: 'received',
+              label: 'Received requests',
+              icon: <Inbox size={16} />,
+              count:
+                rows.filter((row) => row.direction === 'received').length +
+                (data?.actor
+                  ? custodyVpRequests.filter((req) => same(req.holderWallet, data.actor)).length
+                  : 0),
+            },
+            {
+              value: 'sent',
+              label: 'Sent requests',
+              icon: <Send size={16} />,
+              count:
+                rows.filter((row) => row.direction === 'sent').length +
+                (data?.actor
+                  ? custodyVpRequests.filter((req) => same(req.requester, data.actor)).length
+                  : 0),
+            },
+          ]}
+        />
+      </ParentListNavigation>
+      {!ingredientListShown && (
         <ListToolbar
           label="Evidence filters"
           search={
-            <Input
-              label="Search evidence requests"
-              type="search"
-              icon={<Search size={16} />}
-              value={search}
-              onChange={setSearch}
-              placeholder="Search evidence requests…"
-            />
+            showEvidence && !ingredientVpAll.length ? undefined : (
+              <Input
+                label="Search evidence requests"
+                type="search"
+                icon={<Search size={16} />}
+                value={search}
+                onChange={setSearch}
+                placeholder="Search evidence requests…"
+              />
+            )
           }
           filters={
-            <EvidenceStatusSelect
-              value={status}
-              onChange={setStatus}
-              actionCount={data ? actionCount : undefined}
-            />
+            showEvidence && !ingredientVpAll.length ? undefined : (
+              <EvidenceStatusSelect
+                value={status}
+                onChange={setStatus}
+                actionCount={
+                  data ? (showEvidence ? ingredientActionCount : actionCount) : undefined
+                }
+              />
+            )
           }
-          extra={
-            <div className="evidence-segmented" role="group" aria-label="Request direction">
-              {workspaceSection(role, 'requests')!.pages.map(([id, label]) => {
-                const value = id === 'sent-requests' ? 'sent' : 'received';
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={direction === value}
-                    onClick={() => {
-                      navigate(workspacePath(role, id));
-                    }}
-                  >
-                    {label}
-                    <strong>
-                      {rows.filter((row) => row.direction === value).length +
-                        (data?.actor
-                          ? custodyVpRequests.filter((req) =>
-                              value === 'received'
-                                ? same(req.holderWallet, data.actor)
-                                : same(req.requester, data.actor),
-                            ).length
-                          : 0)}
-                    </strong>
-                  </button>
-                );
-              })}
-            </div>
-          }
-          clear={!!search || status !== 'all'}
+          extra={kindSwitch}
+          clear={(!showEvidence || ingredientVpAll.length > 0) && (!!search || status !== 'all')}
           onClear={() => {
             setSearch('');
             setStatus('all');
           }}
         />
       )}
-      {!showEvidence && (!error || data) && (
+      {(!showEvidence || ingredientVpAll.length > 0) && (!error || data) && (
         <ListResultCount
-          count={data ? visibleItems.length : undefined}
+          count={
+            data ? (showEvidence ? ingredientVpRequests.length : visibleItems.length) : undefined
+          }
           singular="request"
           plural="requests"
         />
@@ -617,7 +638,78 @@ export function InformationRequestsWorkspace({
         />
       )}
       {showEvidence ? (
-        <Fragment key={ingredientMount}>{children}</Fragment>
+        <>
+          {direction === (role === 'supplier' ? 'received' : 'sent') && (
+            <ListToolbarExtraContext.Provider value={ingredientVpAll.length ? null : kindSwitch}>
+              <SiblingListContext.Provider
+                value={ingredientVpAll.length > 0 ? { search, status } : null}
+              >
+                <Fragment key={ingredientMount}>{children}</Fragment>
+              </SiblingListContext.Provider>
+            </ListToolbarExtraContext.Provider>
+          )}
+          {!params.get('requestId') &&
+            ingredientVpAll.length > 0 &&
+            !ingredientVpRequests.length && (
+              <EmptyState
+                icon={<Inbox size={30} />}
+                title="No requests match these filters"
+                sub="Change the search or status filter."
+              />
+            )}
+          {!params.get('requestId') && ingredientVpRequests.length > 0 && (
+            <div className="evidence-table-card">
+              <PaginatedTable paginate={false}>
+                <table className="evidence-table" aria-label="Ingredient credential requests">
+                  <thead>
+                    <tr>
+                      <th scope="col">
+                        {direction === 'received' ? 'Requested by' : 'Requested from'}
+                      </th>
+                      <th scope="col">Request for</th>
+                      <th scope="col">Source</th>
+                      <th scope="col">Fields</th>
+                      <th scope="col">Deadline</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">
+                        <span className="sr-only">Action</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ingredientVpRequests
+                      .slice(ingredientPagination.start, ingredientPagination.end)
+                      .map((req) => (
+                        <CustodyVpRequestRow
+                          key={req.requestId}
+                          req={req}
+                          role={role}
+                          direction={direction}
+                          actionable={vpRequestGroup(req, direction) === 'action'}
+                          companies={data?.companies}
+                          onOpen={() =>
+                            setParams({ context: 'custody-vp', referenceId: req.requestId })
+                          }
+                        />
+                      ))}
+                  </tbody>
+                </table>
+              </PaginatedTable>
+            </div>
+          )}
+          {direction !== (role === 'supplier' ? 'received' : 'sent') &&
+            !ingredientVpRequests.length && (
+              <EmptyState
+                icon={<Inbox size={30} />}
+                title="No ingredient evidence requests"
+                sub={
+                  role !== 'supplier'
+                    ? 'Ingredient evidence requests are sent to Suppliers.'
+                    : 'Suppliers do not send ingredient evidence requests.'
+                }
+              />
+            )}
+        </>
       ) : loading && !data ? (
         <LoadingIndicator page layout="table" label="Loading evidence requests…" />
       ) : error && !data ? null : visibleItems.length ? (
@@ -696,6 +788,9 @@ export function InformationRequestsWorkspace({
         />
       )}
       {!showEvidence && data && <PaginationBar pagination={pagination} label="Evidence pages" />}
+      {showEvidence && !params.get('requestId') && ingredientVpRequests.length > 0 && (
+        <PaginationBar pagination={ingredientPagination} label="Ingredient evidence pages" />
+      )}
     </div>
   );
 }
@@ -1235,6 +1330,15 @@ function vpCategoryLabel(credentialKind: CustodyVpRequest['credentialKind']) {
   return 'Company Identity · Custody VP';
 }
 
+/** A requested claim covers its own key and, for certifications, the per-item keys it expands to. */
+function requestedCovers(requested: string[], key: string) {
+  return (
+    requested.includes(key) ||
+    (requested.includes('certifications') && key.startsWith('certification_')) ||
+    (requested.includes('certificationDocuments') && key.startsWith('certificationDocuments_'))
+  );
+}
+
 function vpAlwaysClaims(credentialKind: CustodyVpRequest['credentialKind']): readonly string[] {
   if (credentialKind === 'INGREDIENT_BATCH') return INGREDIENT_ALWAYS_CLAIMS;
   if (credentialKind === 'PRODUCT_BATCH') return BATCH_DISPLAY_FIELDS;
@@ -1464,9 +1568,7 @@ function CustodyVpDetailCard({
         const requestedKeys = claimKeys.filter(
           (c) =>
             !alwaysSet.has(c) &&
-            (req.requestedClaims.length === 0 ||
-              req.requestedClaims.includes(c) ||
-              (req.requestedClaims.includes('certifications') && c.startsWith('certification_'))),
+            (req.requestedClaims.length === 0 || requestedCovers(req.requestedClaims, c)),
         );
         setSelectedClaims(Array.from(new Set([...mandatoryKeys, ...requestedKeys])));
       })
@@ -1573,9 +1675,15 @@ function CustodyVpDetailCard({
     ? Object.keys(material.claims ?? {}).filter(
         (key) =>
           !alwaysSet.has(key) &&
-          (req.requestedClaims.length === 0 ||
-            req.requestedClaims.includes(key) ||
-            (req.requestedClaims.includes('certifications') && key.startsWith('certification_'))),
+          (req.requestedClaims.length === 0 || requestedCovers(req.requestedClaims, key)),
+      )
+    : [];
+  // Requested claims this credential has no value for are shown, never silently dropped.
+  const unavailableKeys = material
+    ? req.requestedClaims.filter(
+        (claim) =>
+          !alwaysSet.has(claim) &&
+          !Object.keys(material.claims ?? {}).some((key) => requestedCovers([claim], key)),
       )
     : [];
   const source = vpResourceLink(role, req);
@@ -1628,13 +1736,15 @@ function CustodyVpDetailCard({
       value: formatStructuredClaimValue(key, value) ?? '',
     }));
   const omittedRequestedKeys = material
-    ? selectableKeys.filter((key) => !selectedClaims.includes(key))
+    ? [...selectableKeys.filter((key) => !selectedClaims.includes(key)), ...unavailableKeys]
     : [];
   const disclosedKeySet = new Set(Object.keys(req.disclosedClaims ?? {}));
   const isClaimDisclosed = (claim: string) =>
     disclosedKeySet.has(claim) ||
     (claim === 'certifications' &&
-      [...disclosedKeySet].some((k) => k.startsWith('certification_')));
+      [...disclosedKeySet].some((k) => k.startsWith('certification_'))) ||
+    (claim === 'certificationDocuments' &&
+      [...disclosedKeySet].some((k) => k.startsWith('certificationDocuments_')));
   const omittedDisclosedClaims =
     (req.status === 'SUBMITTED' || req.status === 'VERIFIED') && req.disclosedClaims
       ? req.requestedClaims.filter((c) => !isClaimDisclosed(c))
@@ -1671,6 +1781,7 @@ function CustodyVpDetailCard({
         claim: c,
         label: vpClaimLabel(req.credentialKind, c),
         required: true,
+        tag: 'Requested',
         state:
           req.status === 'VERIFIED' || req.status === 'SUBMITTED'
             ? req.disclosedClaims && !isClaimDisclosed(c)
@@ -1769,9 +1880,9 @@ function CustodyVpDetailCard({
           issuer={issuer}
           mark={
             typeof req.disclosedClaims?.ecosystemName === 'string'
-              ? req.disclosedClaims.ecosystemName
+              ? `Ecosystem: ${req.disclosedClaims.ecosystemName}`
               : typeof req.disclosedClaims?.ecosystemId === 'string'
-                ? req.disclosedClaims.ecosystemId
+                ? `Ecosystem: ${req.disclosedClaims.ecosystemId}`
                 : issuer.name
                   ? 'Verified issuer'
                   : undefined
@@ -1785,13 +1896,7 @@ function CustodyVpDetailCard({
           title={isCompany ? 'Shared company information' : 'Shared credential information'}
           meta={`${disclosedEntries.length} ${disclosedEntries.length === 1 ? 'field' : 'fields'} shared`}
         >
-          {readableDisclosed.length > 0 && <FieldPairs fields={readableDisclosed} />}
-          {technicalDisclosed.length > 0 && (
-            <IdentifierFields
-              title="Digital identity & batch identifiers"
-              fields={technicalDisclosed}
-            />
-          )}
+          <FieldPairs rows fields={[...readableDisclosed, ...technicalDisclosed]} />
         </EvidenceCard>
       )}
 
@@ -1838,17 +1943,30 @@ function CustodyVpDetailCard({
                     />
                   );
                 })}
-                {mandatoryKeys.length === 0 && selectableKeys.length === 0 && (
-                  <p
-                    style={{
-                      margin: 0,
-                      fontSize: 'var(--text-body, 14px)',
-                      color: 'var(--c-text2)',
-                    }}
-                  >
-                    No selectable claims available for this credential.
-                  </p>
-                )}
+                {unavailableKeys.map((key) => (
+                  <ClaimRow
+                    key={key}
+                    label={vpClaimLabel(req.credentialKind, key)}
+                    value="Not in this credential"
+                    requirement="required"
+                    requirementLabel="Requested"
+                    included={false}
+                    disabled
+                  />
+                ))}
+                {mandatoryKeys.length === 0 &&
+                  selectableKeys.length === 0 &&
+                  unavailableKeys.length === 0 && (
+                    <p
+                      style={{
+                        margin: 0,
+                        fontSize: 'var(--text-body, 14px)',
+                        color: 'var(--c-text2)',
+                      }}
+                    >
+                      No selectable claims available for this credential.
+                    </p>
+                  )}
               </div>
             )
           )}

@@ -157,6 +157,13 @@ small bounded scan does not establish a provider's maximum historical log range 
   `CUSTODY_TRANSFER_ADDRESS` and, if different, `VITE_CHAIN_RPC_URL`. Rebuild after changing them.
 - API: set `NODE_ENV=production`, `FRONTEND_URL`, `SIWE_DOMAIN`, `SIWE_URI` and
   `VITE_PUBLIC_APP_URL` to the exact HTTPS web address, plus all server secrets. Restart after changes.
+  With `NODE_ENV=production` the API refuses to start if `FRONTEND_URL`, `VITE_PUBLIC_APP_URL` or
+  `SIWE_URI` is localhost or not HTTPS. In development (`NODE_ENV=development`, `npm run dev`) localhost is
+  allowed, and the web app only builds phone QR codes for localhost while running in dev mode.
+- In a production build each browser stays with the first wallet address that signed in or registered there
+  (stored in that browser's local storage); another address is refused with a message. This is a browser-side
+  guard against one MetaMask holding many company accounts: a different browser or device is a separate
+  binding, and clearing site data resets it. The registry still allows one registration per address.
 - Keep `TRACECHAIN_DATA_DIR` on persistent storage. It holds issuer files and workflow state.
 - Sign-in sessions are held in memory and end when the API restarts.
 - Back up the two secret keys and the data directory. See

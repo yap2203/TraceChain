@@ -523,6 +523,10 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
       service.listCustodyCredentialVp(session, vpFilterSchema.parse(request.query)),
     ),
   );
+  router.get(
+    '/credential-vp/available-claims',
+    action((service, session, request) => service.availableCustodyVpClaims(session, request.query)),
+  );
   router.post(
     '/credential-vp/request',
     action((service, session, request) =>

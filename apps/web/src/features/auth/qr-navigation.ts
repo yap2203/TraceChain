@@ -9,9 +9,14 @@ import { chainConfig } from '../../config/network';
 import { shipmentAppOrigin } from '../orders/shipment-receipt-link';
 
 /** Decoding compatibility stays in shared codecs; this guard is for newly issued phone labels. */
-export function requirePhoneQrOrigin(value: string) {
+export function requirePhoneQrOrigin(
+  value: string,
+  // `vite` serves with MODE "development" (local testing); `vite build` is "production" (real deployment).
+  allowLocal = import.meta.env.MODE === 'development',
+) {
   const origin = normalizePublicAppUrl(value);
   const url = new URL(origin);
+  if (allowLocal) return origin;
   if (
     url.protocol !== 'https:' ||
     /^(localhost|.*\.localhost|127\..*|0\.0\.0\.0|\[::1\])$/i.test(url.hostname)

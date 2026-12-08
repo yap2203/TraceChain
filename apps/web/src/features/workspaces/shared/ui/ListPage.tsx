@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { WorkspacePageHeading } from '../WorkspacePageHeading';
 import { Btn } from './Button';
@@ -61,6 +61,14 @@ export function ListPageHeader({
   return beforeTabs ? <WorkspacePageHeading>{heading}</WorkspacePageHeading> : heading;
 }
 
+/** A page can inject a control into the status row of every ListToolbar rendered below it. */
+export const ListToolbarExtraContext = createContext<ReactNode>(null);
+/** Set when the page already lists requests of this kind and owns the search and status filter: the list below uses them and drops its own toolbar. */
+export const SiblingListContext = createContext<{
+  search: string;
+  status: 'all' | 'action' | 'open' | 'closed';
+} | null>(null);
+
 export function ListToolbar({
   label,
   search,
@@ -80,6 +88,7 @@ export function ListToolbar({
   onClear?: () => void;
   children?: ReactNode;
 }) {
+  const injected = useContext(ListToolbarExtraContext);
   return (
     <div className="shipment-filters workspace-list-toolbar" role="group" aria-label={label}>
       {(search || sort) && (
@@ -88,10 +97,11 @@ export function ListToolbar({
           {sort}
         </div>
       )}
-      {(filters || extra || (onClear && clear)) && (
+      {(filters || extra || injected || (onClear && clear)) && (
         <div className="shipment-filter-status-row">
           {filters}
           {extra}
+          {injected}
           {onClear && (
             <div className="shipment-filter-clear">
               {clear && (

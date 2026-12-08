@@ -7,6 +7,7 @@ import flags from 'react-phone-number-input/flags';
 import 'react-phone-number-input/style.css';
 import { companyApplicationContentAuthorizationMessage } from '@tracechain/shared';
 import { BrowserProvider, ZeroHash, hexlify, id, isAddress, randomBytes } from 'ethers';
+import { bindBrowserWallet, browserWalletConflict } from '../auth/browser-wallet-binding';
 import {
   Building2,
   Mail,
@@ -310,6 +311,12 @@ export function RegisterCompanyPage() {
       const account = Array.isArray(accounts) ? accounts[0] : undefined;
       if (typeof account !== 'string' || !isAddress(account))
         throw new Error('No account was selected. Open MetaMask and select a company account.');
+      const conflict = browserWalletConflict(account);
+      if (conflict) {
+        setWalletFeedback('');
+        setError(conflict);
+        return;
+      }
       let eligibilityError = '';
       let rejectedPreviousId = ZeroHash;
       let feedback = 'Wallet connected. Check the address before continuing.';
@@ -569,6 +576,7 @@ export function RegisterCompanyPage() {
       if (!receipt || receipt.status !== 1)
         throw new Error('The application transaction was not confirmed successfully.');
       setTransaction({ applicationId, hash: receipt.hash, status: 'confirmed' });
+      bindBrowserWallet(form.wallet);
       notify(
         'Application submitted successfully. Sign in to check its approval status.',
         'success',

@@ -5,6 +5,7 @@ import type { CompanyRole } from '@tracechain/shared';
 import { BrowserProvider, getAddress, isAddress } from 'ethers';
 
 import { chainConfig, targetChainId } from '../../config/network';
+import { bindBrowserWallet, browserWalletConflict } from './browser-wallet-binding';
 import {
   deleteAuthSession,
   getAuthSession,
@@ -256,6 +257,11 @@ export function useWalletAuthentication(
 
   const signIn = useCallback(
     async (provider: BrowserProvider, address: string, attempt: number) => {
+      const conflict = browserWalletConflict(address);
+      if (conflict) {
+        setState({ ...emptyAuthorization, address, message: conflict, phase: 'error' });
+        return;
+      }
       try {
         const [challenge, { SiweMessage }] = await Promise.all([
           requestNonce(address),
@@ -294,6 +300,7 @@ export function useWalletAuthentication(
         const session = await verifySiweMessage(siweMessage, signature);
         if (attempt !== connectionAttempt.current) return;
 
+        bindBrowserWallet(address);
         authenticatedAddress.current = session.address;
         pendingConnection.current = undefined;
         setState(stateFromSession(session));

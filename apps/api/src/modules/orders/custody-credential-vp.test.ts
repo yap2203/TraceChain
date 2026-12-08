@@ -1026,7 +1026,7 @@ describe('CustodyCredentialVpService', () => {
     const roleRequest = (await f.service.listRequests('manufacturer')).requests[0]!;
     expect(roleRequest.status).toBe('VERIFIED');
     // The issuer is named even though the presentation does not disclose its name.
-    expect(roleRequest.issuer?.name).toBe('TraceChain Demo Authority');
+    expect(roleRequest.issuer?.role).toBe('ECOSYSTEM_ADMIN');
     expect(f.companyRoleRepository.list).not.toHaveBeenCalled();
 
     // If credential is later revoked on-chain, verify & listRequests report REVOKED
@@ -1309,11 +1309,34 @@ describe('CustodyCredentialVpService', () => {
     const listedAfterDeadline = await f.service.listRequests('distributor');
     expect(listedAfterDeadline.requests[0]!.status).toBe('VERIFIED');
     expect(listedAfterDeadline.requests[0]!.disclosedClaims?.countryOfOrigin).toBe('Finland');
+    expect(listedAfterDeadline.requests[0]!.issuer?.did).toMatch(/^did:ethr:/);
 
     // Advance past credential exp (+30 days)
     f.setNow(created.expiresAt + 86_400 * 35);
     const listedAfterCredExp = await f.service.listRequests('distributor');
     expect(listedAfterCredExp.requests[0]!.status).toBe('VERIFICATION_FAILED');
+  });
+
+  it('does not let a requester ask for fields the ingredient credential does not contain', async () => {
+    const f = await createFixture();
+    const input = {
+      resourceType: 'SHIPMENT' as const,
+      resourceId: SHIPMENT_ID,
+      holderWallet: supplierWallet.address,
+      credentialKind: 'INGREDIENT_BATCH' as const,
+    };
+    const available = await f.service.availableRequestClaims('distributor', input);
+    expect(available.unavailable).toEqual(
+      expect.arrayContaining(['certifications', 'certificationDocuments']),
+    );
+    expect(available.unavailable).not.toContain('ingredientName');
+    await expect(
+      f.service.createRequest('distributor', {
+        ...input,
+        purpose: 'Verify certifications',
+        requestedClaims: ['certifications'],
+      }),
+    ).rejects.toMatchObject({ code: 'REQUESTED_CLAIMS_UNAVAILABLE' });
   });
 
   it('expands ingredient certifications in getMaterial and verifies presentation', async () => {

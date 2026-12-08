@@ -24,9 +24,9 @@ import {
   issueCompanyIdentitySdJwt,
   verifyCompanyIdentitySdJwt,
   COMPANY_IDENTITY_SD_VCT_V4,
+  TRACECHAIN_DEMO_AUTHORITY_NAME,
   type IngredientCredential,
   type TraceChainAgent,
-  TRACECHAIN_DEMO_AUTHORITY_NAME,
 } from '@tracechain/ssi';
 import {
   CompanyRole,
@@ -111,6 +111,8 @@ interface Dependencies {
   trustedAuthorityDid?: () => Promise<string>;
   /** This deployment's ecosystem; a Company Role VC that signs another one is refused. */
   ecosystemId?: () => string;
+  /** The on-chain ecosystem administrator wallet, shown beside the authority DID. */
+  ecosystemAdminWallet?: () => Promise<string | undefined>;
   authService: AuthService;
   clock?: () => Date;
   contentStore: CredentialContentStore;
@@ -137,8 +139,10 @@ interface EvidenceRequestPrivatePayload {
   supplier?: string;
 }
 
-function issuerIdentity(did: unknown, name?: string) {
-  return typeof did === 'string' && did.startsWith('did:') ? { did, name } : undefined;
+function issuerIdentity(did: unknown, name?: string, role?: 'ECOSYSTEM_ADMIN', wallet?: string) {
+  return typeof did === 'string' && did.startsWith('did:')
+    ? { did, name, ...(role ? { role } : {}), ...(wallet ? { wallet } : {}) }
+    : undefined;
 }
 
 /** The Supplier is named only for the issuer DID recorded for this ingredient. */
@@ -672,7 +676,12 @@ export class ProductionFlowService {
     return {
       format: 'COMPANY_IDENTITY_SD_JWT' as const,
       sdJwt,
-      issuer: issuerIdentity(issuerDid, TRACECHAIN_DEMO_AUTHORITY_NAME),
+      issuer: issuerIdentity(
+        issuerDid,
+        TRACECHAIN_DEMO_AUTHORITY_NAME,
+        'ECOSYSTEM_ADMIN',
+        await this.adminWallet(),
+      ),
       lockedClaims,
       ecosystemId: version4 ? String(attestation.ecosystemId) : undefined,
       claims: Object.fromEntries(
@@ -1584,7 +1593,12 @@ export class ProductionFlowService {
         ),
         policyVersion: 2,
         lockedClaims: [...COMPANY_ALWAYS_CLAIMS],
-        issuer: issuerIdentity(issuerDid, TRACECHAIN_DEMO_AUTHORITY_NAME),
+        issuer: issuerIdentity(
+          issuerDid,
+          TRACECHAIN_DEMO_AUTHORITY_NAME,
+          'ECOSYSTEM_ADMIN',
+          await this.adminWallet(),
+        ),
         binding: {
           issuerDid,
           credentialId: credential.id,
@@ -3715,9 +3729,21 @@ export class ProductionFlowService {
     }
   }
 
+  private adminWallet() {
+    return (this.dependencies.ecosystemAdminWallet?.() ?? Promise.resolve(undefined)).catch(
+      () => undefined,
+    );
+  }
+
   private async authorityIssuer(did: unknown) {
     const trusted = await this.trustedAuthorityDid().catch(() => undefined);
-    return issuerIdentity(did, did === trusted ? TRACECHAIN_DEMO_AUTHORITY_NAME : undefined);
+    const admin = did === trusted;
+    return issuerIdentity(
+      did,
+      admin ? TRACECHAIN_DEMO_AUTHORITY_NAME : undefined,
+      admin ? 'ECOSYSTEM_ADMIN' : undefined,
+      admin ? await this.adminWallet() : undefined,
+    );
   }
 
   private identityProofSummary(workflow: EvidenceWorkflowRecord) {

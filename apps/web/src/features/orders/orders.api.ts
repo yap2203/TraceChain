@@ -694,6 +694,21 @@ export async function listCustodyCredentialVpRequests(filter?: {
   return res.requests ?? [];
 }
 
+/** Request fields the holder's credential has no value for; the request form must not offer them. */
+export async function getUnavailableVpClaims(input: {
+  resourceType: CredentialVpResourceType;
+  resourceId: string;
+  holderWallet: string;
+  credentialKind: CredentialVpKind;
+  batchId?: string;
+}): Promise<string[]> {
+  const params = new URLSearchParams(
+    Object.entries(input).filter((entry): entry is [string, string] => Boolean(entry[1])),
+  );
+  return (await request<{ unavailable: string[] }>(`/credential-vp/available-claims?${params}`))
+    .unavailable;
+}
+
 export async function requestCustodyCredentialVp(
   input: CreateCustodyVpRequestInput,
   actor: string,

@@ -1,0 +1,32 @@
+const STORAGE_KEY = 'tracechain.browserWallet';
+
+// `vite build` (real deployment) is "production"; `vite` and tests are not, so local testing may switch accounts.
+const enforced = () => import.meta.env.MODE === 'production';
+
+const stored = () => {
+  try {
+    return window.localStorage.getItem(STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * In production one browser stays with one wallet address, so one person cannot register or sign in
+ * with many accounts of the same MetaMask here. This is a browser-side guard only: another browser
+ * or device is a different binding, and the registry still enforces one registration per address.
+ */
+export function browserWalletConflict(address: string, enforce = enforced()) {
+  const bound = stored();
+  if (!enforce || !bound || bound.toLowerCase() === address.toLowerCase()) return undefined;
+  return `This browser is already used with ${bound.slice(0, 6)}…${bound.slice(-4)}. Switch to that account in MetaMask, or use a different browser or device for another company.`;
+}
+
+export function bindBrowserWallet(address: string, enforce = enforced()) {
+  if (!enforce || stored()) return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, address);
+  } catch {
+    // Storage blocked: the guard simply does not bind.
+  }
+}

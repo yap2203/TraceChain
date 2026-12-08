@@ -8,6 +8,7 @@ export function ClaimRow({
   requirementLabel,
   included,
   locked = false,
+  disabled = false,
   technical = false,
   onToggle,
 }: {
@@ -19,6 +20,8 @@ export function ClaimRow({
   requirementLabel?: string;
   included: boolean;
   locked?: boolean;
+  /** Cannot be toggled, without the lock mark that means a required binding field. */
+  disabled?: boolean;
   technical?: boolean;
   onToggle?: () => void;
 }) {
@@ -64,7 +67,7 @@ export function ClaimRow({
           role="switch"
           aria-label={`Share ${label}`}
           aria-checked={included}
-          disabled={locked}
+          disabled={locked || disabled}
           className="evidence-claim-switch"
           onClick={onToggle}
         >

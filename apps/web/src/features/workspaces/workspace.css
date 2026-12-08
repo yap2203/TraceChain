@@ -2179,6 +2179,20 @@
   .request-detail-facts {
     @apply grid-cols-2 gap-[12px];
   }
+  .request-detail-facts.is-rows {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .request-detail-facts.is-rows > div {
+    @apply grid gap-[4px] py-[10px] px-[0] rounded-none;
+    grid-template-columns: minmax(160px, 30%) minmax(0, 1fr);
+    border: 0;
+    border-top: 1px solid var(--c-border);
+    background: transparent;
+  }
+  .request-detail-facts.is-rows > div:first-child {
+    border-top: 0;
+  }
   .request-detail-facts > div {
     @apply p-[12px] rounded-[8px];
     border: 1px solid var(--c-border);
@@ -2373,6 +2387,9 @@
     .supplier-request-toolbar,
     .request-detail-facts,
     .request-detail-summary {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .request-detail-facts.is-rows > div {
       grid-template-columns: minmax(0, 1fr);
     }
     .request-detail-actions > button {

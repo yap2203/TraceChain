@@ -1437,6 +1437,9 @@ export class OrdersService {
   ) {
     return this.requireCustodyCredentialVp().listRequests(sessionId, filter);
   }
+  async availableCustodyVpClaims(sessionId: string | undefined, input: unknown) {
+    return this.requireCustodyCredentialVp().availableRequestClaims(sessionId, input);
+  }
   async requestCustodyCredentialVp(
     sessionId: string | undefined,
     input: Parameters<CustodyCredentialVpService['createRequest']>[1],

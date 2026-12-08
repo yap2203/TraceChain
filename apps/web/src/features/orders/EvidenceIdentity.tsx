@@ -113,10 +113,17 @@ export function EvidenceCard({
 }
 
 /** Business information as label/value pairs, two per row on wide screens. */
-export function FieldPairs({ fields }: { fields: { label: string; value: ReactNode }[] }) {
+export function FieldPairs({
+  fields,
+  rows = false,
+}: {
+  fields: { label: string; value: ReactNode }[];
+  /** One field per line, label left and value right, for long values such as IDs and wallets. */
+  rows?: boolean;
+}) {
   if (!fields.length) return null;
   return (
-    <dl className="evidence-field-pairs">
+    <dl className={`evidence-field-pairs${rows ? ' is-rows' : ''}`}>
       {fields.map((field) => (
         <div key={field.label}>
           <dt>{field.label}</dt>
@@ -157,25 +164,47 @@ export function IssuerCard({
   issuer,
   mark,
 }: {
-  issuer?: { did: string; name?: string };
+  issuer?: { did: string; name?: string; role?: 'ECOSYSTEM_ADMIN'; wallet?: string };
   /** Kind of issuer; omitted for a company credential, where only the authority is expected. */
   mark?: string;
 }) {
   if (!issuer) return null;
+  const admin = issuer.role === 'ECOSYSTEM_ADMIN';
   return (
     <EvidenceCard
       icon={BadgeCheck}
       title="Credential issuer"
       meta={
         <Badge
-          label={mark ?? (issuer.name ? 'TraceChain authority' : 'Unrecognised issuer')}
-          variant={mark || issuer.name ? 'shared' : 'pending'}
+          label={
+            mark ??
+            (admin
+              ? 'Ecosystem authority'
+              : issuer.name
+                ? 'Verified issuer'
+                : 'Unrecognised issuer')
+          }
+          variant={mark || issuer.name || admin ? 'shared' : 'pending'}
         />
       }
     >
       <FieldPairs
+        rows
         fields={[
-          { label: 'Issuer name', value: issuer.name ?? 'Unavailable' },
+          {
+            label: 'Issuer name',
+            value: issuer.name ?? (admin ? 'Ecosystem admin' : 'Unavailable'),
+          },
+          ...(issuer.wallet
+            ? [
+                {
+                  label: 'Administrator wallet',
+                  value: (
+                    <TechnicalIdentifier label="Administrator wallet" value={issuer.wallet} boxed />
+                  ),
+                },
+              ]
+            : []),
           {
             label: 'Issuer DID',
             value: <TechnicalIdentifier label="Issuer DID" value={issuer.did} boxed />,
@@ -276,6 +305,8 @@ export interface RequestedFieldRow {
   claim: string;
   label: string;
   required: boolean;
+  /** Overrides the Required / Optional tag, e.g. "Requested" when the holder may decline. */
+  tag?: string;
   state: RequestedFieldState;
 }
 
@@ -304,11 +335,13 @@ export function RequestedFields({ title, rows }: { title: string; rows: Requeste
               <span className="requested-fields__label">
                 {row.label}
                 {row.state !== 'requested' && (
-                  <small>{row.required ? 'Required' : 'Optional'}</small>
+                  <small>{row.tag ?? (row.required ? 'Required' : 'Optional')}</small>
                 )}
               </span>
               <span className="requested-fields__state">
-                {row.state === 'requested' ? (row.required ? 'Required' : 'Optional') : state.label}
+                {row.state === 'requested'
+                  ? (row.tag ?? (row.required ? 'Required' : 'Optional'))
+                  : state.label}
               </span>
             </li>
           );

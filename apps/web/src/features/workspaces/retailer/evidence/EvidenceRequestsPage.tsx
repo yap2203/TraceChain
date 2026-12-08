@@ -1,6 +1,11 @@
 import { useListState, useRecordId } from '../../../../components/ui/ListNavigation';
 import { PaginatedRecords } from '../../../../components/ui/PaginatedTable';
-import { ListPageHeader, ListToolbar, ListResultCount } from '../../shared/ui/ListPage';
+import {
+  ListPageHeader,
+  ListToolbar,
+  ListResultCount,
+  SiblingListContext,
+} from '../../shared/ui/ListPage';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { IngredientEvidenceReview } from '../../../production-flow/IngredientEvidenceReview';
 import {
@@ -11,9 +16,9 @@ import {
 import { IngredientRequestPolicyFields } from '../../../production-flow/IngredientRequestPolicyFields';
 import { EvidenceClaimSelector } from '../../../production-flow/EvidenceClaimSelector';
 import { reportError } from '../../../../components/ui/feedback';
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
-import { FileCheck2, Plus } from 'lucide-react';
+import { FileCheck2, Plus, Search } from 'lucide-react';
 import { PaginatedTable } from '../../../../components/ui/PaginatedTable';
 import {
   EvidenceDecision,
@@ -64,10 +69,14 @@ export function RetailerEvidenceRequests({
   const [loading, setLoading] = useState(true);
   const [requests, setRequests] = useState<ProductionEvidenceRequest[]>([]);
   const [catalogue, setCatalogue] = useState<OrderRecord[]>([]);
-  const [statusFilter, setStatusFilter] = useListState<EvidenceStatusFilter>(
+  const sibling = useContext(SiblingListContext);
+  const [ownStatusFilter, setStatusFilter] = useListState<EvidenceStatusFilter>(
     'EvidenceRequestsPage.statusFilter',
     'all',
   );
+  const [ownSearch, setSearch] = useListState('EvidenceRequestsPage.search', '');
+  const statusFilter: EvidenceStatusFilter = sibling ? sibling.status : ownStatusFilter;
+  const search = (sibling ? sibling.search : ownSearch).trim().toLowerCase();
   const [selected, setSelected] = useState('');
   const [reason, setReason] = useState('Retail product ingredient traceability review');
   const [dueAt, setDueAt] = useState('');
@@ -115,8 +124,24 @@ export function RetailerEvidenceRequests({
   const chosen = options.find(
     (item) => `${item.productBatchId}:${item.ingredientBatchId}` === selected,
   );
-  const visibleRequests = requests.filter((request) =>
-    matchesStatusFilter(statusFilter, retailerGroup(request)),
+  const visibleRequests = requests.filter(
+    (request) =>
+      matchesStatusFilter(statusFilter, retailerGroup(request)) &&
+      (!search ||
+        [
+          request.supplierName,
+          request.requestId,
+          ...options
+            .filter((option) => option.ingredientBatchId === request.ingredientBatchId)
+            .flatMap((option) => [
+              option.ingredientName,
+              option.ingredientBatchReference,
+              option.productName,
+            ]),
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(search)),
   );
   const requestEvidence = async () => {
     if (!chosen) return;
@@ -248,6 +273,7 @@ export function RetailerEvidenceRequests({
     }
   };
 
+  if (loading && sibling) return null;
   if (loading)
     return <LoadingIndicator page layout="table" label="Loading ingredient evidence requests…" />;
   const contextFor = (request: { ingredientBatchId: string; productBatchId?: string }) =>
@@ -386,12 +412,26 @@ export function RetailerEvidenceRequests({
       {banners}
       <ListToolbar
         label="Ingredient evidence filters"
+        search={
+          sibling ? undefined : (
+            <Input
+              label="Search ingredient evidence requests"
+              type="search"
+              icon={<Search size={16} />}
+              placeholder="Search ingredient evidence…"
+              value={ownSearch}
+              onChange={setSearch}
+            />
+          )
+        }
         filters={
-          <EvidenceStatusSelect
-            value={statusFilter}
-            onChange={setStatusFilter}
-            actionCount={requests.filter((request) => retailerGroup(request) === 'action').length}
-          />
+          sibling ? undefined : (
+            <EvidenceStatusSelect
+              value={statusFilter}
+              onChange={setStatusFilter}
+              actionCount={requests.filter((request) => retailerGroup(request) === 'action').length}
+            />
+          )
         }
         extra={
           <Btn
@@ -402,16 +442,19 @@ export function RetailerEvidenceRequests({
             {composing ? 'Close request form' : 'New evidence request'}
           </Btn>
         }
-        clear={statusFilter !== 'all'}
-        onClear={() => setStatusFilter('all')}
+        clear={!sibling && (statusFilter !== 'all' || !!ownSearch)}
+        onClear={() => {
+          setStatusFilter('all');
+          setSearch('');
+        }}
       />
-      {
+      {!sibling && (
         <ListResultCount
           count={loading ? undefined : ordered.length}
           singular="request"
           plural="requests"
         />
-      }
+      )}
       {composing && (
         <section
           className="evidence-request-details evidence-request-composer"
@@ -507,13 +550,15 @@ export function RetailerEvidenceRequests({
         </section>
       )}
       {requests.length === 0 ? (
-        <EmptyState
-          icon={<FileCheck2 size={28} />}
-          title="No ingredient evidence requests yet"
-          sub="Choose New evidence request to ask a Supplier about an ingredient in a product you received."
-        />
+        sibling ? null : (
+          <EmptyState
+            icon={<FileCheck2 size={28} />}
+            title="No ingredient evidence requests yet"
+            sub="Choose New evidence request to ask a Supplier about an ingredient in a product you received."
+          />
+        )
       ) : error && !requests.length ? null : (
-        <PaginatedRecords records={ordered} resetKey={statusFilter}>
+        <PaginatedRecords records={ordered} resetKey={[statusFilter, search]}>
           {(page) => (
             <>
               {!ordered.length ? (

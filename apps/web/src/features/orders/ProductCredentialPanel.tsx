@@ -203,7 +203,7 @@ function BatchEvidenceCard({
       </div>
       {failure && <LoadFailed message={failure} onRetry={onRetry} />}
       {c && (
-        <dl className="request-detail-facts">
+        <dl className="request-detail-facts is-rows">
           <div>
             <dt>Total batch quantity</dt>
             <dd>
@@ -265,7 +265,7 @@ function BatchEvidenceCard({
               <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-[var(--c-text2)]">
                 Batch details
               </h4>
-              <dl className="request-detail-facts">
+              <dl className="request-detail-facts is-rows">
                 {Object.entries(c)
                   .filter(([key]) => !['cnf', 'credentialId', 'iss', 'vct'].includes(key))
                   .map(([key, value]) => (

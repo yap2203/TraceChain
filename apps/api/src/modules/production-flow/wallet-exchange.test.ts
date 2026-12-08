@@ -1033,10 +1033,10 @@ describe('Wallet exchange across independent API data directories', () => {
       f.apply(checked.transaction);
       expect(checked.credential).toHaveProperty('companyName');
       expect(checked.credential).not.toHaveProperty('companyId');
-      expect(checked.issuer).toMatchObject({ name: 'TraceChain Demo Authority' });
+      expect(checked.issuer).toMatchObject({ role: 'ECOSYSTEM_ADMIN' });
       expect(
         await restartedA.getCompanyIdentityProofStatus(verifier.address, requestId),
-      ).toMatchObject({ issuer: { name: 'TraceChain Demo Authority' } });
+      ).toMatchObject({ issuer: { role: 'ECOSYSTEM_ADMIN' } });
       expect(
         (await restartedA.getCompanyIdentityProofStatus(verifier.address, requestId)).status,
       ).toBe('VERIFIED');

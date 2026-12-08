@@ -55,7 +55,15 @@ it.each([
   'https://user:password@example.com',
   'https://example.com/path',
 ])('refuses new phone labels for an unusable origin: %s', (value) => {
-  expect(() => requirePhoneQrOrigin(value)).toThrow();
+  expect(() => requirePhoneQrOrigin(value, false)).toThrow();
+});
+
+it('allows a local origin only in development mode', () => {
+  expect(requirePhoneQrOrigin('http://localhost:5173', true)).toBe('http://localhost:5173');
+  expect(() => requirePhoneQrOrigin('http://localhost:5173', false)).toThrow();
+  expect(requirePhoneQrOrigin('https://tracechain-web.onrender.com', false)).toBe(
+    'https://tracechain-web.onrender.com',
+  );
 });
 
 it.each([

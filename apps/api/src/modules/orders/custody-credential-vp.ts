@@ -6,6 +6,8 @@ import {
   companyDisclosureGroup,
   CompanyRole,
   expandIngredientRequestedClaims,
+  CURRENT_INGREDIENT_REQUEST_CLAIMS,
+  COMPANY_EVIDENCE_CLAIMS,
   parseWalletPresentation,
   verifyWalletPresentation,
   type AttachedCompanyCredentialView,
@@ -25,8 +27,8 @@ import {
   companyRoleCredentialSchema,
   presentBatchSdJwt,
   presentIngredientSdJwt,
-  readIngredientSdJwtClaims,
   TRACECHAIN_DEMO_AUTHORITY_NAME,
+  readIngredientSdJwtClaims,
   verifyBatchDisclosure,
   verifyCompanyIdentitySdJwt,
   verifyCompanyRoleCredential,
@@ -141,6 +143,14 @@ export const createCustodyVpRequestSchema = z
   })
   .strict();
 
+export const availableRequestClaimsSchema = createCustodyVpRequestSchema.pick({
+  resourceType: true,
+  resourceId: true,
+  holderWallet: true,
+  credentialKind: true,
+  batchId: true,
+});
+
 export const respondCustodyVpSchema = z
   .object({
     presentation: z.string().min(20).max(300_000),
@@ -206,6 +216,8 @@ export interface ProductCredentialView {
 
 export type CredentialPanel = CredentialPanelData;
 
+type IssuerView = { did: string; name?: string; role?: 'ECOSYSTEM_ADMIN'; wallet?: string };
+
 export interface CustodyCredentialVpDependencies {
   authService: Pick<AuthService, 'getSession'>;
   gateway: Pick<OrdersGateway, 'read' | 'chainId' | 'address'>;
@@ -217,6 +229,10 @@ export interface CustodyCredentialVpDependencies {
   agentProvider?: TraceChainAgentProvider;
   trustedAuthorityDid?: () => Promise<string>;
   ecosystemId?: () => string;
+  /** The on-chain ecosystem administrator wallet, shown beside the authority DID that signs for it. */
+  ecosystemAdminWallet?: () => Promise<string | undefined>;
+  /** Registered company name for a wallet, when the directory knows it. */
+  companyName?: (wallet: string) => Promise<string | undefined>;
   clock?: () => Date;
 }
 
@@ -673,6 +689,19 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
       batchId: input.batchId,
     });
 
+    const unavailable = await this.unavailableRequestClaims(
+      input.credentialKind,
+      holderWallet,
+      resolvedBatchId ?? input.batchId,
+    );
+    const impossible = input.requestedClaims.filter((claim) => unavailable?.includes(claim));
+    if (impossible.length)
+      throw new CustodyCredentialVpError(
+        'REQUESTED_CLAIMS_UNAVAILABLE',
+        'This credential does not contain every requested field. Remove the unavailable fields and try again.',
+        409,
+      );
+
     const now = this.now();
     const existing = await this.listForActor(actor);
     const duplicate = existing.find(
@@ -746,6 +775,77 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
     };
   }
 
+  /**
+   * Request claims the holder's credential has no value for, so the requester is never offered
+   * (or allowed to send) a field nobody can disclose. Undetermined (null) means "do not restrict".
+   */
+  private async unavailableRequestClaims(
+    kind: CustodyVpCredentialKind,
+    holderWallet: string,
+    batchId?: string,
+  ): Promise<string[] | null> {
+    try {
+      if (kind === 'INGREDIENT_BATCH') {
+        if (!batchId) return null;
+        const { claims } = await this.loadIngredientBatchSdJwt(batchId, holderWallet);
+        const keys = Object.keys(claims);
+        return CURRENT_INGREDIENT_REQUEST_CLAIMS.map(([id]) => id as string).filter(
+          (claim) =>
+            !(claim === 'certifications'
+              ? keys.some((key) => key.startsWith('certification_'))
+              : claim === 'certificationDocuments'
+                ? keys.some((key) => key.startsWith('certificationDocuments_'))
+                : keys.includes(claim)),
+        );
+      }
+      if (kind === 'COMPANY_ROLE') {
+        const hash = await this.readChain('stakeholders', 'credentialHashOf', [holderWallet]);
+        if (typeof hash !== 'string' || same(hash, ZeroHash)) return null;
+        const subject = (await this.loadCompanySource(holderWallet, hash))
+          .credentialSubject as Record<string, unknown>;
+        return COMPANY_EVIDENCE_CLAIMS.filter((claim) => {
+          const value = subject[claim.credentialPath.split('.').pop()!];
+          return value === undefined || value === null || value === '';
+        }).map((claim) => claim.id);
+      }
+    } catch {
+      // The credential could not be read right now; the holder's own response still enforces what exists.
+    }
+    return null;
+  }
+
+  async availableRequestClaims(sessionId: string | undefined, rawInput: unknown) {
+    const input = availableRequestClaimsSchema.parse(rawInput);
+    const session = await this.requireActorSession(sessionId);
+    const actor = getAddress(session.address);
+    const holderWallet = getAddress(input.holderWallet);
+    const requesterRole = session.role;
+    const requesterRoleName = normalizeActorRole(requesterRole);
+    if (same(actor, holderWallet) || !requesterRoleName || requesterRoleName === 'SYSTEM_ADMIN')
+      throw new CustodyCredentialVpError(
+        'PERMISSION_DENIED',
+        'Your role is not permitted to request custody credential presentations.',
+        403,
+      );
+    const { resolvedBatchId } = await this.enforcePermissionMatrix({
+      actor,
+      requesterRole: requesterRole!,
+      holderWallet,
+      resourceType: input.resourceType,
+      resourceId: input.resourceId,
+      credentialKind: input.credentialKind,
+      batchId: input.batchId,
+    });
+    return {
+      unavailable:
+        (await this.unavailableRequestClaims(
+          input.credentialKind,
+          holderWallet,
+          resolvedBatchId ?? input.batchId,
+        )) ?? [],
+    };
+  }
+
   async listRequests(
     sessionId: string | undefined,
     filter?: {
@@ -791,6 +891,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
 
           let status = mapRegistryStatus(reference, now);
           let disclosedClaims: Record<string, unknown> | undefined;
+          let presentedIssuer: string | undefined;
 
           if ((status === 'VERIFIED' || status === 'SUBMITTED') && reference.responseCid) {
             try {
@@ -811,28 +912,30 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
                 status = 'VERIFICATION_FAILED';
               } else {
                 disclosedClaims = verified.disclosedClaims;
+                presentedIssuer =
+                  'presentedIssuer' in verified ? verified.presentedIssuer : undefined;
               }
             } catch {
               status = 'VERIFICATION_FAILED';
             }
           }
 
-          let issuer: { did: string; name?: string } | undefined;
+          let issuer: IssuerView | undefined;
           if (request.credentialKind === 'COMPANY_ROLE') {
             const issDid =
               typeof disclosedClaims?.iss === 'string' ? disclosedClaims.iss : authorityDid;
-            // The platform authority's name is known; other issuers stay unnamed.
-            const issName =
-              typeof disclosedClaims?.issuerName === 'string'
-                ? disclosedClaims.issuerName
-                : same(issDid, authorityDid)
-                  ? TRACECHAIN_DEMO_AUTHORITY_NAME
-                  : undefined;
             if (issDid) {
-              issuer = { did: issDid, ...(issName ? { name: issName } : {}) };
+              issuer = await this.describeIssuer(issDid, authorityDid);
+              if (typeof disclosedClaims?.issuerName === 'string') {
+                issuer = { ...issuer, name: disclosedClaims.issuerName };
+              }
             }
-          } else if (typeof disclosedClaims?.iss === 'string') {
-            issuer = { did: disclosedClaims.iss };
+          } else if (presentedIssuer ?? disclosedClaims?.iss) {
+            issuer = await this.describeIssuer(
+              String(presentedIssuer ?? disclosedClaims?.iss),
+              authorityDid,
+              request.holderWallet,
+            );
           }
 
           const reason =
@@ -888,7 +991,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         sdJwt,
         requestedClaims: request.requestedClaims,
         claims: extractDisclosedClaims(disclosed, INGREDIENT_METADATA_KEYS),
-        ...(issuerDid ? { issuer: { did: issuerDid } } : {}),
+        ...(issuerDid ? { issuer: await this.describeIssuer(issuerDid, undefined, actor) } : {}),
         walletContext: {
           ...domain,
           holder: actor,
@@ -930,7 +1033,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         sdJwt,
         requestedClaims: request.requestedClaims,
         claims: extractDisclosedClaims(disclosed, INGREDIENT_METADATA_KEYS),
-        ...(issuerDid ? { issuer: { did: issuerDid } } : {}),
+        ...(issuerDid ? { issuer: await this.describeIssuer(issuerDid, undefined, actor) } : {}),
         walletContext: {
           ...domain,
           holder: actor,
@@ -1755,6 +1858,8 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
     revoked?: boolean;
     reason?: string;
     disclosedClaims?: Record<string, unknown>;
+    /** The issuer DID the presentation was signed under; batch claims are shown without it. */
+    presentedIssuer?: string;
   }> {
     const domain = this.references().domain;
     let parsedProof;
@@ -1919,7 +2024,8 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
           issuerDid,
           nonce: request.challenge,
           now: walletProofNow,
-          requiredClaims: request.requestedClaims,
+          // Withheld requested claims make the share incomplete (reported as missing), not invalid.
+          requiredClaims: [],
           supplierWallet: request.holderWallet,
           context: {
             requestId: request.requestId,
@@ -1941,6 +2047,8 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         return {
           valid: true,
           disclosedClaims: extractDisclosedClaims(verified.payload, INGREDIENT_METADATA_KEYS),
+          presentedIssuer:
+            typeof verified.payload.iss === 'string' ? verified.payload.iss : undefined,
         };
       } catch (error) {
         return {
@@ -2160,6 +2268,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         return {
           valid: true,
           disclosedClaims: extractDisclosedClaims(disclosed, INGREDIENT_METADATA_KEYS),
+          presentedIssuer: issuerDid,
         };
       } catch (error) {
         return {
@@ -2567,6 +2676,31 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
       );
     }
     return this.dependencies.agentProvider();
+  }
+
+  /** The ecosystem admin's DID is the authority; a company issuer is named from the directory. */
+  private async describeIssuer(
+    did: string,
+    knownAuthorityDid?: string,
+    ownerWallet?: string,
+  ): Promise<IssuerView> {
+    const authorityDid =
+      knownAuthorityDid ?? (await this.trustedAuthorityDid().catch(() => undefined));
+    if (same(did, authorityDid)) {
+      const wallet = await this.dependencies.ecosystemAdminWallet?.().catch(() => undefined);
+      return {
+        did,
+        name: TRACECHAIN_DEMO_AUTHORITY_NAME,
+        role: 'ECOSYSTEM_ADMIN',
+        ...(wallet ? { wallet } : {}),
+      };
+    }
+    // Batch credentials are signed by the owner's server-managed DID, so the owner is the issuer.
+    const wallet = ownerWallet ?? /0x[0-9a-fA-F]{40}$/.exec(did)?.[0];
+    const name = wallet
+      ? await this.dependencies.companyName?.(wallet).catch(() => undefined)
+      : undefined;
+    return { did, ...(name ? { name } : {}) };
   }
 
   private async trustedAuthorityDid() {

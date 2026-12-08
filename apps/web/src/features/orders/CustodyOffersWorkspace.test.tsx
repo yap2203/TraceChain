@@ -24,6 +24,7 @@ vi.mock('./orders.api', () => ({
   linkCustodyOfferShipment: api.linkShipment,
   deliveryIdentity: api.identity,
   requestCustodyCredentialVp: api.requestVp,
+  getUnavailableVpClaims: vi.fn().mockResolvedValue([]),
   verifyCustodyCredentialVp: api.verifyVp,
   attachCompanyCredential: vi.fn(),
 }));

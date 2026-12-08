@@ -353,6 +353,7 @@ export function SharedClaims({
       )}
       {undisclosed.length > 0 && <p>Not shared: {undisclosed.map(friendlyClaim).join(', ')}.</p>}
       <FieldPairs
+        rows
         fields={business.map(([claim, value]) => ({
           label: friendlyClaim(claim),
           value: displayClaimValue(claim, value),

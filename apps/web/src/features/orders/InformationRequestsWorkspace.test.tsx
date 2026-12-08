@@ -72,6 +72,9 @@ vi.mock('./ProductPresentation', () => ({
   ProductRequestForm: () => null,
 }));
 import { InformationRequestsWorkspace } from './InformationRequestsWorkspace';
+import { IngredientEvidence } from '../workspaces/manufacturer/evidence/IngredientEvidencePage';
+import { RetailerEvidenceRequests } from '../workspaces/retailer/evidence/EvidenceRequestsPage';
+import { InformationRequests } from '../workspaces/supplier/evidence/InformationRequestsPage';
 it('keeps unavailable evidence distinct from an empty request list', async () => {
   api.requests.mockRejectedValueOnce(new Error('Evidence service unavailable'));
   render(
@@ -84,30 +87,42 @@ it('keeps unavailable evidence distinct from an empty request list', async () =>
   expect(screen.queryByText('No evidence requests')).toBeNull();
   expect(screen.queryByText('0 requests')).toBeNull();
 });
+import { ListToolbar } from '../workspaces/shared/ui/ListPage';
 import { workspaceNavigation, workspaceNavigationGroups } from '../workspaces/workspace-navigation';
 it('places a stable contextual header before evidence category tabs without reloading when switching', async () => {
   render(
     <MemoryRouter>
       <InformationRequestsWorkspace role="supplier">
-        <p>Ingredient request list</p>
+        <ListToolbar label="Ingredient filters" filters={<p>Ingredient request list</p>} />
       </InformationRequestsWorkspace>
     </MemoryRouter>,
   );
   const heading = screen.getByRole('heading', { name: 'Evidence Exchange' });
-  const tabs = screen.getByRole('tablist', { name: 'Information request category' });
+  const tabs = screen.getByRole('tablist', { name: 'Request direction' });
   expect(heading.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(heading.closest('.workspace-page')).toBeTruthy();
   expect(heading.closest('header')?.contains(screen.getByRole('button', { name: 'Refresh' }))).toBe(
     true,
   );
   await screen.findByRole('button', { name: 'Respond request from Warehouse Company' });
-  fireEvent.click(screen.getByRole('tab', { name: /^Ingredient evidence/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Ingredient evidence/ }));
   expect(await screen.findByText('Ingredient request list')).toBeTruthy();
   expect(screen.getByRole('heading', { name: 'Evidence Exchange' })).toBe(heading);
   expect(
-    screen.getByRole('tab', { name: /^Ingredient evidence/ }).getAttribute('aria-selected'),
+    screen.getByRole('button', { name: /^Ingredient evidence/ }).getAttribute('aria-pressed'),
   ).toBe('true');
   expect(api.requests).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: /^Company identity/ }));
+  expect(
+    await screen.findByRole('button', { name: 'Respond request from Warehouse Company' }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Closed' }));
+  expect(
+    screen.queryByRole('button', { name: 'Respond request from Warehouse Company' }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /^Ingredient evidence/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Company identity/ }));
+  expect(screen.getByRole('button', { name: 'Closed' }).getAttribute('aria-pressed')).toBe('true');
 });
 const supplier = '0x1000000000000000000000000000000000000001',
   distributor = '0x2000000000000000000000000000000000000002',
@@ -247,7 +262,7 @@ it('separates sent and received company proof requests and opens the correct exi
   expect(details.textContent).toContain('Requested by');
   expect(details.textContent).toContain('Confirm Supplier role');
   fireEvent.click(screen.getByRole('link', { name: 'Back to evidence requests' }));
-  fireEvent.click(screen.getByRole('button', { name: /^Sent/ }));
+  fireEvent.click(screen.getByRole('tab', { name: /^Sent requests/ }));
   expect(await screen.findByText('Manufacturer Company')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: /Manufacturer Company/ }));
   expect(screen.getByText('Order proof manager')).toBeTruthy();
@@ -273,8 +288,9 @@ it('shows one compact row per request with readable status and the action on top
   expect(row.textContent).not.toContain('REQUESTED');
   expect(screen.getByRole('navigation', { name: 'Evidence pages' })).toBeTruthy();
   expect(screen.queryByText('Technical details')).toBeNull();
-  expect(screen.getByRole('tab', { name: /Company evidence/ })).toBeTruthy();
-  expect(screen.getByRole('tab', { name: /Ingredient evidence/ })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: /Received requests/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Company identity/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Ingredient evidence/ })).toBeTruthy();
 });
 
 it('shows one Expired label and no action for a closed request', async () => {
@@ -327,7 +343,7 @@ it('preserves the existing ingredient-evidence workflow under its own category',
     </MemoryRouter>,
   );
   await screen.findByText('Warehouse Company');
-  fireEvent.click(screen.getByRole('tab', { name: /Ingredient evidence/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Ingredient evidence/ }));
   expect(screen.getByText('Existing ingredient request controls')).toBeTruthy();
 });
 it('keeps company and ingredient evidence as compact tabs on the sent-request route', async () => {
@@ -339,8 +355,8 @@ it('keeps company and ingredient evidence as compact tabs on the sent-request ro
     </MemoryRouter>,
   );
   await screen.findByText('Manufacturer Company');
-  expect(screen.getByRole('tab', { name: /Company evidence/ })).toBeTruthy();
-  fireEvent.click(screen.getByRole('tab', { name: /Ingredient evidence/ }));
+  expect(screen.getByRole('button', { name: /Company identity/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /Ingredient evidence/ }));
   expect(screen.getByText('Retailer ingredient evidence controls')).toBeTruthy();
   expect(screen.queryByText('Manufacturer Company')).toBeNull();
 });
@@ -477,6 +493,81 @@ it.each(['sent', 'received'] as const)(
     expect(api.proofStatus).not.toHaveBeenCalled();
   },
 );
+
+it('lists an ingredient credential request under Ingredient evidence, not Company identity', async () => {
+  cleanup();
+  const supplier = '0x1111111111111111111111111111111111111111';
+  api.requests.mockResolvedValue({ actor: supplier, requests: [] });
+  api.vpList.mockResolvedValue([
+    {
+      requestId: '0x' + 'ab'.repeat(32),
+      status: 'REQUESTED',
+      resourceType: 'CUSTODY_OFFER',
+      resourceId: '0x' + 'cd'.repeat(32),
+      credentialKind: 'INGREDIENT_BATCH',
+      batchId: '0x' + 'ef'.repeat(32),
+      requester: '0x2222222222222222222222222222222222222222',
+      requesterRole: 'MANUFACTURER',
+      holderWallet: supplier,
+      holderRole: 'SUPPLIER',
+      purpose: 'Verify ingredient provenance',
+      requestedClaims: ['countryOfOrigin'],
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    },
+  ]);
+  render(
+    <MemoryRouter>
+      <InformationRequestsWorkspace role="supplier">
+        <InformationRequests onRespond={vi.fn()} initialDirection="received" hideDirection />
+      </InformationRequestsWorkspace>
+    </MemoryRouter>,
+  );
+  await screen.findByRole('button', { name: /^Ingredient evidence/ });
+  expect(screen.queryByText('Verify ingredient provenance')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /^Ingredient evidence/ }));
+  expect(await screen.findByText('Verify ingredient provenance')).toBeTruthy();
+  expect(screen.getAllByRole('group', { name: /filters$/ })).toHaveLength(1);
+  expect(screen.queryByText('No ingredient evidence requests')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Closed' }));
+  expect(screen.queryByText('Verify ingredient provenance')).toBeNull();
+});
+
+it.each([
+  ['manufacturer', <IngredientEvidence key="m" onNav={vi.fn()} hideComposer />],
+  ['retailer', <RetailerEvidenceRequests key="r" embedded />],
+])('keeps the %s ingredient list quiet beside a listed credential request', async (role, child) => {
+  cleanup();
+  const actor = '0x2222222222222222222222222222222222222222';
+  api.requests.mockResolvedValue({ actor, requests: [] });
+  api.vpList.mockResolvedValue([
+    {
+      requestId: '0x' + 'ab'.repeat(32),
+      status: 'REQUESTED',
+      resourceType: 'CUSTODY_OFFER',
+      resourceId: '0x' + 'cd'.repeat(32),
+      credentialKind: 'INGREDIENT_BATCH',
+      batchId: '0x' + 'ef'.repeat(32),
+      requester: actor,
+      requesterRole: role.toUpperCase(),
+      holderWallet: '0x1111111111111111111111111111111111111111',
+      holderRole: 'SUPPLIER',
+      purpose: 'Verify ingredient provenance',
+      requestedClaims: ['countryOfOrigin'],
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    },
+  ]);
+  render(
+    <MemoryRouter initialEntries={['/?direction=sent&tab=evidence']}>
+      <InformationRequestsWorkspace role={role as 'manufacturer' | 'retailer'}>
+        {child}
+      </InformationRequestsWorkspace>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText('Verify ingredient provenance')).toBeTruthy();
+  expect(screen.queryByText(/No ingredient evidence requests/)).toBeNull();
+  expect(screen.queryByText(/Loading ingredient evidence/)).toBeNull();
+  expect(screen.getAllByRole('button', { name: 'Closed' })).toHaveLength(1);
+});
 
 it('lets a Supplier review, selectively disclose, and approve or reject Custody VP requests', async () => {
   cleanup();
