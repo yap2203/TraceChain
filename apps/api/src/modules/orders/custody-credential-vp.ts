@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { decodeBytes32String, getAddress, hexlify, id, ZeroAddress, ZeroHash } from 'ethers';
 import { z } from 'zod';
+import { onEventIndexUpdate } from '../blockchain/contract-events.js';
 import {
   BATCH_DISPLAY_FIELDS,
   companyDisclosureGroup,
@@ -644,6 +645,32 @@ export function buildCredentialPanel(input: {
   };
 }
 
+const DISPLAY_VERIFICATION_TTL_MS = 30_000;
+const displayVerifications = new Map<
+  string,
+  {
+    result: {
+      valid: boolean;
+      revoked?: boolean;
+      reason?: string;
+      disclosedClaims?: Record<string, unknown>;
+      presentedIssuer?: string;
+    };
+    until: number;
+  }
+>();
+/** Drops reused display verifications; a confirmed chain event does this automatically. */
+let displayEpoch = 0;
+
+export function clearDisplayVerifications() {
+  displayEpoch += 1;
+  displayVerifications.clear();
+}
+// A confirmed event may revoke or change a credential; reset and unreadable updates also clear.
+onEventIndexUpdate((update) => {
+  if (update.kind !== 'scan' || update.logs.length > 0) clearDisplayVerifications();
+});
+
 export class CustodyCredentialVpService implements CredentialPanelProvider<
   Parameters<typeof buildCredentialPanel>[0]
 > {
@@ -703,7 +730,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
       );
 
     const now = this.now();
-    const existing = await this.listForActor(actor);
+    const existing = await this.listForActor(actor, true);
     const duplicate = existing.find(
       (vp) =>
         (vp.status === 'REQUESTED' || vp.status === 'SUBMITTED') &&
@@ -873,7 +900,43 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
     return { requests: filtered };
   }
 
-  async listForActor(actor: string): Promise<CustodyVpRequestSummary[]> {
+  /**
+   * Display-only verification, reused briefly per (request, response hash). Only definite outcomes
+   * (valid, or revoked/invalid) are kept; transient failures never are. Any confirmed on-chain event
+   * clears it, a credential's own expiry is re-checked on each hit, and verify()/respond() never use
+   * it, so every security decision rests on a fresh verification. The duplicate-pending check in
+   * createRequest passes fresh=true so a memoized status never blocks a new request.
+   */
+  private async verifyForDisplay(
+    request: StoredCustodyVpRequest,
+    reference: { responseCid?: string; responseHash?: string },
+    now: number,
+    fresh = false,
+  ) {
+    const key = `${request.requestId}:${reference.responseCid}:${reference.responseHash}`.toLowerCase();
+    const memo = fresh ? undefined : displayVerifications.get(key);
+    if (memo && memo.until > Date.now()) {
+      const exp = Number(memo.result.disclosedClaims?.exp);
+      if (!Number.isFinite(exp) || exp > now) return memo.result;
+    }
+    displayVerifications.delete(key);
+    const epoch = displayEpoch;
+    const presentation = await this.retrieve(reference.responseCid!, reference.responseHash!);
+    const result = await this.verifyPresentationPayload(
+      request,
+      presentation,
+      now,
+      Math.min(now, request.expiresAt - 1),
+    );
+    if (epoch === displayEpoch && (result.valid || result.revoked === true)) {
+      displayVerifications.set(key, { result, until: Date.now() + DISPLAY_VERIFICATION_TTL_MS });
+      while (displayVerifications.size > 500)
+        displayVerifications.delete(displayVerifications.keys().next().value!);
+    }
+    return result;
+  }
+
+  async listForActor(actor: string, fresh = false): Promise<CustodyVpRequestSummary[]> {
     const references = this.dependencies.references?.();
     if (!references) return [];
     const ids = await references.list(actor);
@@ -895,17 +958,7 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
 
           if ((status === 'VERIFIED' || status === 'SUBMITTED') && reference.responseCid) {
             try {
-              const presentation = await this.retrieve(
-                reference.responseCid,
-                reference.responseHash,
-              );
-              const walletProofNow = Math.min(now, request.expiresAt - 1);
-              const verified = await this.verifyPresentationPayload(
-                request,
-                presentation,
-                now,
-                walletProofNow,
-              );
+              const verified = await this.verifyForDisplay(request, reference, now, fresh);
               if (verified.revoked) {
                 status = 'REVOKED';
               } else if (!verified.valid) {

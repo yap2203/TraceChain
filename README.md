@@ -226,6 +226,7 @@ comments. Never commit `.env`, and never put a secret in a `VITE_` variable.
 | Ecosystem | `TRACECHAIN_ECOSYSTEM_ID`, `TRACECHAIN_ECOSYSTEM_NAME`                                              |
 | Storage   | `IPFS_UPLOAD_PROVIDER`, `IPFS_ENCRYPTION_KEY`, `IPFS_GATEWAY_URL`, `FILEBASE_*` or `IPFS_PINNING_*` |
 | Data      | `TRACECHAIN_DATA_DIR` (default `.tracechain`)                                                       |
+| Debug     | `RPC_TRANSPORT_LOG=1` prints one `[rpc-transport]` line per RPC call; see `docs/DEPLOYMENT.md`      |
 
 ### Mobile QR login
 
@@ -420,6 +421,7 @@ remaining limitations and safe release checks.
 | [Disclosure policy](docs/DISCLOSURE_POLICY.md)           | Which claims can be shared          |
 | [Wallet presentations](docs/WALLET_PRESENTATIONS.md)     | Wallet-signed evidence exchange     |
 | [Custody offer workflow](docs/CUSTODY_OFFER_WORKFLOW.md) | Supplier to Distributor handover    |
+| [Performance work](docs/performance/completion-audit.md) | Read caching, RPC counts, live test |
 
 Refactor deployment preparation uses the fresh `tracechain-v4` Ignition journal. Configuration verifies
 CompanyProofRegistry wiring and atomic approval policy 2 and preserves an existing data-directory

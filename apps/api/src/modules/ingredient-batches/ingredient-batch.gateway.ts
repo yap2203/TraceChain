@@ -1,3 +1,4 @@
+import { credentialIdByHash } from '../blockchain/credential-id-cache.js';
 import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rpc-provider.js';
 import { queryContractEvents, syncContractEvents } from '../blockchain/contract-events.js';
 import { registerDisplayEventSync, cachedDisplayRead } from '../blockchain/display-read-cache.js';
@@ -143,7 +144,7 @@ export class EthersIngredientBatchGateway implements IngredientBatchGateway {
     const expectedHash = `0x${companyRoleCredentialHash.replace(/^0x/, '')}`;
     const [stakeholder, credentialId] = await Promise.all([
       this.stakeholders.getStakeholder(wallet),
-      this.credentials.credentialIdByHash(expectedHash),
+      credentialIdByHash(this.credentials, expectedHash),
     ]);
     const [credentialStatus, issuePermission, registerPermission] = await Promise.all([
       /^0x0{64}$/i.test(String(credentialId))

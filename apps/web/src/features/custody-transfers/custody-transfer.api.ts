@@ -1,6 +1,11 @@
 import { apiErrorMessage } from '../../components/ui/feedback';
 import { authRequestScope } from '../auth/auth-request-scope';
-import { deduplicatedRead, invalidateReadCache } from '../workspaces/shared/read-cache';
+import {
+  deduplicatedRead,
+  invalidateReadCache,
+  noteWrite,
+  refreshAfterWrite,
+} from '../workspaces/shared/read-cache';
 import type {
   AdminCustodyDiscrepancy,
   PreparedDiscrepancyResolution,
@@ -94,14 +99,20 @@ export function prepareDiscrepancyResolution(input: {
 async function custodyTransferRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const scope = authRequestScope();
   const isGet = !init?.method || init.method === 'GET';
-  if (!isGet) invalidateReadCache(scope);
+  if (!isGet) {
+    invalidateReadCache(scope);
+    noteWrite(scope);
+  }
   const execute = async () => {
     let response: Response;
     try {
-      response = await fetch(`${API_BASE_URL}/api/custody-transfers${path}`, {
-        ...init,
-        credentials: 'include',
-      });
+      response = await fetch(
+        `${API_BASE_URL}/api/custody-transfers${isGet && path === '/discrepancies' ? refreshAfterWrite(scope, path) : path}`,
+        {
+          ...init,
+          credentials: 'include',
+        },
+      );
     } catch {
       throw new CustodyTransferResolutionError(
         'NETWORK_ERROR',

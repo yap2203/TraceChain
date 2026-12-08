@@ -31,7 +31,6 @@ const startingPoints: Record<WorkspaceRole, readonly (readonly [string, string, 
   retailer: [
     ['browse', 'Find products', 'View product details and request quantities.'],
     ['shipments', 'Receive products', 'Track delivery and scan goods on arrival.'],
-    ['traceability', 'Check traceability', 'Follow received products back to their source.'],
   ],
 };
 

@@ -576,7 +576,7 @@ export function RegisterCompanyPage() {
       if (!receipt || receipt.status !== 1)
         throw new Error('The application transaction was not confirmed successfully.');
       setTransaction({ applicationId, hash: receipt.hash, status: 'confirmed' });
-      bindBrowserWallet(form.wallet);
+      bindBrowserWallet(data.wallet);
       notify(
         'Application submitted successfully. Sign in to check its approval status.',
         'success',

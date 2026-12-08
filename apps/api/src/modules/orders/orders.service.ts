@@ -9,6 +9,7 @@ import {
   CustodyCredentialVpError,
   resolveIngredientCredential,
   resolveProductCredential,
+  clearDisplayVerifications,
   type CustodyCredentialVpService,
   type CustodyVpRequestSummary,
   type IngredientCredentialView,
@@ -44,7 +45,6 @@ import type { OrderAction } from './orders.schema.js';
 import { productPresentationSchema, organisationProfileSchema } from './orders.schema.js';
 import { supplierStock } from './supplier-stock.js';
 import { readLogistics } from './logistics-state.js';
-import { readBusinessTraceability } from './business-traceability.js';
 import { readProductInventorySnapshot } from './product-inventory.js';
 import {
   OrderSummaryReader,
@@ -113,6 +113,14 @@ type PanelRecord = {
   shipmentId?: unknown;
   credentialPanel?: CredentialPanelData;
 };
+
+/** Offers in these states leave the "current" tab; the web page uses the same split. */
+const CUSTODY_HISTORY_STATUSES = ['RECEIVED', 'REJECTED', 'CANCELLED', 'EXPIRED'];
+interface CustodyOfferListOptions {
+  page?: number;
+  pageSize?: number;
+  tab?: 'current' | 'history';
+}
 
 export class OrdersService {
   private summaryReader?: OrderSummaryReader;
@@ -371,12 +379,63 @@ export class OrdersService {
       .then((res) => res.requests)
       .catch(() => []);
   }
-  async listCustodyOffers(sessionId?: string, options?: { page?: number; pageSize?: number }) {
-    const [result, vpRequests, session] = await Promise.all([
-      this.offers().list(sessionId, options),
+  /** Page display: served from the confirmed read model (invalidated by chain events), never for actions. */
+  listCustodyOffers(
+    sessionId?: string,
+    options?: CustodyOfferListOptions,
+    refresh: boolean | 'sync' = false,
+  ) {
+    const build = () => this.listCustodyOffersLive(sessionId, options);
+    return this.gateway.display ? this.gateway.display(build, refresh) : build();
+  }
+  getCustodyOfferForDisplay(
+    sessionId: string | undefined,
+    offerId: string,
+    refresh: boolean | 'sync' = false,
+  ) {
+    const build = () => this.getCustodyOffer(sessionId, offerId);
+    return this.gateway.display ? this.gateway.display(build, refresh) : build();
+  }
+  private async listCustodyOffersLive(sessionId?: string, options?: CustodyOfferListOptions) {
+    const [listed, vpRequests, session] = await Promise.all([
+      // A tab filter needs every offer's status first; only the chosen page is then hydrated below.
+      this.offers().list(sessionId, options?.tab ? undefined : options),
       this.listCustodyVpForSession(sessionId),
       this.session(sessionId).catch(() => undefined),
     ]);
+    let result: typeof listed & {
+      pagination?: {
+        page: number;
+        pageSize: number;
+        total: number;
+        counts?: Record<string, number>;
+      };
+    } = listed;
+    if (options?.tab) {
+      const history = (offer: { status: string }) =>
+        CUSTODY_HISTORY_STATUSES.includes(offer.status);
+      const matching = listed.offers
+        .filter((offer) => history(offer) === (options.tab === 'history'))
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+      const pageSize = Math.min(100, Math.max(1, options.pageSize ?? 25));
+      const page = Math.min(
+        Math.max(1, options.page ?? 1),
+        Math.max(1, Math.ceil(matching.length / pageSize)),
+      );
+      result = {
+        ...listed,
+        offers: matching.slice((page - 1) * pageSize, page * pageSize),
+        pagination: {
+          page,
+          pageSize,
+          total: matching.length,
+          counts: {
+            current: listed.offers.filter((offer) => !history(offer)).length,
+            history: listed.offers.filter(history).length,
+          },
+        },
+      };
+    }
     const companyCredentialResolver = createCompanyCredentialResolver(this.gateway, this.store);
     const unavailableOffers = [...(result.unavailableOffers ?? [])];
     const offers: Array<Awaited<ReturnType<OrdersService['offerView']>>> = [];
@@ -469,7 +528,12 @@ export class OrdersService {
         404,
       );
   }
-  async informationRequests(sessionId?: string) {
+  /** Page display: served from the confirmed read model unless refresh is requested. */
+  informationRequests(sessionId?: string, refresh: boolean | 'sync' = false) {
+    const build = () => this.informationRequestsLive(sessionId);
+    return this.gateway.display ? this.gateway.display(build, refresh) : build();
+  }
+  private async informationRequestsLive(sessionId?: string) {
     const session = await this.session(sessionId);
     if (!this.repository.listEvidence || !this.flow)
       throw new OrdersError(
@@ -1434,8 +1498,11 @@ export class OrdersService {
   async listCustodyCredentialVp(
     sessionId: string | undefined,
     filter?: Parameters<CustodyCredentialVpService['listRequests']>[1],
+    refresh: boolean | 'sync' = false,
   ) {
-    return this.requireCustodyCredentialVp().listRequests(sessionId, filter);
+    if (refresh) clearDisplayVerifications();
+    const build = () => this.requireCustodyCredentialVp().listRequests(sessionId, filter);
+    return this.gateway.display ? this.gateway.display(build, refresh) : build();
   }
   async availableCustodyVpClaims(sessionId: string | undefined, input: unknown) {
     return this.requireCustodyCredentialVp().availableRequestClaims(sessionId, input);
@@ -1557,53 +1624,6 @@ export class OrdersService {
             ? 'The administrator revoked an Ingredient Credential for this order, so the goods cannot move.'
             : 'The Supplier must register a valid Ingredient Credential before the goods can move.',
       );
-  }
-  async traceability(
-    sessionId: string | undefined,
-    selection: { kind?: string; batchId?: string },
-  ) {
-    const session = await this.session(sessionId);
-    if (session.role === CompanyRole.SYSTEM_ADMIN)
-      throw new OrdersError(
-        'ROLE_NOT_ALLOWED',
-        'Business traceability is for participating companies.',
-        403,
-      );
-    const state = await this.state(sessionId);
-    const result = await readBusinessTraceability(
-      this.gateway,
-      state,
-      selection,
-      async (wallets) => {
-        const identities = (await this.directory?.resolveMany(wallets)) ?? [];
-        return new Map(
-          await Promise.all(
-            identities.map(
-              async (identity) =>
-                [
-                  identity.walletAddress.toLowerCase(),
-                  {
-                    companyName: identity.companyName,
-                    logoPath: (await this.hasCompanyLogo(
-                      identity.walletAddress,
-                      identity.applicationId,
-                    ))
-                      ? `/branding/${getAddress(identity.walletAddress)}/logo`
-                      : undefined,
-                  },
-                ] as const,
-            ),
-          ),
-        );
-      },
-    );
-    if (selection.batchId && !result.root)
-      throw new OrdersError(
-        'TRACE_NOT_FOUND',
-        'This batch is not available in your company traceability records.',
-        404,
-      );
-    return result;
   }
   private async locationDetails(location: string, owner: string) {
     const [contentHash, cid] = await Promise.all([
@@ -2973,7 +2993,7 @@ export class OrdersService {
     scope?:
       'supplier-inventory' | 'shipment-workspace' | 'custody-inventory' | 'catalogue' | 'browse',
     detailOrderId?: string,
-    refresh = false,
+    refresh: boolean | 'sync' = false,
   ) {
     const session = await this.session(sessionId);
     // Page display only; actions re-read the live chain outside this wrapper.
@@ -2994,7 +3014,7 @@ export class OrdersService {
               ? this.custodyInventory(session)
               : this.buildState(session, scope),
           ),
-        refresh,
+        refresh !== false,
       );
       return this.withProductCredentials({
         ...(snapshot.value as Awaited<ReturnType<OrdersService['buildState']>>),

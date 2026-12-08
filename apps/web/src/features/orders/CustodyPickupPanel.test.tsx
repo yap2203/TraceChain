@@ -288,3 +288,44 @@ it('links the shipment after handoff and retries linkage without re-dispatching'
   expect(submitProductionTransaction).toHaveBeenCalledTimes(3);
   expect(onChanged).toHaveBeenCalledTimes(1);
 });
+
+it('keeps the handoff in progress through both confirmations before reporting it recorded', async () => {
+  const arranged = { ...offer, vehicle: 'VAB 1234', expectedAt: offer.pickupAt + 7200 };
+  const shipmentId = '0x' + 'bb'.repeat(32);
+  const tx = (data: string) => ({ to: offer.sender, data, chainId: 31337, value: '0x0' });
+  vi.mocked(prepareCustodyOffer).mockResolvedValueOnce({
+    transaction: tx('0x01'),
+    resultId: shipmentId,
+    offerId: offer.offerId,
+  } as any);
+  vi.mocked(linkCustodyOfferShipment).mockResolvedValueOnce({
+    offerId: offer.offerId,
+    shipmentId,
+    linked: false,
+    transaction: tx('0x02'),
+  });
+  let finishLink!: () => void;
+  vi.mocked(submitProductionTransaction)
+    .mockResolvedValueOnce({ hash: '0x' + 'aa'.repeat(32) } as any)
+    .mockReturnValueOnce(new Promise((resolve) => (finishLink = () => resolve(undefined))) as any);
+
+  render(
+    <CustodyPickupPanel
+      offer={arranged}
+      data={state(sender)}
+      onChanged={vi.fn().mockResolvedValue(undefined)}
+    />,
+  );
+  fireEvent.click(screen.getByRole('checkbox'));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm handoff with MetaMask' }));
+  });
+
+  // The link confirmation is open; the page must not already say the handoff is confirmed.
+  expect(submitProductionTransaction).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText('Confirmed. Updating your shipment…')).toBeNull();
+  expect(screen.getByText(/Confirmation 2 of 2/)).toBeTruthy();
+
+  await act(async () => finishLink());
+  expect(screen.getByText('Confirmed. Updating your shipment…')).toBeTruthy();
+});

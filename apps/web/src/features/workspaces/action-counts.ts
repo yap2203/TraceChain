@@ -117,7 +117,7 @@ export function useNavigationActions(wallet?: string, role = '') {
         document.visibilityState !== 'hidden' &&
         Date.now() - (entry.summaryAt ?? 0) > 30_000
       )
-        refresh(true);
+        refresh();
     };
     window.addEventListener('focus', resume);
     document.addEventListener('visibilitychange', resume);

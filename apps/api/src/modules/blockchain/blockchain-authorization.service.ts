@@ -1,3 +1,4 @@
+import { credentialIdByHash } from './credential-id-cache.js';
 import { blockchainProvider } from './rpc-provider.js';
 import { CompanyRole, CredentialStatusCode } from '@tracechain/shared';
 import { Contract, getAddress, JsonRpcProvider } from 'ethers';
@@ -75,7 +76,7 @@ export class EthersBlockchainAuthorizationService implements BlockchainAuthoriza
         this.provider.getCode(registryAddress),
         this.registry.getStakeholder(walletAddress),
         this.registry.roleOf(walletAddress),
-        this.credentialRegistry.credentialIdByHash(credentialHash),
+        credentialIdByHash(this.credentialRegistry, credentialHash),
       ]);
       if (code === '0x') {
         throw new BlockchainAuthorizationUnavailableError(

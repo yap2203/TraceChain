@@ -1,3 +1,4 @@
+import { credentialIdByHash } from '../blockchain/credential-id-cache.js';
 import { CredentialStatusCode } from '@tracechain/shared';
 import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rpc-provider.js';
 import { queryContractEvents, syncContractEvents } from '../blockchain/contract-events.js';
@@ -267,18 +268,24 @@ export class EthersProductionFlowGateway implements ProductionFlowGateway {
   }
 
   async getAccess(wallet: string, companyCredentialHash: string, role: number, permission: string) {
-    const stakeholder = await this.stakeholders.getStakeholder(wallet);
     const expectedHash = `0x${companyCredentialHash.replace(/^0x/, '')}`;
-    const credentialId = await this.credentials.credentialIdByHash(expectedHash);
-    const credentialStatus = /^0x0{64}$/i.test(String(credentialId))
-      ? CredentialStatusCode.NONE
-      : Number(await this.credentials.effectiveStatus(credentialId));
+    // Independent reads run together; status and permission are always read live.
+    const [stakeholder, credentialId] = await Promise.all([
+      this.stakeholders.getStakeholder(wallet),
+      credentialIdByHash(this.credentials, expectedHash),
+    ]);
+    const [credentialStatus, permitted] = await Promise.all([
+      /^0x0{64}$/i.test(credentialId)
+        ? Promise.resolve(CredentialStatusCode.NONE)
+        : this.credentials.effectiveStatus(credentialId).then(Number),
+      this.stakeholders.hasPermission(wallet, id(permission)),
+    ]);
     return (
       Number(stakeholder.role) === role &&
       Number(stakeholder.status) === 1 &&
       String(stakeholder.credentialHash).toLowerCase() === expectedHash.toLowerCase() &&
       credentialStatus === CredentialStatusCode.ACTIVE &&
-      Boolean(await this.stakeholders.hasPermission(wallet, id(permission)))
+      Boolean(permitted)
     );
   }
 
@@ -313,6 +320,12 @@ export class EthersProductionFlowGateway implements ProductionFlowGateway {
   }
 
   async getEvidenceRequest(requestId: string) {
+    return cachedDisplayRead(`${this.chainId}:${this.addresses.evidence.toLowerCase()}:getRequest:${requestId.toLowerCase()}`, () =>
+      this.readEvidenceRequest(requestId),
+    );
+  }
+
+  private async readEvidenceRequest(requestId: string) {
     try {
       const r = await this.evidence.getRequest(requestId);
       return {
@@ -440,6 +453,12 @@ export class EthersProductionFlowGateway implements ProductionFlowGateway {
     return Boolean(await this.products.isTransferable(batchId));
   }
   async getInventory(batchId: string, holder: string) {
+    return cachedDisplayRead(`${this.chainId}:${this.addresses.custody.toLowerCase()}:getInventory:${batchId.toLowerCase()}:${holder.toLowerCase()}`, () =>
+      this.readInventory(batchId, holder),
+    );
+  }
+
+  private async readInventory(batchId: string, holder: string) {
     const [r, events] = await Promise.all([
       this.custody.getInventory(batchId, holder),
       queryContractEvents(this.custody, this.custody.filters.InventoryInitialized(batchId)),
@@ -459,6 +478,12 @@ export class EthersProductionFlowGateway implements ProductionFlowGateway {
   }
 
   async getTransfer(transferId: string) {
+    return cachedDisplayRead(`${this.chainId}:${this.addresses.custody.toLowerCase()}:getTransfer:${transferId.toLowerCase()}`, () =>
+      this.readTransfer(transferId),
+    );
+  }
+
+  private async readTransfer(transferId: string) {
     try {
       const r = await this.custody.getTransfer(transferId);
       return {

@@ -1,3 +1,4 @@
+import { credentialIdByHash } from './credential-id-cache.js';
 import { blockchainProvider, registerRpcMulticallTarget } from './rpc-provider.js';
 import { queryContractEvents } from './contract-events.js';
 import { Contract, Interface, JsonRpcProvider, id } from 'ethers';
@@ -496,7 +497,7 @@ export class BlockchainGatewayService implements BlockchainGateway {
   }
 
   async getCredentialState(credentialHash: string) {
-    const credentialId = String(await this.credentialRegistry.credentialIdByHash(credentialHash));
+    const credentialId = await credentialIdByHash(this.credentialRegistry, credentialHash);
     if (/^0x0{64}$/i.test(credentialId)) return { credentialId, status: 0 };
     return {
       credentialId,
@@ -721,10 +722,17 @@ export class BlockchainGatewayService implements BlockchainGateway {
     );
   }
 
-  private async requireDeployment() {
-    if ((await this.provider.getCode(this.registryAddress)) === '0x') {
-      throw new Error('The configured StakeholderRegistry is not deployed.');
-    }
+  private deploymentChecked?: Promise<void>;
+  private requireDeployment() {
+    this.deploymentChecked ??= (async () => {
+      if ((await this.provider.getCode(this.registryAddress)) === '0x') {
+        throw new Error('The configured StakeholderRegistry is not deployed.');
+      }
+    })();
+    this.deploymentChecked.catch(() => {
+      this.deploymentChecked = undefined;
+    });
+    return this.deploymentChecked;
   }
 }
 

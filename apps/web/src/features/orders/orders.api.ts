@@ -6,7 +6,12 @@ import {
 } from '../workspaces/action-counts';
 import { apiErrorMessage } from '../../components/ui/feedback';
 import { authRequestScope } from '../auth/auth-request-scope';
-import { deduplicatedRead, invalidateReadCache } from '../workspaces/shared/read-cache';
+import {
+  deduplicatedRead,
+  invalidateReadCache,
+  noteWrite,
+  refreshAfterWrite,
+} from '../workspaces/shared/read-cache';
 import type {
   AttachedCompanyCredentialView as SharedAttachedCompanyCredentialView,
   CredentialPanelData,
@@ -78,16 +83,24 @@ async function request<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const countScope = authRequestScope();
-  if (method !== 'GET') invalidateReadCache(countScope);
+  if (method !== 'GET') {
+    invalidateReadCache(countScope);
+    noteWrite(countScope);
+  }
   const execute = async () => {
     if (method === 'GET') beginNavigationData(path, countScope);
-    const response = await timedFetch(base + '/api/orders' + path, {
-      credentials: 'include',
-      signal,
-      method,
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    }).catch((cause) => {
+    const live =
+      /^\/(custody-offers|information-requests|credential-vp)(\/|\?|$)/.test(path);
+    const response = await timedFetch(
+      base + '/api/orders' + (live ? refreshAfterWrite(countScope, path) : path),
+      {
+        credentials: 'include',
+        signal,
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      },
+    ).catch((cause) => {
       observeNavigationData(path, undefined, countScope, true);
       throw cause;
     });
@@ -120,7 +133,8 @@ export interface OrderListOptions {
   search?: string;
   status?: string;
   sort?: 'newest' | 'oldest' | 'deadline' | 'updated';
-  refresh?: boolean;
+  /** `true` re-reads live; `'sync'` waits for the event index, then reads only what changed. */
+  refresh?: boolean | 'sync';
 }
 const freshViews = new Map<string, number>();
 let locationRevision = 0;
@@ -128,7 +142,8 @@ export function invalidateOrderCaches() {
   locationRevision += 1;
   freshViews.clear();
   ordersRequests.clear();
-  invalidateReadCache();
+  // Credential material and public traceability results do not change with an order action.
+  invalidateReadCache(undefined, ['product-traceability:']);
 }
 export function invalidateLocationCaches() {
   invalidateOrderCaches();
@@ -171,7 +186,9 @@ export const getOrders = (
   const view = `${scopeKey}:${scope ?? ''}:${options.orderId ?? ''}`;
   const writes = confirmedWrites();
   const outdated = (freshViews.get(view) ?? 0) < writes;
-  if (options.refresh || outdated) query.set('refresh', '1');
+  // Order lists page on the server and take only `1`; every other view can poll with `sync`.
+  if (options.refresh || outdated)
+    query.set('refresh', scope === 'order-list' || options.refresh === true ? '1' : 'sync');
   const path = query.size ? `?${query}` : '';
   // A request started before the latest transaction is never reused.
   const key = `${scopeKey}:${writes}:${locationsAtStart}:${path}`;
@@ -252,35 +269,6 @@ export const updateLocationLabel = async (
   invalidateLocationCaches();
   return result;
 };
-export interface TraceStage {
-  id: string;
-  title: string;
-  state: 'recorded' | 'in-progress' | 'not-recorded';
-  records: OrderRecord[];
-}
-export interface TraceRoute {
-  id: string;
-  productBatchId: string | null;
-  name: string;
-  ingredients: OrderRecord[];
-  stages: TraceStage[];
-}
-export interface BusinessTraceability {
-  roots: Array<{
-    batchId: string;
-    category?: string;
-    imagePath?: string;
-    kind: 'ingredient' | 'product';
-    name: string;
-    reference: string;
-  }>;
-  root: BusinessTraceability['roots'][number] | null;
-  routes: TraceRoute[];
-}
-export const getBusinessTraceability = (kind?: string, batchId?: string) =>
-  request<BusinessTraceability>(
-    '/traceability' + (kind && batchId ? '?' + new URLSearchParams({ kind, batchId }) : ''),
-  );
 export interface CustodyOffer {
   offerId: string;
   kind: 1 | 2;
@@ -328,9 +316,11 @@ export interface UnavailableCustodyOffer {
 export const getCustodyOffers = (options?: {
   page?: number;
   pageSize?: number;
+  tab?: 'current' | 'history';
   refresh?: boolean;
 }) => {
   const params = new URLSearchParams();
+  if (options?.tab) params.set('tab', options.tab);
   if (options?.page !== undefined) params.set('page', String(options.page));
   if (options?.pageSize !== undefined) params.set('pageSize', String(options.pageSize));
   if (options?.refresh) params.set('refresh', '1');
@@ -338,11 +328,18 @@ export const getCustodyOffers = (options?: {
   return request<{
     offers: CustodyOffer[];
     unavailableOffers?: UnavailableCustodyOffer[];
-    pagination?: { page: number; pageSize: number; total: number };
+    pagination?: {
+      page: number;
+      pageSize: number;
+      total: number;
+      counts?: { current: number; history: number };
+    };
   }>(query ? `/custody-offers?${query}` : '/custody-offers');
 };
-export const getCustodyOffer = (offerId: string) =>
-  request<{ offer: CustodyOffer }>(`/custody-offers/${encodeURIComponent(offerId)}`);
+export const getCustodyOffer = (offerId: string, options?: { refresh?: boolean }) =>
+  request<{ offer: CustodyOffer }>(
+    `/custody-offers/${encodeURIComponent(offerId)}${options?.refresh ? '?refresh=1' : ''}`,
+  );
 export const createCustodyOffer = (input: Record<string, unknown>) =>
   request<{ offer: CustodyOffer; transaction?: PreparedTransaction }>('/custody-offers', input);
 export const actCustodyOffer = (
@@ -400,13 +397,13 @@ export interface CompanyProofRequestRow {
   expiresAt: number;
   status: string;
 }
-export const getInformationRequests = () =>
+export const getInformationRequests = (options?: { refresh?: boolean }) =>
   request<{
     requests: CompanyProofRequestRow[];
     actor?: string;
     unavailableCount?: number;
     retryableCount?: number;
-  }>('/information-requests');
+  }>(options?.refresh ? '/information-requests?refresh=1' : '/information-requests');
 export const prepareOrder = (input: Record<string, unknown>) =>
   request<{
     resultId: string;

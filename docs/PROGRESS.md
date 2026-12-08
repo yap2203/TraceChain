@@ -3282,3 +3282,27 @@ contain pending uploads or workflow operations remain fail-closed. Verification 
 workspace typecheck passed; blockchain 174, ingredient-batch 42, production-flow 35,
 custody-transfer 42, SSI API 14, JSON-cache 5, and frontend 976 tests passed. Live chain/IPFS
 recovery and shared-directory multi-process safety remain unverified.
+## 2026-12-08 - System-wide read performance (offline-verified)
+
+- Custody-offer list/detail and the VP list now read through the display read model (`?refresh=1` forces live);
+  VP display verification is memoized for 30 s and cleared by confirmed chain events (`custody-credential-vp.ts`).
+  `verify()`, `respond()` and the duplicate-pending check in `createRequest` always verify fresh.
+- Four caller-independent views joined the Multicall allow-list; pinned page reads share one `eth_blockNumber`.
+- Custody-offer actions reconcile one offer instead of the whole list.
+- Not done: live before/after (needs redeploy with `RPC_TRANSPORT_LOG=1`), pagination, targeted invalidation,
+  audit of other pages. Details: `docs/performance/`.
+
+## 2026-12-08 - Custody-offer list paging (sender view)
+- `GET /api/orders/custody-offers` accepts `tab=current|history` with `page`/`pageSize`, returns the page, total
+  and both tab counts, and hydrates only that page; the Supplier/Manufacturer page uses it unless a search is typed.
+  The Distributor view still loads the full list (merged with on-chain handovers). See `docs/performance/`.
+
+## 2026-12-08 - Post-action reads (all pages)
+- New `refresh=sync` read mode: after a confirmed write, list reads catch the event index up and re-read only invalidated
+  records instead of rebuilding the page live. Reconcile loops and the first read after a write use it; manual Refresh stays live.
+  Custody-handoff reconcile polls one offer per attempt. See `docs/performance/implementation-log.md` section 15.
+
+## 2026-12-08: Removed unused pages
+
+- Removed the in-workspace **Traceability** page for every stakeholder (web route/menu entry, `TraceabilityWorkspace`, `GET /api/orders/traceability`, `business-traceability.ts`). The public product traceability / QR lookup is unchanged. Retailer "Received products" → View now opens the existing history detail.
+- Removed the **Request product fields** button and form (`?new=product`) from Evidence Exchange. Existing product-field requests stay readable and can still be answered; the create endpoint on the API is unchanged.

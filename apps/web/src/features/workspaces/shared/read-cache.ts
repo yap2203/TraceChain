@@ -9,23 +9,39 @@ interface CacheEntry<T> {
 const inFlight = new Map<string, Promise<unknown>>();
 const cached = new Map<string, CacheEntry<unknown>>();
 
+const lastWriteAt = new Map<string, number>();
+const AFTER_WRITE_WINDOW_MS = 10 * 60_000;
+
+/** Records that this session wrote something, so its next list reads ask the server for live data. */
+export function noteWrite(scope: string) {
+  lastWriteAt.set(scope, Date.now());
+}
+
+/** `path` with `refresh=sync`, while the session is within a few minutes of its own write. */
+export function refreshAfterWrite(scope: string, path: string) {
+  const at = lastWriteAt.get(scope);
+  if (at === undefined || Date.now() - at > AFTER_WRITE_WINDOW_MS || /[?&]refresh=/.test(path))
+    return path;
+  return path + (path.includes('?') ? '&' : '?') + 'refresh=sync';
+}
+
 export function clearReadCache() {
   inFlight.clear();
   cached.clear();
 }
 
-export function invalidateReadCache(scope?: string) {
-  if (!scope) {
+/** Drops entries of one scope, or (with `exceptKeyPrefixes`) of every scope except keys starting with those prefixes. */
+export function invalidateReadCache(scope?: string, exceptKeyPrefixes: string[] = []) {
+  if (!scope && !exceptKeyPrefixes.length) {
     clearReadCache();
     return;
   }
-  const prefix = `${scope}|`;
-  for (const key of inFlight.keys()) {
-    if (key.startsWith(prefix)) inFlight.delete(key);
-  }
-  for (const key of cached.keys()) {
-    if (key.startsWith(prefix)) cached.delete(key);
-  }
+  const prefix = scope ? `${scope}|` : undefined;
+  const matches = (key: string) =>
+    (!prefix || key.startsWith(prefix)) &&
+    !exceptKeyPrefixes.some((keep) => key.slice(key.indexOf('|') + 1).startsWith(keep));
+  for (const key of inFlight.keys()) if (matches(key)) inFlight.delete(key);
+  for (const key of cached.keys()) if (matches(key)) cached.delete(key);
 }
 
 export async function deduplicatedRead<T>(

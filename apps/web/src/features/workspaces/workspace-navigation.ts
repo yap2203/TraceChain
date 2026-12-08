@@ -12,7 +12,6 @@ import {
   Warehouse,
   History,
   MapPin,
-  Route,
   Send,
   type LucideIcon,
 } from 'lucide-react';
@@ -40,7 +39,6 @@ export const workspaceNavigation = {
     ['inventory', 'Stock at distributors', Warehouse],
     ['requests', 'Evidence Exchange', Inbox],
     ['sent-requests', 'Evidence Exchange', Send],
-    ['traceability', 'Trace ingredients', Route],
     ['mycredential', 'Company identity', BadgeCheck],
     ['profile', 'Profile & locations', MapPin],
     ['audit', 'Activity log', History],
@@ -57,7 +55,6 @@ export const workspaceNavigation = {
     ['inventory', 'Stock at distributors', Warehouse],
     ['requests', 'Evidence Exchange', Inbox],
     ['sent-requests', 'Evidence Exchange', Send],
-    ['traceability', 'Traceability', Route],
     ['mycredential', 'Company identity', BadgeCheck],
     ['profile', 'Profile & locations', MapPin],
     ['audit', 'Activity log', History],
@@ -72,7 +69,6 @@ export const workspaceNavigation = {
     ['product-inventory', 'Product stock', Warehouse],
     ['requests', 'Evidence Exchange', Inbox],
     ['sent-requests', 'Evidence Exchange', Send],
-    ['traceability', 'Traceability', Route],
     ['mycredential', 'Company identity', BadgeCheck],
     ['profile', 'Profile & warehouses', MapPin],
     ['audit', 'Activity log', History],
@@ -83,7 +79,6 @@ export const workspaceNavigation = {
     ['orders', 'Product requests to Manufacturers', ClipboardList],
     ['shipments', 'Products arriving', Truck],
     ['history', 'Received products', History],
-    ['traceability', 'Traceability', Route],
     ['requests', 'Evidence Exchange', Inbox],
     ['sent-requests', 'Evidence Exchange', Send],
     ['mycredential', 'Company identity', BadgeCheck],
@@ -212,7 +207,7 @@ export function workspaceNavigationGroups(role: WorkspaceRole) {
               'transfers',
             ],
           ],
-          ['Evidence & tracing', ['requests', 'traceability']],
+          ['Evidence & tracing', ['requests']],
           ['Company', ['mycredential', 'profile', 'audit']],
         ];
   return definitions

@@ -65,7 +65,6 @@ export const workspaces: Record<WorkspaceKey, WorkspaceDefinition> = {
     navigation: nav('retailer', [
       ['shipments', 'Shipments', 'transfers'],
       ['incoming-products', 'Incoming products', 'boxes'],
-      ['traceability', 'Traceability', 'scan'],
       ['reports', 'Reports', 'reports'],
       ['information-requests', 'Evidence Exchange', 'evidence'],
     ]),
@@ -150,12 +149,6 @@ export const workspacePages: Record<string, PageDefinition> = {
     description: 'Review products awaiting retailer receipt confirmation.',
     actionLabel: 'Review product',
     icon: 'boxes',
-  },
-  'retailer:traceability': {
-    title: 'Product traceability',
-    description: 'Look up authorised product history using a traceability reference.',
-    actionLabel: 'Scan reference',
-    icon: 'scan',
   },
   'retailer:reports': {
     title: 'Reports',

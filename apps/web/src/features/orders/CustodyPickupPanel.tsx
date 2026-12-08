@@ -64,6 +64,8 @@ export function CustodyPickupPanel({
     [pendingLinkShipmentId, setPendingLinkShipmentId] = useState<string>(),
     [syncTimedOut, setSyncTimedOut] = useState(false);
   const [phase, setPhase] = useState<'waiting' | 'simulating' | 'submitting'>('waiting');
+  // The handoff is two MetaMask confirmations; the page only reports it done after both.
+  const [step, setStep] = useState<1 | 2>(1);
   useEffect(() => {
     setBusy(false);
     setPendingLinkShipmentId(undefined);
@@ -86,6 +88,7 @@ export function CustodyPickupPanel({
     setBusy(true);
     setError('');
     setPhase('waiting');
+    setStep(1);
     submitting.current = false;
     try {
       const prepared = await prepareCustodyOffer(offer.offerId, controller.signal);
@@ -99,11 +102,10 @@ export function CustodyPickupPanel({
       });
       if (attempt.current !== controller) return;
       confirmedOnChain = true;
-      setConfirmedOffer(offer.offerId);
-      setConfirmed(false);
       setSyncTimedOut(false);
       const dispatchShipmentId = prepared.resultId ?? offer.plannedShipmentId;
       if (dispatchShipmentId) {
+        setStep(2);
         try {
           const link = await linkCustodyOfferShipment(offer.offerId, dispatchShipmentId);
           if (link.transaction) {
@@ -114,6 +116,8 @@ export function CustodyPickupPanel({
           }
           setPendingLinkShipmentId(undefined);
         } catch {
+          setConfirmedOffer(offer.offerId);
+          setConfirmed(false);
           setPendingLinkShipmentId(dispatchShipmentId);
           setError(
             'Handoff recorded on-chain, but linking the shipment to the custody offer did not finish. Retry linking below without dispatching again.',
@@ -121,6 +125,8 @@ export function CustodyPickupPanel({
           return;
         }
       }
+      setConfirmedOffer(offer.offerId);
+      setConfirmed(false);
       notify(
         'Handoff recorded. The Distributor scans the label at its warehouse to confirm receipt.',
         'success',
@@ -129,6 +135,8 @@ export function CustodyPickupPanel({
     } catch (cause) {
       if (attempt.current !== controller) return;
       if (confirmedOnChain) {
+        setConfirmedOffer(offer.offerId);
+        setConfirmed(false);
         setSyncTimedOut(true);
         setError('');
       } else {
@@ -277,7 +285,10 @@ export function CustodyPickupPanel({
                   message={`The planned warehouse arrival has passed. Ask ${offer.distributorName} to update the pickup arrangement before confirming the handoff.`}
                 />
               ) : null}
-              <p>The handoff time is recorded when you confirm.</p>
+              <p>
+                The handoff time is recorded when you confirm. MetaMask asks twice: first to record
+                the handoff, then to link it to this offer.
+              </p>
               <label className="workspace-custody-detail__confirmation">
                 <input
                   type="checkbox"
@@ -293,7 +304,9 @@ export function CustodyPickupPanel({
                       ? 'Waiting for blockchain time to catch up'
                       : phase === 'simulating'
                         ? 'Revalidating handoff against mined state'
-                        : 'Confirm the transaction in MetaMask'}
+                        : step === 2
+                          ? 'Confirmation 2 of 2 · Link the handoff to this offer in MetaMask'
+                          : 'Confirmation 1 of 2 · Record the handoff in MetaMask'}
                   </p>
                 )}
                 <Btn

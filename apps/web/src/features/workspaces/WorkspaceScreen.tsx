@@ -25,7 +25,6 @@ import {
 } from './manufacturer';
 import { IngredientEvidence } from './manufacturer/evidence/IngredientEvidencePage';
 import { CompanyProfilePage } from '../orders/CompanyProfilePage';
-import { TraceabilityWorkspace } from '../product-traceability/TraceabilityWorkspace';
 import { DistributorOverview, DistributorCredential } from './distributor';
 import {
   RetailerOverview,
@@ -69,7 +68,6 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
   if (tab === 'intake' && role === 'distributor')
     return <CustodyOffersWorkspace role={role} receiver />;
   if (tab === 'profile' && role !== 'admin') return <CompanyProfilePage role={role} />;
-  if (tab === 'traceability' && role !== 'admin') return <TraceabilityWorkspace role={role} />;
   if (
     ['inventory', 'product-inventory'].includes(tab) &&
     ['supplier', 'distributor', 'manufacturer'].includes(role)
@@ -304,13 +302,7 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
         return <QRVerification initialBatch={activeId} onBack={backToList} />;
       return (
         <ProductHistory
-          onView={(batch) =>
-            navigate(
-              workspacePath(role, 'traceability') +
-                '?' +
-                new URLSearchParams({ kind: 'product', batchId: batch }),
-            )
-          }
+          onView={(batch) => goTo('history-detail', batch)}
         />
       );
     }

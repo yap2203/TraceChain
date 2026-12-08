@@ -1,4 +1,5 @@
 import { CompanyRole, TransferQrError, decodeTransferQrPayload } from '@tracechain/shared';
+import { withDisplayReadScope } from '../blockchain/display-read-cache.js';
 import { randomUUID } from 'node:crypto';
 import { getAddress, id, sha256, toUtf8Bytes, ZeroHash } from 'ethers';
 
@@ -302,6 +303,10 @@ export class CustodyTransferService {
   }
 
   async listDiscrepancies(sessionId: string | undefined) {
+    return withDisplayReadScope(() => this.listDiscrepanciesLive(sessionId));
+  }
+
+  private async listDiscrepanciesLive(sessionId: string | undefined) {
     const session = await this.requireAdmin(sessionId);
     let discrepancies;
     try {

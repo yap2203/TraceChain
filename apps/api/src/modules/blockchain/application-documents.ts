@@ -74,11 +74,18 @@ export class ApplicationDocuments {
       await writeJsonAtomically(this.path, records);
     });
   }
-  async read(applicationId: string, wallet: string) {
+  /** `known` is the record the caller already read and authorized, which avoids a second registry scan. */
+  async read(
+    applicationId: string,
+    wallet: string,
+    known?: Awaited<ReturnType<BlockchainGateway['listApplications']>>[number],
+  ) {
     if (this.manifests && this.gateway) {
-      const application = (await this.gateway.listApplications()).find(
-        (record) => record.id.toLowerCase() === applicationId.toLowerCase(),
-      );
+      const application =
+        known ??
+        (await this.gateway.listApplications()).find(
+          (record) => record.id.toLowerCase() === applicationId.toLowerCase(),
+        );
       if (application && !application.encryptedProfileCid.startsWith('local://')) {
         if (application.applicant.toLowerCase() !== wallet.toLowerCase())
           throw new DocumentError(403, 'These documents belong to another company.');
@@ -208,7 +215,7 @@ export function applicationDocumentsRouter(
     '/applications/:applicationId/documents',
     handler(async (req, res) => {
       const { application } = await owned(req);
-      const files = await service.read(application.id, application.applicant);
+      const files = await service.read(application.id, application.applicant, application);
       res.json({
         documents: files.map(({ data, ...file }, index) => ({
           ...file,
@@ -237,7 +244,7 @@ export function applicationDocumentsRouter(
     handler(async (req, res) => {
       const { application } = await owned(req);
       const index = z.coerce.number().int().min(0).max(3).parse(req.params.index);
-      const file = (await service.read(application.id, application.applicant))[index];
+      const file = (await service.read(application.id, application.applicant, application))[index];
       if (!file)
         throw new DocumentError(
           404,

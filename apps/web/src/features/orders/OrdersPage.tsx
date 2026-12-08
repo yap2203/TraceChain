@@ -1288,7 +1288,7 @@ export function OrdersPage({
                                         async () => {
                                           const next = await getOrders('order-detail', {
                                             orderId: order.orderId,
-                                            refresh: true,
+                                            refresh: 'sync',
                                           });
                                           const row = next.orders.find((entry) =>
                                             same(entry.orderId, order.orderId),

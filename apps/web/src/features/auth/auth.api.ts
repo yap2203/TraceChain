@@ -1,4 +1,5 @@
 import { apiErrorMessage } from '../../components/ui/feedback';
+import { deduplicatedRead } from '../workspaces/shared/read-cache';
 import {
   authRequestScope,
   resetAuthRequestScope,
@@ -198,7 +199,13 @@ export interface CompanyIdentityResponse {
 }
 
 export function getMyCompanyIdentity() {
-  return apiRequest<CompanyIdentityResponse>('/api/ssi/company-role/me');
+  // Two panels on one page ask at once; share the in-flight request only (ttl 0, so nothing goes stale).
+  return deduplicatedRead(
+    authRequestScope(),
+    'company-role/me',
+    () => apiRequest<CompanyIdentityResponse>('/api/ssi/company-role/me'),
+    { ttlMs: 0 },
+  );
 }
 
 export function verifyMyCompanyIdentity() {

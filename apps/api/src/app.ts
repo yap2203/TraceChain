@@ -406,14 +406,44 @@ export function createApp({
     lazyCredentialContentStore,
     lazyGateway,
   );
+  // Display names only: a full registry scan (3+ serial RPC reads) is shared for 30 s. Approved
+  // profile references never change; authorization and admin lists keep reading live.
+  let applicationScan:
+    { at: number; promise: ReturnType<typeof lazyGateway.listApplications> } | undefined;
+  const listApplicationsForDisplay = () => {
+    if (!applicationScan || Date.now() - applicationScan.at > 30_000) {
+      const scan = { at: Date.now(), promise: lazyGateway.listApplications() };
+      scan.promise.catch(() => {
+        if (applicationScan === scan) applicationScan = undefined;
+      });
+      applicationScan = scan;
+    }
+    return applicationScan.promise;
+  };
+  const applicantScans = new Map<
+    string,
+    { at: number; promise: ReturnType<typeof lazyGateway.listApplications> }
+  >();
+  const listApplicantApplicationsForDisplay = (wallet: string) => {
+    const key = wallet.toLowerCase();
+    const existing = applicantScans.get(key);
+    if (existing && Date.now() - existing.at <= 30_000) return existing.promise;
+    if (applicantScans.size >= 200) applicantScans.clear();
+    const scan = { at: Date.now(), promise: lazyGateway.listApplicationsForApplicant!(wallet) };
+    scan.promise.catch(() => {
+      if (applicantScans.get(key) === scan) applicantScans.delete(key);
+    });
+    applicantScans.set(key, scan);
+    return scan.promise;
+  };
   listManifestApplicationIdentities = async (walletAddresses) => {
     const selectedWallets = walletAddresses
       ? new Set(walletAddresses.map((wallet) => wallet.toLowerCase()))
       : undefined;
     const applications =
       walletAddresses?.length === 1 && lazyGateway.listApplicationsForApplicant
-        ? await lazyGateway.listApplicationsForApplicant(walletAddresses[0])
-        : await lazyGateway.listApplications();
+        ? await listApplicantApplicationsForDisplay(walletAddresses[0])
+        : await listApplicationsForDisplay();
     const values = await Promise.all(
       applications
         .filter(

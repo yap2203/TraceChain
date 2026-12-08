@@ -112,6 +112,18 @@ change an old gateway value if needed. The public gateway suits testing only.
 Changing provider does not move old files. Keep old content pinned and reachable. The gateway request
 sends no authentication header.
 
+## Per-transport RPC log
+
+To see exactly which RPC calls a slow page makes, set `RPC_TRANSPORT_LOG=1` on the API service and redeploy.
+Load the page once, then copy the `[rpc-config]`, `[rpc-read]` and `[rpc-transport]` lines from the logs and unset
+the variable. Each `[rpc-transport]` line has the request id and route (`req`, `label`), its order (`n`),
+`startOffsetMs`, `queueWaitMs`, `durationMs`, `activeAtStart` (transports already running when it started),
+retry `attempt`, and the calls it carried: method, function signature (raw 4-byte selector if the function is not in
+the Multicall allow-list), target contract, block, and a short `h` hash so repeated identical reads can be counted.
+`[rpc-read]` lines show the logical contract read and its top application callers. Calldata, arguments, results,
+URLs and keys are never printed. Routes outside the orders router (production-flow, ingredient-batch,
+custody-transfer) and background work appear with label `background`. Never leave it on permanently.
+
 ## Order-read benchmark
 
 After deploying the benchmark command, run it in **the API service's Render Shell**, from the repository root:

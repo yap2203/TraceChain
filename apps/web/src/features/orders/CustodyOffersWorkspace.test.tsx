@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
   list: vi.fn(),
+  get: vi.fn(),
   orders: vi.fn(),
   create: vi.fn(),
   act: vi.fn(),
@@ -17,6 +18,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('./orders.api', () => ({
   getCustodyOffers: api.list,
+  getCustodyOffer: api.get,
   getOrders: api.orders,
   createCustodyOffer: api.create,
   actCustodyOffer: api.act,
@@ -57,6 +59,13 @@ it('retains the list header and retry control without claiming an empty inbox wh
   expect(api.sign).not.toHaveBeenCalled();
 });
 beforeEach(() => {
+  // The single-offer read used for reconciliation answers from the same fake list.
+  api.get.mockImplementation(async (id: string) => {
+    const { offers } = await api.list();
+    const found = offers.find((entry: any) => entry.offerId.toLowerCase() === id.toLowerCase());
+    if (!found) throw Object.assign(new Error('Not found'), { status: 404 });
+    return { offer: found };
+  });
   offer = {
     offerId,
     kind: 1,
@@ -473,6 +482,8 @@ it('signs prepared custody-offer transactions and lets the sender cancel active 
     await screen.findByText('Custody offer cancelled. No stock moved.', {}, { timeout: 5000 }),
   ).toBeTruthy();
   expect(api.orders).toHaveBeenCalledTimes(1);
+  // Reconciliation reads only the affected offer, not the whole list.
+  expect(api.get).toHaveBeenCalledWith(offer.offerId, { refresh: true });
 });
 
 it('pre-selects the batch from ?batchId= when navigating from My ingredients', async () => {
@@ -863,4 +874,70 @@ it('displays unavailable custody offers with their failure reason alongside vali
   expect(screen.getByText(new RegExp('0x' + 'de'.repeat(32)))).toBeTruthy();
   expect(screen.getByText(/Custody request data is temporarily unavailable\./)).toBeTruthy();
   expect(screen.getByText(offer.itemName)).toBeTruthy();
+});
+
+it('asks the server for one tab and page of the sender list and shows its counts', async () => {
+  api.orders.mockResolvedValue({
+    actor: sender,
+    role: 'SUPPLIER',
+    orders: [],
+    catalogue: [],
+    locations: [],
+    logistics: { warehouses: [] },
+  });
+  api.list.mockImplementation(async (options?: { tab?: string; page?: number }) => ({
+    offers: [structuredClone(offer)],
+    pagination: {
+      page: options?.page ?? 1,
+      pageSize: 10,
+      total: options?.tab === 'history' ? 3 : 12,
+      counts: { current: 12, history: 3 },
+    },
+  }));
+  render(
+    <MemoryRouter>
+      <CustodyOffersWorkspace role="supplier" />
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText('Actual ingredient')).toBeTruthy();
+  expect(api.list).toHaveBeenCalledWith({ tab: 'current', page: 1, pageSize: 10 });
+  expect(screen.getByRole('button', { name: /Current.*12/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /History.*3/ })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  await waitFor(() =>
+    expect(api.list).toHaveBeenCalledWith({ tab: 'current', page: 2, pageSize: 10 }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: /History/ }));
+  await waitFor(() =>
+    expect(api.list).toHaveBeenCalledWith({ tab: 'history', page: 1, pageSize: 10 }),
+  );
+});
+
+it('opens a linked offer that is not on the loaded page by fetching it on its own', async () => {
+  const other = {
+    ...structuredClone(offer),
+    offerId: '0x' + '34'.repeat(32),
+    itemName: 'Linked ingredient',
+  };
+  api.orders.mockResolvedValue({
+    actor: sender,
+    role: 'SUPPLIER',
+    orders: [],
+    catalogue: [],
+    locations: [],
+    logistics: { warehouses: [] },
+  });
+  api.list.mockResolvedValue({
+    offers: [structuredClone(offer)],
+    pagination: { page: 1, pageSize: 10, total: 12, counts: { current: 12, history: 0 } },
+  });
+  api.get.mockResolvedValue({ offer: other });
+  render(
+    <MemoryRouter initialEntries={['/?offerId=' + other.offerId]}>
+      <CustodyOffersWorkspace role="supplier" />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(other.offerId));
+  expect((await screen.findAllByText(/Linked ingredient/)).length).toBeGreaterThan(0);
 });

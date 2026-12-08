@@ -1,6 +1,11 @@
 import { beginNavigationData, observeNavigationData } from '../workspaces/action-counts';
 import { authRequestScope } from '../auth/auth-request-scope';
-import { deduplicatedRead, invalidateReadCache } from '../workspaces/shared/read-cache';
+import {
+  deduplicatedRead,
+  invalidateReadCache,
+  noteWrite,
+  refreshAfterWrite,
+} from '../workspaces/shared/read-cache';
 import type { IngredientRequestPolicy, WalletProofContext } from '@tracechain/shared';
 import { apiErrorMessage } from '../../components/ui/feedback';
 import type { CompanyRole } from '@tracechain/shared';
@@ -20,10 +25,14 @@ interface ApiErrorBody {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const countScope = authRequestScope();
   const isGet = !init?.method || init.method === 'GET';
-  if (!isGet) invalidateReadCache(countScope);
+  if (!isGet) {
+    invalidateReadCache(countScope);
+    noteWrite(countScope);
+  }
   const execute = async () => {
     if (isGet) beginNavigationData(path, countScope);
-    const response = await timedFetch(`${API_BASE_URL}/api/production-flow${path}`, {
+    const url = `${API_BASE_URL}/api/production-flow${isGet ? refreshAfterWrite(countScope, path) : path}`;
+    const response = await timedFetch(url, {
       ...init,
       credentials: 'include',
       headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,

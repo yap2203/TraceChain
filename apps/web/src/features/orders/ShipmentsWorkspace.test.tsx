@@ -66,6 +66,7 @@ vi.mock('./orders.api', () => ({
   fetchCatalogueMedia: mocks.media,
   getOrders: mocks.get,
   getCustodyOffers: mocks.offers,
+  getCustodyOffer: vi.fn(),
   prepareLogistics: mocks.prepare,
   prepareOrder: mocks.prepare,
 }));

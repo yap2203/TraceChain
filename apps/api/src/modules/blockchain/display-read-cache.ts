@@ -14,7 +14,7 @@ const SAVE_DELAY_MS = 1_000;
 const MAX_REFRESH_PER_UPDATE = 32;
 const LOCAL_CHAIN_PREFIX = '31337:';
 
-type DisplayMode = 'cached' | 'refresh';
+type DisplayMode = 'cached' | 'synced' | 'refresh';
 
 /** `words` and `addresses` are the identifiers in the key and result that a new event can change. */
 interface Entry {
@@ -177,8 +177,19 @@ function identifiersOf(key: string, value: unknown): Pick<Entry, 'words' | 'addr
  * Runs a read-only display workflow with CQRS-style read-cache isolation.
  * Write preflights and authorization checks outside this scope always hit live RPC.
  */
-export function withDisplayReadScope<T>(fn: () => Promise<T>, refresh = false): Promise<T> {
-  return displayScope.run(refresh ? 'refresh' : 'cached', fn);
+export function withDisplayReadScope<T>(
+  fn: () => Promise<T>,
+  refresh: boolean | 'sync' = false,
+): Promise<T> {
+  // An enclosing refresh (a client asking for fresh data after its own write) is never downgraded.
+  const outer = displayScope.getStore();
+  const mode: DisplayMode =
+    refresh === true || outer === 'refresh'
+      ? 'refresh'
+      : refresh === 'sync' || outer === 'synced'
+        ? 'synced'
+        : 'cached';
+  return displayScope.run(mode, fn);
 }
 
 interface Syncer {
@@ -229,12 +240,12 @@ export async function cachedDisplayRead<T>(key: string, load: () => Promise<T>):
   if (!mode) return load();
 
   try {
-    await syncFor(key, mode === 'refresh');
+    await syncFor(key, mode !== 'cached');
   } catch {
     return load(); // cannot confirm the cache is current, so read the live chain
   }
   const now = Date.now();
-  if (mode === 'cached') {
+  if (mode === 'cached' || mode === 'synced') {
     const existing = cache.get(key);
     if (existing && existing.until > now) {
       existing.hits = (existing.hits ?? 0) + 1;

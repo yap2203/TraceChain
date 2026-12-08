@@ -1,5 +1,5 @@
 import { useListState } from '../../components/ui/ListNavigation';
-import { PaginatedRecords } from '../../components/ui/PaginatedTable';
+import { PaginatedRecords, PaginationBar } from '../../components/ui/PaginatedTable';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { ListPageHeader, ListToolbar, ListResultCount } from '../workspaces/shared/ui/ListPage';
 import { ReadModelStatus } from './ReadModelStatus';
@@ -28,6 +28,7 @@ import {
   actCustodyOffer,
   createCustodyOffer,
   deliveryIdentity,
+  getCustodyOffer,
   getCustodyOffers,
   getOrders,
   linkCustodyOfferShipment,
@@ -94,6 +95,7 @@ const statusVariant: Record<CustodyOffer['status'], BadgeVariant> = {
 };
 const inShipment = (offer: CustodyOffer) =>
   ['SCHEDULED', 'DISPATCHED', 'RECEIVED'].includes(offer.status);
+type ServerPage = NonNullable<Awaited<ReturnType<typeof getCustodyOffers>>['pagination']>;
 const isHistoryOffer = (offer: CustodyOffer) =>
   ['RECEIVED', 'REJECTED', 'CANCELLED', 'EXPIRED'].includes(offer.status);
 // Whose move it is on this page: only the Distributor, until pickup is arranged.
@@ -543,22 +545,54 @@ function CustodyRequestDetail({
                 </div>
               </section>
             )}
-            {done && (
+            {(done ||
+              (!receiver &&
+                ['REQUESTED', 'ACCEPTED', 'SCHEDULED'].includes(offer.status) &&
+                !offer.shipmentId)) && (
               <div className="workspace-custody-detail__action-footer">
-                {offer.needsShipmentLink && offer.shipmentId && (
+                {done && offer.needsShipmentLink && offer.shipmentId && (
                   <Alert
                     type="warning"
                     message="Physical handoff was recorded, but this shipment is not yet linked on the custody offer contract."
                   />
                 )}
                 <div className="action-row">
-                  <Btn
-                    icon={<Truck size={16} />}
-                    onClick={() => navigate(custodyShipmentPath(role, offer))}
-                  >
-                    Open shipment
-                  </Btn>
-                  {offer.needsShipmentLink && offer.shipmentId && (
+                  {!receiver &&
+                    ['REQUESTED', 'ACCEPTED', 'SCHEDULED'].includes(offer.status) &&
+                    !offer.shipmentId && (
+                      <Btn
+                        variant="danger"
+                        loading={busy === 'cancel'}
+                        disabled={!!busy || !!syncing}
+                        onClick={() =>
+                          void run('cancel', async () => {
+                            const res = await actCustodyOffer(offer.offerId, { action: 'cancel' });
+                            const synced = await confirmAndReconcile(
+                              offer.offerId,
+                              res.transaction,
+                              (next) =>
+                                next.find((entry) => same(entry.offerId, offer.offerId))?.status ===
+                                'CANCELLED',
+                            );
+                            if (synced !== 'timeout') {
+                              setNotice('Custody offer cancelled. No stock moved.');
+                            }
+                            if (synced !== 'skipped') return 'skip-reload';
+                          })
+                        }
+                      >
+                        {busy === 'cancel' ? 'Cancelling…' : 'Cancel offer'}
+                      </Btn>
+                    )}
+                  {done && (
+                    <Btn
+                      icon={<Truck size={16} />}
+                      onClick={() => navigate(custodyShipmentPath(role, offer))}
+                    >
+                      Open shipment
+                    </Btn>
+                  )}
+                  {done && offer.needsShipmentLink && offer.shipmentId && (
                     <Btn
                       variant="secondary"
                       loading={busy === 'link'}
@@ -589,35 +623,6 @@ function CustodyRequestDetail({
                 </div>
               </div>
             )}
-            {!receiver &&
-              ['REQUESTED', 'ACCEPTED', 'SCHEDULED'].includes(offer.status) &&
-              !offer.shipmentId && (
-                <div className="workspace-custody-detail__action-footer">
-                  <Btn
-                    variant="danger"
-                    loading={busy === 'cancel'}
-                    disabled={!!busy || !!syncing}
-                    onClick={() =>
-                      void run('cancel', async () => {
-                        const res = await actCustodyOffer(offer.offerId, { action: 'cancel' });
-                        const synced = await confirmAndReconcile(
-                          offer.offerId,
-                          res.transaction,
-                          (next) =>
-                            next.find((entry) => same(entry.offerId, offer.offerId))?.status ===
-                            'CANCELLED',
-                        );
-                        if (synced !== 'timeout') {
-                          setNotice('Custody offer cancelled. No stock moved.');
-                        }
-                        if (synced !== 'skipped') return 'skip-reload';
-                      })
-                    }
-                  >
-                    {busy === 'cancel' ? 'Cancelling…' : 'Cancel offer'}
-                  </Btn>
-                </div>
-              )}
           </section>
         </div>
         <CredentialPanelWithModal
@@ -656,6 +661,11 @@ export function CustodyOffersWorkspace({
   const navigate = useNavigate();
   const [data, setData] = useState<OrdersState>(),
     [offers, setOffers] = useState<CustodyOffer[]>([]),
+    // Sender view: the server returns one tab and page at a time (search falls back to the full list).
+    [serverPage, setServerPage] = useState<ServerPage>(),
+    [pageNo, setPageNo] = useState(1),
+    [pageSize, setPageSize] = useState(10),
+    [linkedOffer, setLinkedOffer] = useState<CustodyOffer>(),
     [unavailableOffers, setUnavailableOffers] = useState<UnavailableCustodyOffer[]>([]),
     [loading, setLoading] = useState(true),
     [busy, setBusy] = useState(''),
@@ -695,17 +705,21 @@ export function CustodyOffersWorkspace({
     const controller = new AbortController();
     syncController.current = controller;
     try {
-      const updatedOffers = await reconcileRecord(
+      const updatedOffer = await reconcileRecord(
         `custody-offer:${offerId}`,
         async () => {
-          const result = await getCustodyOffers();
-          if (!ready(result.offers)) {
+          // Only the affected offer is read; an offer not visible yet is pending, not an error.
+          const found = await getCustodyOffer(offerId, { refresh: true }).catch((cause) => {
+            if ((cause as { status?: number }).status === 404) return undefined;
+            throw cause;
+          });
+          if (!found || !ready([found.offer])) {
             throw Object.assign(new Error('Custody offer still updating'), {
               status: 409,
               code: 'CUSTODY_OFFER_INDEX_PENDING',
             });
           }
-          return result.offers;
+          return found.offer;
         },
         controller.signal,
         {
@@ -715,7 +729,13 @@ export function CustodyOffersWorkspace({
         },
       );
       if (ownerScope === authRequestScope()) {
-        setOffers(updatedOffers);
+        setOffers((current) =>
+          current.some((entry) => same(entry.offerId, updatedOffer.offerId))
+            ? current.map((entry) =>
+                same(entry.offerId, updatedOffer.offerId) ? updatedOffer : entry,
+              )
+            : [updatedOffer, ...current],
+        );
         setSyncing(undefined);
       }
       return 'synced';
@@ -741,15 +761,25 @@ export function CustodyOffersWorkspace({
       setQuantity('');
     }
   }, [requestedBatchId, receiver, data]);
-  const load = useCallback(async () => {
-    const [result, state] = await Promise.all([
-      getCustodyOffers(),
-      getOrders(receiver ? 'shipment-workspace' : 'browse'),
-    ]);
-    setOffers(result.offers);
-    setUnavailableOffers(result.unavailableOffers ?? []);
-    setData(state);
-  }, [receiver]);
+  const serverPaged = !receiver && !search.trim();
+  const load = useCallback(
+    async (refresh = false) => {
+      const [result, state] = await Promise.all([
+        getCustodyOffers({
+          ...(serverPaged ? { tab, page: pageNo, pageSize } : {}),
+          ...(refresh ? { refresh } : {}),
+        }),
+        getOrders(receiver ? 'shipment-workspace' : 'browse'),
+      ]);
+      setServerPage(serverPaged ? result.pagination : undefined);
+      if (serverPaged && result.pagination && result.pagination.page !== pageNo)
+        setPageNo(result.pagination.page);
+      setOffers(result.offers);
+      setUnavailableOffers(result.unavailableOffers ?? []);
+      setData(state);
+    },
+    [receiver, serverPaged, tab, pageNo, pageSize],
+  );
   useEffect(() => {
     let active = true;
     void load()
@@ -771,14 +801,27 @@ export function CustodyOffersWorkspace({
     setNotice('');
     try {
       const outcome = await action();
-      if (outcome !== 'skip-reload') await load();
+      if (outcome !== 'skip-reload') await load(true);
     } catch (cause) {
       setError(reportError(cause, 'The custody offer could not be updated.'));
     } finally {
       setBusy('');
     }
   };
-  const selected = offers.find((offer) => same(offer.offerId, params.get('offerId') ?? ''));
+  const linkedId = params.get('offerId') ?? '';
+  const inList = offers.find((offer) => same(offer.offerId, linkedId));
+  // A link to an offer outside the loaded page is fetched on its own.
+  useEffect(() => {
+    if (!linkedId || inList || same(linkedOffer?.offerId, linkedId)) return;
+    let active = true;
+    getCustodyOffer(linkedId)
+      .then((result) => active && setLinkedOffer(result.offer))
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [linkedId, inList, linkedOffer?.offerId]);
+  const selected = inList ?? (same(linkedOffer?.offerId, linkedId) ? linkedOffer : undefined);
   const kind = role === 'supplier' ? 1 : 2;
   const stock: OrderRecord[] = (data?.catalogue ?? [])
     .filter(
@@ -836,7 +879,7 @@ export function CustodyOffersWorkspace({
   );
   const shownRows = matching.filter((row) => row.history === (tab === 'history'));
   const shownOffers = visible.filter((offer) => isHistoryOffer(offer) === (tab === 'history'));
-  const resultCount = receiver ? shownRows.length : shownOffers.length;
+  const resultCount = receiver ? shownRows.length : (serverPage?.total ?? shownOffers.length);
   const stockOptions: EntityOption[] = stock.map((item) => {
     const detail = item.batchDetails?.find((entry: { batchId?: string }) =>
       same(entry.batchId, item.batchId),
@@ -934,6 +977,62 @@ export function CustodyOffersWorkspace({
       warehouses.find((site) => same(site.location, location))?.name ??
         'Registered company location',
     );
+  const renderOffers = (page: readonly CustodyOffer[]) => (
+    <>
+      {!shownOffers.length ? (
+        <EmptyState
+          icon={receiver ? <Inbox size={38} /> : <Package size={38} />}
+          title={tab === 'history' ? 'No custody history' : 'No current custody offers'}
+          sub={
+            tab === 'history'
+              ? 'Completed, rejected, or expired custody offers will appear here.'
+              : 'Active custody offers and their pickup stages will appear here.'
+          }
+        />
+      ) : (
+        <Table paginate={false} headers={['Stock', 'Company', 'Quantity', 'Stage', '']}>
+          {page.map((offer) => (
+            <TR
+              key={offer.offerId}
+              onClick={() => {
+                setParams({ offerId: offer.offerId });
+                setPickup('');
+              }}
+            >
+              <TD bold>{offer.itemName}</TD>
+              <TD>{receiver ? offer.senderName : offer.distributorName}</TD>
+              <TD>
+                {offer.quantity} {offer.unit}
+              </TD>
+              <TD>
+                <Badge label={statusLabel[offer.status]} variant={statusVariant[offer.status]} />
+              </TD>
+              <TD>
+                <Btn
+                  variant={isMyTurn(offer, receiver) ? 'primary' : 'outline'}
+                  size="sm"
+                  onClick={(event) => {
+                    event?.stopPropagation();
+                    if (inShipment(offer)) navigate(custodyShipmentPath(role, offer));
+                    else {
+                      setParams({ offerId: offer.offerId });
+                      setPickup('');
+                    }
+                  }}
+                >
+                  {isMyTurn(offer, receiver)
+                    ? 'Take action'
+                    : inShipment(offer)
+                      ? 'Open shipment'
+                      : 'View offer'}
+                </Btn>
+              </TD>
+            </TR>
+          ))}
+        </Table>
+      )}
+    </>
+  );
   return (
     <section
       className="workspace-flow-page workspace-page"
@@ -1003,11 +1102,17 @@ export function CustodyOffersWorkspace({
                 icon={<Search size={17} />}
                 placeholder="Search custody offers…"
                 value={search}
-                onChange={setSearch}
+                onChange={(next) => {
+                  setSearch(next);
+                  setPageNo(1);
+                }}
               />
             }
             clear={!!search}
-            onClear={() => setSearch('')}
+            onClear={() => {
+              setSearch('');
+              setPageNo(1);
+            }}
           />
           {(!error || data) && (
             <ListResultCount
@@ -1255,21 +1360,26 @@ export function CustodyOffersWorkspace({
           <StatusTabs
             label={receiver ? 'Custody records' : 'Custody offers'}
             value={tab}
-            onChange={setTab}
+            onChange={(next) => {
+              setTab(next);
+              setPageNo(1);
+            }}
             tabs={[
               {
                 value: 'current',
                 label: 'Current',
                 count: receiver
                   ? matching.filter((row) => !row.history).length
-                  : visible.filter((offer) => !isHistoryOffer(offer)).length,
+                  : (serverPage?.counts?.current ??
+                    visible.filter((offer) => !isHistoryOffer(offer)).length),
               },
               {
                 value: 'history',
                 label: 'History',
                 count: receiver
                   ? matching.filter((row) => row.history).length
-                  : visible.filter((offer) => isHistoryOffer(offer)).length,
+                  : (serverPage?.counts?.history ??
+                    visible.filter((offer) => isHistoryOffer(offer)).length),
               },
             ]}
           />
@@ -1359,76 +1469,30 @@ export function CustodyOffersWorkspace({
                   )
                 }
               </PaginatedRecords>
+            ) : serverPage ? (
+              <>
+                {renderOffers(shownOffers)}
+                <PaginationBar
+                  label="Custody offer pages"
+                  pagination={{
+                    page: serverPage.page,
+                    pageSize: serverPage.pageSize,
+                    total: serverPage.total,
+                    setPage: setPageNo,
+                    setPageSize: (size) => {
+                      setPageSize(size);
+                      setPageNo(1);
+                    },
+                  }}
+                />
+              </>
             ) : (
               <PaginatedRecords
                 records={shownOffers}
                 resetKey={`${tab}:${search}`}
                 label="Custody offer pages"
               >
-                {(page) => (
-                  <>
-                    {!shownOffers.length ? (
-                      <EmptyState
-                        icon={receiver ? <Inbox size={38} /> : <Package size={38} />}
-                        title={
-                          tab === 'history' ? 'No custody history' : 'No current custody offers'
-                        }
-                        sub={
-                          tab === 'history'
-                            ? 'Completed, rejected, or expired custody offers will appear here.'
-                            : 'Active custody offers and their pickup stages will appear here.'
-                        }
-                      />
-                    ) : (
-                      <Table
-                        paginate={false}
-                        headers={['Stock', 'Company', 'Quantity', 'Stage', '']}
-                      >
-                        {page.map((offer) => (
-                          <TR
-                            key={offer.offerId}
-                            onClick={() => {
-                              setParams({ offerId: offer.offerId });
-                              setPickup('');
-                            }}
-                          >
-                            <TD bold>{offer.itemName}</TD>
-                            <TD>{receiver ? offer.senderName : offer.distributorName}</TD>
-                            <TD>
-                              {offer.quantity} {offer.unit}
-                            </TD>
-                            <TD>
-                              <Badge
-                                label={statusLabel[offer.status]}
-                                variant={statusVariant[offer.status]}
-                              />
-                            </TD>
-                            <TD>
-                              <Btn
-                                variant={isMyTurn(offer, receiver) ? 'primary' : 'outline'}
-                                size="sm"
-                                onClick={(event) => {
-                                  event?.stopPropagation();
-                                  if (inShipment(offer)) navigate(custodyShipmentPath(role, offer));
-                                  else {
-                                    setParams({ offerId: offer.offerId });
-                                    setPickup('');
-                                  }
-                                }}
-                              >
-                                {isMyTurn(offer, receiver)
-                                  ? 'Take action'
-                                  : inShipment(offer)
-                                    ? 'Open shipment'
-                                    : 'View offer'}
-                              </Btn>
-                            </TD>
-                          </TR>
-                        ))}
-                      </Table>
-                    )}
-                  </>
-                )}
+                {renderOffers}
               </PaginatedRecords>
             )}
           </Card>

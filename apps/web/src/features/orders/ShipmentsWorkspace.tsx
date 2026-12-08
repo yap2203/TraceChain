@@ -17,6 +17,7 @@ import { decodeShipmentQr } from '@tracechain/shared';
 import { shipmentAppOrigin } from './shipment-receipt-link';
 import {
   getOrders,
+  getCustodyOffer,
   getCustodyOffers,
   type CustodyOffer,
   prepareLogistics,
@@ -229,8 +230,7 @@ export function ShipmentsWorkspace({
     [checked, setChecked] = useState(''),
     [qrFileName, setQrFileName] = useState(''),
     [cameraActive, setCameraActive] = useState(false),
-    [receiveVehicle, setReceiveVehicle] = useState(''),
-    [recordVehicle, setRecordVehicle] = useState('');
+    [receiveVehicle, setReceiveVehicle] = useState('');
   const uploadAttempt = useRef(0);
   const lock = useRef(false),
     video = useRef<HTMLVideoElement>(null),
@@ -414,7 +414,7 @@ export function ShipmentsWorkspace({
               `shipment:${targetShipmentId}`,
               async () => {
                 const next = await getOrders(focusedList ? 'shipment-workspace' : undefined, {
-                  refresh: true,
+                  refresh: 'sync',
                 });
                 const row = next.logistics?.shipments.find((entry) =>
                   same(entry.shipmentId, targetShipmentId),
@@ -725,7 +725,6 @@ export function ShipmentsWorkspace({
     setActual(localTime());
     setEta(localTime(4 * 3600000));
     setReceiveVehicle('');
-    setRecordVehicle('');
   };
   const listLanding =
     view === 'shipments' &&
@@ -1375,7 +1374,7 @@ export function ShipmentsWorkspace({
               onChanged={async () => {
                 const ownerScope = authRequestScope();
                 const [offersResult, stateResult] = await Promise.all([
-                  getCustodyOffers(),
+                  getCustodyOffers({ refresh: true }),
                   load(true),
                 ]);
                 if (ownerScope !== authRequestScope()) return;
@@ -1391,25 +1390,24 @@ export function ShipmentsWorkspace({
                   const reconciled = await reconcileRecord(
                     `custody-handoff:${pickupOffer.offerId}`,
                     async () => {
-                      const [nextOffers, nextOrders] = await Promise.all([
-                        getCustodyOffers(),
-                        getOrders(focusedList ? 'shipment-workspace' : undefined, {
-                          refresh: true,
-                        }),
-                      ]);
-                      const updatedOffer = nextOffers.offers.find((entry) =>
-                        same(entry.offerId, pickupOffer.offerId),
-                      );
-                      if (
-                        !updatedOffer ||
-                        (updatedOffer.status === 'SCHEDULED' && !updatedOffer.shipmentId)
-                      ) {
+                      // Each attempt reads only this offer; the full lists load once it has moved on.
+                      const { offer: updatedOffer } = await getCustodyOffer(pickupOffer.offerId, {
+                        refresh: true,
+                      }).catch((cause) => {
+                        throw (cause as { status?: number }).status === 404
+                          ? Object.assign(cause as Error, {
+                              status: 409,
+                              code: 'HANDOFF_INDEX_PENDING',
+                            })
+                          : cause;
+                      });
+                      if (updatedOffer.status === 'SCHEDULED' && !updatedOffer.shipmentId) {
                         throw Object.assign(new Error('Handoff shipment still updating'), {
                           status: 409,
                           code: 'HANDOFF_INDEX_PENDING',
                         });
                       }
-                      return { nextOffers, nextOrders, updatedOffer };
+                      return updatedOffer;
                     },
                     controller.signal,
                     {
@@ -1420,10 +1418,15 @@ export function ShipmentsWorkspace({
                     },
                   );
                   if (ownerScope !== authRequestScope()) return;
-                  setCustodyOffers(reconciled.nextOffers.offers);
-                  setData(reconciled.nextOrders);
-                  target = reconciled.updatedOffer;
-                  nextState = reconciled.nextOrders;
+                  const [nextOffers, nextOrders] = await Promise.all([
+                    getCustodyOffers({ refresh: true }),
+                    getOrders(focusedList ? 'shipment-workspace' : undefined, { refresh: 'sync' }),
+                  ]);
+                  if (ownerScope !== authRequestScope()) return;
+                  setCustodyOffers(nextOffers.offers);
+                  setData(nextOrders);
+                  target = reconciled;
+                  nextState = nextOrders;
                 }
                 if (target?.shipmentId) {
                   const hasShipment = (nextState?.logistics?.shipments ?? []).some((entry) =>
@@ -1479,7 +1482,7 @@ export function ShipmentsWorkspace({
                   async () => {
                     const next = await getOrders('order-detail', {
                       orderId: productDeliveryOrder.orderId,
-                      refresh: true,
+                      refresh: 'sync',
                     });
                     const target = next.orders.find((entry) =>
                       same(entry.orderId, productDeliveryOrder.orderId),
@@ -2061,47 +2064,6 @@ export function ShipmentsWorkspace({
                     instruction="Attach to this shipment. The intended recipient scans this label before confirming physical receipt."
                   />
                 )}
-                {role === 'distributor' &&
-                  shipment.kind === 'ingredient' &&
-                  Number(shipment.status) < 3 &&
-                  same(shipment.recipient, data.actor) &&
-                  Number(shipment.custodyDecision) === 1 && (
-                    <section className="workspace-arrival-panel" aria-label="Vehicle record">
-                      <h3>
-                        <Truck size={20} aria-hidden="true" /> Vehicle record
-                      </h3>
-                      <p className="m-0 text-[12px] text-ws-text2">
-                        Record or update the vehicle registration after accepting this shipment.
-                      </p>
-                      <div className="workspace-arrival-detail__vehicle-form">
-                        <Input
-                          label="Vehicle registration number"
-                          value={recordVehicle}
-                          onChange={(value) => setRecordVehicle(value.toUpperCase())}
-                          placeholder={shipment.vehicle || 'e.g. VAB 1234'}
-                          maxLength={32}
-                        />
-                        <div className="action-row">
-                          <Btn
-                            disabled={busy || !/^[A-Z0-9 -]{2,32}$/.test(recordVehicle.trim())}
-                            onClick={() =>
-                              void run(async () => {
-                                await submit({
-                                  action: 'shipment-vehicle',
-                                  shipmentId: shipment.shipmentId,
-                                  vehicle: recordVehicle.trim(),
-                                });
-                                setRecordVehicle('');
-                                setNotice('Vehicle registration updated successfully.');
-                              })
-                            }
-                          >
-                            Save vehicle
-                          </Btn>
-                        </div>
-                      </div>
-                    </section>
-                  )}
                 <CredentialPanelWithModal
                   key={`attach-shipment-${shipment.shipmentId}`}
                   resourceType={shipment.kind === 'product' ? 'CUSTODY_TRANSFER' : 'SHIPMENT'}

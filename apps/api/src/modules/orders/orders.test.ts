@@ -4383,3 +4383,57 @@ it('isolates unavailable location details in companyProfile without hiding healt
     code: 'ENCRYPTED_RECORD_INTEGRITY_MISMATCH',
   });
 });
+
+it('filters custody offers by tab on the server, pages them, counts both tabs and hydrates only the page', async () => {
+  const f = fixture();
+  const offer = (n: number, status: string) => ({
+    offerId: `0x${n.toString(16).padStart(64, '0')}`,
+    status,
+    createdAt: `2026-01-${String(n).padStart(2, '0')}T00:00:00.000Z`,
+  });
+  const all = [
+    offer(1, 'RECEIVED'),
+    offer(2, 'REQUESTED'),
+    offer(3, 'ACCEPTED'),
+    offer(4, 'CANCELLED'),
+    offer(5, 'REQUESTED'),
+  ];
+  const service = f.service as unknown as {
+    offers: () => unknown;
+    offerView: (offer: { offerId: string }) => Promise<{ offerId: string; createdAt: string }>;
+    listCustodyVpForSession: () => Promise<unknown[]>;
+    listCustodyOffers: (
+      sessionId: string,
+      options: { page: number; pageSize: number; tab: 'current' | 'history' },
+    ) => Promise<{
+      offers: Array<{ offerId: string }>;
+      pagination: { page: number; pageSize: number; total: number; counts: Record<string, number> };
+    }>;
+  };
+  const list = vi.fn(async () => ({ offers: all, unavailableOffers: [] }));
+  const hydrated: string[] = [];
+  service.offers = () => ({ list });
+  service.listCustodyVpForSession = async () => [];
+  service.offerView = async (entry) => {
+    hydrated.push(entry.offerId);
+    return entry as { offerId: string; createdAt: string };
+  };
+
+  const first = await service.listCustodyOffers('s', { page: 1, pageSize: 2, tab: 'current' });
+  expect(first.offers.map((entry) => entry.offerId)).toEqual([all[4]!.offerId, all[2]!.offerId]);
+  expect(first.pagination).toEqual({
+    page: 1,
+    pageSize: 2,
+    total: 3,
+    counts: { current: 3, history: 2 },
+  });
+  expect(hydrated).toEqual([all[4]!.offerId, all[2]!.offerId]);
+
+  const second = await service.listCustodyOffers('s', { page: 2, pageSize: 2, tab: 'current' });
+  expect(second.offers.map((entry) => entry.offerId)).toEqual([all[1]!.offerId]);
+
+  const history = await service.listCustodyOffers('s', { page: 9, pageSize: 2, tab: 'history' });
+  expect(history.pagination.page).toBe(1);
+  expect(history.offers.map((entry) => entry.offerId)).toEqual([all[3]!.offerId, all[0]!.offerId]);
+  expect(list).toHaveBeenCalledWith('s', undefined);
+});

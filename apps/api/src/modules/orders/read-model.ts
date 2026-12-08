@@ -307,13 +307,18 @@ export class ReadModelGateway implements OrdersGateway {
     return this.inner.encode(contract, method, args);
   }
 
-  async display<T>(build: () => Promise<T>, refresh = false): Promise<T> {
+  /**
+   * `refresh: true` re-reads everything live. `'sync'` only forces the event index up to date (at most once a
+   * second) and still serves entries the new events did not invalidate: enough to see a just-confirmed write
+   * without re-reading every unrelated record.
+   */
+  async display<T>(build: () => Promise<T>, refresh: boolean | 'sync' = false): Promise<T> {
     try {
-      await this.sync(refresh);
+      await this.sync(refresh !== false);
     } catch {
       return build(); // cannot confirm the cache is current, so read the live chain
     }
-    return this.mode.run(refresh ? 'refresh' : 'cached', build);
+    return this.mode.run(refresh === true ? 'refresh' : 'cached', build);
   }
 
   private sync(refresh = false) {

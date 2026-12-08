@@ -955,7 +955,12 @@ export class ProductionFlowService {
     }));
   }
 
+  /** Display list: contract reads go through the display read cache, invalidated by chain events. */
   async listEvidence(sessionId?: string, options?: { page?: number; pageSize?: number }) {
+    return withDisplayReadScope(() => this.listEvidenceLive(sessionId, options));
+  }
+
+  private async listEvidenceLive(sessionId?: string, options?: { page?: number; pageSize?: number }) {
     const session = await this.requireEitherRole(sessionId);
     const role =
       session.onChainAuthorization!.role === CompanyRole.SUPPLIER
@@ -2517,7 +2522,12 @@ export class ProductionFlowService {
     };
   }
 
+  /** Display list: contract reads go through the display read cache, invalidated by chain events. */
   async listDistributors(sessionId?: string) {
+    return withDisplayReadScope(() => this.listDistributorsLive(sessionId));
+  }
+
+  private async listDistributorsLive(sessionId?: string) {
     await this.requireRole(sessionId, CompanyRole.MANUFACTURER, 'INITIATE_TRANSFER');
     const wallets = await this.safeGateway(() =>
       this.dependencies.gateway.listActiveDistributors(),
@@ -2540,7 +2550,12 @@ export class ProductionFlowService {
     };
   }
 
+  /** Display list: contract reads go through the display read cache, invalidated by chain events. */
   async listDistributorInventory(sessionId?: string) {
+    return withDisplayReadScope(() => this.listDistributorInventoryLive(sessionId));
+  }
+
+  private async listDistributorInventoryLive(sessionId?: string) {
     const session = await this.requireRole(sessionId, CompanyRole.DISTRIBUTOR, 'INITIATE_TRANSFER');
     const batchIds = await this.safeGateway(() =>
       this.dependencies.gateway.listReceivedProductBatchIds(session.address),
@@ -2568,7 +2583,12 @@ export class ProductionFlowService {
     return { products };
   }
 
+  /** Display list: contract reads go through the display read cache, invalidated by chain events. */
   async listRetailers(sessionId?: string) {
+    return withDisplayReadScope(() => this.listRetailersLive(sessionId));
+  }
+
+  private async listRetailersLive(sessionId?: string) {
     await this.requireRole(sessionId, CompanyRole.DISTRIBUTOR, 'INITIATE_TRANSFER');
     const wallets = await this.safeGateway(() => this.dependencies.gateway.listActiveRetailers());
     const identities = this.dependencies.stakeholderDirectory
