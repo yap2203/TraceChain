@@ -1566,7 +1566,7 @@ describe('Supplier inventory read scope', () => {
 describe('order API and private metadata', () => {
   function remoteProduct(failure?: 'missing' | 'tampered' | 'wrong-batch') {
     const nowSec = Math.floor(Date.now() / 1000);
-  const f = fixture(buyer, true, CompanyRole.RETAILER);
+    const f = fixture(buyer, true, CompanyRole.RETAILER);
     const events = f.gateway.events.getMockImplementation()!;
     f.gateway.events.mockImplementation(async (contract, event) =>
       event === 'ProductCreated' ? [{ batchId, manufacturer: seller }] : events(contract, event),
@@ -1773,7 +1773,7 @@ describe('order API and private metadata', () => {
 
   it('publishes real product availability, recorded origin and traceability status to Retailers', async () => {
     const nowSec = Math.floor(Date.now() / 1000);
-  const f = fixture(buyer, true, CompanyRole.RETAILER);
+    const f = fixture(buyer, true, CompanyRole.RETAILER);
     const metadata = JSON.stringify({
       batchReference: 'batch',
       origin: 'Malaysia',
@@ -4119,9 +4119,6 @@ it('keeps Retailer post-confirmation shipment refresh working even when unrelate
   (f.service as any).custodyCredentialVp = {
     listForActor: vi.fn().mockRejectedValue(new Error('VP cache unavailable')),
   };
-  vi.spyOn(f.service as any, 'loadStoredCustodyOffers').mockRejectedValue(
-    new Error('Offer store unavailable'),
-  );
   const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   try {
     const state = await f.service.state('session', 'shipment-workspace');
@@ -4255,16 +4252,28 @@ it('includes item-level product credentialPanel for Retailer browse when no cust
     if (contract === 'products' && method === 'availableQuantity' && args[0] === productBatchId) {
       return 310n;
     }
-    if (contract === 'products' && method === 'productionRecordedAt' && args[0] === productBatchId) {
+    if (
+      contract === 'products' &&
+      method === 'productionRecordedAt' &&
+      args[0] === productBatchId
+    ) {
       return BigInt(nowSec - 3600);
     }
     if (contract === 'products' && method === 'productionLocation' && args[0] === productBatchId) {
       return ZeroHash;
     }
-    if (contract === 'products' && method === 'getProductIngredients' && args[0] === productBatchId) {
+    if (
+      contract === 'products' &&
+      method === 'getProductIngredients' &&
+      args[0] === productBatchId
+    ) {
       return [];
     }
-    if (contract === 'productCredentials' && method === 'getByBatch' && args[0] === productBatchId) {
+    if (
+      contract === 'productCredentials' &&
+      method === 'getByBatch' &&
+      args[0] === productBatchId
+    ) {
       return {
         credentialId: id('prod-cred-1'),
         issuer: seller,
@@ -4338,6 +4347,10 @@ it('isolates unavailable location details in companyProfile without hiding healt
   const originalRead = f.gateway.read.bind(f.gateway);
   f.gateway.read = vi.fn(async (contract: string, method: string, args: unknown[] = []) => {
     if (contract === 'orders' && method === 'locationOwner') return seller;
+    if (contract === 'orders' && method === 'locationDetailsHash')
+      return args[0] === healthyLoc ? healthyHash : missingHash;
+    if (contract === 'orders' && method === 'locationDetailsCid')
+      return args[0] === healthyLoc ? healthyCid : missingCid;
     return originalRead(contract, method, args);
   });
   f.store.retrieveAndDecrypt = vi.fn(async (cid: string) => {

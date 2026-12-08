@@ -59,7 +59,8 @@ function unavailable(reason: string): UnavailableMetric {
 
 export function isTransactionTimingEnabled(): boolean {
   try {
-    const globalFlag = (globalThis as { __TRACECHAIN_TX_TIMING__?: unknown }).__TRACECHAIN_TX_TIMING__;
+    const globalFlag = (globalThis as { __TRACECHAIN_TX_TIMING__?: unknown })
+      .__TRACECHAIN_TX_TIMING__;
     if (globalFlag === true) return true;
     const stored = globalThis.localStorage?.getItem(TX_TIMING_STORAGE_KEY);
     if (stored === '1' || stored === 'true') return true;
@@ -99,9 +100,7 @@ export function parseServerTiming(header: string | null | undefined): {
   const readBlock = blockMatch ? Number(blockMatch[1]) : NaN;
   return {
     serverTiming: sanitized,
-    readBlock: Number.isSafeInteger(readBlock)
-      ? readBlock
-      : unavailable('not_in_server_timing'),
+    readBlock: Number.isSafeInteger(readBlock) ? readBlock : unavailable('not_in_server_timing'),
   };
 }
 
@@ -227,7 +226,9 @@ export class TransactionTrace {
     );
   }
 
-  finish(outcome: 'complete' | 'failed' | 'pending_visibility'): TransactionTimingSummary | undefined {
+  finish(
+    outcome: 'complete' | 'failed' | 'pending_visibility',
+  ): TransactionTimingSummary | undefined {
     if (this.finished) return undefined;
     this.finished = true;
     if (pendingVisibilityTrace === this) {
@@ -283,4 +284,34 @@ export function resetTransactionTimingForTests() {
   pendingVisibilityTrace = undefined;
   delete (globalThis as { __TRACECHAIN_TX_TIMING_LOGS__?: TransactionTimingSummary[] })
     .__TRACECHAIN_TX_TIMING_LOGS__;
+}
+
+/** fetch that records timing for the transaction trace when timing logs are enabled. */
+export async function timedFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const started = isTransactionTimingEnabled() ? performance.now() : 0;
+  const method = init.method ?? 'GET';
+  try {
+    const response = await fetch(url, init);
+    if (started) {
+      recordHttpTiming({
+        method,
+        url,
+        status: response.status ?? null,
+        durationMs: performance.now() - started,
+        serverTimingHeader: response.headers?.get?.('Server-Timing') ?? null,
+      });
+    }
+    return response;
+  } catch (cause) {
+    if (started) {
+      recordHttpTiming({
+        method,
+        url,
+        status: null,
+        durationMs: performance.now() - started,
+        serverTimingHeader: null,
+      });
+    }
+    throw cause;
+  }
 }

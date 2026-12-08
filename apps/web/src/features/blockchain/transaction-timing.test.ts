@@ -78,10 +78,23 @@ describe('transaction timing diagnostics', () => {
     expect(isTransactionTimingEnabled()).toBe(false);
     const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined);
     globalThis.fetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ actor: ACTOR, role: 'MANUFACTURER', catalogue: [], orders: [], shipments: [], locations: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json', 'Server-Timing': 'orders;dur=12.3, block;desc="12282498"' },
-      }),
+      new Response(
+        JSON.stringify({
+          actor: ACTOR,
+          role: 'MANUFACTURER',
+          catalogue: [],
+          orders: [],
+          shipments: [],
+          locations: [],
+        }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Server-Timing': 'orders;dur=12.3, block;desc="12282498"',
+          },
+        },
+      ),
     );
 
     await completePreparedWorkflow(async () => {
@@ -90,7 +103,9 @@ describe('transaction timing diagnostics', () => {
     });
 
     expect(infoSpy).not.toHaveBeenCalled();
-    expect((globalThis as { __TRACECHAIN_TX_TIMING_LOGS__?: unknown }).__TRACECHAIN_TX_TIMING_LOGS__).toBeUndefined();
+    expect(
+      (globalThis as { __TRACECHAIN_TX_TIMING_LOGS__?: unknown }).__TRACECHAIN_TX_TIMING_LOGS__,
+    ).toBeUndefined();
   });
 
   it('captures full completePreparedWorkflow timing with one correlationId and Server-Timing', async () => {
@@ -108,7 +123,14 @@ describe('transaction timing diagnostics', () => {
             ? 'orders;dur=18.5, rpc;desc="1 transports";dur=12.0, block;desc="12282499"'
             : 'orders;dur=24.1, rpc;desc="2 transports";dur=15.0, block;desc="12282500"';
       return new Response(
-        JSON.stringify({ actor: ACTOR, role: 'MANUFACTURER', catalogue: [], orders: [], shipments: [], locations: [] }),
+        JSON.stringify({
+          actor: ACTOR,
+          role: 'MANUFACTURER',
+          catalogue: [],
+          orders: [],
+          shipments: [],
+          locations: [],
+        }),
         {
           status: 200,
           headers: { 'Content-Type': 'application/json', 'Server-Timing': serverTiming },
@@ -162,11 +184,22 @@ describe('transaction timing diagnostics', () => {
     localStorage.setItem('tracechain:tx-timing', '1');
     const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined);
 
-    globalThis.fetch = vi.fn().mockImplementation(async () =>
-      new Response(JSON.stringify({ actor: ACTOR, role: 'MANUFACTURER', catalogue: [], orders: [], shipments: [], locations: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
+    globalThis.fetch = vi.fn().mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            actor: ACTOR,
+            role: 'MANUFACTURER',
+            catalogue: [],
+            orders: [],
+            shipments: [],
+            locations: [],
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        ),
     );
 
     let step = 0;
@@ -194,10 +227,23 @@ describe('transaction timing diagnostics', () => {
     const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined);
 
     globalThis.fetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ actor: ACTOR, role: 'MANUFACTURER', catalogue: [], orders: [], shipments: [], locations: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json', 'Server-Timing': 'orders;dur=15.0, block;desc="12282500"' },
-      }),
+      new Response(
+        JSON.stringify({
+          actor: ACTOR,
+          role: 'MANUFACTURER',
+          catalogue: [],
+          orders: [],
+          shipments: [],
+          locations: [],
+        }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Server-Timing': 'orders;dur=15.0, block;desc="12282500"',
+          },
+        },
+      ),
     );
 
     await submitProductionTransaction(TX, ACTOR);

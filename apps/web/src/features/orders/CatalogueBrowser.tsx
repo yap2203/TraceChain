@@ -658,8 +658,8 @@ function CatalogueDetail({
     : [...(item.custodyPositions ?? []), ...(item.storageLocations ?? [])].find(
         (entry: OrderRecord) => Boolean(entry.credentialPanel),
       );
-  const rawCredentialPanel = (panelSource?.credentialPanel ??
-    item.credentialPanel) as CredentialPanelData | undefined;
+  const rawCredentialPanel = (panelSource?.credentialPanel ?? item.credentialPanel) as
+    CredentialPanelData | undefined;
   const filteredCredentialPanel: CredentialPanelData | undefined = rawCredentialPanel
     ? {
         ...rawCredentialPanel,

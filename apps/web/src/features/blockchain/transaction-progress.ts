@@ -1,7 +1,4 @@
-import {
-  claimPendingVisibilityTrace,
-  withHttpCaptureBucket,
-} from './transaction-timing';
+import { claimPendingVisibilityTrace, withHttpCaptureBucket } from './transaction-timing';
 
 type Stage = 'preparing' | 'wallet' | 'confirming';
 const pending = new Map<symbol, Stage>();

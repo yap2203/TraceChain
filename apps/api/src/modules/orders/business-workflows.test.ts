@@ -414,8 +414,8 @@ it('recovers confirmed location metadata with a missing/corrupt business journal
   ).rejects.toMatchObject({ code: 'LOCATION_DETAILS_CHANGED' });
   expect(f.store.encryptAndStore).toHaveBeenCalledTimes(uploads);
   f.store.retrieveAndDecrypt.mockRejectedValueOnce(new Error('Missing location pin'));
-  await expect(restarted.companyProfile('s')).rejects.toMatchObject({
-    code: 'ENCRYPTED_RECORD_UNAVAILABLE',
+  expect((await restarted.companyProfile('s')).locations[0]).toMatchObject({
+    detailsUnavailable: true,
   });
   expect(retired.savePrivate).not.toHaveBeenCalled();
 });
