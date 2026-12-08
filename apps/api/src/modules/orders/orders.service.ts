@@ -168,7 +168,36 @@ export class OrdersService {
       readModel: snapshot.readModel,
     };
   }
-  private displaySnapshots = new DisplaySnapshots<ChainRecord & { shipments: ChainRecord[] }>();
+  // Holds page states and the per-wallet display lists below; every write path clears it the same way.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private displaySnapshots = new DisplaySnapshots<any>();
+  /** Any write through the orders API may change what a list shows, so none outlives it. */
+  invalidateDisplaySnapshots() {
+    this.displaySnapshots.invalidate();
+    this.actionSnapshots.invalidate();
+  }
+  /**
+   * Serves a per-wallet display list from the snapshot (fresh for 5 s, then served while it refreshes in the
+   * background, at most 2 min old). A forced read (`refresh=1|sync`), an event touching the wallet, or any
+   * write through this service rebuilds it. Authorization is checked first on every call.
+   */
+  private async snapshotList<T>(
+    sessionId: string | undefined,
+    name: string,
+    variant: unknown,
+    refresh: boolean | 'sync',
+    build: () => Promise<T>,
+  ): Promise<T> {
+    const session = await this.authorizedSession(sessionId);
+    const key =
+      `${this.gateway.chainId}:${this.gateway.address}:${session.address}:${session.role}:${name}:${JSON.stringify(variant ?? null)}`.toLowerCase();
+    const snapshot = await this.displaySnapshots.get(
+      key,
+      () => (this.gateway.display ? this.gateway.display(build, refresh) : build()),
+      refresh !== false,
+    );
+    return snapshot.value as T;
+  }
   async listOrders(sessionId: string | undefined, query: OrderListQuery) {
     const session = await this.session(sessionId);
     if (!session.role)
@@ -438,16 +467,18 @@ export class OrdersService {
     options?: CustodyOfferListOptions,
     refresh: boolean | 'sync' = false,
   ) {
-    const build = () => this.listCustodyOffersLive(sessionId, options);
-    return this.gateway.display ? this.gateway.display(build, refresh) : build();
+    return this.snapshotList(sessionId, 'custody-offers', options, refresh, () =>
+      this.listCustodyOffersLive(sessionId, options),
+    );
   }
   getCustodyOfferForDisplay(
     sessionId: string | undefined,
     offerId: string,
     refresh: boolean | 'sync' = false,
   ) {
-    const build = () => this.getCustodyOffer(sessionId, offerId);
-    return this.gateway.display ? this.gateway.display(build, refresh) : build();
+    return this.snapshotList(sessionId, 'custody-offer', offerId, refresh, () =>
+      this.getCustodyOffer(sessionId, offerId),
+    );
   }
   private async listCustodyOffersLive(sessionId?: string, options?: CustodyOfferListOptions) {
     const [listed, vpRequests, session] = await Promise.all([
@@ -583,8 +614,9 @@ export class OrdersService {
   }
   /** Page display: served from the confirmed read model unless refresh is requested. */
   informationRequests(sessionId?: string, refresh: boolean | 'sync' = false) {
-    const build = () => this.informationRequestsLive(sessionId);
-    return this.gateway.display ? this.gateway.display(build, refresh) : build();
+    return this.snapshotList(sessionId, 'information-requests', null, refresh, () =>
+      this.informationRequestsLive(sessionId),
+    );
   }
   private async informationRequestsLive(sessionId?: string) {
     const session = await this.session(sessionId);
@@ -1554,8 +1586,9 @@ export class OrdersService {
     refresh: boolean | 'sync' = false,
   ) {
     if (refresh) clearDisplayVerifications();
-    const build = () => this.requireCustodyCredentialVp().listRequests(sessionId, filter);
-    return this.gateway.display ? this.gateway.display(build, refresh) : build();
+    return this.snapshotList(sessionId, 'credential-vp', filter, refresh, () =>
+      this.requireCustodyCredentialVp().listRequests(sessionId, filter),
+    );
   }
   async availableCustodyVpClaims(sessionId: string | undefined, input: unknown) {
     return this.requireCustodyCredentialVp().availableRequestClaims(sessionId, input);
@@ -1589,7 +1622,11 @@ export class OrdersService {
         'This company has not attached that credential here yet.',
         409,
       );
-    return service.createRequest(sessionId, input);
+    try {
+      return await service.createRequest(sessionId, input);
+    } finally {
+      this.displaySnapshots?.invalidate();
+    }
   }
   private async credentialPanelFor(
     sessionId: string | undefined,
@@ -1651,17 +1688,29 @@ export class OrdersService {
     requestId: string,
     presentation: string,
   ) {
-    return this.requireCustodyCredentialVp().respond(sessionId, requestId, presentation);
+    try {
+      return await this.requireCustodyCredentialVp().respond(sessionId, requestId, presentation);
+    } finally {
+      this.displaySnapshots?.invalidate();
+    }
   }
   async verifyCustodyCredentialVp(sessionId: string | undefined, requestId: string) {
-    return this.requireCustodyCredentialVp().verify(sessionId, requestId);
+    try {
+      return await this.requireCustodyCredentialVp().verify(sessionId, requestId);
+    } finally {
+      this.displaySnapshots?.invalidate();
+    }
   }
   async rejectCustodyCredentialVp(
     sessionId: string | undefined,
     requestId: string,
     reason?: string,
   ) {
-    return this.requireCustodyCredentialVp().reject(sessionId, requestId, reason);
+    try {
+      return await this.requireCustodyCredentialVp().reject(sessionId, requestId, reason);
+    } finally {
+      this.displaySnapshots?.invalidate();
+    }
   }
   /** Allows older deployments, where the reader reports ALLOWED. */
   private async requireIngredientCredential(
@@ -1731,7 +1780,12 @@ export class OrdersService {
     };
   }
 
-  async companyProfile(sessionId?: string) {
+  companyProfile(sessionId?: string, refresh: boolean | 'sync' = false) {
+    return this.snapshotList(sessionId, 'profile', null, refresh, () =>
+      this.companyProfileLive(sessionId),
+    );
+  }
+  private async companyProfileLive(sessionId?: string) {
     const session = await this.session(sessionId);
     if (session.role === CompanyRole.SYSTEM_ADMIN)
       throw new OrdersError(
@@ -2913,7 +2967,12 @@ export class OrdersService {
     return { ...image, fileName: `organisation.${extensionFor(image.mimeType)}` };
   }
 
-  async myBranding(sessionId: string | undefined) {
+  myBranding(sessionId: string | undefined, refresh: boolean | 'sync' = false) {
+    return this.snapshotList(sessionId, 'branding', null, refresh, () =>
+      this.myBrandingLive(sessionId),
+    );
+  }
+  private async myBrandingLive(sessionId: string | undefined) {
     const session = await this.authorizedSession(sessionId);
     if (session.role === CompanyRole.SYSTEM_ADMIN) return this.organisationProfile(sessionId);
     const identity = await this.directory?.resolve(session.address);
@@ -3055,31 +3114,25 @@ export class OrdersService {
     // Page display only; actions re-read the live chain outside this wrapper.
     const display = <T>(build: () => Promise<T>) =>
       this.gateway.display ? this.gateway.display(build, refresh) : build();
-    if (
-      scope === 'shipment-workspace' ||
-      scope === 'custody-inventory' ||
-      scope === 'catalogue' ||
-      scope === 'browse'
-    ) {
-      const key = `${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${session.address.toLowerCase()}:${session.role}:${scope}`;
-      const snapshot = await this.displaySnapshots.get(
-        key,
-        () =>
-          display<ChainRecord & { shipments: ChainRecord[] }>(() =>
+    // Every page state is a snapshot: fresh for 5 s, served while it refreshes, forced by `refresh`.
+    const key = `${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${session.address.toLowerCase()}:${session.role}:${scope ?? 'all'}${detailOrderId ? `:${detailOrderId.toLowerCase()}` : ''}`;
+    const snapshot = await this.displaySnapshots.get(
+      key,
+      async () =>
+        // Credential statuses are display data here (actions re-read them live), so they ride in the snapshot.
+        this.withProductCredentials(
+          await display<ChainRecord & { shipments: ChainRecord[]; actor: string; orders: ChainRecord[] }>(() =>
             scope === 'custody-inventory'
               ? this.custodyInventory(session)
-              : this.buildState(session, scope),
+              : this.buildState(session, scope, detailOrderId),
           ),
-        refresh !== false,
-      );
-      return this.withProductCredentials({
-        ...(snapshot.value as Awaited<ReturnType<OrdersService['buildState']>>),
-        readModel: snapshot.readModel,
-      });
-    }
-    return this.withProductCredentials(
-      await display(() => this.buildState(session, scope, detailOrderId)),
+        ),
+      refresh !== false,
     );
+    return {
+      ...(snapshot.value as Awaited<ReturnType<OrdersService['buildState']>>),
+      readModel: snapshot.readModel,
+    };
   }
 
   private async custodyInventory(session: Awaited<ReturnType<OrdersService['session']>>) {

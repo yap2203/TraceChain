@@ -63,6 +63,17 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     } else response.setHeader('Cache-Control', 'no-store');
     next();
   });
+  router.use((request, response, next) => {
+    if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS')
+      response.on('finish', () => {
+        try {
+          resolve().invalidateDisplaySnapshots();
+        } catch {
+          // the action itself already reported its failure
+        }
+      });
+    next();
+  });
   const action =
     (
       operation: (
@@ -132,6 +143,9 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
             .string()
             .regex(/^0x[0-9a-fA-F]{64}$/)
             .parse(request.query.orderId),
+          ((value) => (value === 'sync' ? 'sync' : value === '1'))(
+            z.enum(['1', 'sync']).optional().parse(request.query.refresh),
+          ),
         );
       }
       if (request.query.scope === 'order-list') {
@@ -210,7 +224,9 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
   );
   router.get(
     '/profile',
-    action((service, session) => service.companyProfile(session)),
+    action((service, session, request) =>
+      service.companyProfile(session, refreshMode(request.query.refresh)),
+    ),
   );
   router.get(
     '/profile/locations/:location',
@@ -373,7 +389,9 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
   });
   router.get(
     '/branding/me',
-    action((service, session) => service.myBranding(session)),
+    action((service, session, request) =>
+      service.myBranding(session, refreshMode(request.query.refresh)),
+    ),
   );
   router.get(
     '/organisation',

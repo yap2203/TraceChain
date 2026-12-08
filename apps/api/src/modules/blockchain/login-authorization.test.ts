@@ -54,6 +54,69 @@ describe('direct on-chain login authorization', () => {
     ).resolves.toMatchObject({ status: 'UNAVAILABLE' });
   });
 
+  it('re-checks a known company in one read round and still sees a revocation', async () => {
+    let statusNow = 1;
+    const rounds: string[] = [];
+    const tracked = gateway({
+      getAdministrator: vi.fn(async () => {
+        rounds.push('round');
+        return ADMIN;
+      }),
+      getCredentialState: vi.fn(async () => ({ credentialId: CREDENTIAL_ID, status: statusNow })),
+    });
+    const resolver = new GatewayLoginAuthorizationResolver(tracked, () => NOW);
+    await expect(resolver.resolve(WALLET)).resolves.toMatchObject({ status: 'AUTHORIZED' });
+    const calls = (tracked.getCredentialState as ReturnType<typeof vi.fn>).mock.calls.length;
+    const credentialReads = (tracked.getCredential as ReturnType<typeof vi.fn>).mock.calls.length;
+    // Second check: status and record are read alongside the stakeholder, not after it.
+    await expect(resolver.resolve(WALLET)).resolves.toMatchObject({ status: 'AUTHORIZED' });
+    expect((tracked.getCredentialState as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+      calls + 1,
+    );
+    expect((tracked.getCredential as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+      credentialReads + 1,
+    );
+    statusNow = 3;
+    await expect(resolver.resolve(WALLET)).resolves.toMatchObject({ status: 'REVOKED' });
+  });
+
+  it('ignores the early credential reads when the stakeholder now points at another credential', async () => {
+    const second = `0x${'55'.repeat(32)}`;
+    let hash = HASH;
+    const tracked = gateway({
+      getStakeholder: vi.fn(async () => ({
+        credentialCid: 'bafy-company-role',
+        credentialExpiresAt: Math.floor(NOW.getTime() / 1_000) + 3600,
+        credentialHash: hash,
+        role: 2,
+        status: 1,
+        updatedAt: 1,
+      })),
+      getCredentialState: vi.fn(async (value: string) => ({
+        credentialId: value === HASH ? CREDENTIAL_ID : `0x${'66'.repeat(32)}`,
+        status: 1,
+      })),
+      getCredential: vi.fn(async (id: string) => ({
+        credentialHash: id === CREDENTIAL_ID ? HASH : second,
+        credentialType: 1,
+        encryptedCid: 'bafy-company-role',
+        expiresAt: Math.floor(NOW.getTime() / 1_000) + 3600,
+        issuedAt: 1,
+        issuer: ADMIN,
+        status: 1,
+        subject: WALLET,
+        updatedAt: 1,
+      })),
+    });
+    const resolver = new GatewayLoginAuthorizationResolver(tracked, () => NOW);
+    await resolver.resolve(WALLET);
+    hash = second;
+    // New credential: the cached one must not be used, so the record mismatch is detected normally.
+    const result = await resolver.resolve(WALLET);
+    expect(result.status).toBe('AUTHORIZED');
+    expect(result).toMatchObject({ credentialHash: second, credentialId: `0x${'66'.repeat(32)}` });
+  });
+
   it('starts independent administrator and stakeholder reads together', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {

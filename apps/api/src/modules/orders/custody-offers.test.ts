@@ -435,7 +435,18 @@ describe('custody offer, acceptance, pickup and handoff', () => {
       if (event === 'TransferCreated') throw new Error('Event RPC unavailable');
       return events(contract, event);
     });
-    await request(f.app).get('/api/orders/custody-offers').expect(503);
+    await request(f.app).get('/api/orders/custody-offers?refresh=1').expect(503);
+  });
+  it('serves a repeat list read from the snapshot and rebuilds it on refresh or after a write', async () => {
+    const f = fixture();
+    f.actor(source, CompanyRole.MANUFACTURER);
+    await f.offers.create('s', { ...input, kind: 2 });
+    await request(f.app).get('/api/orders/custody-offers').expect(200);
+    f.gateway.read.mockClear();
+    await request(f.app).get('/api/orders/custody-offers').expect(200);
+    expect(f.gateway.read).not.toHaveBeenCalled();
+    await request(f.app).get('/api/orders/custody-offers?refresh=1').expect(200);
+    expect(f.gateway.read.mock.calls.length).toBeGreaterThan(0);
   });
   it.each([1, 2] as const)(
     'discovers kind %s once for its intended Distributor and denies unrelated companies',

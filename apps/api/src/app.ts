@@ -625,7 +625,7 @@ export function createApp({
         (wallet) => applicationManifests.readInitialLocation(wallet),
         {
           read: async (applicationId, applicantWallet) => {
-            const application = (await lazyGateway.listApplications()).find(
+            const application = (await listApplicationsForDisplay()).find(
               (record) =>
                 record.id.toLowerCase() === applicationId.toLowerCase() &&
                 record.applicant.toLowerCase() === applicantWallet.toLowerCase() &&

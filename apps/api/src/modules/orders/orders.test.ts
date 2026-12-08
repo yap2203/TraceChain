@@ -2908,7 +2908,7 @@ describe('order API and private metadata', () => {
     const { app, gateway } = fixture(outsider);
     await request(app).get(`/api/orders/recall/${batchId}`).expect(404);
     gateway.events.mockRejectedValue(new Error('RPC down'));
-    await request(app).get('/api/orders').expect(503);
+    await request(app).get('/api/orders?refresh=1').expect(503);
   });
 });
 
@@ -3066,12 +3066,7 @@ describe('Paginated order summaries', () => {
     expect(f.store.decrypt).not.toHaveBeenCalled();
     expect(
       f.gateway.read.mock.calls.some(([, m]) =>
-        [
-          'getProduct',
-          'getInventory',
-          'getOrderEvidence',
-          'getIngredientLinks',
-        ].includes(m),
+        ['getProduct', 'getInventory', 'getOrderEvidence', 'getIngredientLinks'].includes(m),
       ),
     ).toBe(false);
   });
@@ -4263,11 +4258,7 @@ it('includes item-level product credentialPanel for Retailer browse when no cust
     if (contract === 'products' && method === 'productionLocation' && args[0] === productBatchId) {
       return ZeroHash;
     }
-    if (
-      contract === 'products' &&
-      method === 'getIngredientLinks' &&
-      args[0] === productBatchId
-    ) {
+    if (contract === 'products' && method === 'getIngredientLinks' && args[0] === productBatchId) {
       return [];
     }
     if (
@@ -4380,7 +4371,7 @@ it('isolates unavailable location details in companyProfile without hiding healt
 
   // Integrity mismatches must still fail closed rather than being masked as unavailable.
   f.store.retrieveAndDecrypt = vi.fn(async () => JSON.stringify({ label: 'Tampered' }));
-  await expect(f.service.companyProfile('valid')).rejects.toMatchObject({
+  await expect(f.service.companyProfile('valid', true)).rejects.toMatchObject({
     code: 'ENCRYPTED_RECORD_INTEGRITY_MISMATCH',
   });
 });

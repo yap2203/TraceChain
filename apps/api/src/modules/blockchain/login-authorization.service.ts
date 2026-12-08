@@ -17,6 +17,13 @@ export interface LoginAuthorizationResolver {
 }
 
 export class GatewayLoginAuthorizationResolver implements LoginAuthorizationResolver {
+  /**
+   * The credential a wallet was last authorized with. Its status and record are read in the same
+   * round as the stakeholder, so a live check is one round trip instead of three. They are used only
+   * when the stakeholder read, taken in that same round, still points at that credential.
+   */
+  private readonly lastCredential = new Map<string, { hash: string; id: string }>();
+
   constructor(
     private readonly gateway: BlockchainGateway,
     private readonly clock: () => Date = () => new Date(),
@@ -26,16 +33,30 @@ export class GatewayLoginAuthorizationResolver implements LoginAuthorizationReso
     const checkedAt = this.clock();
     const address = getAddress(walletAddress);
     try {
-      const [administratorValue, stakeholder] = await Promise.all([
+      const known = this.lastCredential.get(address);
+      const [administratorValue, stakeholder, earlyRole, speculative] = await Promise.all([
         this.gateway.getAdministrator(),
         this.gateway.getStakeholder(address),
+        this.gateway.getEffectiveRole(address).catch(() => undefined),
+        known
+          ? Promise.all([
+              this.gateway.getCredentialState(known.hash),
+              this.gateway.getCredential(known.id),
+            ]).catch(() => undefined)
+          : undefined,
       ]);
+      const credentialStateOf = async (hash: string) =>
+        known && speculative && known.hash.toLowerCase() === hash.toLowerCase()
+          ? speculative[0]
+          : this.gateway.getCredentialState(hash);
+      const credentialOf = async (id: string) =>
+        known && speculative && known.id === id ? speculative[1] : this.gateway.getCredential(id);
       const administrator = getAddress(administratorValue);
       if (administrator === address) {
         if (!/^0x0{64}$/i.test(stakeholder.credentialHash) && stakeholder.credentialCid) {
-          const credentialState = await this.gateway.getCredentialState(stakeholder.credentialHash);
+          const credentialState = await credentialStateOf(stakeholder.credentialHash);
           if (!/^0x0{64}$/i.test(credentialState.credentialId)) {
-            const credential = await this.gateway.getCredential(credentialState.credentialId);
+            const credential = await credentialOf(credentialState.credentialId);
             if (
               credentialState.status === CredentialStatusCode.ACTIVE &&
               credential.credentialType === CredentialTypeCode.COMPANY_ROLE &&
@@ -47,6 +68,10 @@ export class GatewayLoginAuthorizationResolver implements LoginAuthorizationReso
               credential.expiresAt === stakeholder.credentialExpiresAt &&
               credential.expiresAt * 1_000 > checkedAt.getTime()
             ) {
+              this.lastCredential.set(address, {
+                hash: stakeholder.credentialHash,
+                id: credentialState.credentialId,
+              });
               return {
                 checkedAt,
                 credentialHash: stakeholder.credentialHash,
@@ -76,7 +101,7 @@ export class GatewayLoginAuthorizationResolver implements LoginAuthorizationReso
       if (/^0x0{64}$/i.test(stakeholder.credentialHash) || !stakeholder.credentialCid)
         return { checkedAt, role, status: 'ACTIVATION_PENDING' };
 
-      const credentialState = await this.gateway.getCredentialState(stakeholder.credentialHash);
+      const credentialState = await credentialStateOf(stakeholder.credentialHash);
       if (
         /^0x0{64}$/i.test(credentialState.credentialId) ||
         credentialState.status === CredentialStatusCode.NONE
@@ -90,8 +115,8 @@ export class GatewayLoginAuthorizationResolver implements LoginAuthorizationReso
         return { checkedAt, role, status: 'UNAUTHORIZED' };
 
       const [credential, effectiveRole] = await Promise.all([
-        this.gateway.getCredential(credentialState.credentialId),
-        this.gateway.getEffectiveRole(address),
+        credentialOf(credentialState.credentialId),
+        earlyRole ?? this.gateway.getEffectiveRole(address),
       ]);
       if (credential.expiresAt * 1_000 <= checkedAt.getTime())
         return { checkedAt, role, status: 'EXPIRED' };
@@ -105,6 +130,10 @@ export class GatewayLoginAuthorizationResolver implements LoginAuthorizationReso
       )
         return { checkedAt, role, status: 'UNAUTHORIZED' };
 
+      this.lastCredential.set(address, {
+        hash: stakeholder.credentialHash,
+        id: credentialState.credentialId,
+      });
       return {
         checkedAt,
         credentialHash: stakeholder.credentialHash,

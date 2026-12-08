@@ -960,29 +960,36 @@ export class ProductionFlowService {
     return withDisplayReadScope(() => this.listEvidenceLive(sessionId, options));
   }
 
-  private async listEvidenceLive(sessionId?: string, options?: { page?: number; pageSize?: number }) {
-    const session = await this.requireEitherRole(sessionId);
+  private async listEvidenceLive(
+    sessionId?: string,
+    options?: { page?: number; pageSize?: number },
+  ) {
+    const identity = await this.dependencies.authService.requireSession(sessionId);
+    const authorizedRole = identity.onChainAuthorization?.role;
     const role =
-      session.onChainAuthorization!.role === CompanyRole.SUPPLIER
-        ? 2
-        : session.onChainAuthorization!.role === CompanyRole.RETAILER
-          ? 5
-          : 3;
-    const requestIds = await this.safeGateway(() =>
-      this.dependencies.gateway.listEvidenceRequestIds(session.address, role),
-    );
-    if (options?.page !== undefined || options?.pageSize !== undefined) {
-      const page = Math.max(1, Math.floor(options.page ?? 1));
-      const pageSize = Math.min(100, Math.max(1, Math.floor(options.pageSize ?? 25)));
-      const slicedIds = requestIds.slice((page - 1) * pageSize, page * pageSize);
-      return {
-        requests: await this.hydrateEvidenceRequests(slicedIds, session.address),
-        pagination: { page, pageSize, total: requestIds.length },
-      };
-    }
-    return {
-      requests: await this.hydrateEvidenceRequests(requestIds, session.address),
-    };
+      authorizedRole === CompanyRole.SUPPLIER ? 2 : authorizedRole === CompanyRole.RETAILER ? 5 : 3;
+    // The permission check and the list reads are independent chain reads, so they run together; nothing is
+    // returned unless the check passes.
+    const access = this.requireEitherRole(sessionId);
+    const read = (async () => {
+      const requestIds = await this.safeGateway(() =>
+        this.dependencies.gateway.listEvidenceRequestIds(identity.address, role),
+      );
+      if (options?.page !== undefined || options?.pageSize !== undefined) {
+        const page = Math.max(1, Math.floor(options.page ?? 1));
+        const pageSize = Math.min(100, Math.max(1, Math.floor(options.pageSize ?? 25)));
+        const slicedIds = requestIds.slice((page - 1) * pageSize, page * pageSize);
+        return {
+          requests: await this.hydrateEvidenceRequests(slicedIds, identity.address),
+          pagination: { page, pageSize, total: requestIds.length },
+        };
+      }
+      return { requests: await this.hydrateEvidenceRequests(requestIds, identity.address) };
+    })();
+    read.catch(() => undefined);
+    access.catch(() => undefined);
+    await access;
+    return read;
   }
 
   async listRetailerEvidenceOptions(sessionId?: string) {

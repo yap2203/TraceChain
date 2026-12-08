@@ -23,3 +23,9 @@ export async function credentialIdByHash(registry: Contract, hash: string): Prom
   }
   return id;
 }
+
+/** The remembered id for a hash, without a chain read, so callers can start the status read with their other reads. */
+export function knownCredentialId(registry: Contract, hash: string): string | undefined {
+  const target = typeof registry.target === 'string' ? registry.target.toLowerCase() : undefined;
+  return target ? ids.get(`${target}:${hash.toLowerCase()}`) : undefined;
+}

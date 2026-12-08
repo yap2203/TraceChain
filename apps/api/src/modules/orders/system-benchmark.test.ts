@@ -305,8 +305,9 @@ describe('Whole-system cold/warm and growing-history API benchmark', () => {
         expect(coldMetrics.ipfsDownloads).toBeLessThanOrEqual(2);
         expect(warmMetrics.contractReads).toBe(0);
         expect(warmMetrics.ipfsDownloads).toBe(0);
-        expect(warmMetrics.ipfsHits).toBe(orderCount + 1);
-        expect(warmMetrics.decryptCount).toBe(orderCount + 1);
+        // A repeat read inside the snapshot window decrypts and downloads nothing.
+        expect(warmMetrics.ipfsHits).toBe(0);
+        expect(warmMetrics.decryptCount).toBe(0);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

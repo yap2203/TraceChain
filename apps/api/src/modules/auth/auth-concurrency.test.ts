@@ -148,6 +148,12 @@ describe('Fresh concurrent authorization checks', () => {
         '/api/orders/custody-offers',
         '/api/orders/custody-offers/0xabc',
         '/api/orders/information-requests',
+        '/api/orders/action-counts',
+        '/api/orders/credential-vp',
+        '/api/blockchain/operations',
+        '/api/production-flow/evidence-requests',
+        '/api/production-flow/distributor/inventory',
+        '/api/ingredient-batches',
       ])
         expect(mayUseCachedAuthorization('GET', path)).toBe(true);
       for (const [method, path] of [
@@ -160,6 +166,10 @@ describe('Fresh concurrent authorization checks', () => {
         ['GET', '/api/didcomm/mailbox'],
         ['GET', '/api/orders/recall/0x1'],
         ['GET', '/api/orders/branding/0x1/logo'],
+        ['GET', '/api/orders/credential-vp/0x1/material'],
+        ['GET', '/api/production-flow/evidence-requests/0x1'],
+        ['GET', '/api/orders/credential-vp/available-claims'],
+        ['POST', '/api/orders/action-counts'],
       ])
         expect(mayUseCachedAuthorization(method, path)).toBe(false);
     });

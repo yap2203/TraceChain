@@ -89,7 +89,9 @@ async function request<T>(
   }
   const execute = async () => {
     if (method === 'GET') beginNavigationData(path, countScope);
-    const live = /^\/(custody-offers|information-requests|credential-vp)(\/|\?|$)/.test(path);
+    const live =
+      /^\/(custody-offers|information-requests|credential-vp)(\/|\?|$)/.test(path) ||
+      /^\/(profile|branding\/me)(\?|$)/.test(path);
     const response = await timedFetch(
       base + '/api/orders' + (live ? refreshAfterWrite(countScope, path) : path),
       {

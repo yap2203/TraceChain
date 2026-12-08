@@ -104,6 +104,14 @@ export class CompanyRoleSsiService {
       );
     }
 
+    // The authorization just checked live for this request names the credential, so its record and the
+    // administrator are read in the same round as the stakeholder instead of after it.
+    const authorized = session.onChainAuthorization;
+    const knownId = authorized?.credentialId;
+    const earlyCredential = knownId
+      ? gateway.getCredential(knownId).catch(() => undefined)
+      : undefined;
+    const earlyAdministrator = gateway.getAdministrator().catch(() => undefined);
     let stakeholder;
     try {
       stakeholder = await gateway.getStakeholder(session.address);
@@ -163,10 +171,19 @@ export class CompanyRoleSsiService {
     let chainCredential;
     let administrator;
     try {
-      administrator = await gateway.getAdministrator();
-      credentialState = await gateway.getCredentialState(stakeholder.credentialHash);
-      if (!/^0x0{64}$/i.test(credentialState.credentialId)) {
-        chainCredential = await gateway.getCredential(credentialState.credentialId);
+      const sameCredential =
+        !!knownId &&
+        authorized?.credentialHash?.toLowerCase() === stakeholder.credentialHash.toLowerCase();
+      const early = sameCredential ? await earlyCredential : undefined;
+      administrator = (await earlyAdministrator) ?? (await gateway.getAdministrator());
+      if (early) {
+        credentialState = { credentialId: knownId!, status: early.status };
+        chainCredential = early;
+      } else {
+        credentialState = await gateway.getCredentialState(stakeholder.credentialHash);
+        if (!/^0x0{64}$/i.test(credentialState.credentialId)) {
+          chainCredential = await gateway.getCredential(credentialState.credentialId);
+        }
       }
     } catch (error) {
       if (error instanceof JsonCacheCorruptionError || error instanceof JsonCacheStorageError)

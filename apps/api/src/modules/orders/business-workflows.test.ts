@@ -178,7 +178,7 @@ describe('company-owned location profile', () => {
       expect.stringContaining('10 Warehouse Road'),
       expect.any(String),
     );
-    expect((await f.service.companyProfile('s')).locations[0]).toMatchObject({
+    expect((await f.service.companyProfile('s', true)).locations[0]).toMatchObject({
       address: '10 Warehouse Road\nKuala Lumpur',
       label: 'Warehouse North',
     });
@@ -190,7 +190,7 @@ describe('company-owned location profile', () => {
       f.reference().contentHash,
     );
     f.mineLocation();
-    expect((await f.service.companyProfile('s')).locations[0]).toMatchObject({
+    expect((await f.service.companyProfile('s', true)).locations[0]).toMatchObject({
       address: '10 Warehouse Road\nKuala Lumpur',
       label: 'Warehouse East',
     });

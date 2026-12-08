@@ -110,16 +110,29 @@ export async function verifySiweMessage(message: string, signature: string) {
   return result;
 }
 
-export async function getAuthSession() {
+let sessionRead: { scope: string; promise: Promise<SessionResponse> } | undefined;
+
+/** Callers that start together (layout, guard, header) share one request; it is never kept after it settles. */
+export function getAuthSession() {
   const scope = authRequestScope();
-  const result = await apiRequest<SessionResponse>('/api/auth/session');
-  if (scope === authRequestScope())
-    synchronizeAuthRequestScope(
-      result.authenticated
-        ? `${result.address}:${result.role}:${result.credentialId}:${result.authorizationStatus}`
-        : 'guest',
-    );
-  return result;
+  if (sessionRead?.scope === scope) return sessionRead.promise;
+  const promise = (async () => {
+    const result = await apiRequest<SessionResponse>('/api/auth/session');
+    if (scope === authRequestScope())
+      synchronizeAuthRequestScope(
+        result.authenticated
+          ? `${result.address}:${result.role}:${result.credentialId}:${result.authorizationStatus}`
+          : 'guest',
+      );
+    return result;
+  })();
+  const entry = { scope, promise };
+  sessionRead = entry;
+  const clear = () => {
+    if (sessionRead === entry) sessionRead = undefined;
+  };
+  promise.then(clear, clear);
+  return promise;
 }
 
 export function deleteAuthSession() {

@@ -68,6 +68,11 @@ const cacheableReads = [
   /^\/api\/orders\/?$/,
   /^\/api\/orders\/(?:information-requests|custody-offers|branding\/me|profile)$/,
   /^\/api\/orders\/custody-offers\/[^/]+$/,
+  // Display lists and counts only: nothing here issues a credential, prepares an action or returns decrypted evidence files.
+  /^\/api\/orders\/(?:action-counts|credential-vp)$/,
+  /^\/api\/blockchain\/operations$/,
+  /^\/api\/production-flow\/(?:ingredients|evidence-requests|retailer\/evidence-options|distributors|retailers|distributor\/inventory)$/,
+  /^\/api\/ingredient-batches\/?$/,
 ];
 
 export function mayUseCachedAuthorization(method: string, path: string) {

@@ -50,9 +50,12 @@ const credentialStatusLabels: Partial<Record<number, 'active' | 'suspended' | 'r
 
 export class BlockchainController {
   private readonly operationalSnapshots = new DisplaySnapshots<OperationalData>();
+  /** The per-wallet view (filtered and enriched with company names), so a repeat read skips the directory lookups. */
+  private readonly operationalViews = new DisplaySnapshots<Record<string, unknown>>();
   private readonly unregisterOperationalEvents = onEventIndexUpdate?.((update) => {
     if (update.kind === 'reset' || (update.kind === 'scan' && update.logs.length > 0)) {
       this.operationalSnapshots.invalidate();
+      this.operationalViews.invalidate();
     }
   });
   listPersonalPermissions = async (request: Request, response: Response, next: NextFunction) => {
@@ -585,56 +588,66 @@ export class BlockchainController {
           );
         const registryRefs = this.gateway.getRegistryReferences?.();
         const cacheKey = `${this.gateway.chainId ?? ''}:${registryRefs?.stakeholderRegistry?.toLowerCase() ?? ''}:${registryRefs?.credentialRegistry?.toLowerCase() ?? ''}:${session.address.toLowerCase()}:${session.role === CompanyRole.SYSTEM_ADMIN}:${session.role ?? ''}`;
-        const snapshot = await this.operationalSnapshots
-          .get(
-            cacheKey,
-            () =>
-              this.gateway.listOperationalData!(session.address, {
-                administrator: session.role === CompanyRole.SYSTEM_ADMIN,
-                role: session.role,
-              }),
-            request.query.refresh === '1',
-          )
-          .catch((error: unknown) => {
-            const rateLimited = isRpcRateLimitError(error);
-            throw new BlockchainApiError(
-              rateLimited ? 'BLOCKCHAIN_RATE_LIMITED' : 'OPERATIONAL_READS_UNAVAILABLE',
-              rateLimited
-                ? 'The blockchain provider is busy. Wait a moment, then refresh your data.'
-                : 'Blockchain data is temporarily unavailable. Please retry shortly.',
-              503,
+        const force = request.query.refresh === '1';
+        const view = await this.operationalViews.get(
+          cacheKey,
+          async () => {
+            const snapshot = await this.operationalSnapshots
+              .get(
+                cacheKey,
+                () =>
+                  this.gateway.listOperationalData!(session.address, {
+                    administrator: session.role === CompanyRole.SYSTEM_ADMIN,
+                    role: session.role,
+                  }),
+                force,
+              )
+              .catch((error: unknown) => {
+                const rateLimited = isRpcRateLimitError(error);
+                throw new BlockchainApiError(
+                  rateLimited ? 'BLOCKCHAIN_RATE_LIMITED' : 'OPERATIONAL_READS_UNAVAILABLE',
+                  rateLimited
+                    ? 'The blockchain provider is busy. Wait a moment, then refresh your data.'
+                    : 'Blockchain data is temporarily unavailable. Please retry shortly.',
+                  503,
+                );
+              });
+            const data = snapshot.value;
+            const same = (value: unknown) =>
+              typeof value === 'string' && value.toLowerCase() === session.address.toLowerCase();
+            const transfers = data.transfers.filter(
+              (record) => same(record.sender) || same(record.recipient),
             );
-          });
-        const data = snapshot.value;
-        const same = (value: unknown) =>
-          typeof value === 'string' && value.toLowerCase() === session.address.toLowerCase();
-        const transfers = data.transfers.filter(
-          (record) => same(record.sender) || same(record.recipient),
+            const receivedProducts = new Set(transfers.map((record) => record.productBatchId));
+            const scoped =
+              session.role === CompanyRole.SYSTEM_ADMIN
+                ? data
+                : {
+                    ingredientBatches: data.ingredientBatches.filter((record) =>
+                      same(record.supplier),
+                    ),
+                    productBatches: data.productBatches.filter(
+                      (record) =>
+                        same(record.manufacturer) ||
+                        ((session.role === CompanyRole.DISTRIBUTOR ||
+                          session.role === CompanyRole.RETAILER) &&
+                          receivedProducts.has(record.batchId)),
+                    ),
+                    transfers,
+                    evidenceRequests: data.evidenceRequests.filter(
+                      (record) => same(record.requester) || same(record.supplier),
+                    ),
+                  };
+            return {
+              ...(this.stakeholderDirectory
+                ? await enrichOperationalData(scoped, this.stakeholderDirectory)
+                : scoped),
+              actorWallet: session.address,
+            };
+          },
+          force,
         );
-        const receivedProducts = new Set(transfers.map((record) => record.productBatchId));
-        const scoped =
-          session.role === CompanyRole.SYSTEM_ADMIN
-            ? data
-            : {
-                ingredientBatches: data.ingredientBatches.filter((record) => same(record.supplier)),
-                productBatches: data.productBatches.filter(
-                  (record) =>
-                    same(record.manufacturer) ||
-                    ((session.role === CompanyRole.DISTRIBUTOR ||
-                      session.role === CompanyRole.RETAILER) &&
-                      receivedProducts.has(record.batchId)),
-                ),
-                transfers,
-                evidenceRequests: data.evidenceRequests.filter(
-                  (record) => same(record.requester) || same(record.supplier),
-                ),
-              };
-        return {
-          ...(this.stakeholderDirectory
-            ? await enrichOperationalData(scoped, this.stakeholderDirectory)
-            : scoped),
-          actorWallet: session.address,
-        };
+        return view.value;
       }, false);
       response.setHeader('Server-Timing', timed.header);
       response.json(timed.result);

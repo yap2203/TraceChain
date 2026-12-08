@@ -1,4 +1,4 @@
-import { credentialIdByHash } from '../blockchain/credential-id-cache.js';
+import { credentialIdByHash, knownCredentialId } from '../blockchain/credential-id-cache.js';
 import { CredentialStatusCode } from '@tracechain/shared';
 import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rpc-provider.js';
 import { queryContractEvents, syncContractEvents } from '../blockchain/contract-events.js';
@@ -269,15 +269,18 @@ export class EthersProductionFlowGateway implements ProductionFlowGateway {
 
   async getAccess(wallet: string, companyCredentialHash: string, role: number, permission: string) {
     const expectedHash = `0x${companyCredentialHash.replace(/^0x/, '')}`;
-    // Independent reads run together; status and permission are always read live.
-    const [stakeholder, credentialId] = await Promise.all([
-      this.stakeholders.getStakeholder(wallet),
-      credentialIdByHash(this.credentials, expectedHash),
-    ]);
-    const [credentialStatus, permitted] = await Promise.all([
+    // Independent reads run together; status and permission are always read live. A credential id is
+    // write-once, so once known its status joins the same round instead of waiting for the lookup.
+    const knownId = knownCredentialId(this.credentials, expectedHash);
+    const statusOf = (credentialId: string) =>
       /^0x0{64}$/i.test(credentialId)
         ? Promise.resolve(CredentialStatusCode.NONE)
-        : this.credentials.effectiveStatus(credentialId).then(Number),
+        : this.credentials.effectiveStatus(credentialId).then(Number);
+    const [stakeholder, credentialStatus, permitted] = await Promise.all([
+      this.stakeholders.getStakeholder(wallet),
+      knownId
+        ? statusOf(knownId)
+        : credentialIdByHash(this.credentials, expectedHash).then(statusOf),
       this.stakeholders.hasPermission(wallet, id(permission)),
     ]);
     return (

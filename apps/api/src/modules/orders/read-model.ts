@@ -314,7 +314,12 @@ export class ReadModelGateway implements OrdersGateway {
    */
   async display<T>(build: () => Promise<T>, refresh: boolean | 'sync' = false): Promise<T> {
     try {
-      await this.sync(refresh !== false);
+      // A plain page read never waits on the 5 s event catch-up once an earlier one succeeded: the sync runs
+      // behind it, and results the new events touch are dropped when it lands. Forced reads still wait.
+      const hadSync = this.synced !== undefined && !this.synced.promise;
+      const catchUp = this.sync(refresh !== false);
+      if (refresh === false && hadSync) void catchUp.catch(() => undefined);
+      else await catchUp;
     } catch {
       return build(); // cannot confirm the cache is current, so read the live chain
     }
