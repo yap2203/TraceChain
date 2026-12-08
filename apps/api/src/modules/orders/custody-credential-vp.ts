@@ -847,6 +847,33 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
     return null;
   }
 
+  /**
+   * Ingredient fields the supplier's batch credential has no value for, for requesters who ask
+   * from the catalogue (no custody resource). Same role gate as a VP request; nothing else is read.
+   */
+  async availableIngredientClaims(sessionId: string | undefined, rawInput: unknown) {
+    const input = z
+      .object({
+        batchId: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
+        holderWallet: z.string().trim().min(1).max(64),
+      })
+      .parse(rawInput);
+    const session = await this.requireActorSession(sessionId);
+    const holderWallet = getAddress(input.holderWallet);
+    const role = normalizeActorRole(session.role);
+    if (same(getAddress(session.address), holderWallet) || !role || role === 'SYSTEM_ADMIN')
+      throw new CustodyCredentialVpError(
+        'PERMISSION_DENIED',
+        'Your role is not permitted to request ingredient evidence.',
+        403,
+      );
+    return {
+      unavailable:
+        (await this.unavailableRequestClaims('INGREDIENT_BATCH', holderWallet, input.batchId)) ??
+        [],
+    };
+  }
+
   async availableRequestClaims(sessionId: string | undefined, rawInput: unknown) {
     const input = availableRequestClaimsSchema.parse(rawInput);
     const session = await this.requireActorSession(sessionId);

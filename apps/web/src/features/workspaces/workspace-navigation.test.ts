@@ -60,10 +60,6 @@ it('names the actual counterparties while preserving existing destination IDs', 
     ['shipments', 'Ingredients to Manufacturers'],
     ['product-shipments', 'Products to Retailers'],
   ]);
-  expect(workspaceSection('retailer', 'shipments')?.pages).toEqual([
-    ['shipments', 'Products arriving'],
-    ['history', 'Products received'],
-  ]);
 });
 
 it('replaces Manufacturer Browse navigation and keeps old evidence links usable', async () => {

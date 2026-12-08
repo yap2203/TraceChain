@@ -29,6 +29,7 @@ export function ProductDeliveryPanel({
   onChanged,
   reconcile,
   embedded = false,
+  hideShipmentLink = false,
   hideCredentialPanel = false,
 }: {
   data: OrdersState;
@@ -37,6 +38,8 @@ export function ProductDeliveryPanel({
   onChanged: () => Promise<void>;
   reconcile?: (ready: (order: OrderRecord) => boolean, signal: AbortSignal) => Promise<boolean>;
   embedded?: boolean;
+  /** The page already offers a "View shipment & receipt" button. */
+  hideShipmentLink?: boolean;
   /** Set where the surrounding page already shows this order's credential panel. */
   hideCredentialPanel?: boolean;
   credentialReady?: boolean;
@@ -360,7 +363,7 @@ export function ProductDeliveryPanel({
           </div>
         </div>
       )}
-      {stage >= 4 && stage <= 5 && (
+      {stage >= 4 && stage <= 5 && !hideShipmentLink && (
         <a
           className={linkButton}
           href={

@@ -3311,3 +3311,15 @@ recovery and shared-directory multi-process safety remain unverified.
 
 - After a confirmed transaction whose list has not caught up (location, order request, shipment/handoff, permissions), the app now says the action is confirmed and records are still updating, instead of an error-style "do not register/submit again" text. The profile location case uses the shared `TransactionSyncBanner` with a "Check for updates" button.
 - Company registration: the existing Business address now has a checked-by-default option "Use this address for pickups and deliveries". It sends the signed business address as the manifest's initial location (name "Head office"), which Profile pre-fills when adding the first location. Locations can still be added or changed in Profile.
+
+## Navigation, custody inventory and product evidence fixes
+- The Retailer "Received products" page and its Overview card were removed.
+- Sidebar entries, tabs and in-page headings now share one name through `workspacePageTitle` (Shipments, Orders, Stock at distributors, Send to custody, Applications, Audit reports, Activity log, My products).
+- Custody inventory (Supplier and Distributor) was empty because the API response did not include `actor`, which the page uses to keep only the company's own positions. It is now returned.
+- Evidence Exchange (Manufacturer and Retailer) has a "Product evidence" filter next to Company identity and Ingredient evidence.
+- Retailer product detail lists the product's ingredients in a paginated table with a per-ingredient "Request evidence" action; the "Ingredient links" claim was removed from the product credential request dialog. Browse now reads each product's ingredient links (with supplier names).
+- Distributor product delivery review: "Next action" uses the shared card style, and attachments below are status-only until dispatch, where the Company Role VC toggle lives.
+- Not verified in the browser.
+
+- Evidence Exchange filters (All / Company / Ingredient / Product) now share one search and status filter and cache their last records per wallet session, so switching no longer reloads. Retailers create ingredient evidence requests only from Browse products → product details (per-ingredient "Request evidence"); the inline "New evidence request" composer was removed from Ingredient evidence.
+- Ingredient evidence request (Browse products → product → ingredient) now uses the same "Request details" dialog design (`ClaimToggleGrid`) and only offers fields the Supplier's ingredient credential contains (`GET /credential-vp/available-ingredient-claims`, same role gate as a VP request; fails open to the Supplier's own response limits).

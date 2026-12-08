@@ -438,10 +438,7 @@ export function CreateProductBatch({
       await refreshStock(submitted.request.productionLocation ?? '');
       // The product page shows the credential and image state, with the retry actions.
       if (credentialStatus !== 'REGISTERED')
-        notify(
-          'Product created. Finish registering its credential from the product page.',
-          'info',
-        );
+        notify('Product created. Finish registering its credential from the product page.', 'info');
       if (imageFailed) notify('Product created. Add the image from the product page.', 'info');
       onViewProduct(result.batchId);
     } finally {

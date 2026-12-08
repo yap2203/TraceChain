@@ -1,16 +1,15 @@
 import { useListState, useRecordId } from '../../components/ui/ListNavigation';
-import { PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
+import { PaginatedTable, PaginationBar, usePagination } from '../../components/ui/PaginatedTable';
 import { ListToolbar } from '../workspaces/shared/ui/ListPage';
 import { InventorySkeleton } from '../workspaces/shared/ui/InventoryControls';
 import '../workspaces/supplier/batches/ingredients.css';
 import { CustodyIngredientList } from './CustodyIngredientList';
-import { CredentialPanelWithModal } from './CredentialPanelWithModal';
+import { CredentialPanelWithModal, ClaimToggleGrid } from './CredentialPanelWithModal';
 import { OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
 import {
   CURRENT_INGREDIENT_REQUEST_CLAIMS as INGREDIENT_REQUEST_CLAIMS,
   type IngredientRequestPolicy,
 } from '@tracechain/shared';
-import { IngredientRequestPolicyFields } from '../production-flow/IngredientRequestPolicyFields';
 import { formatLocationLabel } from './location-format';
 import { PackageSearch, Search, ShieldCheck } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
@@ -34,7 +33,11 @@ import {
 } from '../workspaces/shared/ui';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { hasPresentationValue } from '../workspaces/shared/operational-format';
-import type { CredentialPanelData, OrderRecord } from './orders.api';
+import {
+  getUnavailableIngredientClaims,
+  type CredentialPanelData,
+  type OrderRecord,
+} from './orders.api';
 
 export interface QuantityRequestInput {
   deadline: string;
@@ -69,6 +72,8 @@ export interface CataloguePresentation {
 }
 
 type CatalogueView = 'list' | 'grid';
+const claimIds: string[] = INGREDIENT_REQUEST_CLAIMS.map(([id]) => id);
+
 const CATALOGUE_VIEW_STORAGE_KEY = 'tracechain:catalogue-view';
 
 function readCatalogueView(): CatalogueView {
@@ -632,19 +637,53 @@ function CatalogueDetail({
   const [quantity, setQuantity] = useState('');
   const [deadline, setDeadline] = useState('');
   const [note, setNote] = useState('');
-  const [policy, setPolicy] = useState<IngredientRequestPolicy>({
-    policyVersion: 2,
-    template: 'custom',
+  const policy: IngredientRequestPolicy = { policyVersion: 2, template: 'custom' };
+  const [evidenceReason, setEvidenceReason] = useState(
+    'Verify ingredient batch provenance and compliance claims.',
+  );
+  const [evidenceDeadline, setEvidenceDeadline] = useState(() => {
+    const date = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+    return date.toISOString().slice(0, 16);
   });
-  const [evidenceReason, setEvidenceReason] = useState('');
-  const [evidenceDeadline, setEvidenceDeadline] = useState('');
   const [evidenceBatch, setEvidenceBatch] = useState(
     Number(item.kind) === 1 ? item.batches[0] : '',
   );
+  const ingredientLinks: OrderRecord[] =
+    Number(item.kind) === 2
+      ? (item.batchDetails ?? []).flatMap((entry: OrderRecord) => entry.ingredientLinks ?? [])
+      : [];
   const [claims, setClaims] = useState<Record<string, string>>({
     countryOfOrigin: 'optional',
     expiryDate: 'required',
   });
+  const [unavailableClaims, setUnavailableClaims] = useState<string[]>([]);
+  const evidenceHolder =
+    Number(item.kind) === 2
+      ? ingredientLinks.find((link) => link.batchId === evidenceBatch)?.supplier
+      : item.seller;
+  useEffect(() => {
+    setUnavailableClaims([]);
+    if (mode !== 'evidence' || !evidenceBatch || !evidenceHolder) return;
+    let active = true;
+    void getUnavailableIngredientClaims(evidenceBatch, evidenceHolder)
+      .then((missing) => {
+        if (!active) return;
+        setUnavailableClaims(missing);
+        setClaims((current) =>
+          Object.fromEntries(
+            Object.entries(current).map(([id, value]) => [
+              id,
+              missing.includes(id) ? 'not-requested' : value,
+            ]),
+          ),
+        );
+      })
+      .catch(() => undefined); // The Supplier's own response still limits what is shared.
+    return () => {
+      active = false;
+    };
+  }, [mode, evidenceBatch, evidenceHolder]);
   const [receiving, setReceiving] = useState('');
   const [attachCompanyVc, setAttachCompanyVc] = useState(false);
   const [companyCredentialId, setCompanyCredentialId] = useState<string | null>(null);
@@ -925,6 +964,52 @@ function CatalogueDetail({
             />
           )}
         </section>
+        {ingredientLinks.length > 0 && (
+          <section className="catalogue-dialog-section" aria-label="Ingredients in this product">
+            <div className="catalogue-dialog-section__heading">
+              <h3>Ingredients in this product</h3>
+            </div>
+            <div className="evidence-table-card">
+              <PaginatedTable resetKey={item.itemId}>
+                <table className="evidence-table" aria-label="Ingredients in this product">
+                  <thead>
+                    <tr>
+                      <th scope="col">Ingredient</th>
+                      <th scope="col">Batch</th>
+                      <th scope="col">Supplier</th>
+                      <th scope="col">Quantity used</th>
+                      <th scope="col">
+                        <span className="sr-only">Action</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ingredientLinks.map((link) => (
+                      <tr key={String(link.batchId)}>
+                        <td>{link.name ?? 'Ingredient name unavailable'}</td>
+                        <td>{link.batchReference ?? short(link.batchId)}</td>
+                        <td>{link.supplierName ?? short(link.supplier)}</td>
+                        <td>{`${link.quantity}${link.unit ? ` ${link.unit}` : ''}`}</td>
+                        <td>
+                          <Btn
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setEvidenceBatch(link.batchId);
+                              onMode('evidence');
+                            }}
+                          >
+                            Request evidence
+                          </Btn>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </PaginatedTable>
+            </div>
+          </section>
+        )}
         {
           <div className="catalogue-detail__actions action-row">
             {!custodyOnly && Number(item.kind) !== 2 && (
@@ -939,112 +1024,27 @@ function CatalogueDetail({
         }
         {mode === 'evidence' && (
           <Modal
-            title={`Request evidence or information — ${item.name}`}
+            title={
+              Number(item.kind) === 2
+                ? 'Request details · Ingredient Batch Credential'
+                : `Request evidence or information · ${item.name}`
+            }
             onClose={() => onMode('details')}
-            width={760}
-          >
-            <form
-              className="catalogue-request-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (
-                  evidenceReason.trim() &&
-                  evidenceDeadline &&
-                  evidenceBatch &&
-                  requestedClaims.length
-                )
-                  void onEvidenceRequest(item, {
-                    batchId: evidenceBatch,
-                    claims: requestedClaims,
-                    policy,
-                    deadline: evidenceDeadline,
-                    reason: evidenceReason,
-                    requiredClaims: requestedClaims.filter((claim) => claims[claim] === 'required'),
-                  });
-              }}
-            >
-              <div className="catalogue-dialog-alert catalogue-dialog-alert--info">
-                <Alert
-                  type="info"
-                  message="Evidence remains confidential until the existing Supplier consent and verification workflow authorizes disclosure."
-                />
-              </div>
-              {Number(item.kind) === 2 && (
-                <SelectField
-                  label="Ingredient in this product"
-                  value={evidenceBatch}
-                  onChange={setEvidenceBatch}
-                  required
-                  options={[
-                    { value: '', label: 'Select ingredient' },
-                    ...(
-                      item.batchDetails?.flatMap(
-                        (entry: OrderRecord) => entry.ingredientLinks ?? [],
-                      ) ?? []
-                    ).map((link: OrderRecord) => ({
-                      value: link.batchId,
-                      label: link.batchReference || short(link.batchId),
-                    })),
-                  ]}
-                />
-              )}
-              <Input
-                label="Reason for requesting information"
-                value={evidenceReason}
-                onChange={setEvidenceReason}
-                maxLength={500}
-                required
-              />
-              <Input
-                label="Response deadline"
-                type="datetime-local"
-                value={evidenceDeadline}
-                onChange={setEvidenceDeadline}
-                required
-              />
-              <IngredientRequestPolicyFields
-                policy={policy}
-                onChange={setPolicy}
-                onRequirements={(required) =>
-                  setClaims((current) => ({
-                    ...current,
-                    ...Object.fromEntries(
-                      INGREDIENT_REQUEST_CLAIMS.map(([key]) => [
-                        key,
-                        required.includes(key) ? ('required' as const) : ('not-requested' as const),
-                      ]),
-                    ),
-                  }))
-                }
-              />
-              <div className="catalogue-claim-grid">
-                {INGREDIENT_REQUEST_CLAIMS.map(([claim, label]) => (
-                  <SelectField
-                    key={claim}
-                    label={`${label} disclosure`}
-                    value={claims[claim] ?? 'not-requested'}
-                    onChange={(value) => setClaims((current) => ({ ...current, [claim]: value }))}
-                    options={[
-                      { value: 'not-requested', label: 'Do not request' },
-                      { value: 'optional', label: 'Optional' },
-                      { value: 'required', label: 'Necessary' },
-                    ]}
-                  />
-                ))}
-              </div>
-              <div className="catalogue-detail__actions action-row">
-                <Btn
-                  type="button"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => onMode('details')}
-                >
+            width={720}
+            footer={
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'flex-end',
+                  gap: '0.5rem',
+                  width: '100%',
+                }}
+              >
+                <Btn variant="outline" disabled={busy} onClick={() => onMode('details')}>
                   Cancel
                 </Btn>
-                <Btn type="button" variant="outline" onClick={onOpenEvidence}>
-                  Open evidence responses
-                </Btn>
                 <Btn
+                  loading={busy}
                   disabled={
                     busy ||
                     !evidenceReason.trim() ||
@@ -1052,12 +1052,57 @@ function CatalogueDetail({
                     !evidenceBatch ||
                     !requestedClaims.length
                   }
-                  type="submit"
+                  onClick={() =>
+                    void onEvidenceRequest(item, {
+                      batchId: evidenceBatch,
+                      claims: requestedClaims,
+                      policy,
+                      deadline: evidenceDeadline,
+                      reason: evidenceReason,
+                      requiredClaims: requestedClaims,
+                    })
+                  }
                 >
-                  {busy ? 'Submitting…' : 'Send information request'}
+                  {busy ? 'Requesting…' : 'Send request'}
                 </Btn>
               </div>
-            </form>
+            }
+          >
+            <div style={{ display: 'grid', gap: '0.85rem' }}>
+              <Alert
+                type="info"
+                message="Wallet confirmation is required to send this request. Attaching a credential does not automatically share private fields."
+              />
+              <Input
+                label="Purpose"
+                value={evidenceReason}
+                onChange={setEvidenceReason}
+                maxLength={500}
+                required
+                hint="Explains to the credential holder why these claims are requested."
+              />
+              <Input
+                label="Request expiry"
+                type="datetime-local"
+                value={evidenceDeadline}
+                onChange={setEvidenceDeadline}
+                required
+              />
+              <ClaimToggleGrid
+                claims={INGREDIENT_REQUEST_CLAIMS.map(([id, label]) => ({ id, label }))}
+                selected={requestedClaims}
+                unavailable={unavailableClaims}
+                onToggle={(id) =>
+                  setClaims((current) => ({
+                    ...current,
+                    [id]:
+                      (current[id] ?? 'not-requested') === 'not-requested'
+                        ? 'required'
+                        : 'not-requested',
+                  }))
+                }
+              />
+            </div>
           </Modal>
         )}
         <TechnicalDetails

@@ -6,25 +6,15 @@ import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { useOperationalData } from '../../../blockchain/useOperationalData';
 import { CredentialPanelWithModal } from '../../../orders/CredentialPanelWithModal';
 import { getOrders, type OrdersState } from '../../../orders/orders.api';
-import {
-  Alert,
-  Badge,
-  Btn,
-  Card,
-  EmptyState,
-  StatusTimeline,
-  TechnicalDetails,
-} from '../../shared/ui';
+import { Alert, Badge, Card, EmptyState, StatusTimeline, TechnicalDetails } from '../../shared/ui';
 import { chainDate, shortChainId, transferStatuses } from '../../shared/operational-format';
 
 export function ReceiveProduct({
   shipmentId,
   onBack,
-  onViewHistory,
 }: {
   shipmentId?: string;
   onBack: () => void;
-  onViewHistory: (batch: string) => void;
 }) {
   const { data, error, loading } = useOperationalData();
   const [ordersData, setOrdersData] = useState<OrdersState | null>(null);
@@ -74,9 +64,6 @@ export function ReceiveProduct({
           <h2>Product Receipt</h2>
           <p>Review the transfer and continue to verified receipt confirmation.</p>
         </div>
-        <Btn variant="outline" onClick={() => onViewHistory(transfer.productBatchId)}>
-          Product history
-        </Btn>
       </header>
 
       <StatusTimeline

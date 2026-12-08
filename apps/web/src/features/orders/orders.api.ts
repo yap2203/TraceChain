@@ -89,8 +89,7 @@ async function request<T>(
   }
   const execute = async () => {
     if (method === 'GET') beginNavigationData(path, countScope);
-    const live =
-      /^\/(custody-offers|information-requests|credential-vp)(\/|\?|$)/.test(path);
+    const live = /^\/(custody-offers|information-requests|credential-vp)(\/|\?|$)/.test(path);
     const response = await timedFetch(
       base + '/api/orders' + (live ? refreshAfterWrite(countScope, path) : path),
       {
@@ -704,6 +703,14 @@ export async function getUnavailableVpClaims(input: {
   );
   return (await request<{ unavailable: string[] }>(`/credential-vp/available-claims?${params}`))
     .unavailable;
+}
+
+/** Ingredient fields the supplier's batch credential has no value for (catalogue requests). */
+export async function getUnavailableIngredientClaims(batchId: string, holderWallet: string) {
+  const params = new URLSearchParams({ batchId, holderWallet });
+  return (
+    await request<{ unavailable: string[] }>(`/credential-vp/available-ingredient-claims?${params}`)
+  ).unavailable;
 }
 
 export async function requestCustodyCredentialVp(

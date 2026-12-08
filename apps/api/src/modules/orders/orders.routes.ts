@@ -539,6 +539,12 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     '/credential-vp/available-claims',
     action((service, session, request) => service.availableCustodyVpClaims(session, request.query)),
   );
+  router.get(
+    '/credential-vp/available-ingredient-claims',
+    action((service, session, request) =>
+      service.availableIngredientClaims(session, request.query),
+    ),
+  );
   router.post(
     '/credential-vp/request',
     action((service, session, request) =>

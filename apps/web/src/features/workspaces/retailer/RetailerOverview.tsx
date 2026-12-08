@@ -1,4 +1,4 @@
-import { CheckCircle, FileSearch, Package, ShoppingCart } from 'lucide-react';
+import { FileSearch, Package, ShoppingCart } from 'lucide-react';
 import { requestStatus } from '@tracechain/shared';
 
 import { useOperationalData } from '../../blockchain/useOperationalData';
@@ -28,7 +28,6 @@ export function RetailerOverview({ onNav }: { onNav: (tab: string) => void }) {
   const arriving = transfers.filter(
     (transfer) => transfer.direction === 'incoming' && transfer.status === 1,
   );
-  const received = transfers.filter((transfer) => transfer.status === 2);
   const evidence = ingredientEvidenceTasks(
     operational.data.evidenceRequests,
     'requester',
@@ -87,13 +86,6 @@ export function RetailerOverview({ onNav }: { onNav: (tab: string) => void }) {
           value: evidence.length,
           icon: <FileSearch size={21} />,
           onClick: () => onNav('requests'),
-        },
-        {
-          label: 'Products received',
-          loading: operational.loading,
-          value: received.length,
-          icon: <CheckCircle size={21} />,
-          onClick: () => onNav('history'),
         },
       ]}
       tasks={[

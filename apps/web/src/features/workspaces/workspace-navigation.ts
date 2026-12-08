@@ -62,11 +62,11 @@ export const workspaceNavigation = {
   distributor: [
     ['overview', 'Overview', LayoutDashboard],
     ['intake', 'Custody offers', Inbox],
-    ['arrivals', 'Warehouse arrivals', Truck],
+    ['arrivals', 'Arriving at warehouses', Truck],
     ['shipments', 'Ingredients to Manufacturers', Truck],
     ['product-shipments', 'Products to Retailers', Truck],
-    ['inventory', 'Ingredient stock', Warehouse],
-    ['product-inventory', 'Product stock', Warehouse],
+    ['inventory', 'Ingredients', Warehouse],
+    ['product-inventory', 'Products', Warehouse],
     ['requests', 'Evidence Exchange', Inbox],
     ['sent-requests', 'Evidence Exchange', Send],
     ['mycredential', 'Company identity', BadgeCheck],
@@ -78,7 +78,6 @@ export const workspaceNavigation = {
     ['browse', 'Browse products', Package],
     ['orders', 'Product requests to Manufacturers', ClipboardList],
     ['shipments', 'Products arriving', Truck],
-    ['history', 'Received products', History],
     ['requests', 'Evidence Exchange', Inbox],
     ['sent-requests', 'Evidence Exchange', Send],
     ['mycredential', 'Company identity', BadgeCheck],
@@ -155,17 +154,16 @@ const workspaceSections: Partial<Record<WorkspaceRole, readonly WorkspaceSection
       ],
     },
   ],
-  retailer: [
-    evidenceSection,
-    {
-      label: 'Deliveries',
-      pages: [
-        ['shipments', 'Products arriving'],
-        ['history', 'Products received'],
-      ],
-    },
-  ],
+  retailer: [evidenceSection],
 };
+/** The one name a page has in the sidebar, its tabs and its own heading. */
+export function workspacePageTitle(role: WorkspaceRole, page: string) {
+  return (
+    workspaceSection(role, page)?.pages.find(([id]) => id === page)?.[1] ??
+    workspaceNavigation[role].find(([id]) => id === page)?.[1] ??
+    page
+  );
+}
 export function workspaceSection(role: WorkspaceRole, page: string) {
   return workspaceSections[role]?.find((section) => section.pages.some(([id]) => id === page));
 }
@@ -201,7 +199,6 @@ export function workspaceNavigationGroups(role: WorkspaceRole) {
               'arrivals',
               'shipments',
               'product-shipments',
-              'history',
               'inventory',
               'product-inventory',
               'transfers',

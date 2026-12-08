@@ -388,6 +388,18 @@ export function DistributorProductDeliveryReview({
   // Contract stages: 2 asked, 3 accepted, 4 in transit, 5 received, 6 cancelled.
   const at = (current: boolean, complete: boolean) =>
     complete ? ('complete' as const) : current ? ('current' as const) : ('pending' as const);
+  // Until dispatch, the Distributor attaches its own Company Role VC in the dispatch step.
+  const canAttachOwn =
+    stage === 3 &&
+    !!order.credentialPanel?.items.some(
+      (entry: CredentialPanelItem) =>
+        entry.credentialKind === 'COMPANY_ROLE' &&
+        same(entry.holderWallet, data.actor) &&
+        !!entry.attachTarget &&
+        (!entry.attached ||
+          entry.attachmentStatus === 'REVOKED' ||
+          entry.attachmentStatus === 'EXPIRED'),
+    );
   const status =
     {
       2: 'Awaiting your acceptance',
@@ -525,7 +537,12 @@ export function DistributorProductDeliveryReview({
           <h3 id="delivery-action-title">
             <PackageCheck size={20} aria-hidden="true" /> Next action
           </h3>
-          <p className="distributor-delivery-review__next">{nextAction}</p>
+          <div className="workspace-custody-detail__next-copy workspace-custody-detail__next-copy--card">
+            <span aria-hidden="true">
+              {stage === 3 ? <PackageCheck size={20} /> : <Clock3 size={20} />}
+            </span>
+            <p>{nextAction}</p>
+          </div>
           {children}
         </section>
       </div>
@@ -538,6 +555,7 @@ export function DistributorProductDeliveryReview({
         actorRole="DISTRIBUTOR"
         panel={order.credentialPanel}
         fallbackCredentials={order.companyCredentials}
+        statusOnly={canAttachOwn}
         onChanged={onChanged}
         title="Shared product details"
         description="Request and verify specific product credential fields from the Manufacturer. Attachment alone does not disclose private claims."

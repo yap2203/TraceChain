@@ -199,6 +199,8 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
       if (generation === active.current) locked.current = false;
     }
   };
+  // A registered, valid credential needs no card; it only appears when there is something to do.
+  if (detail?.status === 'REGISTERED' && detail.valid && !detail.expired) return null;
   return (
     <Card aria-label="Product credential" className="grid gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">

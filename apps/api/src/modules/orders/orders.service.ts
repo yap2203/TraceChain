@@ -1560,6 +1560,9 @@ export class OrdersService {
   async availableCustodyVpClaims(sessionId: string | undefined, input: unknown) {
     return this.requireCustodyCredentialVp().availableRequestClaims(sessionId, input);
   }
+  async availableIngredientClaims(sessionId: string | undefined, input: unknown) {
+    return this.requireCustodyCredentialVp().availableIngredientClaims(sessionId, input);
+  }
   async requestCustodyCredentialVp(
     sessionId: string | undefined,
     input: Parameters<CustodyCredentialVpService['createRequest']>[1],
@@ -3165,6 +3168,7 @@ export class OrdersService {
     const name = (wallet: string) =>
       identities.find((i) => same(i.walletAddress, wallet))?.companyName;
     return {
+      actor,
       role: session.role,
       chainId: this.gateway.chainId,
       ordersAddress: this.gateway.address,
@@ -3184,6 +3188,7 @@ export class OrdersService {
           ...p,
           distributorName: name(p.distributor),
         })),
+        productStock: logistics.productStock.map((p) => ({ ...p, distributorName: name(actor) })),
       },
     };
   }
@@ -3421,8 +3426,30 @@ export class OrdersService {
                     : Promise.resolve(undefined),
                   this.gateway.read('products', 'productionRecordedAt', [batchId]),
                   this.gateway.read('products', 'productionLocation', [batchId]),
-                  !shipmentOnly && !skipOrdersAndShipments
-                    ? this.gateway.read('products', 'getIngredientLinks', [batchId])
+                  // Browse shows each product's ingredients so a Retailer can ask for their evidence.
+                  !shipmentOnly && (!skipOrdersAndShipments || browseOnly)
+                    ? this.gateway
+                        .read('products', 'getIngredientLinks', [batchId])
+                        .then((links: ChainRecord[]) =>
+                          Promise.all(
+                            links.map(async (link) => {
+                              const source = await this.catalogueBatch(1, link.batchId);
+                              const summary = await this.discoverBatch(
+                                1,
+                                link.batchId,
+                                source,
+                              ).catch(() => undefined);
+                              return {
+                                batchId: link.batchId,
+                                quantity: link.quantity,
+                                supplier: source.supplier,
+                                name: summary?.name,
+                                batchReference: summary?.batchReference,
+                                unit: summary?.unit ?? this.batchUnit(source.unit),
+                              };
+                            }),
+                          ),
+                        )
                     : Promise.resolve(undefined),
                 ])
               : [undefined, undefined, undefined, undefined];
@@ -3988,6 +4015,11 @@ export class OrdersService {
     const wallets = [
       ...new Set([
         ...catalogue.map((item) => item.seller),
+        ...catalogue.flatMap((item) =>
+          (item.batchDetails ?? []).flatMap((detail: ChainRecord) =>
+            (detail.ingredientLinks ?? []).map((link: ChainRecord) => link.supplier),
+          ),
+        ),
         ...orders.flatMap((order) => [
           order.buyer,
           order.seller,
@@ -4834,6 +4866,17 @@ export class OrdersService {
               ...(fallbackCredentialPanel ?? {}),
               sellerName: name(item.seller),
               sellerRole: role(item.seller),
+              batchDetails: (item.batchDetails ?? []).map((detail: ChainRecord) =>
+                detail.ingredientLinks
+                  ? {
+                      ...detail,
+                      ingredientLinks: detail.ingredientLinks.map((link: ChainRecord) => ({
+                        ...link,
+                        supplierName: name(link.supplier),
+                      })),
+                    }
+                  : detail,
+              ),
               sellerLogoPath: logoWallets.has(item.seller.toLowerCase())
                 ? `/branding/${getAddress(item.seller)}/logo`
                 : undefined,

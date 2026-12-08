@@ -32,7 +32,6 @@ const paths: Record<WorkspaceRole, Record<string, string>> = {
   },
   retailer: {
     receive: 'incoming-products',
-    history: 'received-products',
     requests: 'information-requests',
     'sent-requests': 'information-requests/sent',
     evidence: 'information-requests',

@@ -60,7 +60,7 @@ import {
 import { workspacePath } from '../workspaces/workspace-paths';
 import { OrderDetailLayout, OrderDetailRegion } from './OrderDetailLayout';
 import { orderSellerWording } from './order-wording';
-import type { WorkspaceRole } from '../workspaces/workspace-navigation';
+import { workspacePageTitle, type WorkspaceRole } from '../workspaces/workspace-navigation';
 import { getEvidenceDetails, prepareEvidenceRequest } from '../production-flow/production-flow.api';
 import { CatalogueBrowser, CatalogueSkeleton } from './CatalogueBrowser';
 import { SupplierStockSummary } from './SupplierStockSummary';
@@ -545,7 +545,12 @@ export function OrdersPage({
         !evidenceOnly &&
         (mode === 'manage' || (role === 'supplier' && tab === 'orders')) ? (
           <ListPageHeader
-            title="Orders"
+            title={workspacePageTitle(
+              role,
+              role === 'manufacturer' && fixedDirection === 'received'
+                ? 'product-orders'
+                : 'orders',
+            )}
             icon={<ClipboardList size={30} />}
             subtitle={
               role === 'supplier'
@@ -1004,6 +1009,7 @@ export function OrdersPage({
                       }
                       embedded
                       hideCredentialPanel
+                      hideShipmentLink={buyerOrderDetail && !!orderShipment}
                       key={`product-delivery:${order.orderId}`}
                       data={data}
                       order={order}

@@ -55,7 +55,7 @@ import {
   StatusTimeline,
   TechnicalDetails,
 } from '../workspaces/shared/ui';
-import type { WorkspaceRole } from '../workspaces/workspace-navigation';
+import { workspacePageTitle, type WorkspaceRole } from '../workspaces/workspace-navigation';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { ShipmentWorkflowDetail } from './ShipmentWorkflowDetail';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
@@ -782,7 +782,14 @@ export function ShipmentsWorkspace({
     !reviewDeliveryOrderId;
   const pageHeader = listLanding ? (
     <ListPageHeader
-      title="Shipments"
+      title={workspacePageTitle(
+        role,
+        section === 'intake'
+          ? 'arrivals'
+          : kind === 'product' && role !== 'retailer'
+            ? 'product-shipments'
+            : 'shipments',
+      )}
       subtitle="Track incoming and outgoing shipments."
       icon={<Truck size={30} />}
       status={

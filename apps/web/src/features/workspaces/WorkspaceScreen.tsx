@@ -30,8 +30,6 @@ import {
   RetailerOverview,
   ReceiveProductList,
   ReceiveProduct,
-  QRVerification,
-  ProductHistory,
   RetailerEvidenceRequests,
   RetailerCredential,
 } from './retailer';
@@ -111,11 +109,7 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
             initialBatchId={params.get('batchId') ?? undefined}
           />
         ) : role === 'retailer' ? (
-          <RetailerEvidenceRequests
-            embedded
-            initialProductBatchId={params.get('productBatchId') ?? undefined}
-            initialIngredientBatchId={params.get('batchId') ?? undefined}
-          />
+          <RetailerEvidenceRequests embedded />
         ) : undefined}
       </InformationRequestsWorkspace>
     );
@@ -268,17 +262,7 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
     if (tab === 'overview') return <RetailerOverview onNav={nav} />;
     if (tab === 'receive') {
       if (subView === 'receive-detail')
-        return (
-          <ReceiveProduct
-            shipmentId={activeId}
-            onBack={backToList}
-            onViewHistory={(batch) =>
-              navigate(
-                `${workspacePath('retailer', 'history')}?view=history-detail&id=${encodeURIComponent(batch)}`,
-              )
-            }
-          />
-        );
+        return <ReceiveProduct shipmentId={activeId} onBack={backToList} />;
       if (subView === 'scan-receipt')
         return <ScanReceiptFlow role="retailer" onDone={() => setSearchParams({})} />;
       if (subView === 'qr-gate')
@@ -294,15 +278,6 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
           onSelect={(id) => goTo('receive-detail', id)}
           onAccept={(_id, transferRef) => goTo('qr-gate', transferRef)}
           onScanReceipt={() => goTo('scan-receipt')}
-        />
-      );
-    }
-    if (tab === 'history') {
-      if (subView === 'history-detail')
-        return <QRVerification initialBatch={activeId} onBack={backToList} />;
-      return (
-        <ProductHistory
-          onView={(batch) => goTo('history-detail', batch)}
         />
       );
     }

@@ -315,7 +315,9 @@
     max-width: 90ch;
   }
   .workspace-start {
-    @apply grid grid-cols-3 gap-[16px] mb-[28px];
+    @apply gap-[16px] mb-[28px];
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   }
   .workspace-metrics {
     @apply grid grid-cols-4 gap-[16px];
@@ -1397,9 +1399,6 @@
   .company-branding__actions {
     @apply flex flex-wrap items-center gap-[10px] mt-[12px];
   }
-  .catalogue-claim-grid {
-    @apply grid grid-cols-2 gap-[12px];
-  }
   .catalogue-skeleton {
     @apply min-h-[380px];
     background: linear-gradient(
@@ -2406,8 +2405,7 @@
     }
     .catalogue-grid,
     .catalogue-toolbar,
-    .requests-toolbar,
-    .catalogue-claim-grid {
+    .requests-toolbar {
       grid-template-columns: minmax(0, 1fr);
     }
     .catalogue-dialog-hero {
@@ -3907,7 +3905,7 @@
 
 .stakeholder-overview__metrics {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 12px;
 }
 

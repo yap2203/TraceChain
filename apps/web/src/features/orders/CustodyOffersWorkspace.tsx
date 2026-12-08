@@ -1071,7 +1071,7 @@ export function CustodyOffersWorkspace({
         </header>
       ) : (
         <ListPageHeader
-          title="Custody offers"
+          title={receiver ? 'Custody offers' : 'Send to custody'}
           icon={<Inbox size={30} />}
           status={
             <ReadModelStatus

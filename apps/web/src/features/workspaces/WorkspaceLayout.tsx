@@ -26,18 +26,6 @@ import {
 } from '../../components/ui/ListNavigation';
 import { chainConfig } from '../../config/network';
 
-const sidebarLabels: Record<string, string> = {
-  'Ingredient requests to Suppliers': 'Ingredient requests',
-  'Product requests from Retailers': 'Product requests',
-  'Stock at distributors': 'Distributor stock',
-  'Arriving at warehouses': 'Incoming stock',
-  'Ingredients to Manufacturers': 'Ingredient deliveries',
-  'Products to Retailers': 'Product deliveries',
-  'Ingredients arriving': 'Incoming ingredients',
-  'Products leaving': 'Outgoing products',
-  'Products arriving': 'Incoming products',
-};
-
 function WorkspaceNavigationItem({
   label,
   Icon,
@@ -107,8 +95,7 @@ function WorkspaceNavigationItem({
       </div>
       {expandable && (
         <ul className="workspace-nav-children" id={childrenId} hidden={!expanded}>
-          {pages.map(([id, fullLabel]) => {
-            const childLabel = sidebarLabels[fullLabel] ?? fullLabel;
+          {pages.map(([id, childLabel]) => {
             return (
               <li key={id}>
                 <Link

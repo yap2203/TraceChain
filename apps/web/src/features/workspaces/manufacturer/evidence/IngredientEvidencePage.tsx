@@ -10,10 +10,11 @@ import {
 } from '@tracechain/shared';
 import { IngredientRequestPolicyFields } from '../../../production-flow/IngredientRequestPolicyFields';
 import { EvidenceClaimSelector } from '../../../production-flow/EvidenceClaimSelector';
+import { authRequestScope } from '../../../auth/auth-request-scope';
 import { reportError } from '../../../../components/ui/feedback';
 import { useContext, useEffect, useState } from 'react';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
-import { FileCheck, Search } from 'lucide-react';
+import { Inbox, Search } from 'lucide-react';
 import { PaginatedTable } from '../../../../components/ui/PaginatedTable';
 import {
   EvidenceDecision,
@@ -48,6 +49,14 @@ import { textError, futureDateError } from '../../../validation/form-validation'
 
 const selectableClaims = INGREDIENT_REQUEST_CLAIMS;
 
+// Switching Evidence Exchange filters remounts this list; keep the last records on screen while it
+// refreshes. Keyed by wallet session and view so nothing crosses accounts or requests.
+let lastLoaded:
+  | { key: string; ingredients: ProductionIngredient[]; requests: ProductionEvidenceRequest[] }
+  | undefined;
+const cacheKey = (hideComposer: boolean, requestId?: string) =>
+  `${authRequestScope()}:${hideComposer}:${requestId ?? ''}`;
+
 export function IngredientEvidence({
   onNav: _onNav,
   hideComposer = false,
@@ -59,9 +68,15 @@ export function IngredientEvidence({
   requestId?: string;
   initialBatchId?: string;
 }) {
-  const [ingredients, setIngredients] = useState<ProductionIngredient[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [requests, setRequests] = useState<ProductionEvidenceRequest[]>([]);
+  const cached = () =>
+    lastLoaded?.key === cacheKey(hideComposer, requestId) ? lastLoaded : undefined;
+  const [ingredients, setIngredients] = useState<ProductionIngredient[]>(
+    () => cached()?.ingredients ?? [],
+  );
+  const [loading, setLoading] = useState(() => !cached());
+  const [requests, setRequests] = useState<ProductionEvidenceRequest[]>(
+    () => cached()?.requests ?? [],
+  );
   const [batchId, setBatchId] = useState(initialBatchId ?? '');
   const [reason, setReason] = useState('Product ingredient traceability verification');
   const [dueAt, setDueAt] = useState('');
@@ -80,8 +95,12 @@ export function IngredientEvidence({
     'all',
   );
   const [ownSearch, setSearch] = useListState('IngredientEvidencePage.search', '');
+  const parentOwns = !!sibling?.parentToolbar;
   const statusFilter: EvidenceStatusFilter = sibling ? sibling.status : ownStatusFilter;
-  const search = (sibling ? sibling.search : ownSearch).trim().toLowerCase();
+  const searchText = sibling ? sibling.search : ownSearch;
+  const changeSearch = sibling?.setSearch ?? setSearch;
+  const changeStatus = sibling?.setStatus ?? setStatusFilter;
+  const search = searchText.trim().toLowerCase();
   const [details, setDetails] =
     useState<Pick<EvidenceDetails, 'batchId' | 'reason' | 'claims' | 'requiredClaims'>>();
   useEffect(() => {
@@ -120,12 +139,16 @@ export function IngredientEvidence({
       hideComposer ? Promise.resolve({ batches: [] }) : listProductionIngredients(),
       listEvidenceRequests(),
     ]);
+    const shown = requestId
+      ? requestResult.requests.filter((request) => request.requestId === requestId)
+      : requestResult.requests;
     setIngredients(ingredientResult.batches);
-    setRequests(
-      requestId
-        ? requestResult.requests.filter((request) => request.requestId === requestId)
-        : requestResult.requests,
-    );
+    setRequests(shown);
+    lastLoaded = {
+      key: cacheKey(hideComposer, requestId),
+      ingredients: ingredientResult.batches,
+      requests: shown,
+    };
   };
   useEffect(() => {
     void load()
@@ -276,7 +299,7 @@ export function IngredientEvidence({
     }
   };
 
-  if (loading && sibling) return null;
+  if (loading && parentOwns) return null;
   if (loading)
     return <LoadingIndicator page layout="table" label="Loading ingredient evidence requests…" />;
   const nameFor = (id?: string) => (id ? catalogueItem(catalogue.data, id) : undefined);
@@ -508,49 +531,51 @@ export function IngredientEvidence({
           </div>
         </section>
       )}
-      {!sibling && (
+      {!parentOwns && (
         <ListToolbar
           label="Ingredient evidence filters"
           search={
-            sibling ? undefined : (
+            parentOwns ? undefined : (
               <Input
-                label="Search ingredient evidence requests"
+                label="Search evidence requests"
                 type="search"
                 icon={<Search size={16} />}
-                placeholder="Search ingredient evidence…"
-                value={ownSearch}
-                onChange={setSearch}
+                placeholder="Search evidence requests…"
+                value={searchText}
+                onChange={changeSearch}
               />
             )
           }
           filters={
             <EvidenceStatusSelect
               value={statusFilter}
-              onChange={setStatusFilter}
+              onChange={changeStatus}
               actionCount={
                 requests.filter((request) => ingredientRequestGroup(request, 'sent') === 'action')
                   .length
               }
             />
           }
-          clear={statusFilter !== 'all' || !!ownSearch}
+          clear={statusFilter !== 'all' || !!searchText}
           onClear={() => {
-            setStatusFilter('all');
-            setSearch('');
+            changeStatus('all');
+            changeSearch('');
           }}
         />
       )}
-      {!sibling && <ListResultCount count={ordered.length} singular="request" plural="requests" />}
-      {(!error || requests.length > 0) && !(sibling && !requests.length) && (
+      {!parentOwns && (
+        <ListResultCount count={ordered.length} singular="request" plural="requests" />
+      )}
+      {(!error || requests.length > 0) && !(parentOwns && !requests.length) && (
         <PaginatedRecords records={ordered} resetKey={[statusFilter, search]}>
           {(page) => (
             <>
               {ordered.length === 0 ? (
                 <EmptyState
-                  icon={<FileCheck size={30} />}
+                  icon={<Inbox size={30} />}
                   title={
                     requests.length
-                      ? 'No requests match this filter'
+                      ? 'No requests match these filters'
                       : 'No ingredient evidence requests'
                   }
                   sub="Open a Supplier ingredient and choose Request evidence to ask for its certifications or origin."

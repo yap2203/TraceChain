@@ -1321,6 +1321,17 @@ describe('CustodyCredentialVpService', () => {
     expect(listedAfterCredExp.requests[0]!.status).toBe('VERIFICATION_FAILED');
   });
 
+  it('reports missing ingredient fields for catalogue requests and refuses the holder', async () => {
+    const f = await createFixture();
+    const input = { batchId: BATCH_ID, holderWallet: supplierWallet.address };
+    const available = await f.service.availableIngredientClaims('distributor', input);
+    expect(available.unavailable).toEqual(expect.arrayContaining(['certifications']));
+    expect(available.unavailable).not.toContain('ingredientName');
+    await expect(f.service.availableIngredientClaims('supplier', input)).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    });
+  });
+
   it('does not let a requester ask for fields the ingredient credential does not contain', async () => {
     const f = await createFixture();
     const input = {

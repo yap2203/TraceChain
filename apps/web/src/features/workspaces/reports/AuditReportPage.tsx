@@ -77,7 +77,7 @@ export default function AuditReport() {
   return (
     <div>
       <SectionTitle
-        title="On-chain audit report"
+        title="Activity log"
         sub={
           loading
             ? 'Reading records from the configured TraceChain contracts...'

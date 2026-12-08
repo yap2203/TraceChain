@@ -930,6 +930,8 @@ describe('private custody and company proof inbox', () => {
       if (privateCount === 0) expect(result.logistics?.productPositions).toHaveLength(0);
       f.gateway.events.mockClear();
       const focused = await f.service.state('session', 'custody-inventory');
+      // The page keeps only rows whose supplier or distributor is this actor.
+      expect(focused.actor).toBeTruthy();
       expect(focused.logistics?.positions).toHaveLength(privateCount);
       expect(focused.catalogue).toHaveLength(privateCount);
       expect(
@@ -4263,7 +4265,7 @@ it('includes item-level product credentialPanel for Retailer browse when no cust
     }
     if (
       contract === 'products' &&
-      method === 'getProductIngredients' &&
+      method === 'getIngredientLinks' &&
       args[0] === productBatchId
     ) {
       return [];

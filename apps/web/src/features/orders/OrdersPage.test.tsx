@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
   getOrders: vi.fn(),
+  getUnavailableIngredientClaims: vi.fn().mockResolvedValue([]),
   getConfirmedOrder: vi.fn(),
   invalidateOrderCaches: vi.fn(),
   prepareOrder: vi.fn(),
@@ -57,8 +58,8 @@ const state = {
 };
 describe('browse and request-only UI', () => {
   it.each([
-    ['sent', 'Orders', 'Track requests to Suppliers.'],
-    ['received', 'Orders', 'Review requests from Retailers.'],
+    ['sent', 'Ingredient requests to Suppliers', 'Track requests to Suppliers.'],
+    ['received', 'Product requests from Retailers', 'Review requests from Retailers.'],
   ] as const)(
     'keeps the %s content header stable through loading with a short contextual title',
     async (fixedDirection, title, subtitle) => {
@@ -97,7 +98,7 @@ describe('browse and request-only UI', () => {
         <OrdersPage role="manufacturer" mode="manage" fixedDirection="received" />
       </MemoryRouter>,
     );
-    const heading = screen.getByRole('heading', { name: 'Orders' });
+    const heading = screen.getByRole('heading', { name: 'Product requests from Retailers' });
     expect(
       heading.closest('header')?.querySelector('.shipment-list-heading__icon svg'),
     ).toBeTruthy();
@@ -416,9 +417,8 @@ describe('browse and request-only UI', () => {
     expect(container.querySelectorAll('.catalogue-dialog-alert')).toHaveLength(0);
     expect(screen.getByText(/does not independently prove physical quality/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Request evidence or information' }));
-    expect(container.querySelectorAll('.catalogue-dialog-alert')).toHaveLength(1);
-    expect(container.querySelector('.catalogue-request-form')).toBeTruthy();
-    expect(screen.getByLabelText('Ingredient expiry date disclosure')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Send request' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Ingredient expiry date' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Request quantity' })).toBeTruthy();
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });

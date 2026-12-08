@@ -77,16 +77,97 @@ function mapVpStatus(status: CredentialVpStatus): CredentialVpStatusType {
   return status;
 }
 
-function claimOptionsFor(
+export function claimOptionsFor(
   kind: CredentialPanelItem['credentialKind'],
 ): Array<{ id: string; label: string }> {
   if (kind === 'INGREDIENT_BATCH') {
     return CURRENT_INGREDIENT_REQUEST_CLAIMS.map(([id, label]) => ({ id, label }));
   }
   if (kind === 'PRODUCT_BATCH') {
-    return BATCH_EVIDENCE_CLAIMS.map((claim) => ({ id: claim.id, label: claim.label }));
+    // Ingredient evidence is requested per ingredient from the product page, not here.
+    return BATCH_EVIDENCE_CLAIMS.filter((claim) => claim.id !== 'ingredientLinks').map((claim) => ({
+      id: claim.id,
+      label: claim.label,
+    }));
   }
   return COMPANY_EVIDENCE_CLAIMS.map((claim) => ({ id: claim.id, label: claim.label }));
+}
+
+/** Requested-claims switches shared by every "request details" dialog. */
+export function ClaimToggleGrid({
+  claims,
+  selected,
+  unavailable = [],
+  onToggle,
+}: {
+  claims: Array<{ id: string; label: string }>;
+  selected: string[];
+  unavailable?: string[];
+  onToggle: (id: string) => void;
+}) {
+  return (
+    <fieldset
+      style={{
+        border: '1px solid var(--c-border)',
+        borderRadius: '8px',
+        background: 'var(--c-surface2)',
+        padding: '0.75rem 0.9rem',
+        margin: 0,
+        display: 'grid',
+        gap: '0.5rem',
+      }}
+    >
+      <legend
+        style={{
+          padding: '0 0.35rem',
+          fontSize: '0.875rem',
+          fontWeight: 600,
+          color: 'var(--c-text)',
+        }}
+      >
+        Requested claims (selective disclosure) · {selected.length} selected
+      </legend>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+          gap: '0.6rem',
+        }}
+      >
+        {claims.map((claim) => {
+          const checked = selected.includes(claim.id);
+          const missing = unavailable.includes(claim.id);
+          return (
+            <div
+              key={claim.id}
+              className={`cred-claim-toggle${checked ? ' is-selected' : ''}`}
+              style={missing ? { opacity: 0.55, cursor: 'not-allowed' } : undefined}
+              onClick={() => !missing && onToggle(claim.id)}
+            >
+              <span className="cred-claim-toggle__label">
+                {claim.label}
+                {missing && <small style={{ display: 'block' }}>Not in this credential</small>}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={checked}
+                aria-label={claim.label}
+                disabled={missing}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onToggle(claim.id);
+                }}
+                className="cred-switch"
+              >
+                <span aria-hidden="true" className="cred-switch__thumb" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
 }
 
 function isTemporaryVerificationError(message: string): boolean {
@@ -255,67 +336,12 @@ export function CredentialVpRequestModal({
           required
           error={expiryError}
         />
-        <fieldset
-          style={{
-            border: '1px solid var(--c-border)',
-            borderRadius: '8px',
-            background: 'var(--c-surface2)',
-            padding: '0.75rem 0.9rem',
-            margin: 0,
-            display: 'grid',
-            gap: '0.5rem',
-          }}
-        >
-          <legend
-            style={{
-              padding: '0 0.35rem',
-              fontSize: '0.875rem',
-              fontWeight: 600,
-              color: 'var(--c-text)',
-            }}
-          >
-            Requested claims (selective disclosure) · {selectedClaims.length} selected
-          </legend>
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-              gap: '0.6rem',
-            }}
-          >
-            {claims.map((claim) => {
-              const checked = selectedClaims.includes(claim.id);
-              const missing = unavailable.includes(claim.id);
-              return (
-                <div
-                  key={claim.id}
-                  className={`cred-claim-toggle${checked ? ' is-selected' : ''}`}
-                  style={missing ? { opacity: 0.55, cursor: 'not-allowed' } : undefined}
-                  onClick={() => toggleClaim(claim.id)}
-                >
-                  <span className="cred-claim-toggle__label">
-                    {claim.label}
-                    {missing && <small style={{ display: 'block' }}>Not in this credential</small>}
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={checked}
-                    aria-label={claim.label}
-                    disabled={missing}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      toggleClaim(claim.id);
-                    }}
-                    className="cred-switch"
-                  >
-                    <span aria-hidden="true" className="cred-switch__thumb" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </fieldset>
+        <ClaimToggleGrid
+          claims={claims}
+          selected={selectedClaims}
+          unavailable={unavailable}
+          onToggle={toggleClaim}
+        />
       </div>
     </Modal>
   );

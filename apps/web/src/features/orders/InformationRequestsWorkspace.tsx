@@ -228,7 +228,9 @@ export function InformationRequestsWorkspace({
       ? 'ingredient'
       : params.get('tab') === 'company'
         ? 'company'
-        : 'all';
+        : params.get('tab') === 'product' && role !== 'supplier'
+          ? 'product'
+          : 'all';
   const requestDetail = Boolean(reference && !showEvidence);
   const custodyDetail = requestDetail && context === 'custody';
   const detailDirection = selected?.direction ?? (custodyDetail ? 'sent' : direction);
@@ -267,12 +269,18 @@ export function InformationRequestsWorkspace({
     },
     [data?.companies, direction, search, status],
   );
+  const showsKind = useCallback(
+    (isProduct: boolean) =>
+      kind === 'product' ? isProduct : children && kind === 'company' ? !isProduct : true,
+    [children, kind],
+  );
   const visibleItems = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
     const companyItems: UnifiedEvidenceItem[] = directionRows
       .filter((row) => {
         const group = requestGroup(row, direction);
         return (
+          showsKind(row.context === 'product') &&
           matchesStatusFilter(status, group) &&
           (!query ||
             [row.company, row.purpose, proofStatusLabel(row.status), contextLabel(row.context)]
@@ -291,7 +299,7 @@ export function InformationRequestsWorkspace({
       .filter(
         (req) => !(children && kind === 'company' && req.credentialKind === 'INGREDIENT_BATCH'),
       )
-      .filter((req) => matchesVp(req))
+      .filter((req) => showsKind(req.credentialKind === 'PRODUCT_BATCH') && matchesVp(req))
       .map((req) => ({
         kind: 'custodyVp',
         requestId: `custody-vp:${req.requestId}`,
@@ -300,7 +308,17 @@ export function InformationRequestsWorkspace({
       }));
     // Newest first; the API has no request time, so the latest deadline stands in for it.
     return [...companyItems, ...vpItems].sort((a, b) => b.expiresAt - a.expiresAt);
-  }, [children, kind, direction, directionRows, directionVpRequests, matchesVp, search, status]);
+  }, [
+    children,
+    kind,
+    direction,
+    directionRows,
+    directionVpRequests,
+    matchesVp,
+    search,
+    showsKind,
+    status,
+  ]);
   const pagination = usePagination(
     visibleItems.map((item) => item.requestId),
     [search, status],
@@ -321,13 +339,22 @@ export function InformationRequestsWorkspace({
   const ingredientActionCount = ingredientVpAll.filter(
     (req) => vpRequestGroup(req, direction) === 'action',
   ).length;
+  const productActionCount =
+    directionRows.filter(
+      (row) => row.context === 'product' && requestGroup(row, direction) === 'action',
+    ).length +
+    directionVpRequests.filter(
+      (req) =>
+        req.credentialKind === 'PRODUCT_BATCH' && vpRequestGroup(req, direction) === 'action',
+    ).length;
   const actionCount =
     directionRows.filter((row) => requestGroup(row, direction) === 'action').length +
     directionVpRequests.filter(
       (req) =>
         req.credentialKind !== 'INGREDIENT_BATCH' && vpRequestGroup(req, direction) === 'action',
-    ).length;
-  const allActionCount = actionCount + ingredientActionCount;
+    ).length -
+    (children ? productActionCount : 0);
+  const allActionCount = actionCount + ingredientActionCount + (children ? productActionCount : 0);
 
   if (requestDetail && context === 'custody-vp') {
     const vpReq = custodyVpRequests.find((item) => same(item.requestId, reference));
@@ -495,33 +522,39 @@ export function InformationRequestsWorkspace({
           ['all', 'All'],
           ['company', 'Company identity'],
           ['ingredient', 'Ingredient evidence'],
+          ['product', 'Product evidence'],
         ] as const
-      ).map(([value, label]) => (
-        <button
-          key={value}
-          type="button"
-          aria-pressed={kind === value}
-          onClick={() => {
-            setIngredientMount((count) => count + 1);
-            setParams({
-              ...(direction === 'sent' ? { direction: 'sent' } : {}),
-              ...(value === 'ingredient' ? { tab: 'evidence' } : {}),
-              ...(value === 'company' ? { tab: 'company' } : {}),
-            });
-          }}
-        >
-          {label}
-          {!error && data && (
-            <strong>
-              {value === 'all'
-                ? allActionCount
-                : value === 'company'
-                  ? actionCount
-                  : ingredientActionCount}
-            </strong>
-          )}
-        </button>
-      ))}
+      )
+        .filter(([value]) => value !== 'product' || role !== 'supplier')
+        .map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={kind === value}
+            onClick={() => {
+              setIngredientMount((count) => count + 1);
+              setParams({
+                ...(direction === 'sent' ? { direction: 'sent' } : {}),
+                ...(value === 'ingredient' ? { tab: 'evidence' } : {}),
+                ...(value === 'company' ? { tab: 'company' } : {}),
+                ...(value === 'product' ? { tab: 'product' } : {}),
+              });
+            }}
+          >
+            {label}
+            {!error && data && (
+              <strong>
+                {value === 'all'
+                  ? allActionCount
+                  : value === 'company'
+                    ? actionCount
+                    : value === 'product'
+                      ? productActionCount
+                      : ingredientActionCount}
+              </strong>
+            )}
+          </button>
+        ))}
     </div>
   ) : undefined;
   // The ingredient list brings its own toolbar unless credential requests need the page's search and status filters.
@@ -599,7 +632,9 @@ export function InformationRequestsWorkspace({
                       ? ingredientActionCount
                       : kind === 'all'
                         ? allActionCount
-                        : actionCount
+                        : kind === 'product'
+                          ? productActionCount
+                          : actionCount
                     : undefined
                 }
               />
@@ -641,7 +676,13 @@ export function InformationRequestsWorkspace({
           {direction === (role === 'supplier' ? 'received' : 'sent') && (
             <ListToolbarExtraContext.Provider value={ingredientVpAll.length ? null : kindSwitch}>
               <SiblingListContext.Provider
-                value={ingredientVpAll.length > 0 ? { search, status } : null}
+                value={
+                  ingredientVpAll.length > 0
+                    ? { search, status, setSearch, setStatus, parentToolbar: true }
+                    : role === 'supplier'
+                      ? null
+                      : { search, status, setSearch, setStatus }
+                }
               >
                 <Fragment key={ingredientMount}>{children}</Fragment>
               </SiblingListContext.Provider>
