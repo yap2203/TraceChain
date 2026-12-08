@@ -107,10 +107,11 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
             .status(error.status)
             .json({ error: { code: error.code, message: error.message } });
         // No RPC URLs, calldata or private documents are reflected to clients/logs.
-        console.error(
-          '[orders-route] 503 ORDER_SERVICE_UNAVAILABLE',
-          safeDiagnosticError(error, request),
-        );
+        const diagnostic = safeDiagnosticError(error, request);
+        console.error('[orders-route] 503 ORDER_SERVICE_UNAVAILABLE', diagnostic);
+        // Redacted cause for local debugging only.
+        if (process.env.NODE_ENV !== 'production')
+          response.setHeader('X-Order-Diagnostic', JSON.stringify(diagnostic).slice(0, 400));
         return response.status(503).json({
           error: {
             code: 'ORDER_SERVICE_UNAVAILABLE',

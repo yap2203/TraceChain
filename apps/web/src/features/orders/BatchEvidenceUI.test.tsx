@@ -144,20 +144,14 @@ it.each([
     );
     const approve = await screen.findByRole('button', { name: 'Approve' });
     // The credential section loads after the order, so wait for it.
+    // A verified credential is listed under Credential attachments, not repeated here.
+    await waitFor(() => expect(approve.hasAttribute('disabled')).toBe(false));
     expect(
-      await screen.findByRole('region', {
+      screen.queryByRole('region', {
         name: role === 'manufacturer' ? 'Product credential' : 'Ingredient credential',
       }),
-    ).toBeTruthy();
-    expect(screen.getByText('Total batch quantity')).toBeTruthy();
+    ).toBeNull();
     fireEvent.click(approve);
-    expect(mock.prepare).not.toHaveBeenCalled();
-    const dialog = screen.getByRole('dialog');
-    fireEvent.click(
-      Array.from(dialog.querySelectorAll('button')).find(
-        (b) => b.textContent === 'Confirm approval',
-      )!,
-    );
     await waitFor(() => expect(mock.submit).toHaveBeenCalledTimes(1));
     expect(mock.prepare).toHaveBeenCalledTimes(1);
     expect(mock.prepare.mock.calls[0][0]).not.toHaveProperty('withRelease');

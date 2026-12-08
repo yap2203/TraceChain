@@ -332,6 +332,7 @@ export function CredentialPanelWithModal({
   onChanged,
   title,
   description,
+  statusOnly = false,
 }: {
   resourceType: CredentialVpResourceType;
   resourceId: string;
@@ -343,6 +344,8 @@ export function CredentialPanelWithModal({
   onChanged?: () => Promise<unknown> | void;
   title?: string;
   description?: string;
+  /** Show attachment status only; attaching happens elsewhere (e.g. in the Approve dialog). */
+  statusOnly?: boolean;
 }) {
   const [requestItem, setRequestItem] = useState<CredentialPanelItem | null>(null);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
@@ -351,6 +354,8 @@ export function CredentialPanelWithModal({
   const [rejectReason, setRejectReason] = useState('');
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [attachingId, setAttachingId] = useState<string | null>(null);
+  // Confirmed on-chain by the receipt, so shown at once while the slower order reload catches up.
+  const [justAttached, setJustAttached] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -390,7 +395,7 @@ export function CredentialPanelWithModal({
     roleLabel: item.label,
     wallet: item.holderWallet,
     credentialId: item.credentialId,
-    attached: item.attached,
+    attached: item.attached || justAttached.has(item.id),
     credentialStatus: item.attachmentStatus,
     vpStatus: mapVpStatus(item.vpStatus),
     vpRequestId: item.vpRequestId,
@@ -405,11 +410,11 @@ export function CredentialPanelWithModal({
       item.canRequestVp !== false &&
       isAllowedVpRequester(resolvedActorRole, item.holderRole, item.credentialKind),
     canAttach:
+      !justAttached.has(item.id) &&
       (!item.attached ||
         item.attachmentStatus === 'REVOKED' ||
         item.attachmentStatus === 'EXPIRED') &&
       item.credentialKind === 'COMPANY_ROLE' &&
-      resourceType !== 'CUSTODY_OFFER' &&
       !!item.attachTarget &&
       item.holderWallet.toLowerCase() === actor.toLowerCase(),
     verifiedDocument:
@@ -479,7 +484,6 @@ export function CredentialPanelWithModal({
   };
 
   const handleAttachCompanyRole = async (item: CredentialAttachmentItem) => {
-    if (resourceType === 'CUSTODY_OFFER') return;
     const target = panelById.get(item.id)?.attachTarget;
     if (!target) return;
     setAttachingId(item.id);
@@ -507,8 +511,10 @@ export function CredentialPanelWithModal({
           actor,
         });
       }
+      setJustAttached((current) => new Set(current).add(item.id));
       setNotice('Company Role VC reference attached on-chain.');
-      await onChanged?.();
+      // Refresh in the background; the attached state above is already confirmed.
+      void Promise.resolve(onChanged?.()).catch(() => undefined);
     } catch (cause) {
       setError(reportError(cause, 'Could not attach Company Role VC.'));
     } finally {
@@ -545,7 +551,9 @@ export function CredentialPanelWithModal({
         actor={actor}
         items={items}
         attachingItemId={attachingId}
-        onAttachCompanyRole={resourceType !== 'CUSTODY_OFFER' ? handleAttachCompanyRole : undefined}
+        onAttachCompanyRole={
+          resourceType !== 'CUSTODY_OFFER' && !statusOnly ? handleAttachCompanyRole : undefined
+        }
         verifyingItemId={verifyingId}
         onVerifyVp={handleVerifyVp}
         rejectingItemId={rejectingId}

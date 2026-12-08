@@ -215,7 +215,54 @@
     @apply w-20 h-20 shrink-0 object-contain rounded-lg bg-ws-surface border border-solid border-ws-border;
   }
   .ingredient-review-section {
-    @apply grid min-w-0 gap-4 rounded-xl border border-solid border-ws-border p-4 sm:p-5;
+    @apply grid min-w-0 gap-4 rounded-xl border border-solid p-4 sm:p-5;
+    border-color: var(--c-border2);
+    background: var(--c-surface);
+  }
+  .ingredient-review-section h3 {
+    @apply flex items-center gap-2;
+  }
+  .ingredient-review-section h3 svg {
+    color: var(--c-teal);
+  }
+  .ingredient-review-section > .ingredient-review-heading {
+    @apply pb-3 border-0 border-b border-solid;
+    border-color: var(--c-border);
+  }
+  /* Each fact is its own tile so a review reads as a set of labelled values. */
+  .ingredient-create-review .workspace-review-grid > div {
+    @apply min-w-0 rounded-lg border border-solid px-3 py-2.5;
+    border-color: var(--c-border);
+    background: var(--c-surface2);
+  }
+  .ingredient-review-hero {
+    @apply flex flex-wrap items-center gap-4 min-w-0 rounded-xl border border-solid p-4 sm:p-5;
+    border-color: var(--c-border2);
+    background: var(--c-surface2);
+  }
+  .ingredient-review-hero > span {
+    @apply flex items-center justify-center shrink-0 w-12 h-12 rounded-xl;
+    color: var(--c-teal);
+    background: var(--c-teal-light);
+  }
+  .ingredient-review-hero > div {
+    @apply grid min-w-0 gap-0.5 flex-1;
+    overflow-wrap: anywhere;
+  }
+  .ingredient-review-hero strong {
+    font-size: var(--text-title);
+  }
+  .ingredient-review-hero small {
+    color: var(--c-text2);
+    font-size: var(--text-body);
+  }
+  .ingredient-review-hero ul {
+    @apply flex flex-wrap gap-2 m-0 p-0 list-none;
+  }
+  .ingredient-review-hero li {
+    @apply rounded-full border border-solid px-3 py-1 text-sm font-semibold;
+    border-color: var(--c-border2);
+    background: var(--c-surface);
   }
   .ingredient-review-section h3,
   .ingredient-review-section p {
@@ -270,8 +317,12 @@
     background: var(--c-surface2);
   }
   .ingredient-confirm h3 {
+    @apply flex items-center gap-2;
     margin: 0;
     font-size: var(--text-section);
+  }
+  .ingredient-confirm h3 svg {
+    color: var(--c-teal);
   }
   .ingredient-confirm__summary {
     margin: 0;

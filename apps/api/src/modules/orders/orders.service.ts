@@ -298,6 +298,70 @@ export class OrdersService {
     );
     return this.discoverBatch(offer.kind, offer.batchId, batch);
   }
+  /**
+   * Both parties see the same references. Before the handoff only the offer holds them; after it,
+   * each party may attach to the shipment, and a Distributor reference placed on the warehouse
+   * position or the order carries into this view.
+   */
+  private async offerCompanyCredentials(
+    offer: CustodyOffer,
+    resolver: ReturnType<typeof createCompanyCredentialResolver>,
+  ): Promise<AttachedCompanyCredentialView[]> {
+    const senderRole = offer.kind === 2 ? 'Manufacturer' : 'Supplier';
+    const product = offer.kind === 2;
+    const linked =
+      offer.shipmentId && (offer.status === 'DISPATCHED' || offer.status === 'RECEIVED')
+        ? offer.shipmentId
+        : undefined;
+    const [transfer, road] = linked
+      ? await Promise.all([
+          product
+            ? this.gateway.read('custody', 'getTransfer', [linked]).catch(() => undefined)
+            : undefined,
+          product
+            ? undefined
+            : this.gateway.read('delivery', 'getRoadShipment', [linked]).catch(() => undefined),
+        ])
+      : [undefined, undefined];
+    const carryFrom = [
+      ...(product
+        ? [
+            solidityPackedKeccak256(
+              ['bytes32', 'address', 'bytes32'],
+              [offer.batchId, offer.distributor, offer.toLocation],
+            ),
+          ]
+        : []),
+      ...[road?.positionId, road?.orderId].filter(
+        (value): value is string => typeof value === 'string' && !same(value, ZeroHash),
+      ),
+    ];
+    const attachTo = linked
+      ? {
+          resourceType: product ? ('CUSTODY_TRANSFER' as const) : ('SHIPMENT' as const),
+          resourceId: linked,
+        }
+      : undefined;
+    return this.attachedCompanyCredentials(
+      linked ?? offer.offerId,
+      [
+        {
+          wallet: offer.sender,
+          roleLabel: senderRole,
+          ...(attachTo ? { attachTo } : {}),
+          ownCredentialId: transfer?.senderCredentialId ?? offer.supplierCredentialId,
+        },
+        {
+          wallet: offer.distributor,
+          roleLabel: 'Distributor',
+          ...(attachTo ? { attachTo } : {}),
+          carryFrom,
+          ownCredentialId: transfer?.recipientCredentialId ?? offer.distributorCredentialId,
+        },
+      ],
+      resolver,
+    );
+  }
   private async offerView(
     offer: CustodyOffer,
     shared?: {
@@ -319,18 +383,7 @@ export class OrdersService {
         offer.kind === 2
           ? resolveProductCredential(this.gateway, this.store, offer.batchId)
           : Promise.resolve(undefined),
-        Promise.all([
-          companyCredentialResolver(
-            offer.sender,
-            offer.kind === 2 ? 'Manufacturer' : 'Supplier',
-            offer.supplierCredentialId,
-          ),
-          companyCredentialResolver(
-            offer.distributor,
-            'Distributor',
-            offer.distributorCredentialId,
-          ),
-        ]),
+        this.offerCompanyCredentials(offer, companyCredentialResolver),
       ]);
     const identities = resolved ?? [];
     const name = (wallet: string) =>
@@ -1661,7 +1714,7 @@ export class OrdersService {
     if (!order)
       throw new OrdersError(
         'ORDER_INDEX_PENDING',
-        'This request is not yet available in your confirmed order records. Retry loading.',
+        'Your request is confirmed. It is taking a moment to appear in your orders, so check again shortly.',
         409,
       );
     this.summaryReader?.invalidate();
@@ -3208,10 +3261,18 @@ export class OrdersService {
             ),
       inventoryOnly || skipOrdersAndShipments
         ? []
-        : this.gateway.events('orders', 'ShipmentDispatched'),
+        : this.gateway
+            .events('orders', 'ShipmentDispatched')
+            .then((events) =>
+              detailOrderId ? events.filter((e) => same(e.orderId, detailOrderId)) : events,
+            ),
       inventoryOnly || skipOrdersAndShipments
         ? []
-        : this.gateway.events('custody', 'OrderTransferLinked'),
+        : this.gateway
+            .events('custody', 'OrderTransferLinked')
+            .then((events) =>
+              detailOrderId ? events.filter((e) => same(e.orderId, detailOrderId)) : events,
+            ),
       inventoryOnly || catalogueOnly ? [] : this.gateway.events('custody', 'InventoryInitialized'),
     ]);
     // Deployment policy flags are independent reads; fetch them together.
@@ -3520,6 +3581,25 @@ export class OrdersService {
         } as any);
       }
     }
+    // A listed item the event scan did not reach would keep the contract's placeholder name
+    // ("Registered ingredient"); read its batch directly so the real name and reference show.
+    await Promise.all(
+      catalogue
+        .filter((entry) => !(entry as ChainRecord).batchSummaries && entry.batches?.length)
+        .map(async (entry) => {
+          const batchId = entry.batches[0];
+          try {
+            const batch = await this.catalogueBatch(Number(entry.kind), batchId);
+            const summary = await this.discoverBatch(Number(entry.kind), batchId, batch);
+            (entry as ChainRecord).batchSummaries = { [batchId]: summary };
+            const { name, ...rest } = summary;
+            Object.assign(entry, rest);
+            if (typeof name === 'string' && !/ name unavailable$/.test(name)) entry.name = name;
+          } catch {
+            // Keep the placeholder; a later read can still resolve it.
+          }
+        }),
+    );
     if (inventoryOnly) {
       const actor = session.address;
       const stockOrders = (
@@ -4108,6 +4188,15 @@ export class OrdersService {
             same(s.toLocation, position.location),
       );
       if (!matchingShipment) return fallbacks;
+      // A reference attached to the inbound ingredient shipment also belongs to the position.
+      if (kind === 'ingredient' && position.distributor) {
+        const attached = await this.optionalRead('orders', 'attachedCredentials', [
+          matchingShipment.shipmentId,
+          position.distributor,
+        ]).catch(() => undefined);
+        if (typeof attached === 'string' && !same(attached, ZeroHash))
+          fallbacks.set(position.distributor.toLowerCase(), attached);
+      }
       if (
         kind === 'product' &&
         typeof matchingShipment.senderCredentialId === 'string' &&
@@ -4787,6 +4876,11 @@ export class OrdersService {
               order.custodyOrder?.location ??
               order.productDelivery?.fromLocation,
           };
+          // The Distributor may also have attached on the onward shipment of this order.
+          const orderShipmentIds = (logistics?.shipments ?? [])
+            .filter((entry) => Number(entry.leg) === 2 && same(entry.orderId, order.orderId))
+            .map((entry) => entry.shipmentId)
+            .filter((value): value is string => typeof value === 'string');
           const inbound =
             order.productDelivery && !positionId && distributor
               ? await inboundTransferFor(positionRef)
@@ -4816,7 +4910,7 @@ export class OrdersService {
                                 resourceType: 'CUSTODY_POSITION' as const,
                                 resourceId: positionId,
                               },
-                              carryFrom: [positionId],
+                              carryFrom: [positionId, ...orderShipmentIds],
                             }
                           : inbound
                             ? {

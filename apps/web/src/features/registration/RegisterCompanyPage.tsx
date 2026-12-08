@@ -79,6 +79,7 @@ const roleValues: Record<string, number> = {
 
 interface RegistrationData {
   address: string;
+  useAsFirstLocation: boolean;
   companyDid: string;
   companyEmail: string;
   companyName: string;
@@ -93,6 +94,7 @@ interface RegistrationData {
 }
 const initialData: RegistrationData = {
   address: '',
+  useAsFirstLocation: true,
   companyDid: '',
   companyEmail: '',
   companyName: '',
@@ -538,6 +540,9 @@ export function RegisterCompanyPage() {
           companyRegistrationNumber: data.registrationNumber.trim(),
           contactNumber: data.contactNumber,
           contentAuthorizationSignature,
+          ...(data.useAsFirstLocation
+            ? { initialLocationName: 'Head office', initialLocationAddress: data.address.trim() }
+            : {}),
           declarationAcceptedAt: submissionTime,
           declarationVersion: configuration.declarationVersion,
           documents: documentPayloads.map(({ contentHash: _hash, size: _size, ...file }) => file),
@@ -692,6 +697,18 @@ export function RegisterCompanyPage() {
                               rows={3}
                               value={data.address}
                             />
+                          </label>
+                          <label className="registration-field--wide flex items-start gap-2">
+                            <input
+                              type="checkbox"
+                              checked={data.useAsFirstLocation}
+                              onChange={(e) => update('useAsFirstLocation', e.target.checked)}
+                            />
+                            <span>
+                              Use this address for pickups and deliveries. It will be filled in
+                              when you add your first location. You can add or change locations
+                              later in Profile.
+                            </span>
                           </label>
                           <div className="registration-logo-field">
                             <span className="field__label">Company logo (optional)</span>

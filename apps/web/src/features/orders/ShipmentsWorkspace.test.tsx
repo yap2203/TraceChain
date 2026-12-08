@@ -720,12 +720,16 @@ describe('unified warehouse shipments', () => {
       screen.getByText(/Actual Supplier Company.*Warehouse A.*Actual Manufacturer Company/),
     ).toBeTruthy();
     expect(screen.getByText('Technical details').closest('details')?.open).toBe(false);
-    expect(screen.getByText(/requires confirmation in MetaMask/)).toBeTruthy();
+    expect(screen.queryByText(/requires confirmation in MetaMask/)).toBeNull();
     expect(mocks.prepare).not.toHaveBeenCalled();
     expect(mocks.sign).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Record dispatch' }));
-    expect(await screen.findByRole('heading', { name: 'Record ingredient dispatch' })).toBeTruthy();
+    // Dispatch is recorded in place: the fields are on the review page and the button waits for them.
+    expect(screen.getByLabelText(/Vehicle registration number/)).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Record ingredient dispatch' })).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: 'Record dispatch' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
     expect(mocks.prepare).not.toHaveBeenCalled();
     expect(mocks.sign).not.toHaveBeenCalled();
   });
@@ -825,8 +829,8 @@ describe('unified warehouse shipments', () => {
     expect(within(routePanel).getByText('Warehouse A')).toBeTruthy();
     expect(within(routePanel).getByText('Manufacturer receiving dock')).toBeTruthy();
     expect(
-      within(routePanel).getByRole('link', { name: /Manage Supplier credential request/ }),
-    ).toBeTruthy();
+      within(routePanel).queryByRole('link', { name: /Manage Supplier credential request/ }),
+    ).toBeNull();
     expect(
       within(routePanel).queryByRole('button', { name: 'Set up a missing location' }),
     ).toBeNull();

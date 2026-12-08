@@ -825,6 +825,12 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
                 : keys.includes(claim)),
         );
       }
+      if (kind === 'PRODUCT_BATCH') {
+        if (!batchId) return null;
+        const { claims } = await this.loadProductBatchSdJwt(batchId, holderWallet);
+        const keys = Object.keys(claims);
+        return (BATCH_DISPLAY_FIELDS as readonly string[]).filter((claim) => !keys.includes(claim));
+      }
       if (kind === 'COMPANY_ROLE') {
         const hash = await this.readChain('stakeholders', 'credentialHashOf', [holderWallet]);
         if (typeof hash !== 'string' || same(hash, ZeroHash)) return null;
@@ -913,7 +919,8 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
     now: number,
     fresh = false,
   ) {
-    const key = `${request.requestId}:${reference.responseCid}:${reference.responseHash}`.toLowerCase();
+    const key =
+      `${request.requestId}:${reference.responseCid}:${reference.responseHash}`.toLowerCase();
     const memo = fresh ? undefined : displayVerifications.get(key);
     if (memo && memo.until > Date.now()) {
       const exp = Number(memo.result.disclosedClaims?.exp);

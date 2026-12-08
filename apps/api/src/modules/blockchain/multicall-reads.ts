@@ -76,6 +76,8 @@ export const multicallSignatures = [
     'shipmentToOffer(bytes32)',
     'getRoadShipment(bytes32)',
     'locationTracked(bytes32)',
+    // Public mapping getter with explicit arguments (SupplyChainOrders).
+    'attachedCredentials(bytes32,address)',
     'isValidTraceabilitySource(bytes32)',
 ];
 const selectors = new Set(multicallSignatures.map((signature) => id(signature).slice(0, 10)));

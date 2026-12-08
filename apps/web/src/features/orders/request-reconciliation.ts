@@ -106,8 +106,8 @@ export function reconcileRequest(value: PendingRequest, signal: AbortSignal, del
       delays,
       message:
         value.stage === 'confirmed'
-          ? 'Request confirmed. Your orders have not updated yet. Retry loading; do not submit again.'
-          : 'Transaction outcome unavailable. Check MetaMask and retry loading; do not submit again.',
+          ? 'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.'
+          : 'We are still waiting for the blockchain to confirm your action. Check MetaMask activity, then check again.',
     },
   );
 }
@@ -164,8 +164,8 @@ export function useRequestReconciliation(
             key,
             loading: false,
             error: confirmed
-              ? 'Request confirmed. Your orders have not updated yet. Retry loading; do not submit again.'
-              : 'Transaction outcome unavailable. Check MetaMask and retry loading; do not submit again.',
+              ? 'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.'
+              : 'We are still waiting for the blockchain to confirm your action. Check MetaMask activity, then check again.',
           });
       });
     return () => controller.abort();

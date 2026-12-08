@@ -80,6 +80,10 @@ function readCatalogueView(): CatalogueView {
   }
 }
 
+/** A product whose linked credentials fail the on-chain check cannot be transferred. */
+const canRequest = (item: OrderRecord) =>
+  !!item.active && (Number(item.kind) !== 2 || Number(item.credentialStatus) === 1);
+
 export function CatalogueBrowser({
   actor,
   busy,
@@ -117,7 +121,9 @@ export function CatalogueBrowser({
           (!presentation?.custodyOnly ||
             (Number(entry.kind) === 1 && custodyStock(entry).length > 0)) &&
           (role !== 'manufacturer' || Number(entry.kind) === 1 || same(entry.seller, actor)) &&
-          (role !== 'retailer' || Number(entry.kind) === 2),
+          // A retailer cannot receive a product whose credentials fail the on-chain check.
+          (role !== 'retailer' ||
+            (Number(entry.kind) === 2 && Number(entry.credentialStatus) === 1)),
       ),
     [actor, items, role, presentation?.custodyOnly],
   );
@@ -444,7 +450,7 @@ function CatalogueCard({
       <Btn variant="outline" size="sm" onClick={onDetails}>
         View details
       </Btn>
-      <Btn size="sm" disabled={!item.active} onClick={onRequest}>
+      <Btn size="sm" disabled={!canRequest(item)} onClick={onRequest}>
         Request quantity
       </Btn>
     </div>
@@ -667,7 +673,8 @@ function CatalogueDetail({
           (entry) =>
             entry.credentialKind === 'INGREDIENT_BATCH' ||
             entry.credentialKind === 'PRODUCT_BATCH' ||
-            entry.attached,
+            // Company identity belongs to the order and shipment pages, not the catalogue.
+            (entry.attached && Number(item.kind) !== 2),
         ),
       }
     : undefined;
@@ -920,10 +927,12 @@ function CatalogueDetail({
         </section>
         {
           <div className="catalogue-detail__actions action-row">
-            <Btn variant="outline" onClick={() => onMode('evidence')}>
-              Request evidence or information
-            </Btn>
-            <Btn disabled={!item.active} onClick={() => onMode('quantity')}>
+            {!custodyOnly && Number(item.kind) !== 2 && (
+              <Btn variant="outline" onClick={() => onMode('evidence')}>
+                Request evidence or information
+              </Btn>
+            )}
+            <Btn disabled={!canRequest(item)} onClick={() => onMode('quantity')}>
               Request quantity
             </Btn>
           </div>

@@ -22,6 +22,8 @@ import {
   type CustodyOffer,
   prepareLogistics,
   prepareOrder,
+  attachCompanyCredential,
+  type CredentialPanelItem,
   type OrderRecord,
   type OrdersState,
 } from './orders.api';
@@ -87,7 +89,7 @@ const stateLabel = (shipment: OrderRecord) =>
           'Rejected — return pending',
           'Returned to Supplier',
         ][Number(shipment.status)] ?? 'Unknown')
-      : (['Unknown', 'Sent to manufacturer', 'Partially received', 'Received by manufacturer'][
+      : (['Unknown', 'Sent to manufacturer', 'Partially received', 'Received'][
           Number(shipment.status)
         ] ?? 'Unknown')
     : (['Unknown', 'Dispatched', 'Received', 'Rejected', 'Cancelled', 'Discrepancy'][
@@ -431,7 +433,7 @@ export function ShipmentsWorkspace({
               {
                 pendingCode: 'SHIPMENT_INDEX_PENDING',
                 message:
-                  'Confirmed, but records are still updating. Retry loading; do not submit again.',
+                  'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
               },
             );
             if (ownerScope === authRequestScope()) {
@@ -678,6 +680,10 @@ export function ShipmentsWorkspace({
     expected > at &&
     confirmed &&
     (kind === 'ingredient' || !!recipient);
+  const [dispatchVc, setDispatchVc] = useState<{ attach: boolean; credentialId: string | null }>({
+    attach: false,
+    credentialId: null,
+  });
   const recordDispatch = () =>
     void run(async () => {
       const result = await submit({
@@ -699,7 +705,37 @@ export function ShipmentsWorkspace({
         occurredAt: at,
         expectedAt: expected,
       });
+      if (
+        kind !== 'product' &&
+        role === 'distributor' &&
+        dispatchVc.attach &&
+        dispatchVc.credentialId
+      ) {
+        try {
+          // The order contract accepts only buyer and seller, so a Distributor attaches on the
+          // record the panel names (its custody position).
+          const target = order?.credentialPanel?.items.find(
+            (entry: CredentialPanelItem) =>
+              entry.credentialKind === 'COMPANY_ROLE' &&
+              same(entry.holderWallet, data!.actor) &&
+              entry.attachTarget,
+          )?.attachTarget;
+          if (!target) throw new Error('No attach target');
+          await attachCompanyCredential({
+            target:
+              target.resourceType === 'ORDER' ? 0 : target.resourceType === 'SHIPMENT' ? 1 : 2,
+            resourceId: target.resourceId,
+            credentialId: dispatchVc.credentialId,
+            actor: data!.actor,
+          });
+        } catch {
+          setNotice('Dispatch confirmed. Your Company Role VC was not attached.');
+        }
+        setDispatchVc({ attach: false, credentialId: null });
+      }
       const refreshed = await load(true).catch(() => undefined);
+      // Leave the review: the dispatch is recorded, so it must not offer to record it again.
+      setReviewDeliveryOrderId('');
       setView('shipments');
       if (
         refreshed?.logistics?.shipments?.some((entry) => same(entry.shipmentId, result.resultId))
@@ -726,6 +762,18 @@ export function ShipmentsWorkspace({
     setEta(localTime(4 * 3600000));
     setReceiveVehicle('');
   };
+  // The review page records the dispatch in place, so load that order's dispatch state.
+  useEffect(() => {
+    if (role !== 'distributor' || !reviewDeliveryOrderId) return;
+    setKind('ingredient');
+    setOrderId(reviewDeliveryOrderId);
+    setVehicle('');
+    setQuantity('');
+    setConfirmed(false);
+    setActual(localTime());
+    setEta(localTime(4 * 3600000));
+    setDispatchVc({ attach: false, credentialId: null });
+  }, [role, reviewDeliveryOrderId]);
   const listLanding =
     view === 'shipments' &&
     !selected &&
@@ -1237,47 +1285,6 @@ export function ShipmentsWorkspace({
           message="Custody accept/reject and Supplier-arranged delivery require the updated full contract suite. Existing records remain visible."
         />
       )}
-      {trackedOrder && (
-        <Card>
-          <h3>Supplier → Distributor → Manufacturer</h3>
-          <p>
-            {trackedOrder.sellerName ?? short(trackedOrder.seller)} ·{' '}
-            {trackedOrder.custodyOrder.warehouseName} ·{' '}
-            {trackedOrder.buyerName ?? short(trackedOrder.buyer)}
-          </p>
-          <ol
-            className="grid grid-cols-1 gap-[12px] pl-[20px] sm:grid-cols-2 lg:grid-cols-4"
-            aria-label="Order delivery progress"
-          >
-            <li>
-              Warehouse stock received
-              <br />
-              Reserved at placement: {trackedOrder.requested} {trackedOrder.custodyOrder.unit}
-            </li>
-            <li>
-              Supplier decision
-              <br />
-              {Number(trackedOrder.decision?.status) === 1
-                ? 'Approved'
-                : Number(trackedOrder.decision?.status) === 2
-                  ? 'Rejected; remaining reservation released'
-                  : 'Awaiting approval'}
-            </li>
-            <li>
-              Distributor dispatch
-              <br />
-              {trackedOrder.custodyOrder.dispatched} / {trackedOrder.requested}{' '}
-              {trackedOrder.custodyOrder.unit}
-            </li>
-            <li>
-              Manufacturer receipt
-              <br />
-              {trackedOrder.custodyOrder.received} / {trackedOrder.requested}{' '}
-              {trackedOrder.custodyOrder.unit}
-            </li>
-          </ol>
-        </Card>
-      )}
       {view === 'locations' && (
         <Card>
           <h3>
@@ -1414,7 +1421,7 @@ export function ShipmentsWorkspace({
                       delays: [1500, 3000, 5000],
                       pendingCode: 'HANDOFF_INDEX_PENDING',
                       message:
-                        'Confirmed, but records are still updating. Retry loading; do not submit the handoff again.',
+                        'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
                     },
                   );
                   if (ownerScope !== authRequestScope()) return;
@@ -1572,15 +1579,27 @@ export function ShipmentsWorkspace({
             }
             destinationName={label(reviewDeliveryOrder.custodyOrder.receivingLocation)}
             busy={busy}
-            evidenceHref={
-              workspacePath(role, 'sent-requests') +
-              '?context=delivery&referenceId=' +
-              encodeURIComponent(reviewDeliveryOrder.orderId)
-            }
             onBack={() => setReviewDeliveryOrderId('')}
             onRefresh={() => void run(load)}
             onChanged={() => load(true)}
-            onRecordDispatch={() => compose('ingredient', reviewDeliveryOrder.orderId)}
+            onRecordDispatch={recordDispatch}
+            dispatch={{
+              available: available.toString(),
+              unit: unit ?? 'registered unit',
+              quantity,
+              onQuantityChange: setQuantity,
+              vehicle,
+              onVehicleChange: setVehicle,
+              actual,
+              onActualChange: setActual,
+              expectedAt: eta,
+              onExpectedAtChange: setEta,
+              confirmed,
+              onConfirmedChange: setConfirmed,
+              valid,
+            }}
+            vc={dispatchVc}
+            onVcChange={setDispatchVc}
           />
         )}
       {view === 'shipments' &&
@@ -1722,11 +1741,6 @@ export function ShipmentsWorkspace({
           onExpectedAtChange={setEta}
           confirmed={confirmed}
           onConfirmedChange={setConfirmed}
-          evidenceHref={
-            workspacePath(role, 'sent-requests') +
-            '?context=delivery&referenceId=' +
-            encodeURIComponent(order.orderId)
-          }
           busy={busy}
           valid={valid}
           onBack={() => {

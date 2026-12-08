@@ -223,7 +223,15 @@ export function IngredientBatchDetail({
   );
 }
 
-function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+export function Section({
+  title,
+  note,
+  children,
+}: {
+  title: string;
+  note?: string;
+  children: ReactNode;
+}) {
   return (
     <section className="batch-detail__section" aria-label={title}>
       <h3>{title}</h3>
@@ -234,7 +242,7 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 }
 
 /** Label/value pairs; empty values are left out. */
-function Facts({ rows }: { rows: [ReactNode, string | undefined][] }) {
+export function Facts({ rows }: { rows: [ReactNode, string | undefined][] }) {
   return (
     <dl className="batch-detail__facts">
       {rows

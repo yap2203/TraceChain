@@ -5713,6 +5713,9 @@
   .distributor-delivery-review__companies {
     @apply grid gap-[14px] min-w-0;
   }
+  .distributor-delivery-review__companies {
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  }
   .distributor-delivery-review__companies > div {
     @apply grid gap-[5px] min-w-0;
   }
@@ -5723,6 +5726,21 @@
   .distributor-delivery-review__companies strong {
     @apply flex items-center gap-[9px] min-w-0 text-[13px];
     overflow-wrap: anywhere;
+  }
+  .distributor-delivery-review__columns {
+    align-items: stretch;
+  }
+  .distributor-delivery-review__action {
+    @apply flex flex-col;
+  }
+  .distributor-delivery-review__footer {
+    @apply mt-auto grid gap-[14px];
+  }
+  .distributor-delivery-review__evidence:has(> button) {
+    @apply flex items-center gap-[12px];
+  }
+  .distributor-delivery-review__evidence:has(> button) > div {
+    @apply flex-1;
   }
   .distributor-delivery-review__route,
   .distributor-delivery-review__evidence {

@@ -1,3 +1,4 @@
+import { TransactionSyncBanner } from './TransactionSyncBanner';
 import { ApplicationDocumentsPanel } from '../registration/ApplicationDocumentsPanel';
 import { reportError } from '../../components/ui/feedback';
 import {
@@ -170,13 +171,9 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
       )
         return;
       setDelayed(true);
-      setError(
-        (cause as { status?: number }).status === 403
-          ? 'This location is not available to the current wallet and deployment.'
-          : value.confirmed
-            ? 'The transaction confirmed, but your location list has not updated. Retry loading; do not register it again.'
-            : 'The transaction outcome is not yet available. Check MetaMask activity and retry loading; do not register it again.',
-      );
+      // A slow list is not a failure: the banner below explains it calmly, so only a real refusal is an error.
+      if ((cause as { status?: number }).status === 403)
+        setError('This location is not available to the current wallet and deployment.');
     } finally {
       if (reconciliation.current === controller) {
         reconciliation.current = undefined;
@@ -443,10 +440,18 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
           }
         />
       )}
-      {pendingLocation && delayed && (
-        <Btn variant="outline" disabled={reconciling} onClick={() => void resume(pendingLocation)}>
-          Retry loading
-        </Btn>
+      {pendingLocation && delayed && !error && (
+        <TransactionSyncBanner
+          status="timeout"
+          timeoutMessage={
+            pendingLocation.confirmed
+              ? 'Your location is confirmed on the blockchain. It is taking longer than usual to show here.'
+              : 'We are still waiting for the blockchain to confirm your location. Check MetaMask activity, then check again.'
+          }
+          txHash={pendingLocation.transactionHash ?? pendingLocation.warehouseTransaction}
+          busy={reconciling}
+          onRetry={() => void resume(pendingLocation)}
+        />
       )}
       {!data ? (
         <Card className="workspace-profile-error">

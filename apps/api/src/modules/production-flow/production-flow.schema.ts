@@ -33,7 +33,12 @@ export const companyProofRequestSchema = z
       });
   });
 export const productionIngredientsQuerySchema = z
-  .object({ location: bytes32.optional(), purpose: z.literal('production').optional() })
+  .object({
+    location: bytes32.optional(),
+    purpose: z.literal('production').optional(),
+    // The web client adds refresh=sync to reads after its own write; this read is always live.
+    refresh: z.enum(['1', 'sync']).optional(),
+  })
   .strict();
 
 export const evidenceRequestSchema = z

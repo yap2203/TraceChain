@@ -3065,7 +3065,6 @@ describe('Paginated order summaries', () => {
     expect(
       f.gateway.read.mock.calls.some(([, m]) =>
         [
-          'getBatch',
           'getProduct',
           'getInventory',
           'getOrderEvidence',

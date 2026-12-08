@@ -148,8 +148,8 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
       setError(
         submitted
           ? current.operation.confirmed
-            ? 'Transaction confirmed, but permissions have not updated. Retry loading; do not resend.'
-            : 'The transaction was submitted; its outcome is not yet known. Retry loading before making another change.'
+            ? 'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.'
+            : 'We are still waiting for the blockchain to confirm your action. Check MetaMask activity, then check again.'
           : reportError(cause, 'Company permission update failed.'),
       );
     } finally {

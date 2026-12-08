@@ -1,3 +1,4 @@
+import { solidityPackedKeccak256 } from 'ethers';
 import { dataFile } from './config/data-directory.js';
 import { EthersCompanyProofReferences } from './modules/production-flow/company-proof.gateway.js';
 import { CompanyRole } from '@tracechain/shared';
@@ -1186,12 +1187,43 @@ function createDefaultCustodyTransferService(
     stakeholderDirectory,
     ...(resolveOrdersGateway
       ? {
-          resolveCompanyCredential: (wallet, roleLabel, credentialId) =>
-            createCompanyCredentialResolver(resolveOrdersGateway(), contentStore)(
+          resolveCompanyCredential: async (wallet, roleLabel, credentialId, context) => {
+            const gateway = resolveOrdersGateway();
+            let reference = credentialId;
+            if ((!reference || /^0x0{64}$/i.test(reference)) && context) {
+              // Another page may hold the reference: this transfer's warehouse position.
+              try {
+                const location = await gateway.read(
+                  'custody',
+                  context.side === 'sender' ? 'dispatchLocation' : 'receivingLocation',
+                  [context.transferId],
+                );
+                const sources = [
+                  context.transferId,
+                  solidityPackedKeccak256(
+                    ['bytes32', 'address', 'bytes32'],
+                    [context.productBatchId, wallet, location],
+                  ),
+                ];
+                for (const source of sources) {
+                  const held = await gateway
+                    .read('orders', 'attachedCredentials', [source, wallet])
+                    .catch(() => undefined);
+                  if (typeof held === 'string' && !/^0x0{64}$/i.test(held)) {
+                    reference = held;
+                    break;
+                  }
+                }
+              } catch {
+                // The transfer's own reference is all that can be shown.
+              }
+            }
+            return createCompanyCredentialResolver(gateway, contentStore)(
               wallet,
               roleLabel,
-              credentialId,
-            ),
+              reference,
+            );
+          },
           isValidCompanyRoleCredential: async (credentialId, subject) => {
             try {
               return Boolean(

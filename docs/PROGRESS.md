@@ -3306,3 +3306,8 @@ recovery and shared-directory multi-process safety remain unverified.
 
 - Removed the in-workspace **Traceability** page for every stakeholder (web route/menu entry, `TraceabilityWorkspace`, `GET /api/orders/traceability`, `business-traceability.ts`). The public product traceability / QR lookup is unchanged. Retailer "Received products" → View now opens the existing history detail.
 - Removed the **Request product fields** button and form (`?new=product`) from Evidence Exchange. Existing product-field requests stay readable and can still be answered; the create endpoint on the API is unchanged.
+
+## 2026-12-08: Calmer "confirmed, still updating" messages and registration address
+
+- After a confirmed transaction whose list has not caught up (location, order request, shipment/handoff, permissions), the app now says the action is confirmed and records are still updating, instead of an error-style "do not register/submit again" text. The profile location case uses the shared `TransactionSyncBanner` with a "Check for updates" button.
+- Company registration: the existing Business address now has a checked-by-default option "Use this address for pickups and deliveries". It sends the signed business address as the manifest's initial location (name "Head office"), which Profile pre-fills when adding the first location. Locations can still be added or changed in Profile.

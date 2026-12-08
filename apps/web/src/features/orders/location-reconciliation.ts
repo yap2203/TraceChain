@@ -42,8 +42,8 @@ export function reconcileLocation(
       pendingCode: 'LOCATION_INDEX_PENDING',
       delays,
       message: pending.confirmed
-        ? 'The transaction confirmed, but your location list has not updated. Retry loading; do not register it again.'
-        : 'The transaction outcome is not yet available. Check MetaMask activity and retry loading; do not register it again.',
+        ? 'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.'
+        : 'We are still waiting for the blockchain to confirm your action. Check MetaMask activity, then check again.',
     },
   );
 }

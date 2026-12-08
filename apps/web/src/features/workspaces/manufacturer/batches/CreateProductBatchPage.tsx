@@ -1,11 +1,21 @@
 import '../../supplier/batches/ingredient-creation.css';
-import { ArrowLeft, ArrowRight, LoaderCircle, Upload } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Boxes,
+  ClipboardList,
+  Factory,
+  LoaderCircle,
+  Package,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { AsyncFieldStatus } from '../../../../components/ui/AsyncFieldStatus';
 import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
 import { formatLocationLabel } from '../../../orders/location-format';
-import { reportError } from '../../../../components/ui/feedback';
+import { notify, reportError } from '../../../../components/ui/feedback';
 import { useEffect, useRef, useState } from 'react';
 import { apiBase, failRequest } from '../../../orders/order-credential.api';
 import type { PreparedTransaction } from '../../../blockchain/blockchain.api';
@@ -135,27 +145,7 @@ export function CreateProductBatch({
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [error, setError] = useState('');
-  const [credentialWarning, setCredentialWarning] = useState('');
-  const [presentationWarning, setPresentationWarning] = useState('');
   const [refreshPending, setRefreshPending] = useState<SubmittedProduct>();
-  const [createdProduct, setCreatedProduct] = useState<{
-    actorWallet?: string;
-    production?: { location: string; recordedAt: number };
-    producedAt?: string;
-    expiresAt?: string;
-    category?: string;
-    priceLabel?: string;
-    imagePreview?: string;
-    txHash?: string;
-    credentialTxHash?: string;
-    credentialStatus: 'REGISTERED' | 'PENDING';
-    batchId: string;
-    batchReference: string;
-    usedIngredients: UsedIngredientSummary[];
-    locationName: string;
-    output: string;
-    productName: string;
-  }>();
 
   useEffect(() => {
     if (!imageFile) {
@@ -377,22 +367,28 @@ export function CreateProductBatch({
     actorWallet?: string,
   ): Promise<{ status: 'REGISTERED' | 'PENDING'; txHash?: string }> => {
     if (!actorWallet) return { status: 'PENDING' };
-    setStatusMessage('Preparing product credential…');
-    const prepared = await prepareCredentialStep(batchId);
-    if (prepared.state === 'COMPLETE') {
-      return { status: 'REGISTERED' };
-    }
-    if (prepared.state === 'REGISTRATION_REQUIRED' && prepared.transaction) {
+    // Registration can take two confirmations (register the credential, then link it to the
+    // product), so keep going until the server reports it complete.
+    let lastHash: string | undefined;
+    let lastTransaction = '';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      setStatusMessage('Preparing product credential…');
+      const prepared = await prepareCredentialStep(batchId);
+      if (prepared.state === 'COMPLETE') return { status: 'REGISTERED', txHash: lastHash };
+      if (prepared.state !== 'REGISTRATION_REQUIRED' || !prepared.transaction) break;
+      // The same step again means the chain has not caught up yet; do not send it twice.
+      const signature = JSON.stringify(prepared.transaction);
+      if (signature === lastTransaction) break;
+      lastTransaction = signature;
       setStatusMessage('Waiting for wallet confirmation for product credential…');
       const receipt = await submitProductionTransaction(prepared.transaction, actorWallet);
-      setStatusMessage('Verifying product credential registration…');
-      const verified = await prepareCredentialStep(batchId);
-      if (verified.state === 'COMPLETE') {
-        return { status: 'REGISTERED', txHash: receipt?.hash };
-      }
-      return { status: 'PENDING', txHash: receipt?.hash };
+      lastHash = receipt?.hash ?? lastHash;
     }
-    return { status: 'PENDING' };
+    setStatusMessage('Verifying product credential registration…');
+    const verified = await prepareCredentialStep(batchId);
+    return verified.state === 'COMPLETE'
+      ? { status: 'REGISTERED', txHash: lastHash }
+      : { status: 'PENDING', txHash: lastHash };
   };
   const showCreatedProduct = async (
     result: {
@@ -415,35 +411,15 @@ export function CreateProductBatch({
     const flow = outer ?? beginWorkflowProgress(steps, 1, 'Registering product credential');
     if (outer) outer.advance('Registering product credential');
     let credentialStatus: 'REGISTERED' | 'PENDING' = 'PENDING';
-    let credentialTxHash: string | undefined;
+    let imageFailed = false;
     try {
       if (result.actorWallet) {
         try {
-          const outcome = await registerProductCredential(result.batchId, result.actorWallet);
-          credentialStatus = outcome.status;
-          credentialTxHash = outcome.txHash;
-          if (outcome.status === 'REGISTERED') {
-            setCredentialWarning('');
-          } else {
-            setCredentialWarning(
-              'Product batch created, but product credential registration is still updating. Retry below to confirm.',
-            );
-          }
-        } catch (cause) {
-          setCredentialWarning(
-            (cause as { code?: string }).code === 'REJECTED'
-              ? 'Product batch created. Complete product credential registration below.'
-              : 'Product batch created. ' +
-                  reportError(
-                    cause,
-                    'Product credential registration did not complete. Retry only this step.',
-                  ),
-          );
+          credentialStatus = (await registerProductCredential(result.batchId, result.actorWallet))
+            .status;
+        } catch {
+          // A rejected or failed step leaves the credential pending; the product page retries it.
         }
-      } else {
-        setCredentialWarning(
-          'Product batch created. Product credential status is pending verification.',
-        );
       }
       if (submitted.imageFile) {
         setStatusMessage('Saving product image…');
@@ -453,42 +429,21 @@ export function CreateProductBatch({
             result.batchId,
             await imageFilePayload(submitted.imageFile),
           );
-          setPresentationWarning('');
-        } catch (cause) {
-          setPresentationWarning(
-            (cause as { code?: string }).code === 'REJECTED'
-              ? 'Product created. Add the image later from product details.'
-              : 'Product already created. ' +
-                  reportError(
-                    cause,
-                    'Image attachment did not complete; retry the image step or add it from product details.',
-                  ),
-          );
+        } catch {
+          imageFailed = true;
         }
       }
       flow.finish();
-      setCreatedProduct({
-        ...(result.actorWallet ? { actorWallet: result.actorWallet } : {}),
-        production: result.production,
-        producedAt: submitted.producedAt,
-        expiresAt: submitted.expiresAt,
-        category: submitted.category,
-        priceLabel: submitted.priceLabel,
-        imagePreview: submitted.imagePreview,
-        txHash: productTxHash,
-        credentialTxHash,
-        credentialStatus,
-        batchId: result.batchId,
-        batchReference: submitted.batchReference,
-        usedIngredients: submitted.usedIngredients,
-        locationName:
-          locations.find((entry) => entry.location === submitted.request.productionLocation)
-            ?.label ?? 'Recorded production location',
-        output: `${submitted.request.quantity} ${submitted.request.unit}`,
-        productName: submitted.productName,
-      });
       setRefreshPending(undefined);
       await refreshStock(submitted.request.productionLocation ?? '');
+      // The product page shows the credential and image state, with the retry actions.
+      if (credentialStatus !== 'REGISTERED')
+        notify(
+          'Product created. Finish registering its credential from the product page.',
+          'info',
+        );
+      if (imageFailed) notify('Product created. Add the image from the product page.', 'info');
+      onViewProduct(result.batchId);
     } finally {
       setStatusMessage('');
       flow.finish();
@@ -633,270 +588,6 @@ export function CreateProductBatch({
         </Card>
       </div>
     );
-
-  if (createdProduct) {
-    const credentialVerified =
-      createdProduct.credentialStatus === 'REGISTERED' && !credentialWarning;
-    return (
-      <div className="ingredient-create product-success">
-        <header className="ingredient-create-header">
-          <div className="product-success__header">
-            <h2>Product batch created</h2>
-            <Badge
-              label={credentialVerified ? 'Credential registered' : 'Credential pending'}
-              variant={credentialVerified ? 'verified' : 'pending'}
-            />
-          </div>
-        </header>
-        {credentialVerified ? (
-          <Alert
-            type="success"
-            message="Product batch created. Your product credential is registered."
-          />
-        ) : (
-          <div className="action-row">
-            <Alert
-              type="warning"
-              message={
-                credentialWarning ||
-                'Product batch created. Complete product credential registration below.'
-              }
-            />
-            {createdProduct.actorWallet && (
-              <Btn
-                disabled={busy}
-                onClick={() => {
-                  if (submissionLock.current) return;
-                  submissionLock.current = true;
-                  setBusy(true);
-                  void registerProductCredential(createdProduct.batchId, createdProduct.actorWallet)
-                    .then((outcome) => {
-                      if (outcome.status === 'REGISTERED') {
-                        setCreatedProduct((current) =>
-                          current
-                            ? {
-                                ...current,
-                                credentialStatus: 'REGISTERED',
-                                credentialTxHash: outcome.txHash ?? current.credentialTxHash,
-                              }
-                            : current,
-                        );
-                        setCredentialWarning('');
-                      } else {
-                        setCredentialWarning(
-                          'Product batch created, but product credential registration is still updating. Retry below to confirm.',
-                        );
-                      }
-                    })
-                    .catch((cause) =>
-                      setCredentialWarning(
-                        reportError(
-                          cause,
-                          'Product credential registration did not complete. Retry only this step.',
-                        ),
-                      ),
-                    )
-                    .finally(() => {
-                      setStatusMessage('');
-                      submissionLock.current = false;
-                      setBusy(false);
-                    });
-                }}
-              >
-                {busy ? 'Retrying…' : 'Retry product credential'}
-              </Btn>
-            )}
-          </div>
-        )}
-        {presentationWarning && (
-          <div className="action-row">
-            <Alert type="warning" message={presentationWarning} />
-            {imageFile && (
-              <Btn
-                disabled={busy}
-                onClick={() => {
-                  if (submissionLock.current) return;
-                  submissionLock.current = true;
-                  setBusy(true);
-                  const progress = beginWorkflowProgress(
-                    ['Create product', 'Attach image'],
-                    1,
-                    'Preparing image',
-                  );
-                  void imageFilePayload(imageFile)
-                    .then((image) => uploadProductCatalogueImage(createdProduct.batchId, image))
-                    .then(() => setPresentationWarning(''))
-                    .catch((cause) =>
-                      setPresentationWarning(
-                        reportError(
-                          cause,
-                          'Photo attachment could not be completed. The product is already created.',
-                        ),
-                      ),
-                    )
-                    .finally(() => {
-                      progress.finish();
-                      submissionLock.current = false;
-                      setBusy(false);
-                    });
-                }}
-              >
-                Resume photo attachment
-              </Btn>
-            )}
-          </div>
-        )}
-        {statusMessage && (
-          <div className="ingredient-registration-status" role="status" aria-live="polite">
-            <LoaderCircle size={18} className="animate-spin shrink-0" aria-hidden="true" />
-            <span>{statusMessage}</span>
-          </div>
-        )}
-        <Card className="product-success__details">
-          <div className="product-success__hero">
-            {createdProduct.imagePreview && !presentationWarning && (
-              <img
-                src={createdProduct.imagePreview}
-                alt={createdProduct.productName}
-                className="ingredient-create-image"
-              />
-            )}
-            <div className="product-success__hero-meta">
-              <h3>Product summary</h3>
-              <p className="product-success__hero-sub">
-                {createdProduct.productName} · {createdProduct.batchReference}
-              </p>
-              <div className="product-success__hero-facts">
-                <span>{createdProduct.output}</span>
-                <span>{createdProduct.locationName}</span>
-              </div>
-            </div>
-          </div>
-          <dl className="workspace-review-grid">
-            <div>
-              <dt>Batch reference</dt>
-              <dd>{createdProduct.batchReference}</dd>
-            </div>
-            <div>
-              <dt>Output quantity</dt>
-              <dd>{createdProduct.output}</dd>
-            </div>
-            <div>
-              <dt>Production location</dt>
-              <dd>{createdProduct.locationName}</dd>
-            </div>
-            <div>
-              <dt>Production date</dt>
-              <dd>{formatReviewDate(createdProduct.producedAt ?? '')}</dd>
-            </div>
-            <div>
-              <dt>Expiry date</dt>
-              <dd>{formatReviewDate(createdProduct.expiresAt ?? '')}</dd>
-            </div>
-            {createdProduct.category && (
-              <div>
-                <dt>Category</dt>
-                <dd>{createdProduct.category}</dd>
-              </div>
-            )}
-            {createdProduct.priceLabel && (
-              <div>
-                <dt>Indicative price</dt>
-                <dd>{createdProduct.priceLabel}</dd>
-              </div>
-            )}
-          </dl>
-          <section className="ingredient-review-section" style={{ marginTop: 18 }}>
-            <h3>Remaining ingredient stock</h3>
-            {stockError && <Alert type="warning" message={stockError} />}
-            <dl className="product-success__stock">
-              {createdProduct.usedIngredients.map((item) => {
-                const stock = confirmedStock.find((entry) => entry.batchId === item.batchId);
-                return (
-                  <div key={item.batchId}>
-                    <dt>{item.name}</dt>
-                    <dd>
-                      <span>
-                        Used: {item.used} {item.unit}
-                      </span>
-                      {' · '}
-                      <span>
-                        {stockConfirmed && !stockError
-                          ? stock
-                            ? `Remaining: ${stock.availableQuantity} ${stock.unit}`
-                            : `Remaining: 0 ${item.unit}`
-                          : 'Remaining stock unavailable'}
-                      </span>
-                    </dd>
-                  </div>
-                );
-              })}
-            </dl>
-          </section>
-          <div style={{ marginTop: 16 }}>
-            <TechnicalDetails
-              fields={[
-                { label: 'Product batch ID', value: createdProduct.batchId },
-                {
-                  label: 'Production location ID',
-                  value: createdProduct.production?.location ?? productionLocation,
-                },
-                ...(createdProduct.txHash
-                  ? [{ label: 'Product transaction hash', value: createdProduct.txHash }]
-                  : []),
-                ...(createdProduct.credentialTxHash
-                  ? [
-                      {
-                        label: 'Credential transaction hash',
-                        value: createdProduct.credentialTxHash,
-                      },
-                    ]
-                  : []),
-                ...(createdProduct.production?.recordedAt
-                  ? [
-                      {
-                        label: 'Blockchain timestamp',
-                        value: new Date(createdProduct.production.recordedAt * 1000).toISOString(),
-                      },
-                    ]
-                  : []),
-                ...createdProduct.usedIngredients.map((item) => ({
-                  label: `Ingredient ID (${item.name})`,
-                  value: item.batchId,
-                })),
-              ]}
-            />
-          </div>
-        </Card>
-        <div className="product-success__actions">
-          <Btn onClick={() => onViewProduct(createdProduct.batchId)}>View product</Btn>
-          <Btn variant="outline" onClick={onBack}>
-            Back to products
-          </Btn>
-          <Btn
-            variant="ghost"
-            onClick={() => {
-              setCreatedProduct(undefined);
-              setStep(0);
-              setError('');
-              setCredentialWarning('');
-              setPresentationWarning('');
-              setStockConfirmed(false);
-              setFocusField('');
-              setProductName('');
-              setBatchReference('');
-              setQuantity('');
-              setImageFile(undefined);
-              setSelected({});
-              setAmounts({});
-            }}
-          >
-            Create another batch
-          </Btn>
-        </div>
-      </div>
-    );
-  }
 
   if (refreshPending) {
     return (
@@ -1298,9 +989,30 @@ export function CreateProductBatch({
             <h3 tabIndex={-1} style={{ margin: 0 }}>
               4. Review and create
             </h3>
+            <section className="ingredient-review-hero" aria-label="Batch summary">
+              <span aria-hidden="true">
+                <Package size={26} />
+              </span>
+              <div>
+                <strong>{productName || 'Product'}</strong>
+                <small>Batch {batchReference || '—'}</small>
+              </div>
+              <ul aria-label="Key facts">
+                <li>
+                  {quantity || '0'} {unit === 'each' ? 'units' : unit || 'unit'}
+                </li>
+                <li>
+                  {links.length} {links.length === 1 ? 'ingredient' : 'ingredients'}
+                </li>
+                <li>{expiresAt ? `Expires ${formatReviewDate(expiresAt)}` : 'No expiry set'}</li>
+              </ul>
+            </section>
+
             <section className="ingredient-review-section" aria-labelledby="product-review-heading">
               <header className="ingredient-review-heading">
-                <h3 id="product-review-heading">Product details</h3>
+                <h3 id="product-review-heading">
+                  <ClipboardList size={20} aria-hidden="true" /> Product details
+                </h3>
                 <Btn variant="ghost" size="sm" disabled={busy} onClick={() => navigateStep(0)}>
                   Edit product details
                 </Btn>
@@ -1338,7 +1050,9 @@ export function CreateProductBatch({
               aria-labelledby="presentation-review-heading"
             >
               <header className="ingredient-review-heading">
-                <h3 id="presentation-review-heading">Production &amp; listing</h3>
+                <h3 id="presentation-review-heading">
+                  <Factory size={20} aria-hidden="true" /> Production &amp; listing
+                </h3>
                 <Btn variant="ghost" size="sm" disabled={busy} onClick={() => navigateStep(1)}>
                   Edit presentation
                 </Btn>
@@ -1401,7 +1115,9 @@ export function CreateProductBatch({
               aria-labelledby="ingredients-review-heading"
             >
               <header className="ingredient-review-heading">
-                <h3 id="ingredients-review-heading">Ingredients used</h3>
+                <h3 id="ingredients-review-heading">
+                  <Boxes size={20} aria-hidden="true" /> Ingredients used
+                </h3>
                 <Btn variant="ghost" size="sm" disabled={busy} onClick={() => navigateStep(2)}>
                   Edit ingredients
                 </Btn>
@@ -1429,7 +1145,9 @@ export function CreateProductBatch({
             </section>
 
             <section className="ingredient-confirm" aria-labelledby="product-confirm-title">
-              <h3 id="product-confirm-title">Before you create</h3>
+              <h3 id="product-confirm-title">
+                <ShieldCheck size={20} aria-hidden="true" /> Before you create
+              </h3>
               <p className="ingredient-confirm__summary">
                 <strong>{productName || 'Product'}</strong> · batch {batchReference || '—'} ·{' '}
                 {quantity || '0'} {unit || 'unit'} · {links.length}{' '}

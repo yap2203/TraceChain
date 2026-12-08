@@ -4,7 +4,7 @@ import { BackNavigation } from '../../components/ui/BackNavigation';
 import { ListPageHeader, ListToolbar, ListResultCount } from '../workspaces/shared/ui/ListPage';
 import { ReadModelStatus } from './ReadModelStatus';
 import { formatLocationLabel } from './location-format';
-import { CatalogueImage } from './CatalogueMedia';
+import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { reportError } from '../../components/ui/feedback';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -17,6 +17,7 @@ import {
   Hourglass,
   Inbox,
   Package,
+  PackageCheck,
   Search,
   RefreshCw,
   Send,
@@ -311,8 +312,26 @@ function CustodyRequestDetail({
             className="workspace-custody-detail__panel workspace-custody-detail__panel--transfer"
             aria-labelledby="custody-transfer-details-title"
           >
-            <h3 id="custody-transfer-details-title">Transfer details</h3>
-            <dl className="workspace-custody-detail__facts">
+            <h3 id="custody-transfer-details-title">
+              <Truck size={20} aria-hidden="true" /> Transfer details
+            </h3>
+            <div className="distributor-delivery-review__companies">
+              <div>
+                <span>Sender</span>
+                <strong>
+                  <CompanyAvatar name={offer.senderName} size="md" />
+                  {offer.senderName}
+                </strong>
+              </div>
+              <div>
+                <span>Distributor</span>
+                <strong>
+                  <CompanyAvatar name={offer.distributorName} size="md" />
+                  {offer.distributorName}
+                </strong>
+              </div>
+            </div>
+            <dl className="workspace-arrival-delivery-list">
               <div>
                 <dt>Quantity</dt>
                 <dd>
@@ -322,14 +341,6 @@ function CustodyRequestDetail({
               <div>
                 <dt>Request expiry</dt>
                 <dd>{new Date(offer.expiresAt * 1000).toLocaleString()}</dd>
-              </div>
-              <div>
-                <dt>Sender</dt>
-                <dd>{offer.senderName}</dd>
-              </div>
-              <div>
-                <dt>Distributor</dt>
-                <dd>{offer.distributorName}</dd>
               </div>
               {offer.pickupAt && (
                 <div>
@@ -378,7 +389,9 @@ function CustodyRequestDetail({
             className="workspace-custody-detail__panel workspace-custody-detail__panel--action"
             aria-labelledby="custody-next-action-title"
           >
-            <h3 id="custody-next-action-title">Next action</h3>
+            <h3 id="custody-next-action-title">
+              <PackageCheck size={20} aria-hidden="true" /> Next action
+            </h3>
             <div className="workspace-custody-detail__next-copy workspace-custody-detail__next-copy--card">
               <span aria-hidden="true">
                 <NextIcon size={20} />

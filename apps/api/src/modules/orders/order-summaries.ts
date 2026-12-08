@@ -127,24 +127,7 @@ export class OrderSummaryReader {
     if (search) rows = await this.labelRows(rows);
     // Name/reference searching must cover the complete authorized set, not just this page.
     // Resolve optional display metadata only when it is needed for a search.
-    if (search && this.describe) {
-      let cursor = 0;
-      const labels = new Map<string, Promise<ChainRecord | undefined>>();
-      await Promise.all(
-        Array.from({ length: Math.min(4, rows.length) }, async () => {
-          while (cursor < rows.length) {
-            const row = rows[cursor++];
-            let label = labels.get(row.itemId);
-            if (!label) {
-              label = this.describe!(row);
-              labels.set(row.itemId, label);
-            }
-            const summary = await label;
-            if (summary) row.item = { ...row.item, ...summary };
-          }
-        }),
-      );
-    }
+    if (search) await this.describeRows(rows);
     const filtered = rows
       .filter((row) => {
         const state = requestStatus(row);
@@ -182,6 +165,8 @@ export class OrderSummaryReader {
       });
     const page = Math.min(query.page, Math.max(1, Math.ceil(filtered.length / query.pageSize)));
     const selected = filtered.slice((page - 1) * query.pageSize, page * query.pageSize);
+    // Searching already described every row; otherwise only the page being shown needs it.
+    if (!search) await this.describeRows(selected);
     const orders = search ? selected : await this.labelRows(selected);
     return {
       actor,
@@ -197,6 +182,38 @@ export class OrderSummaryReader {
     };
   }
 
+  private described = new Map<string, ChainRecord>();
+  /** Real name and batch reference, read from the batch; one read per item, four at a time. */
+  private async describeRows(rows: ChainRecord[]) {
+    if (!this.describe) return;
+    let cursor = 0;
+    const labels = new Map<string, Promise<ChainRecord | undefined>>();
+    await Promise.all(
+      Array.from({ length: Math.min(4, rows.length) }, async () => {
+        while (cursor < rows.length) {
+          const row = rows[cursor++];
+          const key = `${row.itemId}:${row.requestedBatch ?? ''}:${row.proposedBatch ?? ''}`;
+          const known = this.described.get(key);
+          let label = labels.get(key);
+          if (!label) {
+            label = known ? Promise.resolve(known) : this.describe!(row);
+            labels.set(key, label);
+          }
+          // A batch whose details cannot be read keeps its placeholder instead of failing the list.
+          const summary = await label.catch(() => undefined);
+          if (summary) {
+            row.item = { ...row.item, ...summary };
+            if (!known) {
+              // Batch metadata is bound to its on-chain hash, so a read name never goes stale.
+              this.described.set(key, summary);
+              if (this.described.size > 500)
+                this.described.delete(this.described.keys().next().value!);
+            }
+          }
+        }
+      }),
+    );
+  }
   private async labelRows(rows: ChainRecord[]): Promise<ChainRecord[]> {
     const identities =
       (await this.directory?.resolveMany([
@@ -211,11 +228,17 @@ export class OrderSummaryReader {
     }));
   }
   async confirmed(actor: string, role: string, orderId: string, transactionHash?: string) {
-    const event = (await this.gateway.events('orders', 'OrderRequested', [orderId])).find(
+    const indexed = (await this.gateway.events('orders', 'OrderRequested', [orderId])).find(
       (entry) =>
         same(entry.orderId, orderId) &&
         (!transactionHash || same(entry.transactionHash, transactionHash)),
     );
+    // The event index lags the chain; a mined receipt already proves the request exists.
+    const mined =
+      indexed || !transactionHash
+        ? undefined
+        : await this.gateway.receiptEvent?.('orders', 'OrderRequested', transactionHash);
+    const event = indexed ?? (mined && same(mined.orderId, orderId) ? mined : undefined);
     if (!event) return undefined;
     const rows = await this.read(actor, role, [event]);
     const row = rows.find((row) => same(row.orderId, orderId));
@@ -224,12 +247,13 @@ export class OrderSummaryReader {
 
   private async read(actor: string, role: string, exact?: ChainRecord[], labels = true) {
     const admin = role === CompanyRole.SYSTEM_ADMIN;
-    const [events, listed, product] = await Promise.all([
+    const [events, listed, product, custodyPolicy] = await Promise.all([
       exact ?? this.gateway.events('orders', 'OrderRequested'),
       exact ? [] : this.gateway.events('orders', 'ItemListed'),
       this.optional('custody', 'productDeliveryPolicy'),
+      this.optional('delivery', 'custodyPolicy'),
     ]);
-    const warehouse = Number(await this.optional('delivery', 'custodyPolicy')) === 1;
+    const warehouse = Number(custodyPolicy) === 1;
     const batches = new Map<string, Set<string>>();
     for (const entry of listed)
       if (entry.itemId && entry.batchId) {

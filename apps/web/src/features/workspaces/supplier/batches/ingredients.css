@@ -39,6 +39,12 @@
     font-weight: 600;
     text-decoration: none;
   }
+  /* Buttons share the link look (no default button fill). */
+  button.ingredient-detail__link {
+    background: transparent;
+    font-family: inherit;
+    cursor: pointer;
+  }
   .ingredient-detail__link:hover,
   .ingredient-detail__link:focus-visible {
     border-color: var(--c-teal);

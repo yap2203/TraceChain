@@ -61,7 +61,7 @@ it('retains confirmation on timeout and permits a read-only retry', async () => 
     (error) => error,
   );
   await vi.advanceTimersByTimeAsync(100);
-  expect((await result).message).toContain('Request confirmed');
+  expect((await result).message).toContain('confirmed on the blockchain');
   expect(pendingRequestFor(pending)?.transactionHash).toBe(pending.transactionHash);
   api.read.mockResolvedValue(record);
   expect(await reconcileRequest(pending, new AbortController().signal, [0])).toEqual(record);
@@ -76,7 +76,7 @@ it('never describes uncertain submission as confirmed and isolates recovery by w
   expect(pendingRequestFor({ ...pending, contractAddress: `0x${'7'.repeat(40)}` })).toBeUndefined();
   api.read.mockRejectedValue({ status: 503 });
   await expect(reconcileRequest(uncertain, new AbortController().signal, [0])).rejects.toThrow(
-    'Transaction outcome unavailable',
+    'still waiting for the blockchain',
   );
   forgetRequest(uncertain);
   expect(pendingRequestFor(pending)).toBeUndefined();
@@ -118,7 +118,7 @@ it('refreshes the selected list only after the exact record and keeps recovery i
   const view = renderHook(() => useRequestReconciliation(pending, true, refresh));
   expect(refresh).not.toHaveBeenCalled();
   await act(async () => finish(record));
-  await waitFor(() => expect(view.result.current.error).toContain('Request confirmed'));
+  await waitFor(() => expect(view.result.current.error).toContain('confirmed on the blockchain'));
   expect(pendingRequestFor(pending)).toBeTruthy();
   api.read.mockResolvedValue(record);
   act(() => view.result.current.retry());
