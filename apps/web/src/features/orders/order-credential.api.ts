@@ -1,6 +1,7 @@
 import { apiErrorMessage, readableError } from '../../components/ui/feedback';
 import { authRequestScope } from '../auth/auth-request-scope';
 import { deduplicatedRead } from '../workspaces/shared/read-cache';
+import { timedFetch } from '../blockchain/transaction-timing';
 
 /** Existing batch evidence attached to an order; issuance belongs to the batch. */
 export interface OrderCredentialDetail {
@@ -53,10 +54,13 @@ export function orderCredentialApi(segment: string, label: string) {
       'order-credential',
       `${authRequestScope()}:${segment}:${orderId}`,
       async () => {
-        const response = await fetch(`${apiBase}/api/${segment}/${encodeURIComponent(orderId)}`, {
-          method: 'GET',
-          credentials: 'include',
-        });
+        const response = await timedFetch(
+          `${apiBase}/api/${segment}/${encodeURIComponent(orderId)}`,
+          {
+            method: 'GET',
+            credentials: 'include',
+          },
+        );
         if (!response.ok) await failRequest(response, `The ${label} service is unavailable.`);
         return response.json() as Promise<T>;
       },

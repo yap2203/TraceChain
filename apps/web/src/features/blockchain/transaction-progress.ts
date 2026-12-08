@@ -1,3 +1,8 @@
+import {
+  claimPendingVisibilityTrace,
+  withHttpCaptureBucket,
+} from './transaction-timing';
+
 type Stage = 'preparing' | 'wallet' | 'confirming';
 const pending = new Map<symbol, Stage>();
 const listeners = new Set<() => void>();
@@ -42,8 +47,25 @@ function showSuccess() {
 /** A reload of page data that follows a confirmed transaction. */
 export function trackPageRefresh(request: Promise<unknown>) {
   refreshes += 1;
-  void request
-    .catch(() => undefined) // the page reports its own load failure
+  const claimedTrace = claimPendingVisibilityTrace();
+  const wrapped = claimedTrace
+    ? withHttpCaptureBucket(claimedTrace.getRefreshBucket(), () => request)
+    : request;
+  void wrapped
+    .then(
+      () => {
+        if (claimedTrace) {
+          claimedTrace.markVisibleNow();
+          claimedTrace.finish('complete');
+        }
+      },
+      () => {
+        if (claimedTrace) {
+          claimedTrace.markPendingVisibility('refresh_failed');
+          claimedTrace.finish('failed');
+        }
+      },
+    )
     .then(() => {
       refreshes -= 1;
       if (!refreshes && update) showSuccess();

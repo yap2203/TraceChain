@@ -179,7 +179,11 @@ export function ShipmentsWorkspace({
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false);
-  const [syncing, setSyncing] = useState<{ txHash?: string; status: 'syncing' | 'timeout' }>();
+  const [syncing, setSyncing] = useState<{
+    shipmentId?: string;
+    txHash?: string;
+    status: 'syncing' | 'timeout';
+  }>();
   const syncController = useRef<AbortController | undefined>(undefined);
   const [custodyOffers, setCustodyOffers] = useState<CustodyOffer[]>([]),
     [pickupOfferId, setPickupOfferId] = useState(initialOfferId);
@@ -388,12 +392,12 @@ export function ShipmentsWorkspace({
     const targetShipmentId = shipment?.shipmentId;
     const ownerScope = authRequestScope();
     const receipt = await submitProductionTransaction(prepared.transaction, data!.actor);
-    setSyncing({ txHash: receipt?.hash, status: 'syncing' });
+    setSyncing({ shipmentId: targetShipmentId, txHash: receipt?.hash, status: 'syncing' });
     let refreshed: OrdersState | undefined;
     try {
       refreshed = await load(true);
     } catch {
-      setSyncing({ txHash: receipt?.hash, status: 'timeout' });
+      setSyncing({ shipmentId: targetShipmentId, txHash: receipt?.hash, status: 'timeout' });
       throw new WorkflowRefreshPendingError();
     }
     if (expectStatusChange && targetShipmentId && previousStatus !== undefined) {
@@ -436,7 +440,11 @@ export function ShipmentsWorkspace({
             }
           } catch {
             if (ownerScope === authRequestScope()) {
-              setSyncing({ txHash: receipt?.hash, status: 'timeout' });
+              setSyncing({
+                shipmentId: targetShipmentId,
+                txHash: receipt?.hash,
+                status: 'timeout',
+              });
             }
           }
         })();
@@ -446,7 +454,16 @@ export function ShipmentsWorkspace({
     if (ownerScope === authRequestScope()) setSyncing(undefined);
   };
   const submit = async (values: Record<string, unknown>) => {
-    const prepared = await prepareLogistics({ operationId: crypto.randomUUID(), ...values });
+    let prepared: Awaited<ReturnType<typeof prepareLogistics>>;
+    try {
+      prepared = await prepareLogistics({ operationId: crypto.randomUUID(), ...values });
+    } catch (cause) {
+      if ((cause as { code?: string })?.code === 'SHIPMENT_ALREADY_RECEIVED') {
+        setNotice('Physical receipt has already been recorded. Refreshing shipment status.');
+        void load(true);
+      }
+      throw cause;
+    }
     try {
       await sign(prepared, values.action !== 'warehouse-decision');
     } catch (cause) {
@@ -864,6 +881,7 @@ export function ShipmentsWorkspace({
   const arrivalReceiptDisabled =
     !shipment ||
     busy ||
+    Boolean(syncing && (!syncing.shipmentId || same(syncing.shipmentId, shipment?.shipmentId))) ||
     !checked ||
     !confirmed ||
     (!returning && intake && proofPending) ||
@@ -2009,10 +2027,10 @@ export function ShipmentsWorkspace({
           }
           actionTitle={
             distributorIngredientDelivery
-              ? 'Next Action'
+              ? 'Next action'
               : same(shipment.recipient, data.actor) || returning
-                ? 'Receipt Confirmation'
-                : 'Next Action'
+                ? 'Receipt confirmation'
+                : 'Next action'
           }
           backLabel="Back to shipments"
           onBack={

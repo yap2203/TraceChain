@@ -374,6 +374,12 @@ export function ProductDeliveryPanel({
           panel={order.credentialPanel}
           fallbackCredentials={order.companyCredentials}
           onChanged={onChanged}
+          title={carrier ? 'Shared product details' : undefined}
+          description={
+            carrier
+              ? 'Request and verify specific product credential fields from the Manufacturer. Attachment alone does not disclose private claims.'
+              : undefined
+          }
         />
       )}
       <WorkflowHelp title="When does stock become available?">

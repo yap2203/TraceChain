@@ -804,20 +804,82 @@ export class OrdersService {
         );
       }
       if (input.kind === 'ingredient') {
-        this.requireResourceOwner(
-          (await this.gateway.read('delivery', 'getRoadShipment', [input.shipmentId])).recipient,
-          session.address,
-        );
+        let roadShipment: ChainRecord;
+        try {
+          roadShipment = await this.gateway.read('delivery', 'getRoadShipment', [input.shipmentId]);
+        } catch (cause) {
+          if (
+            cause &&
+            typeof cause === 'object' &&
+            'code' in cause &&
+            cause.code === 'CALL_EXCEPTION'
+          ) {
+            throw new OrdersError(
+              'SHIPMENT_NOT_FOUND',
+              'This ingredient shipment was not found on the configured registry.',
+              404,
+            );
+          }
+          throw cause;
+        }
+        this.requireResourceOwner(roadShipment.recipient, session.address);
+        if (Number(roadShipment.status) >= 3) {
+          throw new OrdersError(
+            'SHIPMENT_ALREADY_RECEIVED',
+            'Physical receipt has already been confirmed for this shipment. Refresh to view the updated status.',
+            409,
+          );
+        }
         method = 'receiveRoadShipmentWithVehicle';
         args = [key, input.shipmentId, input.quantity, input.occurredAt, input.vehicle ?? ''];
       } else {
-        const shipment = await this.gateway.read('custody', 'getTransfer', [input.shipmentId]);
-        if (!same(shipment.recipient, session.address) || shipment.quantity !== input.quantity)
+        let shipment: ChainRecord;
+        try {
+          shipment = await this.gateway.read('custody', 'getTransfer', [input.shipmentId]);
+        } catch (cause) {
+          if (
+            cause &&
+            typeof cause === 'object' &&
+            'code' in cause &&
+            cause.code === 'CALL_EXCEPTION'
+          ) {
+            throw new OrdersError(
+              'SHIPMENT_NOT_FOUND',
+              'This product shipment was not found on the configured registry.',
+              404,
+            );
+          }
+          throw cause;
+        }
+        if (!same(shipment.recipient, session.address)) {
+          throw new OrdersError(
+            'RECEIPT_UNAUTHORIZED',
+            'Only the assigned shipment recipient can confirm receipt.',
+            403,
+          );
+        }
+        const status = Number(shipment.status);
+        if (status === 2) {
+          throw new OrdersError(
+            'SHIPMENT_ALREADY_RECEIVED',
+            'Physical receipt has already been confirmed for this shipment. Refresh to view the updated status.',
+            409,
+          );
+        }
+        if (status !== 1) {
+          throw new OrdersError(
+            'CUSTODY_TRANSITION_REJECTED',
+            'This product shipment is not awaiting receipt confirmation.',
+            409,
+          );
+        }
+        if (String(shipment.quantity) !== input.quantity) {
           throw new OrdersError(
             'RECEIPT_MISMATCH',
             'Confirm the complete expected product quantity here; use the existing reconciliation workflow for discrepancies.',
           );
-        const receipt = await this.privateRecord(key, session.address, {
+        }
+        const receipt = await this.privateRecord(input.shipmentId, session.address, {
           shipmentId: input.shipmentId,
           quantity: input.quantity,
           occurredAt: input.occurredAt,
@@ -1419,7 +1481,13 @@ export class OrdersService {
       true,
     )) as unknown as {
       orders?: PanelRecord[];
-      catalogue?: Array<{ custodyPositions?: PanelRecord[]; storageLocations?: PanelRecord[] }>;
+      catalogue?: Array<{
+        batches?: string[];
+        credentialPanel?: CredentialPanelData;
+        credentialPanelResourceId?: string;
+        custodyPositions?: PanelRecord[];
+        storageLocations?: PanelRecord[];
+      }>;
       logistics?: Partial<Record<'positions' | 'productPositions' | 'shipments', PanelRecord[]>>;
     };
     const [key, records] = shipment
@@ -1434,6 +1502,14 @@ export class OrdersService {
               ...(state.catalogue ?? []).flatMap((item) => [
                 ...(item.custodyPositions ?? []),
                 ...(item.storageLocations ?? []),
+                ...(item.credentialPanel
+                  ? [
+                      {
+                        positionId: item.credentialPanelResourceId ?? item.batches?.[0],
+                        credentialPanel: item.credentialPanel,
+                      },
+                    ]
+                  : []),
               ]),
             ],
           ] as const);
@@ -1596,15 +1672,28 @@ export class OrdersService {
           await this.gateway.read('orders', 'locationOwner', [event.location]),
           session.address,
         );
-        const details = await this.readOptionalPrivateRecord({
-          cid: event.detailsCid,
-          contentHash: event.detailsHash,
-          id: event.location,
-          owner: session.address,
-        });
-        const registeredLabel =
-          typeof details?.label === 'string' ? details.label : 'Registered location';
-        const latest = await this.locationDetails(event.location, session.address);
+        let registeredLabel = 'Registered location';
+        let latest: { contentHash: string; label?: string; address?: string } = {
+          contentHash: String(event.detailsHash),
+        };
+        let detailsUnavailable = false;
+        try {
+          const details = await this.readOptionalPrivateRecord({
+            cid: event.detailsCid,
+            contentHash: event.detailsHash,
+            id: event.location,
+            owner: session.address,
+          });
+          if (typeof details?.label === 'string') registeredLabel = details.label;
+          latest = await this.locationDetails(event.location, session.address);
+        } catch (error) {
+          if (error instanceof OrdersError && error.code === 'ENCRYPTED_RECORD_UNAVAILABLE') {
+            detailsUnavailable = true;
+            registeredLabel = 'Location details unavailable';
+          } else {
+            throw error;
+          }
+        }
         const warehouse = custodyEnabled
           ? await this.gateway.read('delivery', 'warehouses', [event.location])
           : undefined;
@@ -1613,8 +1702,9 @@ export class OrdersService {
           registeredLabel,
           contentHash: latest.contentHash,
           address: latest.address,
-          label: latest.label ?? registeredLabel,
+          label: detailsUnavailable ? registeredLabel : (latest.label ?? registeredLabel),
           warehouse: same(warehouse?.distributor, session.address),
+          ...(detailsUnavailable ? { detailsUnavailable: true } : {}),
         };
       }),
     );
@@ -3758,19 +3848,37 @@ export class OrdersService {
           !shipments.some((s) => [s.fromLocation, s.toLocation].includes(location.location))
         )
           return { location: location.location, company: location.company };
-        const locationDetails = await this.readOptionalPrivateRecord({
-          cid: location.detailsCid,
-          contentHash: location.detailsHash,
-          id: location.location,
-          owner: location.company,
-        });
-        const latest = await this.locationDetails(location.location, location.company);
+        let label = 'Location label unavailable';
+        let address: string | undefined;
+        let contentHash = String(location.detailsHash);
+        let detailsUnavailable = false;
+        try {
+          const locationDetails = await this.readOptionalPrivateRecord({
+            cid: location.detailsCid,
+            contentHash: location.detailsHash,
+            id: location.location,
+            owner: location.company,
+          });
+          if (typeof locationDetails?.label === 'string') label = locationDetails.label;
+          const latest = await this.locationDetails(location.location, location.company);
+          contentHash = latest.contentHash;
+          address = latest.address;
+          label = latest.label ?? label;
+        } catch (error) {
+          if (error instanceof OrdersError && error.code === 'ENCRYPTED_RECORD_UNAVAILABLE') {
+            detailsUnavailable = true;
+            label = 'Location details unavailable';
+          } else {
+            throw error;
+          }
+        }
         return {
           location: location.location,
           company: location.company,
-          contentHash: latest.contentHash,
-          address: latest.address,
-          label: latest.label ?? locationDetails?.label ?? 'Location label unavailable',
+          contentHash,
+          address,
+          label,
+          ...(detailsUnavailable ? { detailsUnavailable: true } : {}),
         };
       }),
     );
@@ -3809,7 +3917,12 @@ export class OrdersService {
     );
     const companyCredentialResolver = createCompanyCredentialResolver(this.gateway, this.store);
     const vpRequests = this.custodyCredentialVp
-      ? await this.custodyCredentialVp.listForActor(actor)
+      ? await this.custodyCredentialVp.listForActor(actor).catch((cause) => {
+          console.warn('[orders-state] VP list enrichment unavailable', {
+            errorName: cause instanceof Error ? cause.name : typeof cause,
+          });
+          return [];
+        })
       : [];
     const ingredientCredentialCache = new Map<
       string,
@@ -3820,7 +3933,7 @@ export class OrdersService {
       const key = batchId.toLowerCase();
       let pending = ingredientCredentialCache.get(key);
       if (!pending) {
-        pending = resolveIngredientCredential(this.gateway, batchId);
+        pending = resolveIngredientCredential(this.gateway, batchId).catch(() => undefined);
         ingredientCredentialCache.set(key, pending);
       }
       return pending;
@@ -3831,7 +3944,9 @@ export class OrdersService {
       const key = batchId.toLowerCase();
       let pending = productCredentialCache.get(key);
       if (!pending) {
-        pending = resolveProductCredential(this.gateway, this.store, batchId);
+        pending = resolveProductCredential(this.gateway, this.store, batchId).catch(
+          () => undefined,
+        );
         productCredentialCache.set(key, pending);
       }
       return pending;
@@ -4292,7 +4407,7 @@ export class OrdersService {
                       participants,
                       companyCredentialResolver,
                       await withCarriedOfferReferences(await transferFallback()),
-                    ),
+                    ).catch(() => []),
                     isProductShipment
                       ? Promise.resolve(undefined)
                       : resolveBatchIngredientCredential(shipmentBatchId),
@@ -4404,75 +4519,8 @@ export class OrdersService {
               )
             );
           })
-          .map(async (item) => ({
-            ...item,
-            custodyPositions:
-              warehouseSupported && Number(item.kind) === 1
-                ? await Promise.all(
-                    (logistics?.positions ?? [])
-                      .filter(
-                        (position) =>
-                          item.batches.some((batch: string) => same(batch, position.batchId)) &&
-                          (session.role !== CompanyRole.DISTRIBUTOR ||
-                            same(position.distributor, actor)) &&
-                          (session.role !== CompanyRole.SUPPLIER || same(position.supplier, actor)),
-                      )
-                      .map(async (position) => {
-                        const base = {
-                          ...cataloguePosition(position),
-                          distributorName: name(position.distributor),
-                          supplierName: name(position.supplier),
-                        };
-                        if (
-                          !this.custodyCredentialVp ||
-                          session.role !== CompanyRole.MANUFACTURER
-                        ) {
-                          return base;
-                        }
-                        const [companyCredentials, ingredientCredential] = await Promise.all([
-                          this.attachedCompanyCredentials(
-                            position.positionId,
-                            [
-                              { wallet: position.supplier, roleLabel: 'Supplier' },
-                              { wallet: position.distributor, roleLabel: 'Distributor' },
-                            ],
-                            companyCredentialResolver,
-                            await positionFallbackCredentials(position, 'ingredient'),
-                          ),
-                          resolveBatchIngredientCredential(position.batchId),
-                        ]);
-                        const fullPanel = buildCredentialPanel({
-                          resourceType: 'CUSTODY_POSITION',
-                          resourceId: position.positionId,
-                          batchId: position.batchId,
-                          supplierWallet: position.supplier,
-                          actorRole: session.role,
-                          ingredientCredential,
-                          companyCredentials,
-                          vpRequests,
-                        });
-                        const items = fullPanel.items.filter(
-                          (entry) => entry.credentialKind === 'INGREDIENT_BATCH' || entry.attached,
-                        );
-                        return {
-                          ...base,
-                          credentialPanel: {
-                            counts: {
-                              attached: items.filter((entry) => entry.attached).length,
-                              pendingVp: items.filter(
-                                (entry) =>
-                                  entry.vpStatus === 'REQUESTED' || entry.vpStatus === 'SUBMITTED',
-                              ).length,
-                              verified: items.filter((entry) => entry.vpStatus === 'VERIFIED')
-                                .length,
-                            },
-                            items,
-                          },
-                        };
-                      }),
-                  )
-                : undefined,
-            storageLocations:
+          .map(async (item) => {
+            const storageLocations =
               Number(item.kind) === 2
                 ? await Promise.all(
                     (logistics?.productPositions ?? [])
@@ -4550,13 +4598,135 @@ export class OrdersService {
                         };
                       }),
                   )
+                : undefined;
+            let fallbackCredentialPanel:
+              | { credentialPanel: CredentialPanelData; credentialPanelResourceId: string }
+              | undefined;
+            const primaryBatchId = item.batches?.[0];
+            if (
+              Number(item.kind) === 2 &&
+              session.role === CompanyRole.RETAILER &&
+              this.custodyCredentialVp &&
+              primaryBatchId &&
+              !storageLocations?.some(
+                (entry) => 'credentialPanel' in entry && entry.credentialPanel,
+              )
+            ) {
+              const [companyCredentials, productCredential] = await Promise.all([
+                this.attachedCompanyCredentials(
+                  primaryBatchId,
+                  [{ wallet: item.seller, roleLabel: 'Manufacturer' }],
+                  companyCredentialResolver,
+                ),
+                resolveBatchProductCredential(primaryBatchId),
+              ]);
+              const fullPanel = buildCredentialPanel({
+                resourceType: 'CUSTODY_POSITION',
+                resourceId: primaryBatchId,
+                batchId: primaryBatchId,
+                manufacturerWallet: item.seller,
+                actorRole: session.role,
+                ...(productCredential ? { productCredential } : {}),
+                companyCredentials,
+                vpRequests,
+              });
+              const items = fullPanel.items.filter(
+                (entry) => entry.credentialKind === 'PRODUCT_BATCH' || entry.attached,
+              );
+              fallbackCredentialPanel = {
+                credentialPanelResourceId: primaryBatchId,
+                credentialPanel: {
+                  counts: {
+                    attached: items.filter((entry) => entry.attached).length,
+                    pendingVp: items.filter(
+                      (entry) => entry.vpStatus === 'REQUESTED' || entry.vpStatus === 'SUBMITTED',
+                    ).length,
+                    verified: items.filter((entry) => entry.vpStatus === 'VERIFIED').length,
+                  },
+                  items,
+                },
+              };
+            }
+            return {
+              ...item,
+              custodyPositions:
+                warehouseSupported && Number(item.kind) === 1
+                  ? await Promise.all(
+                      (logistics?.positions ?? [])
+                        .filter(
+                          (position) =>
+                            item.batches.some((batch: string) => same(batch, position.batchId)) &&
+                            (session.role !== CompanyRole.DISTRIBUTOR ||
+                              same(position.distributor, actor)) &&
+                            (session.role !== CompanyRole.SUPPLIER ||
+                              same(position.supplier, actor)),
+                        )
+                        .map(async (position) => {
+                          const base = {
+                            ...cataloguePosition(position),
+                            distributorName: name(position.distributor),
+                            supplierName: name(position.supplier),
+                          };
+                          if (
+                            !this.custodyCredentialVp ||
+                            session.role !== CompanyRole.MANUFACTURER
+                          ) {
+                            return base;
+                          }
+                          const [companyCredentials, ingredientCredential] = await Promise.all([
+                            this.attachedCompanyCredentials(
+                              position.positionId,
+                              [
+                                { wallet: position.supplier, roleLabel: 'Supplier' },
+                                { wallet: position.distributor, roleLabel: 'Distributor' },
+                              ],
+                              companyCredentialResolver,
+                              await positionFallbackCredentials(position, 'ingredient'),
+                            ),
+                            resolveBatchIngredientCredential(position.batchId),
+                          ]);
+                          const fullPanel = buildCredentialPanel({
+                            resourceType: 'CUSTODY_POSITION',
+                            resourceId: position.positionId,
+                            batchId: position.batchId,
+                            supplierWallet: position.supplier,
+                            actorRole: session.role,
+                            ingredientCredential,
+                            companyCredentials,
+                            vpRequests,
+                          });
+                          const items = fullPanel.items.filter(
+                            (entry) =>
+                              entry.credentialKind === 'INGREDIENT_BATCH' || entry.attached,
+                          );
+                          return {
+                            ...base,
+                            credentialPanel: {
+                              counts: {
+                                attached: items.filter((entry) => entry.attached).length,
+                                pendingVp: items.filter(
+                                  (entry) =>
+                                    entry.vpStatus === 'REQUESTED' ||
+                                    entry.vpStatus === 'SUBMITTED',
+                                ).length,
+                                verified: items.filter((entry) => entry.vpStatus === 'VERIFIED')
+                                  .length,
+                              },
+                              items,
+                            },
+                          };
+                        }),
+                    )
+                  : undefined,
+              storageLocations,
+              ...(fallbackCredentialPanel ?? {}),
+              sellerName: name(item.seller),
+              sellerRole: role(item.seller),
+              sellerLogoPath: logoWallets.has(item.seller.toLowerCase())
+                ? `/branding/${getAddress(item.seller)}/logo`
                 : undefined,
-            sellerName: name(item.seller),
-            sellerRole: role(item.seller),
-            sellerLogoPath: logoWallets.has(item.seller.toLowerCase())
-              ? `/branding/${getAddress(item.seller)}/logo`
-              : undefined,
-          })),
+            };
+          }),
       ),
       orders: await Promise.all(
         orders.map(async (order) => {

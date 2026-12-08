@@ -658,7 +658,8 @@ function CatalogueDetail({
     : [...(item.custodyPositions ?? []), ...(item.storageLocations ?? [])].find(
         (entry: OrderRecord) => Boolean(entry.credentialPanel),
       );
-  const rawCredentialPanel = panelSource?.credentialPanel as CredentialPanelData | undefined;
+  const rawCredentialPanel = (panelSource?.credentialPanel ??
+    item.credentialPanel) as CredentialPanelData | undefined;
   const filteredCredentialPanel: CredentialPanelData | undefined = rawCredentialPanel
     ? {
         ...rawCredentialPanel,
@@ -904,7 +905,12 @@ function CatalogueDetail({
           {filteredCredentialPanel && (
             <CredentialPanelWithModal
               resourceType="CUSTODY_POSITION"
-              resourceId={String(panelSource?.positionId ?? item.itemId)}
+              resourceId={String(
+                panelSource?.positionId ??
+                  item.credentialPanelResourceId ??
+                  item.batches?.[0] ??
+                  item.itemId,
+              )}
               batchId={String(panelSource?.batchId ?? item.batches?.[0] ?? '') || undefined}
               actor={actor}
               actorRole={role.toUpperCase()}

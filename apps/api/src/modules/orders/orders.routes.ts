@@ -25,30 +25,28 @@ import { ReceiptWorkflowPersistenceError } from '../custody-transfers/custody-tr
 import { ProductionFlowPersistenceError } from '../production-flow/production-flow.repository.js';
 import { JsonCacheCorruptionError, JsonCacheStorageError } from '../storage/json-cache.js';
 
-function sanitizeDiagnosticText(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value
-    .replace(/https?:\/\/\S+/gi, '[url]')
-    .replace(/0x[0-9a-fA-F]{16,}/g, '[hex]')
-    .trim();
-  if (!trimmed) return undefined;
-  return trimmed.length > 160 ? `${trimmed.slice(0, 157)}...` : trimmed;
-}
-
-function firstAppFrame(error: unknown): string | undefined {
-  if (!(error instanceof Error) || typeof error.stack !== 'string') return undefined;
-  const lines = error.stack
-    .split(/\r?\n/)
-    .slice(1)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const appLine = lines.find((line) => /[\\/]apps[\\/]api[\\/]src[\\/]/i.test(line)) ?? lines[0];
-  if (!appLine) return undefined;
-  const match = /([^\\/():]+:\d+)(?::\d+)?\)?$/.exec(appLine);
-  return match?.[1] ?? appLine.slice(0, 80);
-}
-
 const REVALIDATED_PATHS = new Set(['/', '/action-counts', '/custody-offers']);
+
+function safeDiagnosticError(error: unknown, request: any) {
+  const err = error && typeof error === 'object' ? (error as Record<string, any>) : undefined;
+  const rawMessage =
+    error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const summary = rawMessage
+    .replace(/https?:\/\/[^\s"'`]+/gi, '[redacted-url]')
+    .replace(/0x[0-9a-fA-F]{32,}/g, '[redacted-hex]')
+    .slice(0, 160);
+  return {
+    method: typeof request?.method === 'string' ? request.method : undefined,
+    path: typeof request?.path === 'string' ? request.path : undefined,
+    action: typeof request?.body?.action === 'string' ? request.body.action : undefined,
+    kind: typeof request?.body?.kind === 'string' ? request.body.kind : undefined,
+    errorName: error instanceof Error ? error.name : typeof error,
+    errorCode:
+      typeof err?.code === 'string' || typeof err?.code === 'number' ? err.code : undefined,
+    revertName: typeof err?.revert?.name === 'string' ? err.revert.name : undefined,
+    summary,
+  };
+}
 
 export function createOrdersRouter(resolve: () => OrdersService, cookieName: string) {
   const router = Router();
@@ -104,31 +102,10 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
             .status(error.status)
             .json({ error: { code: error.code, message: error.message } });
         // No RPC URLs, calldata or private documents are reflected to clients/logs.
-        if (process.env.NODE_ENV !== 'test') {
-          const details = error as {
-            code?: unknown;
-            shortMessage?: unknown;
-            error?: { code?: unknown; message?: unknown };
-            info?: {
-              error?: { code?: unknown; message?: unknown };
-              payload?: { method?: unknown };
-            };
-          };
-          console.error('[orders] Order service unavailable', {
-            path: request.path,
-            name: error instanceof Error ? error.name : typeof error,
-            code: details?.code,
-            shortMessage: sanitizeDiagnosticText(
-              details?.shortMessage ?? (error instanceof Error ? error.message : undefined),
-            ),
-            rpcCode: details?.error?.code ?? details?.info?.error?.code,
-            rpcMessage: sanitizeDiagnosticText(
-              details?.error?.message ?? details?.info?.error?.message,
-            ),
-            rpcMethod: details?.info?.payload?.method,
-            where: firstAppFrame(error),
-          });
-        }
+        console.error(
+          '[orders-route] 503 ORDER_SERVICE_UNAVAILABLE',
+          safeDiagnosticError(error, request),
+        );
         return response.status(503).json({
           error: {
             code: 'ORDER_SERVICE_UNAVAILABLE',
@@ -531,10 +508,12 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
   );
   const vpFilterSchema = z
     .object({
-      resourceType: z.enum(['CUSTODY_OFFER', 'SHIPMENT', 'CUSTODY_POSITION', 'ORDER']).optional(),
+      resourceType: z
+        .enum(['CUSTODY_OFFER', 'SHIPMENT', 'CUSTODY_POSITION', 'ORDER', 'CUSTODY_TRANSFER'])
+        .optional(),
       resourceId: hash.optional(),
       batchId: hash.optional(),
-      credentialKind: z.enum(['COMPANY_ROLE', 'INGREDIENT_BATCH']).optional(),
+      credentialKind: z.enum(['COMPANY_ROLE', 'INGREDIENT_BATCH', 'PRODUCT_BATCH']).optional(),
       role: z.enum(['requester', 'holder', 'all']).optional(),
     })
     .optional();

@@ -74,6 +74,7 @@ interface Dependencies {
 /** New-model batch evidence. Drafts are recovery hints; confirmed anchors never depend on them. */
 export class BatchRuntime {
   private pending = new Map<string, Promise<unknown>>();
+  private draftCache = new Map<string, { value: Promise<BatchReference>; until: number }>();
   constructor(private readonly d: Dependencies) {}
   private now() {
     return this.d.clock?.() ?? Math.floor(Date.now() / 1000);
@@ -214,20 +215,40 @@ export class BatchRuntime {
     const issuerDid = await this.serial(`issuer:${owner}`, () =>
       createOrGetManufacturerIssuerDid(agent, owner),
     );
-    const sdJwt = await issueBatchSdJwt(agent, { claims, issuerDid, issuedAt: this.now() });
-    await verifyBatchSdJwt(agent, sdJwt, { claims, issuerDid, now: this.now() });
-    const stored = await this.d.contentStore.encryptAndStore(
-      JSON.stringify({ version: 1, model: 'batch-v1', sdJwt }),
-      draftId,
-    );
-    // Not saved locally: after confirmation the product metadata on chain names this reference.
-    return {
-      model: 'batch-v1',
-      credentialId: draftId,
-      credentialHash: hash(sdJwt),
-      encryptedCredentialCid: stored.cid,
-      credentialRegistry: context.credentialRegistry,
-    } as BatchReference;
+    const draftKey = hash(JSON.stringify([getAddress(owner), issuerDid, claims]));
+    const nowMs = Date.now();
+    const cached = this.draftCache.get(draftKey);
+    if (cached) {
+      if (cached.until > nowMs) return cached.value;
+      this.draftCache.delete(draftKey);
+    }
+    const work = (async (): Promise<BatchReference> => {
+      const sdJwt = await issueBatchSdJwt(agent, { claims, issuerDid, issuedAt: this.now() });
+      await verifyBatchSdJwt(agent, sdJwt, { claims, issuerDid, now: this.now() });
+      const stored = await this.d.contentStore.encryptAndStore(
+        JSON.stringify({ version: 1, model: 'batch-v1', sdJwt }),
+        draftId,
+      );
+      // Not saved locally: after confirmation the product metadata on chain names this reference.
+      return {
+        model: 'batch-v1',
+        credentialId: draftId,
+        credentialHash: hash(sdJwt),
+        encryptedCredentialCid: stored.cid,
+        credentialRegistry: context.credentialRegistry,
+      };
+    })();
+    const pending = work.catch((error) => {
+      const current = this.draftCache.get(draftKey);
+      if (current?.value === pending) this.draftCache.delete(draftKey);
+      throw error;
+    });
+    this.draftCache.set(draftKey, { value: pending, until: nowMs + 15 * 60 * 1000 });
+    if (this.draftCache.size > 128) {
+      const oldest = this.draftCache.keys().next().value;
+      if (oldest) this.draftCache.delete(oldest);
+    }
+    return pending;
   }
   /** Internal live resolver; callers must authorize the order/company before exposing its result. */
   async resolve(kind: Kind, batchId: string, owner: string) {

@@ -349,3 +349,43 @@ it('resolves batch context once per detail call and never falls back to legacy o
     code: 'BATCH_METADATA_INVALID',
   });
 });
+
+it('reuses the prepared product batch credential on identical unchanged draft retries without re-uploading to IPFS', async () => {
+  const f = fixture();
+  const draftInput = {
+    batchId,
+    batchReference: 'PROD-RETRY-001',
+    productName: 'Chocolate',
+    quantity: '123',
+    unit: 'each',
+    producedAt: now - 10,
+    expiresAt: now + 1000,
+    ingredientLinks: [{ batchId: id('ing'), quantity: '10' }],
+    presentation: { category: 'Snacks' },
+  };
+  const first = await f.runtime.prepareProductDraft(maker.address, draftInput);
+  const second = await f.runtime.prepareProductDraft(maker.address, draftInput);
+  expect(second).toEqual(first);
+  expect(f.content.encryptAndStore).toHaveBeenCalledTimes(1);
+});
+
+it('deduplicates simultaneous identical prepareProductDraft calls to a single signing and upload', async () => {
+  const f = fixture();
+  const draftInput = {
+    batchId,
+    batchReference: 'PROD-CONCURRENT-001',
+    productName: 'Chocolate',
+    quantity: '123',
+    unit: 'each',
+    producedAt: now - 10,
+    expiresAt: now + 1000,
+    ingredientLinks: [{ batchId: id('ing'), quantity: '10' }],
+    presentation: { category: 'Snacks' },
+  };
+  const [first, second] = await Promise.all([
+    f.runtime.prepareProductDraft(maker.address, draftInput),
+    f.runtime.prepareProductDraft(maker.address, draftInput),
+  ]);
+  expect(second).toEqual(first);
+  expect(f.content.encryptAndStore).toHaveBeenCalledTimes(1);
+});

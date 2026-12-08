@@ -1565,7 +1565,8 @@ describe('Supplier inventory read scope', () => {
 
 describe('order API and private metadata', () => {
   function remoteProduct(failure?: 'missing' | 'tampered' | 'wrong-batch') {
-    const f = fixture(buyer, true, CompanyRole.RETAILER);
+    const nowSec = Math.floor(Date.now() / 1000);
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
     const events = f.gateway.events.getMockImplementation()!;
     f.gateway.events.mockImplementation(async (contract, event) =>
       event === 'ProductCreated' ? [{ batchId, manufacturer: seller }] : events(contract, event),
@@ -1771,7 +1772,8 @@ describe('order API and private metadata', () => {
   });
 
   it('publishes real product availability, recorded origin and traceability status to Retailers', async () => {
-    const f = fixture(buyer, true, CompanyRole.RETAILER);
+    const nowSec = Math.floor(Date.now() / 1000);
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
     const metadata = JSON.stringify({
       batchReference: 'batch',
       origin: 'Malaysia',
@@ -3904,12 +3906,24 @@ it('finds a product transfer panel through the real shipment view for the VP gat
   const events = f.gateway.events.getMockImplementation()!;
   const transferId = id('product-transfer-gate');
   f.gateway.events.mockImplementation(async (contract, event) =>
-    event === 'TransferCreated' ? [{ transferId }] : events(contract, event),
+    event === 'TransferCreated'
+      ? [{ transferId }]
+      : event === 'CustodyOrderCreated' || event === 'RoadShipmentCreated'
+        ? []
+        : events(contract, event),
   );
   f.gateway.read.mockImplementation(async (contract, method, args = []) => {
     if (['ingredientDeliveryPolicy', 'custodyPolicy', 'productDeliveryPolicy'].includes(method))
       return 1;
     if (method === 'get') return { mode: 0, stage: 0, distributor: ZeroAddress };
+    if (method === 'custodyOrders')
+      return {
+        orderId: ZeroHash,
+        positionId: ZeroHash,
+        distributor: ZeroAddress,
+        arranged: false,
+        dispatched: '0',
+      };
     if (method === 'getTransfer')
       return { sender: seller, recipient: outsider, productBatchId: batchId, status: 1 };
     if (method === 'productDeliveryCarrier') return ZeroAddress;
@@ -3931,4 +3945,428 @@ it('finds a product transfer panel through the real shipment view for the VP gat
     resourceId: transferId,
   });
   expect(panel?.items.some((item: any) => item.holderWallet.toLowerCase() === seller)).toBe(true);
+});
+
+it('logs safe diagnostics without secrets when POST /logistics/prepare hits an unexpected 503', async () => {
+  vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  const shipmentId = id('product-503-log');
+  const qrPayload = encodeShipmentQr({
+    shipmentId: shipmentId as `0x${string}`,
+    kind: 'product',
+    chainId: 31337,
+    ordersAddress: f.gateway.address,
+    publicAppUrl: 'http://localhost:5173',
+  });
+  const read = f.gateway.read.getMockImplementation()!;
+  f.gateway.read.mockImplementation(async (c, m, args) => {
+    if (c === 'delivery' && m === 'custodyPolicy') return 1;
+    if (c === 'custody' && m === 'getTransfer') {
+      throw new Error('connect ETIMEDOUT https://eth-sepolia.g.alchemy.com/v2/secret-api-key');
+    }
+    return read(c, m, args);
+  });
+  const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    const response = await request(f.app)
+      .post('/api/orders/logistics/prepare')
+      .send({
+        operationId: '11111111-1111-4111-8111-111111111111',
+        action: 'shipment-receive',
+        shipmentId,
+        kind: 'product',
+        quantity: '10',
+        occurredAt: 1000,
+        qrPayload,
+      })
+      .expect(503);
+    expect(response.body.error.code).toBe('ORDER_SERVICE_UNAVAILABLE');
+    expect(JSON.stringify(response.body)).not.toContain('secret-api-key');
+    expect(consoleSpy).toHaveBeenCalledWith(
+      '[orders-route] 503 ORDER_SERVICE_UNAVAILABLE',
+      expect.objectContaining({
+        method: 'POST',
+        path: '/logistics/prepare',
+        action: 'shipment-receive',
+        kind: 'product',
+        errorName: 'Error',
+      }),
+    );
+    const loggedText = JSON.stringify(consoleSpy.mock.calls);
+    expect(loggedText).not.toContain('secret-api-key');
+    expect(loggedText).not.toContain('alchemy.com');
+    expect(loggedText).not.toContain(qrPayload);
+  } finally {
+    consoleSpy.mockRestore();
+  }
+});
+
+it('rejects product shipment-receive cleanly on already-received, wrong-recipient, and missing transfers without uploading private records', async () => {
+  vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  const shipmentId = id('product-state-check');
+  const qrPayload = encodeShipmentQr({
+    shipmentId: shipmentId as `0x${string}`,
+    kind: 'product',
+    chainId: 31337,
+    ordersAddress: f.gateway.address,
+    publicAppUrl: 'http://localhost:5173',
+  });
+  const baseInput = {
+    operationId: '22222222-2222-4222-8222-222222222222',
+    action: 'shipment-receive' as const,
+    shipmentId,
+    kind: 'product' as const,
+    quantity: '10',
+    occurredAt: 1000,
+    qrPayload,
+  };
+  const read = f.gateway.read.getMockImplementation()!;
+
+  // 1. Already received (status 2) -> 409 SHIPMENT_ALREADY_RECEIVED
+  f.gateway.read.mockImplementation(async (c, m, args) => {
+    if (c === 'delivery' && m === 'custodyPolicy') return 1;
+    if (c === 'custody' && m === 'getTransfer') {
+      return { sender: outsider, recipient: buyer, quantity: '10', status: 2 };
+    }
+    return read(c, m, args);
+  });
+  await expect(f.service.prepareLogistics('session', baseInput)).rejects.toMatchObject({
+    code: 'SHIPMENT_ALREADY_RECEIVED',
+    status: 409,
+  });
+
+  // 2. Wrong recipient -> 403 RECEIPT_UNAUTHORIZED
+  f.gateway.read.mockImplementation(async (c, m, args) => {
+    if (c === 'delivery' && m === 'custodyPolicy') return 1;
+    if (c === 'custody' && m === 'getTransfer') {
+      return { sender: outsider, recipient: seller, quantity: '10', status: 1 };
+    }
+    return read(c, m, args);
+  });
+  await expect(f.service.prepareLogistics('session', baseInput)).rejects.toMatchObject({
+    code: 'RECEIPT_UNAUTHORIZED',
+    status: 403,
+  });
+
+  // 3. Missing transfer (CALL_EXCEPTION) -> 404 SHIPMENT_NOT_FOUND
+  f.gateway.read.mockImplementation(async (c, m, args) => {
+    if (c === 'delivery' && m === 'custodyPolicy') return 1;
+    if (c === 'custody' && m === 'getTransfer') {
+      throw Object.assign(new Error('missing transfer'), { code: 'CALL_EXCEPTION' });
+    }
+    return read(c, m, args);
+  });
+  await expect(f.service.prepareLogistics('session', baseInput)).rejects.toMatchObject({
+    code: 'SHIPMENT_NOT_FOUND',
+    status: 404,
+  });
+
+  expect(f.store.encryptAndStore).not.toHaveBeenCalled();
+  expect(f.gateway.prepare).not.toHaveBeenCalled();
+});
+
+it('keeps Retailer post-confirmation shipment refresh working even when unrelated credential/VP enrichment fails', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  const transferId = id('retailer-confirmed-product');
+  const read = f.gateway.read.getMockImplementation()!;
+  const events = f.gateway.events.getMockImplementation()!;
+  f.gateway.events.mockImplementation(async (contract, event) =>
+    event === 'TransferCreated'
+      ? [{ transferId }]
+      : event === 'CustodyOrderCreated' || event === 'RoadShipmentCreated'
+        ? []
+        : events(contract, event),
+  );
+  f.gateway.read.mockImplementation(async (contract, method, args = []) => {
+    if (['ingredientDeliveryPolicy', 'custodyPolicy', 'productDeliveryPolicy'].includes(method))
+      return 1;
+    if (method === 'get') return { mode: 0, stage: 0, distributor: ZeroAddress };
+    if (method === 'custodyOrders')
+      return {
+        orderId: ZeroHash,
+        positionId: ZeroHash,
+        distributor: ZeroAddress,
+        arranged: false,
+        dispatched: '0',
+      };
+    if (method === 'getTransfer')
+      return {
+        sender: outsider,
+        recipient: buyer,
+        productBatchId: batchId,
+        quantity: '10',
+        usable: '10',
+        status: 2,
+      };
+    if (method === 'productDeliveryCarrier') return ZeroAddress;
+    if (
+      [
+        'vehicleRegistration',
+        'dispatchLocation',
+        'receivingLocation',
+        'dispatchConfirmedBy',
+        'reportedDispatchAt',
+      ].includes(method)
+    )
+      return '';
+    if (method === 'transferOrder' || method === 'attachedCredentials') return ZeroHash;
+    return read(contract, method, args);
+  });
+  (f.service as any).custodyCredentialVp = {
+    listForActor: vi.fn().mockRejectedValue(new Error('VP cache unavailable')),
+  };
+  vi.spyOn(f.service as any, 'loadStoredCustodyOffers').mockRejectedValue(
+    new Error('Offer store unavailable'),
+  );
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  try {
+    const state = await f.service.state('session', 'shipment-workspace');
+    const confirmed = state.logistics?.shipments.find((s: any) => s.shipmentId === transferId);
+    expect(confirmed).toMatchObject({
+      shipmentId: transferId,
+      kind: 'product',
+      status: 2,
+      received: '10',
+    });
+  } finally {
+    warnSpy.mockRestore();
+  }
+});
+
+it('uses stable shipmentId record binding for product shipment-receive retries so identical receipts deduplicate uploads', async () => {
+  vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  const shipmentId = id('product-dedup-retry');
+  const qrPayload = encodeShipmentQr({
+    shipmentId: shipmentId as `0x${string}`,
+    kind: 'product',
+    chainId: 31337,
+    ordersAddress: f.gateway.address,
+    publicAppUrl: 'http://localhost:5173',
+  });
+  const read = f.gateway.read.getMockImplementation()!;
+  f.gateway.read.mockImplementation(async (c, m, args) => {
+    if (c === 'delivery' && m === 'custodyPolicy') return 1;
+    if (c === 'custody' && m === 'getTransfer') {
+      return { sender: outsider, recipient: buyer, quantity: '10', status: 1 };
+    }
+    return read(c, m, args);
+  });
+
+  await f.service.prepareLogistics('session', {
+    operationId: '33333333-3333-4333-8333-333333333333',
+    action: 'shipment-receive',
+    shipmentId,
+    kind: 'product',
+    quantity: '10',
+    occurredAt: 1000,
+    qrPayload,
+  });
+  await f.service.prepareLogistics('session', {
+    operationId: '44444444-4444-4444-8444-444444444444',
+    action: 'shipment-receive',
+    shipmentId,
+    kind: 'product',
+    quantity: '10',
+    occurredAt: 1000,
+    qrPayload,
+  });
+
+  expect(f.store.encryptAndStore).toHaveBeenCalledTimes(2);
+  const [firstSerialized, firstKey] = f.store.encryptAndStore.mock.calls[0];
+  const [secondSerialized, secondKey] = f.store.encryptAndStore.mock.calls[1];
+  expect(firstKey).toBe(shipmentId);
+  expect(secondKey).toBe(shipmentId);
+  expect(secondSerialized).toBe(firstSerialized);
+});
+
+it('accepts CUSTODY_TRANSFER and PRODUCT_BATCH query filters on GET /api/orders/credential-vp', async () => {
+  const f = fixture(buyer, true, CompanyRole.DISTRIBUTOR);
+  const transferId = id('filter-transfer-1');
+  const productBatchId = id('filter-batch-1');
+  (f.service as any).custodyCredentialVp = {
+    listRequests: vi.fn().mockResolvedValue({ requests: [] }),
+  };
+  const response = await request(f.app)
+    .get(
+      `/api/orders/credential-vp?resourceType=CUSTODY_TRANSFER&resourceId=${transferId}&batchId=${productBatchId}&credentialKind=PRODUCT_BATCH`,
+    )
+    .expect(200);
+  expect(response.body).toEqual({ requests: [] });
+});
+
+it('includes item-level product credentialPanel for Retailer browse when no custody positions exist', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  (f.service as any).custodyCredentialVp = {
+    listForActor: vi.fn().mockResolvedValue([]),
+  };
+  const productBatchId = id('retailer-browse-product-batch');
+  const productItemId = id('retailer-browse-product-item');
+  const originalEvents = f.gateway.events.bind(f.gateway);
+  f.gateway.events = vi.fn(async (contract: string, event: string, indexed?: unknown[]) => {
+    if (contract === 'orders' && event === 'ItemListed') {
+      return [
+        {
+          itemId: productItemId,
+          batchId: productBatchId,
+          seller,
+          kind: 2,
+          name: 'Artisan Dark Chocolate',
+          unit: encodeBytes32String('each'),
+          proposedBatch: productBatchId,
+          active: true,
+        },
+      ];
+    }
+    return originalEvents(contract, event, indexed);
+  });
+  const originalRead = f.gateway.read.bind(f.gateway);
+  f.gateway.read = vi.fn(async (contract: string, method: string, args: unknown[] = []) => {
+    if (contract === 'orders' && method === 'getItem' && args[0] === productItemId) {
+      return {
+        itemId: productItemId,
+        seller,
+        kind: 2,
+        name: 'Artisan Dark Chocolate',
+        unit: encodeBytes32String('each'),
+        proposedBatch: productBatchId,
+        active: true,
+      };
+    }
+    if (contract === 'products' && method === 'getProduct' && args[0] === productBatchId) {
+      return {
+        batchId: productBatchId,
+        manufacturer: seller,
+        totalQuantity: 310n,
+        unit: encodeBytes32String('each'),
+        producedAt: BigInt(nowSec - 3600),
+        expiresAt: BigInt(nowSec + 86_400 * 30),
+        status: 1,
+        metadataHash: ZeroHash,
+        publicCid: '',
+      };
+    }
+    if (contract === 'products' && method === 'availableQuantity' && args[0] === productBatchId) {
+      return 310n;
+    }
+    if (contract === 'products' && method === 'productionRecordedAt' && args[0] === productBatchId) {
+      return BigInt(nowSec - 3600);
+    }
+    if (contract === 'products' && method === 'productionLocation' && args[0] === productBatchId) {
+      return ZeroHash;
+    }
+    if (contract === 'products' && method === 'getProductIngredients' && args[0] === productBatchId) {
+      return [];
+    }
+    if (contract === 'productCredentials' && method === 'getByBatch' && args[0] === productBatchId) {
+      return {
+        credentialId: id('prod-cred-1'),
+        issuer: seller,
+        status: 1,
+        issuedAt: BigInt(nowSec - 3600),
+        expiresAt: BigInt(nowSec + 86_400 * 30),
+      };
+    }
+    return originalRead(contract, method, args);
+  });
+
+  const state = (await f.service.state('valid', 'browse')) as any;
+  const item = state.catalogue.find((entry: any) => entry.itemId === productItemId);
+  expect(item).toBeTruthy();
+  expect(item.credentialPanelResourceId).toBe(productBatchId);
+  expect(item.credentialPanel?.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        credentialKind: 'PRODUCT_BATCH',
+        holderRole: 'MANUFACTURER',
+        holderWallet: seller,
+        canRequestVp: true,
+      }),
+    ]),
+  );
+});
+
+it('isolates unavailable location details in companyProfile without hiding healthy locations or ignoring integrity mismatches', async () => {
+  const f = fixture(seller, true, CompanyRole.MANUFACTURER);
+  const healthyLoc = id('healthy-location');
+  const missingLoc = id('missing-location');
+  const healthyCid = 'QmHealthyLocationCid1111111111111111111111111111';
+  const missingCid = 'QmMissingLocationCid1111111111111111111111111111';
+  const healthyPayload = JSON.stringify({
+    label: 'Shah Alam Plant',
+    address: 'Lot 10, Shah Alam',
+    tracechainBinding: {
+      chainId: f.gateway.chainId,
+      contractAddress: f.gateway.address.toLowerCase(),
+      owner: seller,
+      recordId: healthyLoc.toLowerCase(),
+      version: 1,
+    },
+  });
+  const healthyHash = `0x${createHash('sha256').update(healthyPayload).digest('hex')}`;
+  const missingHash = id('missing-location-hash');
+
+  const originalEvents = f.gateway.events.bind(f.gateway);
+  f.gateway.events = vi.fn(async (contract: string, event: string, indexed?: unknown[]) => {
+    if (contract === 'orders' && event === 'LocationRegistered') {
+      return [
+        {
+          location: healthyLoc,
+          company: seller,
+          detailsCid: healthyCid,
+          detailsHash: healthyHash,
+        },
+        {
+          location: missingLoc,
+          company: seller,
+          detailsCid: missingCid,
+          detailsHash: missingHash,
+        },
+      ];
+    }
+    if (contract === 'orders' && event === 'OrderRequested') {
+      return [{ orderId: id('unrelated-missing-order') }];
+    }
+    return originalEvents(contract, event, indexed);
+  });
+  const originalRead = f.gateway.read.bind(f.gateway);
+  f.gateway.read = vi.fn(async (contract: string, method: string, args: unknown[] = []) => {
+    if (contract === 'orders' && method === 'locationOwner') return seller;
+    return originalRead(contract, method, args);
+  });
+  f.store.retrieveAndDecrypt = vi.fn(async (cid: string) => {
+    if (cid === healthyCid) return healthyPayload;
+    throw new CredentialRetrievalError(
+      'IPFS_NETWORK_UNAVAILABLE',
+      'The IPFS gateway is unreachable or timed out.',
+    );
+  });
+
+  const profile = await f.service.companyProfile('valid');
+  expect(profile.locations).toHaveLength(2);
+  expect(profile.locations[0]).toMatchObject({
+    location: healthyLoc,
+    registeredLabel: 'Shah Alam Plant',
+    label: 'Shah Alam Plant',
+    address: 'Lot 10, Shah Alam',
+  });
+  expect(profile.locations[1]).toMatchObject({
+    location: missingLoc,
+    registeredLabel: 'Location details unavailable',
+    label: 'Location details unavailable',
+    address: undefined,
+    detailsUnavailable: true,
+  });
+
+  // Integrity mismatches must still fail closed rather than being masked as unavailable.
+  f.store.retrieveAndDecrypt = vi.fn(async () => JSON.stringify({ label: 'Tampered' }));
+  await expect(f.service.companyProfile('valid')).rejects.toMatchObject({
+    code: 'ENCRYPTED_RECORD_INTEGRITY_MISMATCH',
+  });
 });

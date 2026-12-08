@@ -468,4 +468,56 @@ describe('CatalogueBrowser list/grid view and clickable cards', () => {
     fireEvent.click(card!);
     expect(screen.getByRole('button', { name: /Back to catalogue/ })).toBeTruthy();
   });
+
+  it('renders attached product VC panel for Retailer when storageLocations is empty', async () => {
+    const item = {
+      itemId: 'product-item',
+      batches: ['0x' + '11'.repeat(32)],
+      name: 'Dark chocolate bar',
+      kind: 2,
+      seller: '0x3000000000000000000000000000000000000003',
+      sellerName: 'Actual Manufacturer',
+      active: true,
+      unit: 'each',
+      credentialStatus: 1,
+      batchDetails: [{ batchId: '0x' + '11'.repeat(32), manufacturerAvailable: '310' }],
+      storageLocations: [],
+      credentialPanelResourceId: '0x' + '11'.repeat(32),
+      credentialPanel: {
+        counts: { attached: 1, pendingVp: 0, verified: 0 },
+        items: [
+          {
+            credentialKind: 'PRODUCT_BATCH',
+            label: 'Product Batch VC',
+            holderWallet: '0x3000000000000000000000000000000000000003',
+            holderRole: 'MANUFACTURER',
+            attached: true,
+            attachmentStatus: 'ACTIVE',
+            vpStatus: 'NOT_REQUESTED',
+            canRequestVp: true,
+            canSubmitVp: false,
+            canVerifyVp: false,
+          },
+        ],
+      },
+    };
+    const { container } = render(
+      <MemoryRouter>
+        <CatalogueBrowser
+          actor="0x4000000000000000000000000000000000000004"
+          role="retailer"
+          items={[item]}
+          busy={false}
+          onQuantityRequest={vi.fn()}
+          onEvidenceRequest={vi.fn()}
+          onOpenEvidence={vi.fn()}
+          locations={[{ location: 'shop', label: 'My shop' }]}
+        />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(container.querySelector('.ingredient-card.is-clickable')!);
+    expect(screen.getAllByText('Product Batch VC').length).toBeGreaterThan(0);
+    expect(await screen.findByRole('button', { name: /Request details/i })).toBeTruthy();
+  });
 });

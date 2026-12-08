@@ -6,6 +6,7 @@ import { apiErrorMessage } from '../../components/ui/feedback';
 import type { CompanyRole } from '@tracechain/shared';
 
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
+import { timedFetch } from '../blockchain/transaction-timing';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(
   /\/$/,
@@ -22,7 +23,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!isGet) invalidateReadCache(countScope);
   const execute = async () => {
     if (isGet) beginNavigationData(path, countScope);
-    const response = await fetch(`${API_BASE_URL}/api/production-flow${path}`, {
+    const response = await timedFetch(`${API_BASE_URL}/api/production-flow${path}`, {
       ...init,
       credentials: 'include',
       headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,

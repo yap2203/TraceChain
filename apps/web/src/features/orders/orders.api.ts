@@ -24,6 +24,7 @@ import {
   WorkflowRefreshPendingError,
 } from '../production-flow/production-flow.transaction';
 import { beginWorkflowProgress } from '../blockchain/transaction-progress';
+import { timedFetch } from '../blockchain/transaction-timing';
 export type OrderRecord = Record<string, any>;
 export interface SupplierStock {
   batchId: string;
@@ -80,7 +81,7 @@ async function request<T>(
   if (method !== 'GET') invalidateReadCache(countScope);
   const execute = async () => {
     if (method === 'GET') beginNavigationData(path, countScope);
-    const response = await fetch(base + '/api/orders' + path, {
+    const response = await timedFetch(base + '/api/orders' + path, {
       credentials: 'include',
       signal,
       method,
@@ -201,6 +202,7 @@ export interface CompanyLocation {
   address?: string;
   label: string;
   warehouse: boolean;
+  detailsUnavailable?: boolean;
 }
 export interface CompanyProfile {
   chainId?: number;

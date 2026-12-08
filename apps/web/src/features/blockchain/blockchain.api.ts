@@ -3,6 +3,7 @@ import { authRequestScope } from '../auth/auth-request-scope';
 import { deduplicatedRead, invalidateReadCache } from '../workspaces/shared/read-cache';
 import { invalidateNavigationActions } from '../workspaces/action-counts';
 import { apiErrorMessage } from '../../components/ui/feedback';
+import { timedFetch } from './transaction-timing';
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(
   /\/$/,
   '',
@@ -26,7 +27,7 @@ async function blockchainRequest<T>(path: string, init?: RequestInit): Promise<T
   const countScope = authRequestScope();
   const isGet = !init?.method || init.method === 'GET';
   if (!isGet) {
-    const response = await fetch(`${API_BASE_URL}/api/blockchain${path}`, {
+    const response = await timedFetch(`${API_BASE_URL}/api/blockchain${path}`, {
       ...init,
       credentials: 'include',
       headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
@@ -40,7 +41,7 @@ async function blockchainRequest<T>(path: string, init?: RequestInit): Promise<T
   }
   return deduplicatedRead('blockchain', `${countScope}:${path}`, async () => {
     beginNavigationData(path, countScope);
-    const response = await fetch(`${API_BASE_URL}/api/blockchain${path}`, {
+    const response = await timedFetch(`${API_BASE_URL}/api/blockchain${path}`, {
       ...init,
       credentials: 'include',
       headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,

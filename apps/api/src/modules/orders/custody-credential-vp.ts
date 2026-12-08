@@ -23,8 +23,6 @@ import {
   COMPANY_IDENTITY_BINDING_CLAIMS,
   COMPANY_IDENTITY_SD_VCT_V4,
   companyRoleCredentialSchema,
-  findManufacturerIssuerDid,
-  findSupplierIssuerDid,
   presentBatchSdJwt,
   presentIngredientSdJwt,
   readIngredientSdJwtClaims,
@@ -1112,7 +1110,6 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         requestId,
         status: 'EXPIRED' as const,
         reason: 'The presentation request has expired.',
-        transaction: this.references().prepare('review', [requestId, true]),
       };
     }
 
@@ -1124,7 +1121,6 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         requestId,
         status: 'VERIFICATION_FAILED' as const,
         reason: error instanceof Error ? error.message : 'Unable to retrieve response payload.',
-        transaction: this.references().prepare('review', [requestId, true]),
       };
     }
 
@@ -1134,7 +1130,6 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         requestId,
         status: 'REVOKED' as const,
         reason: 'The underlying credential is no longer valid on-chain.',
-        transaction: this.references().prepare('review', [requestId, true]),
       };
     }
     if (!verification.valid) {
@@ -1142,7 +1137,6 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         requestId,
         status: 'VERIFICATION_FAILED' as const,
         reason: verification.reason ?? 'Presentation verification failed.',
-        transaction: this.references().prepare('review', [requestId, true]),
       };
     }
 
@@ -1811,8 +1805,110 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         return { valid: false, revoked: true, reason: 'Ingredient credential is revoked.' };
       }
 
-      const issuerDid = await findSupplierIssuerDid(agent, request.holderWallet);
-      if (!issuerDid) {
+      let registered: Record<string, unknown> | undefined;
+      try {
+        registered = await this.dependencies.gateway.read('credentials', 'getCredential', [
+          credentialId,
+        ]);
+      } catch {
+        return {
+          valid: false,
+          reason: 'Ingredient credential verification is temporarily unavailable.',
+        };
+      }
+      if (
+        !registered ||
+        typeof registered.credentialHash !== 'string' ||
+        same(registered.credentialHash, ZeroHash)
+      ) {
+        return {
+          valid: false,
+          reason: 'Ingredient credential verification is temporarily unavailable.',
+        };
+      }
+      if (
+        (registered.issuer &&
+          !same(String(registered.issuer), ZeroAddress) &&
+          !same(String(registered.issuer), String(batch.supplier))) ||
+        (registered.subject &&
+          !same(String(registered.subject), ZeroAddress) &&
+          !same(String(registered.subject), String(batch.supplier))) ||
+        (registered.credentialType !== undefined &&
+          Number(registered.credentialType) !== 0 &&
+          Number(registered.credentialType) !== 2)
+      ) {
+        return {
+          valid: false,
+          revoked: true,
+          reason: 'Ingredient credential registration does not match on-chain batch bindings.',
+        };
+      }
+
+      let registeredSdJwt: string | undefined;
+      const registeredCid =
+        typeof registered?.encryptedCid === 'string' && registered.encryptedCid
+          ? registered.encryptedCid
+          : '';
+      if (registeredCid) {
+        try {
+          const parsedRegistered = JSON.parse(await this.retrieveRaw(registeredCid)) as {
+            sdJwt?: unknown;
+          };
+          if (typeof parsedRegistered?.sdJwt === 'string' && parsedRegistered.sdJwt) {
+            registeredSdJwt = parsedRegistered.sdJwt;
+          }
+        } catch {
+          return {
+            valid: false,
+            reason: 'Stored ingredient credential could not be retrieved.',
+          };
+        }
+      } else {
+        const localRecord = await this.dependencies.ingredientRecords?.find(batchId);
+        if (localRecord?.encryptedPayload) {
+          try {
+            const decrypted = await this.dependencies.contentStore.decrypt(
+              localRecord.encryptedPayload,
+            );
+            const parsedLocal = JSON.parse(decrypted) as { sdJwt?: unknown };
+            if (typeof parsedLocal?.sdJwt === 'string' && parsedLocal.sdJwt) {
+              registeredSdJwt = parsedLocal.sdJwt;
+            }
+          } catch {
+            return {
+              valid: false,
+              reason: 'Stored ingredient credential could not be decrypted.',
+            };
+          }
+        }
+      }
+      if (!registeredSdJwt) {
+        return {
+          valid: false,
+          reason: 'Stored ingredient credential is missing or not an SD-JWT.',
+        };
+      }
+      if (!same(sha256(registeredSdJwt), String(registered.credentialHash))) {
+        return {
+          valid: false,
+          reason: 'Stored ingredient credential hash does not match on-chain commitment.',
+        };
+      }
+      if (parsedProof.presentation.split('~')[0] !== registeredSdJwt.split('~')[0]) {
+        return {
+          valid: false,
+          reason:
+            'Presented ingredient batch credential does not match the registered on-chain batch credential.',
+        };
+      }
+      const registeredPayload = JSON.parse(
+        Buffer.from(registeredSdJwt.split('.')[1] ?? '', 'base64url').toString('utf8'),
+      ) as Record<string, unknown>;
+      const issuerDid = registeredPayload.iss;
+      if (
+        typeof issuerDid !== 'string' ||
+        !/^did:ethr:sepolia:0x[0-9a-fA-F]{40,66}$/.test(issuerDid)
+      ) {
         return { valid: false, reason: 'Supplier issuer DID could not be resolved.' };
       }
 
@@ -1905,14 +2001,102 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
           reason: 'Product batch credential is revoked or no longer valid on-chain.',
         };
       }
-      const issuerDid = await findManufacturerIssuerDid(agent, request.holderWallet);
-      if (!issuerDid) {
-        return { valid: false, reason: 'Manufacturer issuer DID could not be resolved.' };
+      let registered: Record<string, unknown> | undefined;
+      try {
+        registered = await this.dependencies.gateway.read('credentials', 'getCredential', [
+          credentialId,
+        ]);
+      } catch {
+        return {
+          valid: false,
+          reason: 'Product batch credential verification is temporarily unavailable.',
+        };
+      }
+      if (!registered) {
+        return {
+          valid: false,
+          reason: 'Product batch credential verification is temporarily unavailable.',
+        };
+      }
+      if (
+        (registered.issuer &&
+          !same(String(registered.issuer), ZeroAddress) &&
+          !same(String(registered.issuer), String(product.manufacturer))) ||
+        (registered.subject &&
+          !same(String(registered.subject), ZeroAddress) &&
+          !same(String(registered.subject), String(product.manufacturer))) ||
+        (registered.credentialType !== undefined &&
+          Number(registered.credentialType) !== 0 &&
+          Number(registered.credentialType) !== 4) ||
+        (registered.credentialHash &&
+          !same(String(registered.credentialHash), ZeroHash) &&
+          typeof batchCredential.credentialHash === 'string' &&
+          !same(String(registered.credentialHash), batchCredential.credentialHash)) ||
+        (typeof registered.encryptedCid === 'string' &&
+          registered.encryptedCid &&
+          typeof batchCredential.encryptedCredentialCid === 'string' &&
+          batchCredential.encryptedCredentialCid &&
+          registered.encryptedCid !== batchCredential.encryptedCredentialCid)
+      ) {
+        return {
+          valid: false,
+          revoked: true,
+          reason: 'Product batch credential registration does not match on-chain batch bindings.',
+        };
+      }
+      const registeredCid =
+        (typeof registered?.encryptedCid === 'string' && registered.encryptedCid) ||
+        (typeof batchCredential.encryptedCredentialCid === 'string'
+          ? batchCredential.encryptedCredentialCid
+          : '');
+      if (!registeredCid) {
+        return {
+          valid: false,
+          reason: 'Product batch credential storage reference is missing.',
+        };
+      }
+      let registeredSdJwt: string;
+      try {
+        const parsedRegistered = JSON.parse(await this.retrieveRaw(registeredCid)) as {
+          sdJwt?: unknown;
+        };
+        if (typeof parsedRegistered?.sdJwt !== 'string' || !parsedRegistered.sdJwt) {
+          return { valid: false, reason: 'Stored product batch credential is not an SD-JWT.' };
+        }
+        registeredSdJwt = parsedRegistered.sdJwt;
+      } catch {
+        return { valid: false, reason: 'Stored product batch credential could not be retrieved.' };
+      }
+      const expectedHash =
+        registered?.credentialHash && !same(String(registered.credentialHash), ZeroHash)
+          ? String(registered.credentialHash)
+          : typeof batchCredential.credentialHash === 'string'
+            ? batchCredential.credentialHash
+            : undefined;
+      if (!expectedHash || !same(sha256(registeredSdJwt), expectedHash)) {
+        return {
+          valid: false,
+          reason: 'Stored product batch credential hash does not match on-chain commitment.',
+        };
+      }
+      if (parsedProof.presentation.split('~')[0] !== registeredSdJwt.split('~')[0]) {
+        return {
+          valid: false,
+          reason:
+            'Presented product batch credential does not match the registered on-chain batch credential.',
+        };
       }
       try {
         const sdJwtPayload = JSON.parse(
           Buffer.from(parsedProof.presentation.split('.')[1] ?? '', 'base64url').toString('utf8'),
         ) as Record<string, unknown>;
+        const issuerDid = sdJwtPayload.iss;
+        if (
+          typeof issuerDid !== 'string' ||
+          !/^did:ethr:sepolia:0x[0-9a-fA-F]{40,66}$/.test(issuerDid)
+        ) {
+          return { valid: false, reason: 'Manufacturer issuer DID could not be resolved.' };
+        }
         const batchRegistry =
           (await this.readChain('orders', 'products').then((v) =>
             typeof v === 'string' && !same(v, ZeroAddress) ? v : undefined,

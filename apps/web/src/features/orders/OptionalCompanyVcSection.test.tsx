@@ -116,7 +116,7 @@ describe('OptionalCompanyVcSection', () => {
     expect(screen.getByText('No credential attached')).toBeTruthy();
     expect(screen.getByText('Nordic Farms Ltd')).toBeTruthy();
 
-    const requestVpBtn = screen.getByRole('button', { name: 'Request VP disclosure' });
+    const requestVpBtn = screen.getByRole('button', { name: 'Request details' });
     expect(requestVpBtn.parentElement?.className).toContain('cred-card__actions');
     fireEvent.click(requestVpBtn);
     expect(onRequestVp).toHaveBeenCalledWith(SUPPLIER);
@@ -227,12 +227,12 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
     fireEvent.click(attachBtn);
     expect(onAttachCompanyRole).toHaveBeenCalledWith(items[3]);
 
-    const requestVpBtn = screen.getByRole('button', { name: 'Request VP' });
+    const requestVpBtn = screen.getByRole('button', { name: 'Request details' });
     expect(requestVpBtn.parentElement?.className).toContain('cred-card__actions');
     fireEvent.click(requestVpBtn);
     expect(onRequestVp).toHaveBeenCalledWith(items[2]);
 
-    const previewBtn = screen.getByRole('button', { name: 'Preview credential' });
+    const previewBtn = screen.getByRole('button', { name: 'View details' });
     expect(previewBtn.parentElement?.className).toContain('cred-card__actions');
     fireEvent.click(previewBtn);
     expect(screen.getByText('Verified Credential Document')).toBeTruthy();
@@ -304,7 +304,7 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
     expect(screen.queryByText(/\[object Object\]/)).toBeNull();
   });
 
-  it('hides Request VP button when canRequestVp is false', () => {
+  it('hides Request details button when canRequestVp is false', () => {
     const items: CredentialAttachmentItem[] = [
       {
         id: 'company-supplier',
@@ -321,7 +321,7 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
 
     render(<CredentialAttachmentPanel actor={DISTRIBUTOR} items={items} onRequestVp={vi.fn()} />);
 
-    expect(screen.queryByRole('button', { name: 'Request VP' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Request details' })).toBeNull();
   });
 
   it('renders PRODUCT_BATCH under Batch Evidence and previews Unix timestamps, quality, and ingredientLinks without JWTs', () => {
@@ -382,7 +382,7 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
     expect(screen.getByText('Mandatory')).toBeTruthy();
     expect(screen.getByText('Product Batch VC')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preview credential' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View details' }));
 
     expect(screen.getByText('Product Batch Credential')).toBeTruthy();
     expect(screen.getByText('Disclosed Product Batch')).toBeTruthy();
@@ -398,5 +398,43 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
     expect(screen.getByText('ISO 22000 by ISO Cert (ISO-441)')).toBeTruthy();
     expect(screen.getByText('Raw Cocoa · ING-001 · 1200 kg')).toBeTruthy();
     expect(screen.queryByText(/eyJhbGci/)).toBeNull();
+  });
+
+  it('shows Reject submission only for the requester on SUBMITTED items and never for the holder', () => {
+    const onRejectVp = vi.fn();
+    const submittedItem: CredentialAttachmentItem = {
+      id: 'ing-submitted',
+      credentialType: 'INGREDIENT_BATCH',
+      required: true,
+      roleLabel: 'Supplier Batch',
+      wallet: SUPPLIER,
+      attached: true,
+      vpStatus: 'SUBMITTED',
+      vpRequestId: '0x' + 'aa'.repeat(32),
+    };
+
+    const view = render(
+      <CredentialAttachmentPanel
+        actor={DISTRIBUTOR}
+        items={[submittedItem]}
+        onVerifyVp={vi.fn()}
+        onRejectVp={onRejectVp}
+      />,
+    );
+    const rejectBtn = screen.getByRole('button', { name: 'Reject submission' });
+    fireEvent.click(rejectBtn);
+    expect(onRejectVp).toHaveBeenCalledWith(submittedItem);
+
+    // Holder (SUPPLIER) must never see Reject submission or Verify details.
+    view.rerender(
+      <CredentialAttachmentPanel
+        actor={SUPPLIER}
+        items={[submittedItem]}
+        onVerifyVp={vi.fn()}
+        onRejectVp={onRejectVp}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Reject submission' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Verify details' })).toBeNull();
   });
 });

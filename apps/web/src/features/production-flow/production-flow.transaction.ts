@@ -5,6 +5,11 @@ import { BlockchainTimeWaitError, waitForMinedBlockTime } from '@tracechain/shar
 import { notify } from '../../components/ui/feedback';
 import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import { reconcileRecord } from '../blockchain/reconcile-record';
+import {
+  beginTransactionTrace,
+  setPendingVisibilityTrace,
+  type TransactionTrace,
+} from '../blockchain/transaction-timing';
 import { authRequestScope } from '../auth/auth-request-scope';
 import { getAuthSession } from '../auth/auth.api';
 
@@ -56,8 +61,10 @@ export async function submitProductionTransaction(
     signal?: AbortSignal;
     onPhase?: (phase: 'waiting' | 'simulating' | 'submitting') => void;
     onSubmitted?: (hash: string) => void;
+    trace?: TransactionTrace;
   } = {},
 ) {
+  const trace = options.trace ?? beginTransactionTrace('submitProductionTransaction');
   const walletProvider = getConnectedWalletProvider();
   if (!walletProvider)
     throw new ProductionTransactionError(
@@ -158,8 +165,11 @@ export async function submitProductionTransaction(
       options.signal?.throwIfAborted();
       options.onPhase?.('submitting');
       submissionStarted = true;
+      const walletStarted = trace ? performance.now() : 0;
       const pending = await sendPreparedTransaction(signer, transaction);
+      if (trace) trace.recordWalletApprovalAndBroadcast(performance.now() - walletStarted);
       options.onSubmitted?.(pending.hash);
+      const receiptStarted = trace ? performance.now() : 0;
       const receipt = await pending.wait();
       if (!receipt)
         throw new ProductionTransactionError(
@@ -173,6 +183,7 @@ export async function submitProductionTransaction(
           'The mined blockchain transaction failed. Refresh the record before deciding whether to retry.',
           'mined',
         );
+      if (trace) trace.recordMinedReceipt(performance.now() - receiptStarted, receipt.blockNumber);
       confirmedReceipt = receipt;
       invalidateNavigationActions(undefined, receipt.blockNumber);
       notify('Blockchain transaction confirmed.', 'success');
@@ -209,8 +220,14 @@ export async function submitProductionTransaction(
         );
       }
     }
+    if (trace && !trace.managed) {
+      setPendingVisibilityTrace(trace);
+    }
     return confirmedReceipt;
   } catch (error) {
+    if (trace && !trace.managed) {
+      trace.finish('failed');
+    }
     if (error instanceof WorkflowContinuationError) throw error;
     if (options.signal?.aborted && !submissionStarted)
       throw new BlockchainTimeWaitError('HANDOFF_CANCELLED');
@@ -261,14 +278,35 @@ export async function submitProductionTransaction(
 
 export async function completePreparedWorkflow<
   T extends { actorWallet: string; state: string; transaction?: PreparedTransaction },
->(prepare: () => Promise<T>): Promise<T> {
-  const first = await prepare();
-  if (first.state === 'COMPLETE') return first;
-  if (!first.transaction) throw new Error('The API did not return the required transaction.');
-  const receipt = await submitProductionTransaction(first.transaction, first.actorWallet);
+>(
+  prepare: () => Promise<T>,
+  onStage?: (stage: 'wallet' | 'confirming' | 'syncing', txHash?: string) => void,
+): Promise<T> {
+  const trace = beginTransactionTrace('completePreparedWorkflow', { managed: true });
+  const first = trace ? await trace.capturePrepare(prepare) : await prepare();
+  if (first.state === 'COMPLETE') {
+    trace?.finish('complete');
+    return first;
+  }
+  if (!first.transaction) {
+    trace?.finish('failed');
+    throw new Error('The API did not return the required transaction.');
+  }
+  onStage?.('wallet');
+  let receipt: TransactionReceipt | undefined;
+  try {
+    receipt = await submitProductionTransaction(first.transaction, first.actorWallet, {
+      onSubmitted: (hash) => onStage?.('confirming', hash),
+      trace,
+    });
+  } catch (error) {
+    trace?.finish('failed');
+    throw error;
+  }
+  onStage?.('syncing', receipt?.hash);
   const controller = new AbortController();
   try {
-    return await reconcileRecord(
+    const completed = await reconcileRecord(
       `workflow:${first.actorWallet.toLowerCase()}:${receipt?.hash ?? first.transaction.data.slice(0, 18)}`,
       async () => {
         const next = await prepare();
@@ -285,9 +323,15 @@ export async function completePreparedWorkflow<
         pendingCode: 'WORKFLOW_INDEX_PENDING',
         delays: [0, 1500, 3000, 5000],
         message: 'Confirmed, but records are still updating.',
+        trace,
       },
     );
+    trace?.markVisibleNow();
+    trace?.finish('complete');
+    return completed;
   } catch {
+    trace?.markPendingVisibility('reconcile_timed_out_or_failed');
+    trace?.finish('pending_visibility');
     throw new WorkflowRefreshPendingError(first);
   } finally {
     controller.abort();

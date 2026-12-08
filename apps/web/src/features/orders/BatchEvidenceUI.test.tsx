@@ -249,6 +249,7 @@ it('reconciles batch-v1 attachmentPending and notifies onResolved once attached'
     />,
   );
   await screen.findByText(/Attached to this order\./);
+  expect(screen.queryByText(/Carrier access|Manage shared fields|Share with carrier/i)).toBeNull();
   expect(onResolved).toHaveBeenLastCalledWith(
     expect.objectContaining({ attached: true, attachmentPending: false }),
   );

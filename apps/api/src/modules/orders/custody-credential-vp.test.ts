@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -13,9 +13,13 @@ import {
   createOrGetManufacturerIssuerDid,
   createOrGetSupplierIssuerDid,
   createTraceChainAgent,
+  findManufacturerIssuerDid,
+  findSupplierIssuerDid,
   issueBatchSdJwt,
   issueCompanyRoleCredential,
   issueIngredientSdJwt,
+  presentBatchSdJwt,
+  presentIngredientSdJwt,
   walletAddressToDid,
   type TraceChainAgent,
 } from '@tracechain/ssi';
@@ -78,6 +82,44 @@ const PRODUCT_BATCH_ID = id(PRODUCT_BATCH_REF);
 const INGREDIENT_CRED_ID = id('ingredient-cred-1');
 const PRODUCT_CRED_ID = id('product-cred-1');
 
+function createEthrResolverOverrides() {
+  return {
+    ethr: async (did: string, parsed: { id: string }) => {
+      const publicKey = parsed.id.split(':').at(-1)!;
+      const address = isAddress(publicKey) ? getAddress(publicKey) : computeAddress(publicKey);
+      const controller = `${did}#controller`;
+      const controllerKey = `${did}#controllerKey`;
+      return {
+        didDocument: {
+          id: did,
+          verificationMethod: [
+            {
+              id: controller,
+              controller: did,
+              type: 'EcdsaSecp256k1RecoveryMethod2020',
+              blockchainAccountId: `eip155:${CHAIN_ID}:${address}`,
+            },
+            ...(!isAddress(publicKey)
+              ? [
+                  {
+                    id: controllerKey,
+                    controller: did,
+                    type: 'EcdsaSecp256k1VerificationKey2019',
+                    publicKeyHex: publicKey.slice(2),
+                  },
+                ]
+              : []),
+          ],
+          authentication: [controller, controllerKey],
+          assertionMethod: [controller, controllerKey],
+        },
+        didDocumentMetadata: {},
+        didResolutionMetadata: {},
+      };
+    },
+  };
+}
+
 beforeAll(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'tracechain-custody-vp-'));
   agent = await createTraceChainAgent({
@@ -87,41 +129,7 @@ beforeAll(async () => {
     rpcUrl: 'https://example.invalid',
     publicStorePath: join(tempDir, 'public.json'),
     privateKeyStorePath: join(tempDir, 'private.json'),
-    resolverOverrides: {
-      ethr: async (did, parsed) => {
-        const publicKey = parsed.id.split(':').at(-1)!;
-        const address = isAddress(publicKey) ? getAddress(publicKey) : computeAddress(publicKey);
-        const controller = `${did}#controller`;
-        const controllerKey = `${did}#controllerKey`;
-        return {
-          didDocument: {
-            id: did,
-            verificationMethod: [
-              {
-                id: controller,
-                controller: did,
-                type: 'EcdsaSecp256k1RecoveryMethod2020',
-                blockchainAccountId: `eip155:${CHAIN_ID}:${address}`,
-              },
-              ...(!isAddress(publicKey)
-                ? [
-                    {
-                      id: controllerKey,
-                      controller: did,
-                      type: 'EcdsaSecp256k1VerificationKey2019',
-                      publicKeyHex: publicKey.slice(2),
-                    },
-                  ]
-                : []),
-            ],
-            authentication: [controller, controllerKey],
-            assertionMethod: [controller, controllerKey],
-          },
-          didDocumentMetadata: {},
-          didResolutionMetadata: {},
-        };
-      },
-    },
+    resolverOverrides: createEthrResolverOverrides(),
   });
   authorityDid = (await createOrGetAuthorityDid(agent, 'custody-vp-authority')).identifier.did;
 });
@@ -292,6 +300,7 @@ async function createFixture() {
     await contentStore.encryptAndStore(JSON.stringify({ sdJwt: ingredientSdJwt }))
   ).cid;
 
+  let currentIngredientSdJwt = ingredientSdJwt;
   const productCredCid = (
     await contentStore.encryptAndStore(
       JSON.stringify({ version: 1, model: 'batch-v1', sdJwt: productSdJwt }),
@@ -586,6 +595,28 @@ async function createFixture() {
             : missingCompanyCid && credentialId === id('dist-cred')
               ? ''
               : (companyCids.get(credentialId) ?? '');
+        if (credentialId === INGREDIENT_CRED_ID) {
+          return {
+            issuer: supplierWallet.address,
+            subject: supplierWallet.address,
+            credentialType: 2,
+            credentialHash: sha256(currentIngredientSdJwt),
+            encryptedCid,
+            status: 1,
+            expiresAt: now + 86_400 * 30,
+          };
+        }
+        if (credentialId === PRODUCT_CRED_ID) {
+          return {
+            issuer: manufacturerWallet.address,
+            subject: manufacturerWallet.address,
+            credentialType: 4,
+            credentialHash: sha256(productSdJwt),
+            encryptedCid: productCredCid,
+            status: 1,
+            expiresAt: productExpiresAt,
+          };
+        }
         return {
           encryptedCid,
           status: 1,
@@ -652,6 +683,7 @@ async function createFixture() {
     ]),
   };
 
+  let currentAgent = agent;
   const service = new CustodyCredentialVpService({
     authService,
     gateway,
@@ -660,7 +692,7 @@ async function createFixture() {
     ingredientRecords,
     companyRoleRepository,
     references: () => references,
-    agentProvider: async () => agent,
+    agentProvider: async () => currentAgent,
     trustedAuthorityDid: async () => authorityDid,
     ecosystemId: () => 'tracechain-test',
     clock: () => new Date(now * 1000),
@@ -669,6 +701,10 @@ async function createFixture() {
   return {
     service,
     applyTx,
+    setAgent: (nextAgent: TraceChainAgent) => {
+      currentAgent = nextAgent;
+    },
+    manufacturerDid,
     setNow: (value: number) => {
       now = value;
     },
@@ -686,7 +722,12 @@ async function createFixture() {
       missingIngredientCid = missing;
     },
     setIngredientSdJwt: (sdJwt: string) => {
+      currentIngredientSdJwt = sdJwt;
       cids.set(ingredientCredCid, JSON.stringify({ sdJwt }));
+      (ingredientRecords.find as ReturnType<typeof vi.fn>).mockResolvedValue({
+        batchId: BATCH_ID,
+        encryptedPayload: { ciphertext: JSON.stringify({ sdJwt }) },
+      });
     },
     refsMap,
     gateway,
@@ -1675,5 +1716,302 @@ describe('CustodyCredentialVpService', () => {
       credentialId: null,
       attachmentStatus: null,
     });
+  });
+
+  it('verifies PRODUCT_BATCH VP against on-chain registered credential bindings even after a restart without local Manufacturer alias, and rejects forged issuer SD-JWTs', async () => {
+    const f = await createFixture();
+    const restartRoot = await mkdtemp(join(tmpdir(), 'tracechain-custody-vp-restart-'));
+    try {
+      const noAliasDir = join(restartRoot, 'no-alias');
+      await mkdir(noAliasDir, { recursive: true });
+
+      // Simulate Render restart with only the authority DID (local Manufacturer alias missing).
+      const noAliasSeedAgent = await createTraceChainAgent({
+        chainId: CHAIN_ID,
+        networkName: 'sepolia',
+        kmsSecretKey: '8'.repeat(64),
+        rpcUrl: 'https://example.invalid',
+        publicStorePath: join(noAliasDir, 'public.json'),
+        privateKeyStorePath: join(noAliasDir, 'private.json'),
+        resolverOverrides: createEthrResolverOverrides(),
+      });
+      await createOrGetAuthorityDid(noAliasSeedAgent, 'custody-vp-authority');
+
+      const noAliasAgent = await createTraceChainAgent({
+        chainId: CHAIN_ID,
+        networkName: 'sepolia',
+        kmsSecretKey: '8'.repeat(64),
+        rpcUrl: 'https://example.invalid',
+        publicStorePath: join(noAliasDir, 'public.json'),
+        privateKeyStorePath: join(noAliasDir, 'private.json'),
+        resolverOverrides: createEthrResolverOverrides(),
+      });
+      f.setAgent(noAliasAgent);
+      expect(
+        await findManufacturerIssuerDid(noAliasAgent, manufacturerWallet.address),
+      ).toBeUndefined();
+
+      // 1. Full request -> respond -> verify flow succeeds without a local Manufacturer alias.
+      const req = await f.service.createRequest('distributor', {
+        resourceType: 'ORDER',
+        resourceId: PRODUCT_ORDER_ID,
+        holderWallet: manufacturerWallet.address,
+        credentialKind: 'PRODUCT_BATCH',
+        batchId: PRODUCT_BATCH_ID,
+        purpose: 'Verify product batch without local Manufacturer alias',
+        requestedClaims: ['category', 'productionLocationName'],
+      });
+      f.applyTx(distributorWallet.address, req.transaction);
+      const material = await f.service.getMaterial('manufacturer', req.requestId);
+      const vp = await signWalletPresentation(
+        manufacturerWallet,
+        material.sdJwt,
+        material.walletContext,
+      );
+      const resp = await f.service.respond('manufacturer', req.requestId, vp);
+      f.applyTx(manufacturerWallet.address, resp.transaction);
+
+      const verified = await f.service.verify('distributor', req.requestId);
+      expect(verified.status).toBe('VERIFIED');
+      expect(verified.disclosedClaims).toMatchObject({
+        category: 'Bakery',
+        productionLocationName: 'Tampere Secret Mill',
+      });
+      // Never creates a replacement DID during verification/response.
+      expect(
+        await findManufacturerIssuerDid(noAliasAgent, manufacturerWallet.address),
+      ).toBeUndefined();
+
+      // 2. Security negative test: forged/unregistered SD-JWT with a different issuer DID is rejected.
+      const forgedReq = await f.service.createRequest('distributor', {
+        resourceType: 'CUSTODY_TRANSFER',
+        resourceId: PRODUCT_TRANSFER_ID,
+        holderWallet: manufacturerWallet.address,
+        credentialKind: 'PRODUCT_BATCH',
+        batchId: PRODUCT_BATCH_ID,
+        purpose: 'Reject unregistered issuer SD-JWT',
+        requestedClaims: ['category'],
+      });
+      f.applyTx(distributorWallet.address, forgedReq.transaction);
+      const forgedMaterial = await f.service.getMaterial('manufacturer', forgedReq.requestId);
+      const forgedIssuerDid = await createOrGetManufacturerIssuerDid(
+        noAliasAgent,
+        Wallet.createRandom().address,
+      );
+      const forgedSdJwt = await issueBatchSdJwt(noAliasAgent, {
+        issuerDid: forgedIssuerDid,
+        issuedAt: f.getNow() - 60,
+        claims: {
+          credentialModel: 'batch-v1',
+          ecosystemId: 'tracechain-test',
+          chainId: CHAIN_ID,
+          credentialRegistry: CREDENTIAL_REGISTRY,
+          batchRegistry: PRODUCT_REGISTRY,
+          batchKind: 'product',
+          batchId: PRODUCT_BATCH_ID,
+          credentialId: PRODUCT_CRED_ID,
+          issuerWallet: manufacturerWallet.address,
+          batchReference: PRODUCT_BATCH_REF,
+          name: 'Nordic Oat Loaf',
+          totalRegisteredQuantity: '200',
+          unit: 'box',
+          producedAt: f.getNow() - 3600,
+          expiresAt: f.getNow() + 86_400 * 30,
+          ingredientLinks: [{ batchId: BATCH_ID, quantity: '10' }],
+          category: 'Bakery',
+          productionLocationName: 'Tampere Secret Mill',
+        },
+      });
+      const forgedPresentation = await presentBatchSdJwt(noAliasAgent, forgedSdJwt, ['category']);
+      const forgedVp = await signWalletPresentation(
+        manufacturerWallet,
+        forgedPresentation,
+        forgedMaterial.walletContext,
+      );
+      await expect(
+        f.service.respond('manufacturer', forgedReq.requestId, forgedVp),
+      ).rejects.toMatchObject({
+        code: 'PRESENTATION_INVALID',
+        message:
+          'Presented product batch credential does not match the registered on-chain batch credential.',
+      });
+    } finally {
+      await rm(restartRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies INGREDIENT_BATCH VP without local Supplier alias, rejects same-issuer unregistered substitution, and returns read-only failures in verify()', async () => {
+    const f = await createFixture();
+    const restartRoot = await mkdtemp(join(tmpdir(), 'tracechain-custody-ing-restart-'));
+    try {
+      const noAliasDir = join(restartRoot, 'no-alias');
+      await mkdir(noAliasDir, { recursive: true });
+      const noAliasSeed = await createTraceChainAgent({
+        chainId: CHAIN_ID,
+        networkName: 'sepolia',
+        kmsSecretKey: '8'.repeat(64),
+        rpcUrl: 'https://example.invalid',
+        publicStorePath: join(noAliasDir, 'public.json'),
+        privateKeyStorePath: join(noAliasDir, 'private.json'),
+        resolverOverrides: createEthrResolverOverrides(),
+      });
+      await createOrGetAuthorityDid(noAliasSeed, 'custody-vp-authority');
+
+      const noAliasAgent = await createTraceChainAgent({
+        chainId: CHAIN_ID,
+        networkName: 'sepolia',
+        kmsSecretKey: '8'.repeat(64),
+        rpcUrl: 'https://example.invalid',
+        publicStorePath: join(noAliasDir, 'public.json'),
+        privateKeyStorePath: join(noAliasDir, 'private.json'),
+        resolverOverrides: createEthrResolverOverrides(),
+      });
+      f.setAgent(noAliasAgent);
+      expect(await findSupplierIssuerDid(noAliasAgent, supplierWallet.address)).toBeUndefined();
+
+      // 1. Valid INGREDIENT_BATCH VP succeeds without local Supplier alias (and creates no replacement DID).
+      const req = await f.service.createRequest('distributor', {
+        resourceType: 'ORDER',
+        resourceId: ORDER_ID,
+        holderWallet: supplierWallet.address,
+        credentialKind: 'INGREDIENT_BATCH',
+        batchId: BATCH_ID,
+        purpose: 'Verify ingredient origin without local Supplier alias',
+        requestedClaims: ['countryOfOrigin'],
+      });
+      f.applyTx(distributorWallet.address, req.transaction);
+      const material = await f.service.getMaterial('supplier', req.requestId);
+      const vp = await signWalletPresentation(
+        supplierWallet,
+        material.sdJwt,
+        material.walletContext,
+      );
+      const resp = await f.service.respond('supplier', req.requestId, vp);
+      f.applyTx(supplierWallet.address, resp.transaction);
+      const verified = await f.service.verify('distributor', req.requestId);
+      expect(verified.status).toBe('VERIFIED');
+      expect(verified.disclosedClaims?.countryOfOrigin).toBe('Finland');
+      expect(verified.transaction).toBeDefined();
+      expect(await findSupplierIssuerDid(noAliasAgent, supplierWallet.address)).toBeUndefined();
+
+      // 2. Substitution attack: new token signed by the SAME Supplier DID changing origin FI -> MY is rejected.
+      const subReq = await f.service.createRequest('manufacturer', {
+        resourceType: 'ORDER',
+        resourceId: ORDER_ID,
+        holderWallet: supplierWallet.address,
+        credentialKind: 'INGREDIENT_BATCH',
+        batchId: BATCH_ID,
+        purpose: 'Reject same-issuer unregistered ingredient substitution',
+        requestedClaims: ['countryOfOrigin'],
+      });
+      f.applyTx(manufacturerWallet.address, subReq.transaction);
+      const subMaterial = await f.service.getMaterial('supplier', subReq.requestId);
+      const supplierDid = (await createOrGetSupplierIssuerDid(agent, supplierWallet.address))
+        .identifier.did;
+      const forgedIngredientSdJwt = await issueIngredientSdJwt(agent, {
+        issuerDid: supplierDid,
+        holderWallet: supplierWallet.address,
+        issuedAt: f.getNow() - 30,
+        expiresAt: f.getNow() + 86_400 * 30,
+        claims: {
+          credentialModel: 'batch-v1',
+          credentialId: `urn:tracechain:ingredient:${BATCH_ID}`,
+          batchId: BATCH_ID,
+          batchReference: BATCH_REF,
+          ecosystemId: 'tracechain-test',
+          chainId: CHAIN_ID,
+          credentialRegistry: CREDENTIAL_REGISTRY,
+          batchRegistry: BATCH_REGISTRY,
+          ingredientName: 'Organic Oats',
+          supplierWallet: supplierWallet.address,
+          supplierDid,
+          category: 'Grains',
+          countryOfOrigin: 'MY',
+          quantity: '100',
+          unit: 'kg',
+        },
+      });
+      const forgedIngredientPres = await presentIngredientSdJwt(forgedIngredientSdJwt, [
+        'countryOfOrigin',
+      ]);
+      const forgedSubVp = await signWalletPresentation(
+        supplierWallet,
+        forgedIngredientPres,
+        subMaterial.walletContext,
+      );
+      await expect(
+        f.service.respond('supplier', subReq.requestId, forgedSubVp),
+      ).rejects.toMatchObject({
+        code: 'PRESENTATION_INVALID',
+        message:
+          'Presented ingredient batch credential does not match the registered on-chain batch credential.',
+      });
+
+      // 3. Failure branches of verify() return read-only results with NO review(requestId, true) transaction.
+      const failReq = await f.service.createRequest('distributor', {
+        resourceType: 'SHIPMENT',
+        resourceId: SHIPMENT_ID,
+        holderWallet: supplierWallet.address,
+        credentialKind: 'INGREDIENT_BATCH',
+        batchId: BATCH_ID,
+        purpose: 'Check read-only verify failures',
+        requestedClaims: ['countryOfOrigin'],
+      });
+      f.applyTx(distributorWallet.address, failReq.transaction);
+      const failMaterial = await f.service.getMaterial('supplier', failReq.requestId);
+      const failVp = await signWalletPresentation(
+        supplierWallet,
+        failMaterial.sdJwt,
+        failMaterial.walletContext,
+      );
+      const failResp = await f.service.respond('supplier', failReq.requestId, failVp);
+      f.applyTx(supplierWallet.address, failResp.transaction);
+
+      // REVOKED
+      f.setIngredientValid(false);
+      const revokedResult = await f.service.verify('distributor', failReq.requestId);
+      expect(revokedResult.status).toBe('REVOKED');
+      expect((revokedResult as { transaction?: unknown }).transaction).toBeUndefined();
+      f.setIngredientValid(true);
+
+      // EXPIRED
+      f.setNow(f.getNow() + 86_400 * 2);
+      const expiredResult = await f.service.verify('distributor', failReq.requestId);
+      expect(expiredResult.status).toBe('EXPIRED');
+      expect((expiredResult as { transaction?: unknown }).transaction).toBeUndefined();
+    } finally {
+      await rm(restartRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when credentials.getCredential rejects during INGREDIENT_BATCH verification instead of falling back to local records', async () => {
+    const f = await createFixture();
+    const req = await f.service.createRequest('distributor', {
+      resourceType: 'ORDER',
+      resourceId: ORDER_ID,
+      holderWallet: supplierWallet.address,
+      credentialKind: 'INGREDIENT_BATCH',
+      batchId: BATCH_ID,
+      purpose: 'Verify ingredient fail-closed on getCredential RPC failure',
+      requestedClaims: ['countryOfOrigin'],
+    });
+    f.applyTx(distributorWallet.address, req.transaction);
+    const material = await f.service.getMaterial('supplier', req.requestId);
+    const vp = await signWalletPresentation(supplierWallet, material.sdJwt, material.walletContext);
+    const resp = await f.service.respond('supplier', req.requestId, vp);
+    f.applyTx(supplierWallet.address, resp.transaction);
+
+    const prevRead = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (c: string, m: string, args: unknown[] = []) => {
+      if (c === 'credentials' && m === 'getCredential') {
+        throw new Error('RPC timeout');
+      }
+      return prevRead(c, m, args);
+    });
+
+    const result = await f.service.verify('distributor', req.requestId);
+    expect(result.status).toBe('VERIFICATION_FAILED');
+    expect(result.reason).toBe('Ingredient credential verification is temporarily unavailable.');
+    expect((result as { transaction?: unknown }).transaction).toBeUndefined();
   });
 });
