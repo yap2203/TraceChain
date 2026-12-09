@@ -521,7 +521,7 @@ export function CredentialPanelWithModal({
         identity.lifecycleStatus !== 'ACTIVE' ||
         /^0x0{64}$/i.test(identity.registryCredentialId)
       ) {
-        throw new Error('No active Company Role VC is available for this wallet.');
+        throw new Error('No active company credential is available for this wallet.');
       }
       if (target.resourceType === 'CUSTODY_TRANSFER') {
         await attachTransferCompanyCredential({
@@ -538,11 +538,11 @@ export function CredentialPanelWithModal({
         });
       }
       setJustAttached((current) => new Set(current).add(item.id));
-      setNotice('Company Role VC reference attached on-chain.');
+      setNotice('Company credential attached.');
       // Refresh in the background; the attached state above is already confirmed.
       void Promise.resolve(onChanged?.()).catch(() => undefined);
     } catch (cause) {
-      setError(reportError(cause, 'Could not attach Company Role VC.'));
+      setError(reportError(cause, 'Could not attach your company credential.'));
     } finally {
       setAttachingId(null);
     }
@@ -633,7 +633,7 @@ export function CredentialPanelWithModal({
           <div style={{ display: 'grid', gap: '0.85rem' }}>
             <Alert
               type="warning"
-              message="Wallet confirmation is required to record this rejection on-chain. Only reject if the submitted details cannot be accepted."
+              message="Your wallet will ask you to confirm this rejection. Only reject if the submitted details cannot be accepted."
             />
             <Input
               label="Reason (optional)"

@@ -1,13 +1,17 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 
 import type { CustodyTransferController } from './custody-transfer.controller.js';
 
-export function createCustodyTransferRouter(controller: CustodyTransferController) {
+export function createCustodyTransferRouter(
+  controller: CustodyTransferController,
+  minBlock?: RequestHandler,
+) {
   const router = Router();
   router.use((_request, response, next) => {
     response.setHeader('Cache-Control', 'no-store');
     next();
   });
+  if (minBlock) router.use(minBlock);
   router.post('/resolve-qr', controller.resolveQr);
   router.get('/discrepancies', controller.listDiscrepancies);
   router.post('/transactions/resolve-discrepancy', controller.prepareDiscrepancyResolution);

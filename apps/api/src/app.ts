@@ -108,6 +108,8 @@ import {
   CustodyCredentialVpService,
   resolveProductCredential,
 } from './modules/orders/custody-credential-vp.js';
+import { minBlockGate } from './modules/blockchain/min-block-gate.js';
+import { isTipReadRequest } from './modules/blockchain/tip-read-routes.js';
 import { createOrdersRouter } from './modules/orders/orders.routes.js';
 import { ProductTraceabilityController } from './modules/product-traceability/product-traceability.controller.js';
 import { EthersProductTraceabilityGateway } from './modules/product-traceability/product-traceability.gateway.js';
@@ -656,6 +658,10 @@ export function createApp({
     return ordersService;
   };
   const ordersRouter = createOrdersRouter(resolveOrders, env.AUTH_COOKIE_NAME);
+  // All gateways share one provider, so its event-index watermark covers production-flow and custody reads too.
+  const sharedMinBlockGate = minBlockGate(() => resolveOrders().indexSource(), {
+    tip: isTipReadRequest,
+  });
   const ssiController = new SsiController(
     new CompanyRoleSsiService({
       agentProvider: defaultSsi.agentProvider,
@@ -756,7 +762,14 @@ export function createApp({
     cors({
       credentials: true,
       origin: env.FRONTEND_URL,
-      exposedHeaders: ['Server-Timing'],
+      // allowedHeaders is unset on purpose: cors then reflects the request's headers, so X-Min-Block passes.
+      exposedHeaders: [
+        'Server-Timing',
+        'Retry-After',
+        'X-Index-Block',
+        'X-Read-Source',
+        'X-Read-Block',
+      ],
     }),
   );
   app.use(cookieParser());
@@ -868,7 +881,11 @@ export function createApp({
     createIngredientCredentialRouter(() => ingredientCredentialService, env.AUTH_COOKIE_NAME),
   );
   app.use('/api/ingredients', createDocumentExtractionRouter(documentExtractionController));
-  app.use('/api/ingredient-batches', createIngredientBatchRouter(ingredientBatchController));
+  app.use(
+    '/api/ingredient-batches',
+    sharedMinBlockGate,
+    createIngredientBatchRouter(ingredientBatchController),
+  );
   app.use(
     '/api/blockchain',
     express.json({ limit: '58mb' }),
@@ -887,12 +904,12 @@ export function createApp({
   app.use(
     '/api/custody-transfers',
     express.json({ limit: '24mb' }),
-    createCustodyTransferRouter(custodyTransferController),
+    createCustodyTransferRouter(custodyTransferController, sharedMinBlockGate),
   );
   app.use(
     '/api/production-flow',
     express.json({ limit: '64kb' }),
-    createProductionFlowRouter(productionFlowController),
+    createProductionFlowRouter(productionFlowController, sharedMinBlockGate),
   );
   const companyRoleJournal = new JsonCompanyRoleIssuanceRepository(
     didCommStorage.workflowStorePath,

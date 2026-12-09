@@ -17,6 +17,7 @@ import {
   EmptyState,
   InventorySummaryCard,
   SectionTitle,
+  StatCard,
   T,
   TechnicalDetails,
   Textarea,
@@ -104,6 +105,7 @@ export default function DiscrepancyManagementPage() {
         type="info"
       />
       {error && <Alert message={error} type="error" />}
+      {loading && <LoadingIndicator page label="Loading discrepancies…" />}
 
       {!loading && items.length === 0 ? (
         <EmptyState
@@ -115,11 +117,11 @@ export default function DiscrepancyManagementPage() {
         items.map((item) => {
           const evidence = item.privateDetails?.evidence ?? [];
           const isBusy = busyId === item.transferId;
-          const status = item.resolved
-            ? item.status === 1
-              ? 'Accepted — recipient confirmation pending'
-              : 'Cancelled — sender reservation released by contract'
-            : 'Administrator review required';
+          const [status, statusNote] = !item.resolved
+            ? ['Review required', '']
+            : item.status === 1
+              ? ['Accepted', 'The recipient still has to confirm receipt.']
+              : ['Cancelled', "The contract released the sender's reserved inventory."];
           return (
             <Card key={item.transferId} style={{ padding: 20 }}>
               <div
@@ -132,13 +134,24 @@ export default function DiscrepancyManagementPage() {
                 }}
               >
                 <div>
-                  <div style={{ color: T.text2, fontSize: 12 }}>{item.productReference}</div>
+                  <div style={{ color: T.text2, fontSize: 'var(--text-label, 13px)' }}>
+                    {item.productReference}
+                  </div>
                   <h3 style={{ margin: '3px 0 0', color: T.text, fontSize: 16 }}>
                     {item.productName}
                   </h3>
-                  <div style={{ marginTop: 5, color: T.text2, fontSize: 12 }}>
+                  <div
+                    style={{ marginTop: 5, color: T.text2, fontSize: 'var(--text-label, 13px)' }}
+                  >
                     {item.senderName ?? 'Sender'} → {item.recipientName ?? 'Recipient'}
                   </div>
+                  {statusNote && (
+                    <div
+                      style={{ marginTop: 5, color: T.text2, fontSize: 'var(--text-label, 13px)' }}
+                    >
+                      {statusNote}
+                    </div>
+                  )}
                 </div>
                 <Badge
                   label={status}
@@ -154,10 +167,10 @@ export default function DiscrepancyManagementPage() {
                   marginTop: 18,
                 }}
               >
-                <Metric label="Expected" value={item.expectedQuantity} />
-                <Metric label="Reported actual" value={item.actualQuantity} />
-                <Metric label="Difference" value={difference(item)} />
-                <Metric label="Type" value={item.discrepancyType} />
+                <StatCard label="Expected" value={item.expectedQuantity} />
+                <StatCard label="Reported actual" value={item.actualQuantity} />
+                <StatCard label="Difference" value={difference(item)} />
+                <StatCard label="Type" value={typeLabel(item.discrepancyType)} />
               </div>
 
               {item.privateDetails?.notes && (
@@ -168,7 +181,7 @@ export default function DiscrepancyManagementPage() {
                     border: `1px solid ${T.border}`,
                     borderRadius: 8,
                     color: T.text,
-                    fontSize: 12,
+                    fontSize: 'var(--text-label, 13px)',
                   }}
                 >
                   <strong>Recipient notes</strong>
@@ -234,19 +247,13 @@ export default function DiscrepancyManagementPage() {
           );
         })
       )}
-
-      {loading && <LoadingIndicator page label="Loading discrepancies…" />}
     </div>
   );
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
-  return (
-    <div style={{ padding: 12, borderRadius: 8, background: T.surface2 }}>
-      <div style={{ color: T.text2, fontSize: 11, textTransform: 'uppercase' }}>{label}</div>
-      <div style={{ marginTop: 5, color: T.text, fontSize: 15, fontWeight: 700 }}>{value}</div>
-    </div>
-  );
+function typeLabel(type: string) {
+  const text = type.replace(/_/g, ' ').toLowerCase();
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function difference(item: AdminCustodyDiscrepancy) {

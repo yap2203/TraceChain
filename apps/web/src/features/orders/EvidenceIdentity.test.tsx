@@ -54,7 +54,7 @@ it('marks the issuer and never names an unrecognised company issuer as the autho
   rerender(<IssuerCard issuer={{ did: 'did:ethr:sepolia:0x1', role: 'ECOSYSTEM_ADMIN' }} />);
   expect(screen.getByText('Ecosystem authority')).toBeTruthy();
   expect(screen.getByText('Ecosystem admin')).toBeTruthy();
-  expect(screen.getByText('Issuer DID', { selector: 'dt' })).toBeTruthy();
+  expect(screen.getByText('Issuer identifier', { selector: 'dt' })).toBeTruthy();
 });
 
 it('shows the administrator wallet next to the authority DID', () => {

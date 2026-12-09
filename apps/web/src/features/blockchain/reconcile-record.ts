@@ -5,6 +5,8 @@ import {
   type TransactionTrace,
 } from './transaction-timing';
 
+/** Default polling schedule (about 60 s); the event index can trail a confirmed write by ~30 s. */
+export const RECONCILE_DELAYS = [0, 1500, 3000, 5000, 8000, 12000, 15000, 15000];
 const active = new Map<string, { promise: Promise<unknown>; signal: AbortSignal }>();
 /** Bounded post-write reads only. Authorization stays in each endpoint, never this tracking layer. */
 export function reconcileRecord<T>(
@@ -26,7 +28,7 @@ export function reconcileRecord<T>(
   const trace = options.trace ?? claimedTrace;
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
   const promise = (async () => {
-    const delays = options.delays ?? [0, 1500, 3000, 5000, 8000, 12000, 15000, 15000];
+    const delays = options.delays ?? RECONCILE_DELAYS;
     for (let index = 0; index < delays.length; index += 1) {
       const delay = delays[index];
       bounded.throwIfAborted();

@@ -121,7 +121,7 @@ it('keeps logo on name-only saves, and removes it only on explicit removal', asy
 it('shows recoverable read/validation errors and does not save an invalid file', async () => {
   api.get.mockRejectedValueOnce(new Error('Unavailable'));
   show();
-  fireEvent.click(await screen.findByRole('button', { name: 'Retry loading' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
   await screen.findByLabelText(/Organisation display name/);
   api.image.mockRejectedValueOnce(new Error('Choose a PNG, JPEG or WebP up to 2 MB.'));
   fireEvent.change(screen.getByLabelText('Choose organisation logo'), {
@@ -153,7 +153,7 @@ it('keeps confirmed branding when the wallet rejects or confirmation is still in
     Object.assign(new Error('Confirmed, still updating'), { confirmationSucceeded: true }),
   );
   fireEvent.click(screen.getByRole('button', { name: 'Save with MetaMask' }));
-  const retry = await screen.findByRole('button', { name: 'Retry loading' });
+  const retry = await screen.findByRole('button', { name: 'Try again' });
   expect(
     (screen.getByRole('button', { name: 'Save with MetaMask' }) as HTMLButtonElement).disabled,
   ).toBe(true);

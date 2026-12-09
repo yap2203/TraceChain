@@ -1,5 +1,6 @@
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { type ReactNode, type CSSProperties, type MouseEventHandler } from 'react';
+import { Link } from 'react-router-dom';
 
 export type BtnVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger';
 
@@ -18,6 +19,44 @@ const sizes: Record<BtnSize, string> = {
   md: 'min-h-[38px] px-[18px] py-[9px] text-[length:var(--text-body,14px)] rounded-[8px]',
   lg: 'min-h-[44px] px-[24px] py-[12px] text-[length:var(--text-body,14px)] rounded-[9px]',
 };
+
+const base =
+  'workspace-button inline-flex flex-row flex-nowrap items-center justify-center gap-[6px] font-semibold font-ui min-w-0 max-w-full border border-solid transition-all duration-150 ease-[ease]';
+
+/** A link that looks like a Btn: `to` for in-app routes, `href` for external or out-of-router pages. */
+export function BtnLink({
+  children,
+  to,
+  href,
+  variant = 'primary',
+  size = 'md',
+  external = false,
+}: {
+  children: ReactNode;
+  to?: string;
+  href?: string;
+  variant?: BtnVariant;
+  size?: BtnSize;
+  /** Opens in a new tab. */
+  external?: boolean;
+}) {
+  const className = `${base} ${variants[variant]} ${sizes[size]} no-underline cursor-pointer`;
+  if (to)
+    return (
+      <Link to={to} className={className}>
+        {children}
+      </Link>
+    );
+  return (
+    <a
+      href={href}
+      className={className}
+      {...(external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+    >
+      {children}
+    </a>
+  );
+}
 
 export function Btn({
   children,

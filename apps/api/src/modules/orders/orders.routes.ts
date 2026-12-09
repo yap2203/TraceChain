@@ -18,6 +18,8 @@ import {
   createCustodyVpRequestSchema,
   respondCustodyVpSchema,
 } from './custody-credential-vp.js';
+import { minBlockGate } from '../blockchain/min-block-gate.js';
+import { isTipReadRequest } from '../blockchain/tip-read-routes.js';
 import { timeOrderRead } from '../blockchain/read-timing.js';
 import { BlockchainTimeWaitError, COMPANY_EVIDENCE_CLAIM_IDS } from '@tracechain/shared';
 import { IssuanceJournalError } from '../ssi/issuance.repository.js';
@@ -63,6 +65,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     } else response.setHeader('Cache-Control', 'no-store');
     next();
   });
+  router.use(minBlockGate(() => resolve().indexSource(), { tip: isTipReadRequest }));
   router.use((request, response, next) => {
     if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS')
       response.on('finish', () => {

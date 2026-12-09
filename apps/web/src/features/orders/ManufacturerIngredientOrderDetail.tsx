@@ -19,6 +19,7 @@ import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import type { OrderRecord, OrdersState } from './orders.api';
 import { nextAction as orderNextAction, requestStatus } from './RequestsOverview';
 import { ReadModelStatus } from './ReadModelStatus';
+import { credentialStatusBadge } from '../workspaces/shared/credential-status';
 import { Alert, Badge, Btn, Card, StatusTimeline, TechnicalDetails } from '../workspaces/shared/ui';
 
 /** The embedded facts block also serves a Retailer's product order. */
@@ -312,7 +313,7 @@ export function ManufacturerIngredientOrderDetail({
               />
             </div>
             <div>
-              <Badge label={batchStatus(batch)} variant={batchVariant(batch)} />
+              <Badge {...batchStatusBadge(batch)} />
               <strong className="manufacturer-order-summary__name">
                 {item?.name ?? 'Requested ingredient'}
               </strong>
@@ -598,22 +599,12 @@ function receiptState(shipment: OrderRecord, receivedComplete: boolean) {
   return 'Awaiting receipt';
 }
 
-function batchStatus(batch?: OrderRecord) {
-  return Number(batch?.status) === 2
-    ? 'Suspended'
-    : Number(batch?.status) === 3
-      ? 'Recalled'
-      : Number(batch?.status) === 1
-        ? 'Active'
-        : 'Status unavailable';
-}
-
-function batchVariant(batch?: OrderRecord) {
-  return Number(batch?.status) === 1
-    ? ('verified' as const)
-    : Number(batch?.status) === 2 || Number(batch?.status) === 3
-      ? ('rejected' as const)
-      : ('default' as const);
+function batchStatusBadge(batch?: OrderRecord) {
+  return credentialStatusBadge(
+    ({ 1: 'ACTIVE', 2: 'SUSPENDED', 3: 'RECALLED' } as Record<number, string>)[
+      Number(batch?.status)
+    ] ?? 'UNAVAILABLE',
+  );
 }
 
 function locationName(data: OrdersState, id: string | undefined, fallback: string) {

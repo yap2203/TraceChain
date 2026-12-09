@@ -1,6 +1,7 @@
-import { openDatePicker } from '../../components/ui/date-picker';
-import { LoaderCircle, PackageCheck } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Paperclip, PackageCheck } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+
+import { Btn, Input, RadioGroup, Textarea } from '../workspaces/shared/ui';
 
 import type { ReceiptEvidenceUpload, ResolvedCustodyTransfer } from './custody-transfer.types';
 
@@ -38,6 +39,8 @@ export function ReceiptReconciliationForm({
   const [evidence, setEvidence] = useState<ReceiptEvidenceUpload[]>([]);
   const [fileError, setFileError] = useState('');
   const [rejecting, setRejecting] = useState(false);
+  const [pending, setPending] = useState<'confirm' | 'reject'>();
+  const fileRef = useRef<HTMLInputElement>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [rejectType, setRejectType] = useState<
     'COMPLETE_REJECTION' | 'SHIPMENT_REFUSED' | 'WRONG_PRODUCT'
@@ -97,37 +100,36 @@ export function ReceiptReconciliationForm({
         </p>
       </div>
       <div className="receipt-quantity-grid">
-        <label>
-          Expected quantity
-          <input readOnly value={transfer.quantity} />
-        </label>
-        <label>
-          Actual quantity received
-          <input
-            inputMode="numeric"
-            maxLength={16}
-            value={actual}
-            onChange={(event) => setActual(event.target.value)}
-          />
-        </label>
-        <label>
-          Damaged quantity
-          <input
-            inputMode="numeric"
-            maxLength={16}
-            value={damaged}
-            onChange={(event) => setDamaged(event.target.value)}
-          />
-        </label>
-        <label>
-          Rejected quantity
-          <input
-            inputMode="numeric"
-            maxLength={16}
-            value={rejected}
-            onChange={(event) => setRejected(event.target.value)}
-          />
-        </label>
+        <Input
+          label="Expected quantity"
+          value={transfer.quantity}
+          onChange={() => undefined}
+          readOnly
+        />
+        <Input
+          label="Actual quantity received"
+          required
+          inputMode="numeric"
+          maxLength={16}
+          value={actual}
+          onChange={setActual}
+        />
+        <Input
+          label="Damaged quantity"
+          required
+          inputMode="numeric"
+          maxLength={16}
+          value={damaged}
+          onChange={setDamaged}
+        />
+        <Input
+          label="Rejected quantity"
+          required
+          inputMode="numeric"
+          maxLength={16}
+          value={rejected}
+          onChange={setRejected}
+        />
       </div>
       <div className="receipt-usable">
         <PackageCheck size={17} /> Usable quantity: <strong>{values.usable.toString()}</strong>
@@ -143,34 +145,44 @@ export function ReceiptReconciliationForm({
           {values.error}
         </div>
       )}
-      <label>
-        Actual arrival time
-        <input
-          onClick={openDatePicker}
+      <div className="receipt-quantity-grid">
+        <Input
+          label="Actual arrival time (optional)"
           type="datetime-local"
           value={arrival}
-          onChange={(event) => setArrival(event.target.value)}
+          onChange={setArrival}
         />
-      </label>
-      <label>
-        Receipt notes {mismatch && '(required)'}
-        <textarea
-          rows={3}
-          maxLength={4000}
-          value={notes}
-          onChange={(event) => setNotes(event.target.value)}
-        />
-      </label>
-      <label>
-        Supporting evidence (optional)
-        <input
-          accept="image/png,image/jpeg,image/webp,application/pdf"
-          multiple
-          type="file"
-          onChange={(event) => void readFiles(event.target.files)}
-        />
-      </label>
-      {evidence.length > 0 && <small>{evidence.length} encrypted evidence file(s) ready.</small>}
+        <div className="receipt-evidence">
+          <span className="receipt-evidence__label">Supporting evidence (optional)</span>
+          <input
+            ref={fileRef}
+            accept="image/png,image/jpeg,image/webp,application/pdf"
+            aria-label="Supporting evidence (optional)"
+            hidden
+            multiple
+            type="file"
+            onChange={(event) => void readFiles(event.target.files)}
+          />
+          <Btn
+            variant="outline"
+            icon={<Paperclip size={16} />}
+            onClick={() => fileRef.current?.click()}
+          >
+            Attach evidence
+          </Btn>
+          <small>
+            {evidence.length > 0
+              ? `${evidence.length} encrypted evidence file(s) ready.`
+              : 'PNG, JPEG, WebP or PDF, up to 3 files, 5 MB each.'}
+          </small>
+        </div>
+      </div>
+      <Textarea
+        label={mismatch ? 'Receipt notes' : 'Receipt notes (optional)'}
+        required={mismatch}
+        value={notes}
+        onChange={setNotes}
+      />
       {fileError && (
         <div className="transfer-scanner-error" role="alert">
           {fileError}
@@ -181,85 +193,81 @@ export function ReceiptReconciliationForm({
           {arrivalError}
         </div>
       )}
-      <button
-        className="transfer-qr-button"
-        disabled={
-          busy ||
-          !!values.error ||
-          !!fileError ||
-          !!arrivalError ||
-          notes.length > 4000 ||
-          (mismatch && !notes.trim())
-        }
-        onClick={() =>
-          void onSubmit({
-            actualArrivalAt: arrival ? new Date(arrival).toISOString() : undefined,
-            actualQuantity: actual,
-            damagedQuantity: damaged,
-            evidence,
-            notes,
-            rejectedQuantity: rejected,
-            transferId: transfer.transferId,
-          })
-        }
-        type="button"
-      >
-        {busy ? (
-          <LoaderCircle className="transfer-confirmation-spinner" size={16} />
-        ) : (
-          <PackageCheck size={16} />
-        )}
-        {busy
-          ? 'MetaMask confirmation required…'
-          : mismatch
-            ? 'Report quantity discrepancy'
-            : 'Confirm reconciled receipt'}
-      </button>
-      <button
-        className="transfer-qr-secondary"
-        disabled={busy}
-        onClick={() => setRejecting((value) => !value)}
-        type="button"
-      >
-        Reject or wrong product
-      </button>
+      <div className="receipt-actions">
+        <Btn variant="outline" disabled={busy} onClick={() => setRejecting((value) => !value)}>
+          Reject or wrong product
+        </Btn>
+        <div className="receipt-actions__primary">
+          {mismatch && !notes.trim() && (
+            <small>Add receipt notes to explain the quantity difference.</small>
+          )}
+          <Btn
+            icon={<PackageCheck size={16} />}
+            loading={busy && pending === 'confirm'}
+            disabled={
+              busy ||
+              !!values.error ||
+              !!fileError ||
+              !!arrivalError ||
+              notes.length > 4000 ||
+              (mismatch && !notes.trim())
+            }
+            onClick={() => {
+              setPending('confirm');
+              void onSubmit({
+                actualArrivalAt: arrival ? new Date(arrival).toISOString() : undefined,
+                actualQuantity: actual,
+                damagedQuantity: damaged,
+                evidence,
+                notes,
+                rejectedQuantity: rejected,
+                transferId: transfer.transferId,
+              });
+            }}
+          >
+            {busy && pending === 'confirm'
+              ? 'MetaMask confirmation required…'
+              : mismatch
+                ? 'Report quantity discrepancy'
+                : 'Confirm reconciled receipt'}
+          </Btn>
+        </div>
+      </div>
       {rejecting && (
         <div className="receipt-rejection-panel">
-          <label>
-            Rejection type
-            <select
-              value={rejectType}
-              onChange={(event) => setRejectType(event.target.value as typeof rejectType)}
+          <RadioGroup
+            label="Rejection type"
+            required
+            value={rejectType}
+            onChange={(value) => setRejectType(value as typeof rejectType)}
+            options={[
+              { value: 'COMPLETE_REJECTION', label: 'Complete rejection' },
+              { value: 'WRONG_PRODUCT', label: 'Wrong product' },
+              { value: 'SHIPMENT_REFUSED', label: 'Shipment refused' },
+            ]}
+          />
+          <Textarea label="Reason" required value={rejectReason} onChange={setRejectReason} />
+          <div className="receipt-actions__primary">
+            {!rejectReason.trim() && <small>Enter a reason to submit the rejection.</small>}
+            <Btn
+              variant="danger"
+              loading={busy && pending === 'reject'}
+              disabled={busy || !rejectReason.trim() || rejectReason.length > 4000 || !!fileError}
+              onClick={() => {
+                setPending('reject');
+                void onReject({
+                  evidence,
+                  reason: rejectReason,
+                  reasonType: rejectType,
+                  transferId: transfer.transferId,
+                });
+              }}
             >
-              <option value="COMPLETE_REJECTION">Complete rejection</option>
-              <option value="WRONG_PRODUCT">Wrong product</option>
-              <option value="SHIPMENT_REFUSED">Shipment refused</option>
-            </select>
-          </label>
-          <label>
-            Reason
-            <textarea
-              rows={3}
-              value={rejectReason}
-              maxLength={4000}
-              onChange={(event) => setRejectReason(event.target.value)}
-            />
-          </label>
-          <button
-            className="transfer-qr-danger"
-            disabled={busy || !rejectReason.trim() || rejectReason.length > 4000 || !!fileError}
-            onClick={() =>
-              void onReject({
-                evidence,
-                reason: rejectReason,
-                reasonType: rejectType,
-                transferId: transfer.transferId,
-              })
-            }
-            type="button"
-          >
-            Submit rejection through MetaMask
-          </button>
+              {busy && pending === 'reject'
+                ? 'MetaMask confirmation required…'
+                : 'Submit rejection through MetaMask'}
+            </Btn>
+          </div>
         </div>
       )}
     </section>

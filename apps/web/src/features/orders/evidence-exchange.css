@@ -1,4 +1,4 @@
-/* Evidence Exchange: compact request rows and one detail layout. Uses the workspace theme tokens. */
+/* Evidence exchange: compact request rows and one detail layout. Uses the workspace theme tokens. */
 @layer components {
   .evidence-toolbar {
     display: flex;

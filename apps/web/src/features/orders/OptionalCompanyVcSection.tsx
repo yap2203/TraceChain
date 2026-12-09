@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Link, useInRouterContext } from 'react-router-dom';
+import { useInRouterContext } from 'react-router-dom';
 import { Building2, Eye, FileCheck2, PackageCheck, ShieldCheck } from 'lucide-react';
 import { getMyCompanyIdentity, type CompanyIdentityResponse } from '../auth/auth.api';
 import { reportError } from '../../components/ui/feedback';
-import { Alert, Badge, Btn, Card, SectionTitle } from '../workspaces/shared/ui';
-import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
+import { Alert, Badge, Btn, BtnLink, Card, SectionTitle } from '../workspaces/shared/ui';
+import {
+  credentialStatusBadge,
+  type StatusBadgeSpec,
+} from '../workspaces/shared/credential-status';
 import {
   CredentialDocumentModal,
-  friendlyCredentialStatus,
   type CredentialDocumentType,
   type CredentialPreviewDocument,
 } from './CredentialDocumentModal';
@@ -64,42 +66,12 @@ function formatDate(value?: string) {
 
 export function lifecycleStatusBadge(
   status: AttachedCompanyCredentialView['status'] | string | null | undefined,
-): { label: string; variant: BadgeVariant } {
-  const normalized = status?.trim().toUpperCase();
-  if (normalized === 'ACTIVE') return { label: 'Active', variant: 'verified' };
-  if (normalized === 'VERIFIED') return { label: 'Verified', variant: 'verified' };
-  if (normalized === 'SUSPENDED') return { label: 'Suspended', variant: 'pending' };
-  if (normalized === 'REVOKED') return { label: 'Revoked', variant: 'revoked' };
-  if (normalized === 'EXPIRED') return { label: 'Expired', variant: 'expired' };
-  if (normalized === 'REJECTED') return { label: 'Rejected', variant: 'rejected' };
-  if (normalized === 'INVALID' || normalized === 'VERIFICATION_FAILED') {
-    return {
-      label: friendlyCredentialStatus(status) ?? 'Invalid',
-      variant: 'invalid',
-    };
-  }
-  return {
-    label: friendlyCredentialStatus(status) ?? status ?? 'Unavailable',
-    variant: 'default',
-  };
+): StatusBadgeSpec {
+  return credentialStatusBadge(status);
 }
 
-const VP_STATUS_BADGE: Record<CredentialVpStatus, { label: string; variant: BadgeVariant }> = {
-  NOT_DISCLOSED: { label: 'Not disclosed', variant: 'default' },
-  REQUEST_PENDING: { label: 'Request pending', variant: 'pending' },
-  REJECTED: { label: 'Rejected', variant: 'rejected' },
-  SUBMITTED: { label: 'Submitted', variant: 'shared' },
-  VERIFIED: { label: 'Verified', variant: 'verified' },
-  VERIFICATION_FAILED: { label: 'Verification failed', variant: 'invalid' },
-  EXPIRED: { label: 'Expired', variant: 'rejected' },
-  REVOKED: { label: 'Revoked', variant: 'revoked' },
-};
-
-export function vpStatusBadge(status: CredentialVpStatus): {
-  label: string;
-  variant: BadgeVariant;
-} {
-  return VP_STATUS_BADGE[status] ?? { label: status, variant: 'default' };
+export function vpStatusBadge(status: CredentialVpStatus): StatusBadgeSpec {
+  return credentialStatusBadge(status);
 }
 
 function resolveVpStatus(item: CredentialAttachmentItem): CredentialVpStatus | null {
@@ -192,7 +164,7 @@ function CredentialAttachSwitch({
   checked,
   disabled,
   label = 'Attach (optional)',
-  ariaLabel = 'Attach my Company Role VC (optional)',
+  ariaLabel = 'Attach my company credential (optional)',
   hint,
   onToggle,
 }: {
@@ -275,10 +247,10 @@ export function CredentialAttachmentPanel({
     const isProductBatch = item.credentialType === 'PRODUCT_BATCH';
     const TypeIcon = isCompanyRole ? Building2 : isProductBatch ? PackageCheck : FileCheck2;
     const kindLabel = isCompanyRole
-      ? 'Company Role VC'
+      ? 'Company credential'
       : isProductBatch
-        ? 'Product Batch VC'
-        : 'Ingredient Batch VC';
+        ? 'Product batch credential'
+        : 'Ingredient batch credential';
     const typeLabel = kindLabel;
     const vpStatus = resolveVpStatus(item);
     const vpBadge = vpStatus ? vpStatusBadge(vpStatus) : null;
@@ -347,19 +319,13 @@ export function CredentialAttachmentPanel({
             {canRespondVp &&
               item.respondVpHref &&
               (inRouter ? (
-                <Link
-                  to={item.respondVpHref}
-                  className="workspace-button inline-flex flex-row flex-nowrap items-center justify-center gap-[6px] font-semibold font-ui min-w-0 max-w-full border border-solid transition-all duration-150 ease-[ease] bg-ws-teal text-ws-on-accent border-ws-teal min-h-[32px] px-[14px] py-[6px] text-[length:var(--text-label,13px)] rounded-[7px] no-underline"
-                >
+                <BtnLink size="sm" to={item.respondVpHref}>
                   Review &amp; respond
-                </Link>
+                </BtnLink>
               ) : (
-                <a
-                  href={item.respondVpHref}
-                  className="workspace-button inline-flex flex-row flex-nowrap items-center justify-center gap-[6px] font-semibold font-ui min-w-0 max-w-full border border-solid transition-all duration-150 ease-[ease] bg-ws-teal text-ws-on-accent border-ws-teal min-h-[32px] px-[14px] py-[6px] text-[length:var(--text-label,13px)] rounded-[7px] no-underline"
-                >
+                <BtnLink size="sm" href={item.respondVpHref}>
                   Review &amp; respond
-                </a>
+                </BtnLink>
               ))}
             {canAttach && (
               <CredentialAttachSwitch
@@ -367,7 +333,7 @@ export function CredentialAttachmentPanel({
                 disabled={attachingItemId === item.id}
                 label={attachingItemId === item.id ? 'Attaching…' : 'Attach (optional)'}
                 hint="Optional — requires wallet confirmation; does not share private fields"
-                ariaLabel="Attach my Company Role VC (optional)"
+                ariaLabel="Attach my company credential (optional)"
                 onToggle={() => void onAttachCompanyRole?.(item)}
               />
             )}
@@ -444,7 +410,7 @@ export function CredentialAttachmentPanel({
               />
               <Badge
                 variant={pendingVpCount > 0 ? 'pending' : 'default'}
-                label={`${pendingVpCount} pending VP`}
+                label={`${pendingVpCount} pending`}
               />
               <Badge
                 variant={verifiedCount > 0 ? 'verified' : 'default'}
@@ -462,7 +428,7 @@ export function CredentialAttachmentPanel({
               <div className="cred-category">
                 <div className="cred-category__header">
                   <FileCheck2 size={15} aria-hidden="true" className="cred-icon" />
-                  <span className="cred-category__title">Batch Evidence</span>
+                  <span className="cred-category__title">Batch evidence</span>
                   <Badge variant="default" label="Mandatory" size="xs" />
                 </div>
                 <div className="cred-category__list">{batchItems.map(renderItem)}</div>
@@ -472,7 +438,7 @@ export function CredentialAttachmentPanel({
               <div className="cred-category">
                 <div className="cred-category__header">
                   <Building2 size={15} aria-hidden="true" className="cred-icon" />
-                  <span className="cred-category__title">Company Identity</span>
+                  <span className="cred-category__title">Company identity</span>
                   <Badge variant="default" label="Optional" size="xs" />
                 </div>
                 <div className="cred-category__list">{companyItems.map(renderItem)}</div>
@@ -514,7 +480,7 @@ export function OptionalCompanyVcSelector({
         }
       })
       .catch(() => {
-        if (active) setError('No active Company Role VC is available for this wallet.');
+        if (active) setError('No active company credential is available for this wallet.');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -534,14 +500,14 @@ export function OptionalCompanyVcSelector({
 
   return (
     <Card>
-      {loading && <p className="cred-panel__description">Checking Company Role VC…</p>}
+      {loading && <p className="cred-panel__description">Checking company credential…</p>}
       {!loading && error && <p className="cred-panel__description">{error}</p>}
       {!loading && identity && statusBadge && (
         <div className="cred-toggle">
           <div className="cred-toggle__info">
             <div className="cred-toggle__title">
               <ShieldCheck size={16} aria-hidden="true" className="cred-icon" />
-              <strong>Company Role VC</strong>
+              <strong>Company credential</strong>
               <span className="cred-card__holder">
                 {identity.companyName} ({identity.role})
               </span>
@@ -553,7 +519,7 @@ export function OptionalCompanyVcSelector({
             checked={isOn}
             disabled={!eligible}
             label="Attach (optional)"
-            ariaLabel="Attach Company Role VC"
+            ariaLabel="Attach company credential"
             onToggle={() => onChange(!isOn, !isOn ? identity.registryCredentialId : null)}
           />
         </div>
@@ -626,10 +592,10 @@ export function OptionalCompanyVcSection({
           actor,
         });
       }
-      setNotice('Company Role VC reference attached on-chain.');
+      setNotice('Company credential attached.');
       await onAttached?.();
     } catch (cause) {
-      setError(reportError(cause, 'Could not attach Company Role VC.'));
+      setError(reportError(cause, 'Could not attach your company credential.'));
     } finally {
       setBusy(false);
     }
@@ -641,7 +607,7 @@ export function OptionalCompanyVcSection({
         <SectionTitle
           compact
           icon={<ShieldCheck size={16} aria-hidden="true" />}
-          title="Company Role VC Attachments"
+          title="Company credentials"
           sub="Optional company identity attachments; use VP requests to verify claims."
           action={<Badge variant="default" label="Optional" />}
         />
@@ -649,7 +615,7 @@ export function OptionalCompanyVcSection({
         {error && <Alert type="warning" message={error} />}
         <div className="cred-category__header">
           <Building2 size={15} aria-hidden="true" className="cred-icon" />
-          <span className="cred-category__title">Company Identity</span>
+          <span className="cred-category__title">Company identity</span>
           <Badge variant="default" label="Optional" size="xs" />
         </div>
         {credentials.length === 0 ? (
@@ -697,7 +663,7 @@ export function OptionalCompanyVcSection({
         {canAttach && eligible && identity && (
           <div className="cred-category">
             <CompanyIdentityCard
-              title={`Your Company Role VC · ${identity.companyName}`}
+              title={`Your company credential · ${identity.companyName}`}
               status={identity.lifecycleStatus}
               companyName={identity.companyName}
               registrationNumber={identity.companyRegistrationNumber}
@@ -714,7 +680,7 @@ export function OptionalCompanyVcSection({
                 disabled={busy}
                 label={busy ? 'Attaching…' : 'Attach (optional)'}
                 hint="Optional — not required to continue"
-                ariaLabel="Attach my Company Role VC (optional)"
+                ariaLabel="Attach my company credential (optional)"
                 onToggle={() => void handleAttach()}
               />
             </div>

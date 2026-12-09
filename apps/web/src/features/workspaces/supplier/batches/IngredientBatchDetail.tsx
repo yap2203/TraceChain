@@ -58,7 +58,7 @@ export function IngredientBatchDetail({
     };
   }, [batchId]);
 
-  const back = <BackNavigation onClick={onBack}>My ingredients</BackNavigation>;
+  const back = <BackNavigation onClick={onBack}>Back to ingredients</BackNavigation>;
   if (error)
     return (
       <div className="batch-detail">

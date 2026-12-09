@@ -1,5 +1,6 @@
 import { LoadingIndicator } from './components/ui/LoadingIndicator';
 import { Notifications } from './components/ui/Notifications';
+import { ProvisionalNotice } from './components/ui/ProvisionalNotice';
 import { TransactionProgress } from './components/ui/TransactionProgress';
 import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
@@ -34,6 +35,7 @@ function App() {
     <>
       <Notifications />
       <TransactionProgress />
+      <ProvisionalNotice />
       <Routes>
         <Route path="/" element={<Navigate replace to="/login" />} />
         <Route path="/login" element={<LoginPage />} />

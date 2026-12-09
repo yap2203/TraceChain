@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { credentialStatusBadge } from '../workspaces/shared/credential-status';
 import { Alert, Badge, LoadFailed, TechnicalDetails } from '../workspaces/shared/ui';
 import { readable, statusBadge } from './product-claims';
 import { getProductCredential } from './product-credential.api';
@@ -188,26 +189,19 @@ function BatchEvidenceCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="m-0">{heading}</h3>
         <Badge
-          label={
+          {...credentialStatusBadge(
             failure
-              ? 'Unavailable'
+              ? 'UNAVAILABLE'
               : detail.expired
-                ? 'Expired'
+                ? 'EXPIRED'
                 : detail.status === 'REGISTERED'
                   ? valid
-                    ? 'Verified'
-                    : 'Verification failed'
-                  : detail.status === 'PENDING'
-                    ? 'Pending'
-                    : detail.status === 'REVOKED'
-                      ? 'Revoked'
-                      : detail.status === 'SUSPENDED'
-                        ? 'Suspended'
-                        : detail.status === 'NOT_ISSUED'
-                          ? 'Not registered'
-                          : 'Status unavailable'
-          }
-          variant={valid ? 'verified' : 'pending'}
+                    ? 'VERIFIED'
+                    : 'VERIFICATION_FAILED'
+                  : detail.status === 'NOT_ISSUED'
+                    ? 'NOT_REGISTERED'
+                    : detail.status,
+          )}
         />
       </div>
       {failure && <LoadFailed message={failure} onRetry={onRetry} />}

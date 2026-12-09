@@ -11,7 +11,20 @@ import {
   type ChainCredential,
   type RolePermissionRecord,
 } from '../../../blockchain/blockchain.api';
-import { Alert, Btn, Card, Modal, SectionTitle, T, UI } from '../../shared/ui';
+import { Link } from 'react-router-dom';
+import {
+  Alert,
+  Btn,
+  Card,
+  Modal,
+  SectionTitle,
+  StatusTabs,
+  T,
+  Table,
+  TD,
+  TR,
+  UI,
+} from '../../shared/ui';
 type Tab = 'roles' | 'matrix';
 const operationalRoles = ['Supplier', 'Manufacturer', 'Distributor', 'Retailer'] as const;
 const roleColors: Record<string, string> = {
@@ -112,7 +125,7 @@ export default function AccessControl({ section }: { section?: Tab } = {}) {
   };
 
   if (loading && !permissions.length && !records.length)
-    return <LoadingIndicator page layout="form" label="Loading permissions..." />;
+    return <LoadingIndicator page layout="form" label="Loading permissions…" />;
   const active = section ?? tab;
   return (
     <div>
@@ -125,9 +138,9 @@ export default function AccessControl({ section }: { section?: Tab } = {}) {
         }
       />
       <p>
-        <a href="/admin/credentials">
+        <Link to="/admin/credentials">
           Manage companies: change one company's operational permissions
-        </a>
+        </Link>
       </p>
       {progress && <p role="status">{progress}</p>}
       {error && (
@@ -136,14 +149,16 @@ export default function AccessControl({ section }: { section?: Tab } = {}) {
         </div>
       )}
       {!section && (
-        <nav className="workspace-choice-tabs" aria-label="Access control sections">
-          <button aria-pressed={active === 'roles'} onClick={() => setTab('roles')}>
-            Role defaults
-          </button>
-          <button aria-pressed={active === 'matrix'} onClick={() => setTab('matrix')}>
-            Permission matrix
-          </button>
-        </nav>
+        <StatusTabs
+          variant="tabs"
+          label="Access control sections"
+          value={active}
+          onChange={setTab}
+          tabs={[
+            { value: 'roles', label: 'Role defaults' },
+            { value: 'matrix', label: 'Permission matrix' },
+          ]}
+        />
       )}
       {active === 'roles' ? (
         <RoleView
@@ -259,7 +274,7 @@ function RoleView({
                 </span>
                 <span
                   style={{
-                    fontSize: 12,
+                    fontSize: 'var(--text-label, 13px)',
                     color: T.text2,
                     background: T.surface2,
                     borderRadius: 10,
@@ -269,11 +284,17 @@ function RoleView({
                   {count}
                 </span>
               </div>
-              <div style={{ fontSize: 12, color: T.text2, marginTop: 4 }}>
+              <div style={{ fontSize: 'var(--text-label, 13px)', color: T.text2, marginTop: 4 }}>
                 {permissions.filter((permission) => permission.roles[String(index + 2)]).length}{' '}
                 permissions
               </div>
-              <div style={{ fontSize: 11, color: roleColors[roleName], marginTop: 6 }}>
+              <div
+                style={{
+                  fontSize: 'var(--text-label, 13px)',
+                  color: roleColors[roleName],
+                  marginTop: 6,
+                }}
+              >
                 {destinations[roleName] === 'End of chain'
                   ? 'End of chain'
                   : `→ ${destinations[roleName]}`}
@@ -286,7 +307,7 @@ function RoleView({
         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 20 }}>
           <div>
             <div style={{ fontSize: 16, fontWeight: 700, color }}>{name}</div>
-            <div style={{ fontSize: 12, color: T.text2, marginTop: 3 }}>
+            <div style={{ fontSize: 'var(--text-label, 13px)', color: T.text2, marginTop: 3 }}>
               {enabled.length} of {permissions.length} permissions enabled ·{' '}
               {
                 records.filter(
@@ -297,15 +318,23 @@ function RoleView({
             </div>
           </div>
           <div>
-            <div style={{ fontSize: 11, color: T.text2, textTransform: 'uppercase' }}>
+            <div
+              style={{
+                fontSize: 'var(--text-label, 13px)',
+                color: T.text2,
+                textTransform: 'uppercase',
+              }}
+            >
               Transfers to
             </div>
-            <div style={{ fontSize: 12, color, marginTop: 4 }}>{destinations[name]}</div>
+            <div style={{ fontSize: 'var(--text-label, 13px)', color, marginTop: 4 }}>
+              {destinations[name]}
+            </div>
           </div>
         </div>
         <div
           style={{
-            fontSize: 12,
+            fontSize: 'var(--text-label, 13px)',
             color: T.text2,
             textTransform: 'uppercase',
             letterSpacing: '0.07em',
@@ -345,7 +374,9 @@ function RoleView({
                     >
                       {permissionLabels[permission.name] ?? permission.name}
                     </div>
-                    <div style={{ fontSize: 12, color: T.text2, marginTop: 2 }}>
+                    <div
+                      style={{ fontSize: 'var(--text-label, 13px)', color: T.text2, marginTop: 2 }}
+                    >
                       Enforced by the deployed smart contracts
                     </div>
                   </div>
@@ -388,62 +419,44 @@ function RoleView({
 
 function MatrixView({ permissions }: { permissions: RolePermissionRecord[] }) {
   return (
-    <Card style={{ overflow: 'hidden' }}>
+    <Card padding="0">
       <div style={{ padding: '16px 20px', borderBottom: `1px solid ${T.border}` }}>
-        <div style={{ fontWeight: 600, fontSize: 14, color: T.navy }}>Permissions by role</div>
-        <div style={{ fontSize: 12, color: T.text2, marginTop: 4 }}>
+        <div style={{ fontWeight: 600, fontSize: 'var(--text-body, 14px)', color: T.navy }}>
+          Permissions by role
+        </div>
+        <div style={{ fontSize: 'var(--text-label, 13px)', color: T.text2, marginTop: 4 }}>
           Overview of which roles can perform each on-chain operation.
         </div>
       </div>
-      <div style={{ overflowX: 'auto' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-          <thead>
-            <tr style={{ background: T.surface2 }}>
-              <th style={{ padding: '12px 20px', textAlign: 'left', minWidth: 220 }}>Permission</th>
-              {operationalRoles.map((name) => (
-                <th
-                  key={name}
+      <Table paginate={false} headers={['Permission', ...operationalRoles]}>
+        {permissions.map((permission) => (
+          <TR key={permission.id}>
+            <TD>
+              <div style={{ fontWeight: 500 }}>
+                {permissionLabels[permission.name] ?? permission.name}
+              </div>
+              <div style={{ fontSize: 'var(--text-label, 13px)', color: T.text2 }}>
+                Smart-contract enforced
+              </div>
+            </TD>
+            {[2, 3, 4, 5].map((roleNumber, index) => (
+              <TD key={roleNumber}>
+                <span
                   style={{
-                    padding: '12px 16px',
-                    color: roleColors[name],
-                    textTransform: 'uppercase',
-                    fontSize: 12,
+                    color: permission.roles[String(roleNumber)]
+                      ? roleColors[operationalRoles[index]]
+                      : T.border2,
+                    fontSize: 16,
+                    fontWeight: 700,
                   }}
                 >
-                  {name}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {permissions.map((permission) => (
-              <tr key={permission.id} style={{ borderTop: `1px solid ${T.border}` }}>
-                <td style={{ padding: '13px 20px' }}>
-                  <div style={{ fontSize: 13, fontWeight: 500 }}>
-                    {permissionLabels[permission.name] ?? permission.name}
-                  </div>
-                  <div style={{ fontSize: 12, color: T.text2 }}>Smart-contract enforced</div>
-                </td>
-                {[2, 3, 4, 5].map((roleNumber, index) => (
-                  <td key={roleNumber} style={{ padding: '13px 16px', textAlign: 'center' }}>
-                    <span
-                      style={{
-                        color: permission.roles[String(roleNumber)]
-                          ? roleColors[operationalRoles[index]]
-                          : T.border2,
-                        fontSize: 16,
-                        fontWeight: 700,
-                      }}
-                    >
-                      {permission.roles[String(roleNumber)] ? '✓' : '✕'}
-                    </span>
-                  </td>
-                ))}
-              </tr>
+                  {permission.roles[String(roleNumber)] ? '✓' : '✕'}
+                </span>
+              </TD>
             ))}
-          </tbody>
-        </table>
-      </div>
+          </TR>
+        ))}
+      </Table>
     </Card>
   );
 }

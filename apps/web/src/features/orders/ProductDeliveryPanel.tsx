@@ -123,7 +123,7 @@ export function ProductDeliveryPanel({
           });
         } catch {
           notify(
-            'Dispatch recorded. You can attach your Company Role VC from the shipment.',
+            'Dispatch recorded. You can attach your company credential from the shipment.',
             'info',
           );
         }

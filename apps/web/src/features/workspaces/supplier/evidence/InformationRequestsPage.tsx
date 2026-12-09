@@ -240,7 +240,7 @@ export function InformationRequests({
         )}
       </section>
     );
-  // Inside Evidence Exchange: the page already has a title and refresh, so show a compact table.
+  // Inside Evidence exchange: the page already has a title and refresh, so show a compact table.
   if (
     hideDirection &&
     direction === 'received' &&
@@ -459,7 +459,7 @@ export function InformationRequests({
         value={search}
         onChange={setSearch}
       />
-      {loading && <LoadingIndicator page layout="table" label="Loading evidence requests..." />}
+      {loading && <LoadingIndicator page layout="table" label="Loading evidence requests…" />}
       {direction === 'received' && error && <Alert type="error" message={error} />}
       {direction === 'sent' && sentError && <Alert type="error" message={sentError} />}
       {!loading && direction === 'received' && (

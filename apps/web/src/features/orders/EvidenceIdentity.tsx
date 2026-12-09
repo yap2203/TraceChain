@@ -206,8 +206,8 @@ export function IssuerCard({
               ]
             : []),
           {
-            label: 'Issuer DID',
-            value: <TechnicalIdentifier label="Issuer DID" value={issuer.did} boxed />,
+            label: 'Issuer identifier',
+            value: <TechnicalIdentifier label="Issuer identifier" value={issuer.did} boxed />,
           },
         ]}
       />

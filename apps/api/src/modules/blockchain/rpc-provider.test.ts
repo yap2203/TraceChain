@@ -860,6 +860,38 @@ describe('Multi-RPC routing', () => {
     expect((await recovered)[0].result).toBe('0x1');
     expect(getRpcPerformanceMetrics().endpoints.primary.health).toBe('healthy');
   });
+  it('probes a primary that keeps rate-limiting less and less often', async () => {
+    let primaryProbes = 0;
+    vi.spyOn(JsonRpcProvider.prototype, '_send').mockImplementation(async function (input) {
+      const label = (this as ApiRpcProvider).endpointLabel;
+      const entries = Array.isArray(input) ? input : [input];
+      return entries.map((entry) => {
+        if (label === 'primary') {
+          if (entry.method === 'eth_blockNumber') primaryProbes += 1;
+          return { jsonrpc: '2.0', id: entry.id, error: { code: 429, message: 'rate limit' } };
+        }
+        if (entry.method === 'eth_chainId')
+          return { jsonrpc: '2.0', id: entry.id, result: '0xaa36a7' };
+        if (entry.method === 'eth_blockNumber')
+          return { jsonrpc: '2.0', id: entry.id, result: '0x64' };
+        return { jsonrpc: '2.0', id: entry.id, result: '0x2' };
+      }) as any;
+    });
+    const provider = pool();
+    const read = async (id: number) => {
+      const reply = provider._send(call(id));
+      await vi.runAllTimersAsync();
+      await reply;
+    };
+    await read(1);
+    const afterFirst = primaryProbes;
+    // Cooldown 1 s, then 2 s, then 4 s: after 7 s there must be far fewer probes than one per second.
+    for (let second = 0; second < 7; second += 1) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await read(second + 2);
+    }
+    expect(primaryProbes - afterFirst).toBeLessThanOrEqual(3);
+  });
   it('does not fail over a valid Solidity revert', async () => {
     const labels: string[] = [];
     vi.spyOn(JsonRpcProvider.prototype, '_send').mockImplementation(async function (input) {

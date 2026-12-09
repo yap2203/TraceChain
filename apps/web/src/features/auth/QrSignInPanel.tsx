@@ -71,7 +71,7 @@ export function QrSignInPanel({
           {authenticated && (
             <div className="action-row">
               {!auth.state.authorizationReady && (
-                <Btn onClick={() => void auth.refreshSession()}>Retry authorization check</Btn>
+                <Btn onClick={() => void auth.refreshSession()}>Try again</Btn>
               )}
               <Btn variant="outline" onClick={() => void auth.logout()}>
                 Switch wallet

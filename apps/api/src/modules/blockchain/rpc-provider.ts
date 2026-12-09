@@ -674,6 +674,8 @@ interface EndpointState {
   label: EndpointLabel;
   provider: ApiRpcProvider;
   consecutiveFailures: number;
+  /** Circuit openings since the endpoint last proved healthy; escalates the cooldown. */
+  openStreak: number;
   unhealthyUntil: number;
   probe?: Promise<boolean>;
   lastObservedBlock?: number;
@@ -720,6 +722,12 @@ export class MultiRpcProvider extends JsonRpcProvider {
     1_000,
     3_600_000,
   );
+  private readonly maxCooldownMs = integerEnvironment(
+    'RPC_ENDPOINT_COOLDOWN_MAX_MS',
+    300_000,
+    1_000,
+    3_600_000,
+  );
   private readonly fallbackLogPageSize = integerEnvironment(
     'CHAIN_EVENT_FALLBACK_PAGE_SIZE',
     10,
@@ -749,6 +757,7 @@ export class MultiRpcProvider extends JsonRpcProvider {
         label,
       ),
       consecutiveFailures: 0,
+      openStreak: 0,
       unhealthyUntil: 0,
     });
     this.ordinary = [
@@ -974,6 +983,7 @@ export class MultiRpcProvider extends JsonRpcProvider {
         if (!remaining.length) {
           fallback.unhealthyUntil = 0;
           fallback.consecutiveFailures = 0;
+          fallback.openStreak = 0;
           endpointMetrics(fallback.label).health = 'healthy';
         }
         pending = remaining;
@@ -1087,6 +1097,7 @@ export class MultiRpcProvider extends JsonRpcProvider {
         throw new Error('RPC endpoint health probe failed.');
       endpoint.unhealthyUntil = 0;
       endpoint.consecutiveFailures = 0;
+      endpoint.openStreak = 0;
       endpoint.lastObservedBlock = latest;
       const observed = endpointMetrics(endpoint.label);
       observed.health = 'healthy';
@@ -1100,6 +1111,7 @@ export class MultiRpcProvider extends JsonRpcProvider {
 
   private recordSuccess(endpoint: EndpointState, request: JsonRpcPayload, reply: JsonRpcResult) {
     endpoint.consecutiveFailures = 0;
+    endpoint.openStreak = 0;
     if (request.method === 'eth_blockNumber' && typeof reply.result === 'string') {
       endpoint.lastObservedBlock = Number(BigInt(reply.result));
       endpointMetrics(endpoint.label).lastObservedBlock = endpoint.lastObservedBlock;
@@ -1110,7 +1122,14 @@ export class MultiRpcProvider extends JsonRpcProvider {
     endpoint.consecutiveFailures += 1;
     if (!decisive && !isImmediatelyDecisive(cause) && endpoint.consecutiveFailures < 2) return;
     const retryAfter = Math.min(60_000, retryAfterDelay(cause));
-    const cooldownMs = Math.max(this.cooldownMs, retryAfter);
+    // A provider that keeps failing its probe is probed less often (doubling, capped) so a rate-limited
+    // primary stops receiving a probe and live traffic every cooldown.
+    endpoint.openStreak += 1;
+    const escalated = Math.min(
+      this.maxCooldownMs,
+      this.cooldownMs * 2 ** (endpoint.openStreak - 1),
+    );
+    const cooldownMs = Math.max(escalated, retryAfter);
     endpoint.unhealthyUntil = Date.now() + cooldownMs;
     const observed = endpointMetrics(endpoint.label);
     observed.health = 'open';

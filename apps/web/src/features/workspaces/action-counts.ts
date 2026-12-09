@@ -1,6 +1,7 @@
 import { ingredientEvidenceActionGroup, companyEvidenceNeedsAction } from '@tracechain/shared';
 import { useEffect, useSyncExternalStore } from 'react';
 import { authRequestScope, subscribeAuthRequestScope } from '../auth/auth-request-scope';
+import { RECONCILE_DELAYS } from '../blockchain/reconcile-record';
 import { requestDisplayStatus, sameWallet, shipmentNeedsAction } from '../orders/delivery-state';
 import type { OrderRecord } from '../orders/orders.api';
 import { chainConfig } from '../../config/network';
@@ -66,7 +67,7 @@ function publish(entry: Entry) {
           ]),
         ];
     }
-  // A company-only count is not the complete Evidence Exchange count.
+  // A company-only count is not the complete Evidence exchange count.
   if (!entry.sources.has('company') || !entry.sources.has('ingredients')) {
     if ('requests' in pages) pages.requests = null;
     if ('sent-requests' in pages) pages['sent-requests'] = null;
@@ -407,7 +408,7 @@ export function refreshWorkspaceActions(scope = authRequestScope(), force = fals
   const pending = (async () => {
     try {
       let result;
-      for (const delay of [0, 1500, 3000, 5000]) {
+      for (const delay of RECONCILE_DELAYS) {
         if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
         if (!active()) return;
         const query = new URLSearchParams({

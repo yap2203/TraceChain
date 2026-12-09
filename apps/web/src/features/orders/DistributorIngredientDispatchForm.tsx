@@ -158,7 +158,7 @@ export function DistributorIngredientDispatchForm({
 
   return (
     <section className="distributor-dispatch" aria-label="Record ingredient dispatch">
-      <BackNavigation onClick={onBack}>Ingredient deliveries</BackNavigation>
+      <BackNavigation onClick={onBack}>Back to ingredient deliveries</BackNavigation>
 
       <header className="workspace-arrival-detail__header">
         <span className="workspace-arrival-detail__header-icon" aria-hidden="true">

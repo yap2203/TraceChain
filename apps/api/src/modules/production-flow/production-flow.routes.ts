@@ -1,13 +1,17 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 
 import type { ProductionFlowController } from './production-flow.controller.js';
 
-export function createProductionFlowRouter(controller: ProductionFlowController) {
+export function createProductionFlowRouter(
+  controller: ProductionFlowController,
+  minBlock?: RequestHandler,
+) {
   const router = Router();
   router.use((_request, response, next) => {
     response.setHeader('Cache-Control', 'no-store');
     next();
   });
+  if (minBlock) router.use(minBlock);
   router.get('/ingredients', controller.listIngredients);
   router.post('/company-wallet-binding/prepare', controller.prepareCompanyWalletBinding);
   router.get('/evidence-requests', controller.listEvidence);

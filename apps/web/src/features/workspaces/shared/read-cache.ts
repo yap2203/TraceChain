@@ -65,7 +65,8 @@ export async function deduplicatedRead<T>(
   if (existing) return existing as Promise<T>;
 
   const operation = load().then((result) => {
-    if (ttlMs > 0) {
+    // An invalidated read may be pre-write: serve it to its own callers, never cache it.
+    if (ttlMs > 0 && inFlight.get(fullKey) === operation) {
       cached.delete(fullKey);
       cached.set(fullKey, { value: result, expiresAt: Date.now() + ttlMs });
       if (cached.size > MAX_CACHE_ENTRIES) {

@@ -15,6 +15,7 @@ import {
   sendPreparedTransaction,
   type ChainCredential,
 } from '../../../blockchain/blockchain.api';
+import { credentialStatusBadge } from '../../shared/credential-status';
 import { Alert, Badge, Btn, Card, Modal, Textarea } from '../../shared/ui';
 
 export function CredDetail({
@@ -199,7 +200,7 @@ export function CredDetail({
   const manageable = ['active', 'suspended'].includes(cred.status);
   return (
     <div className="admin-company-detail">
-      <BackNavigation onClick={onBack}>Back to Manage companies</BackNavigation>
+      <BackNavigation onClick={onBack}>Back to companies</BackNavigation>
       <header className="admin-company-header">
         <CompanyAvatar
           name={company}
@@ -213,10 +214,7 @@ export function CredDetail({
         <div className="admin-company-header__identity">
           <div className="admin-company-header__title">
             <h1>{company}</h1>
-            <Badge
-              label={`Company: ${titleCase(cred.stakeholderStatus || 'unknown')}`}
-              variant={cred.stakeholderStatus === 'unknown' ? 'default' : cred.stakeholderStatus}
-            />
+            <Badge {...prefixedStatus('Company', cred.stakeholderStatus)} />
           </div>
           <p>
             {displayRole(cred.role)} <span aria-hidden="true">/</span> Registration:{' '}
@@ -333,10 +331,7 @@ export function CredDetail({
                 credential and permission.
               </p>
             </div>
-            <Badge
-              label={`Access: ${titleCase(cred.stakeholderStatus || 'unknown')}`}
-              variant={cred.stakeholderStatus === 'unknown' ? 'default' : cred.stakeholderStatus}
-            />
+            <Badge {...prefixedStatus('Access', cred.stakeholderStatus)} />
           </div>
           {cred.stakeholderStatus === 'active' &&
             cred.status !== 'active' &&
@@ -404,10 +399,7 @@ export function CredDetail({
               <h3>Issued credential</h3>
               <p>Manage this specific credential separately from company access.</p>
             </div>
-            <Badge
-              label={`Credential: ${titleCase(cred.status || 'unknown')}`}
-              variant={cred.status === 'unknown' ? 'default' : cred.status}
-            />
+            <Badge {...prefixedStatus('Credential', cred.status)} />
           </div>
           {manageable ? (
             <div className="action-row">
@@ -588,6 +580,10 @@ async function copyValue(label: string, value: string) {
       'error',
     );
   }
+}
+function prefixedStatus(prefix: string, status?: string) {
+  const badge = credentialStatusBadge(status || 'unknown');
+  return { ...badge, label: `${prefix}: ${badge.label}` };
 }
 function titleCase(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1).toLowerCase();

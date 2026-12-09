@@ -25,7 +25,7 @@ let graceTimer: ReturnType<typeof setTimeout> | undefined;
 let limitTimer: ReturnType<typeof setTimeout> | undefined;
 /** Time for the page to start reloading, and the longest the dialog waits for it. */
 export const UPDATE_GRACE_MS = 500;
-export const UPDATE_LIMIT_MS = 20_000;
+export const UPDATE_LIMIT_MS = 65_000;
 function clearResult() {
   clearTimeout(resultTimer);
   clearTimeout(graceTimer);

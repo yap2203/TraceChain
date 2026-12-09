@@ -26,6 +26,7 @@ import {
   ReceiptReconciliationForm,
   type ReceiptReconciliationInput,
 } from './ReceiptReconciliationForm';
+import { Btn } from '../workspaces/shared/ui';
 import { ResolvedTransferCard } from './ResolvedTransferCard';
 import './custody-transfer.css';
 
@@ -277,7 +278,7 @@ export function TransferQrScanner({
       <header className="transfer-scanner-header">
         <div>
           <span>Read-only verification</span>
-          <h2 id="transfer-scanner-title">Scan custody-transfer QR</h2>
+          <h2 id="transfer-scanner-title">Scan shipment QR</h2>
           <p>The QR is sent to TraceChain before any shipment details are shown.</p>
         </div>
         {onClose && (
@@ -343,23 +344,17 @@ export function TransferQrScanner({
                     </div>
                     <div className="transfer-scanner-actions">
                       {cameraState === 'active' ? (
-                        <button
-                          className="transfer-qr-secondary"
-                          onClick={stopCamera}
-                          type="button"
-                        >
+                        <Btn variant="outline" onClick={stopCamera}>
                           Stop camera
-                        </button>
+                        </Btn>
                       ) : (
-                        <button
-                          className="transfer-qr-button"
+                        <Btn
+                          icon={<Camera aria-hidden="true" size={16} />}
                           disabled={cameraState === 'starting' || resolving}
                           onClick={() => void startCamera()}
-                          type="button"
                         >
-                          <Camera aria-hidden="true" size={16} />
                           Start camera
-                        </button>
+                        </Btn>
                       )}
                     </div>
                   </div>
@@ -370,14 +365,9 @@ export function TransferQrScanner({
                     <FileImage aria-hidden="true" size={34} />
                     <strong>Choose a QR image</strong>
                     <p>Use a clear PNG, JPG, or WebP image containing one QR code.</p>
-                    <button
-                      className="transfer-qr-button"
-                      disabled={resolving}
-                      onClick={() => fileRef.current?.click()}
-                      type="button"
-                    >
+                    <Btn disabled={resolving} onClick={() => fileRef.current?.click()}>
                       Browse image
-                    </button>
+                    </Btn>
                     <input
                       accept="image/png,image/jpeg,image/webp"
                       aria-label="Choose QR image"
@@ -405,17 +395,16 @@ export function TransferQrScanner({
               </div>
             )}
             {initialPayload && error && (
-              <button
-                className="transfer-qr-secondary"
+              <Btn
+                variant="outline"
                 onClick={() => {
                   initialPayloadSubmittedRef.current = true;
                   setError(null);
                   void submitPayload(initialPayload);
                 }}
-                type="button"
               >
                 Try again
-              </button>
+              </Btn>
             )}
           </div>
         </>
@@ -429,19 +418,13 @@ export function TransferQrScanner({
                   <strong>Transaction mined</strong>
                   <p>Refresh the verified contract status to finish this receipt.</p>
                 </div>
-                <button
-                  className="transfer-qr-button"
-                  disabled={confirming}
+                <Btn
+                  icon={<RotateCcw aria-hidden="true" size={16} />}
+                  loading={confirming}
                   onClick={() => void refreshReceiptStatus()}
-                  type="button"
                 >
-                  {confirming ? (
-                    <LoadingIndicator size="small" label="Refreshing status…" />
-                  ) : (
-                    <RotateCcw aria-hidden="true" size={16} />
-                  )}
                   {confirming ? 'Refreshing status…' : 'Refresh status'}
-                </button>
+                </Btn>
               </div>
             ) : (
               <ReceiptReconciliationForm
@@ -469,15 +452,14 @@ export function TransferQrScanner({
             </div>
           )}
           <div className="transfer-scanner-actions">
-            <button className="transfer-qr-secondary" onClick={reset} type="button">
-              <RotateCcw aria-hidden="true" size={15} />
+            <Btn
+              variant="outline"
+              icon={<RotateCcw aria-hidden="true" size={15} />}
+              onClick={reset}
+            >
               Scan another
-            </button>
-            {onClose && (
-              <button className="transfer-qr-button" onClick={close} type="button">
-                Done
-              </button>
-            )}
+            </Btn>
+            {onClose && <Btn onClick={close}>Done</Btn>}
           </div>
         </div>
       )}

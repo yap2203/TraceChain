@@ -1131,6 +1131,36 @@ describe('production flow service', () => {
       expect.objectContaining({ ingredients: [{ batchId: BATCH_ID, quantity: '500' }] }),
     );
   });
+  it('checks ingredient links concurrently but reports the first failing link in input order', async () => {
+    const [second, third] = [id('link-2'), id('link-3')];
+    const base = (await gateway.getIngredient(BATCH_ID))!;
+    let inFlight = 0,
+      peak = 0;
+    vi.mocked(gateway.getIngredient).mockImplementation(async (batchId: string) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight--;
+      if (batchId === third) throw new Error('rpc down');
+      return base;
+    });
+    vi.mocked(gateway.getAccepted).mockImplementation(async () => true);
+    const input = {
+      ...productInput(),
+      ingredientLinks: [BATCH_ID, second, third].map((batchId) => ({ batchId, quantity: '1' })),
+    };
+    await expect(service.prepareProduct('session', input)).rejects.toThrow(
+      'The blockchain service is unavailable.',
+    );
+    expect(peak).toBeGreaterThan(1);
+    // An earlier link's validation error wins over a later link's rejection.
+    vi.mocked(gateway.getAccepted).mockImplementation(
+      async (batchId: string) => batchId !== second,
+    );
+    await expect(service.prepareProduct('session', input)).rejects.toMatchObject({
+      code: 'EVIDENCE_NOT_ACCEPTED',
+    });
+  });
   it('allows partial and exact received-stock consumption but rejects an excess', async () => {
     const location = id('exact-balance-factory');
     gateway.getReceivedAvailable = vi.fn().mockResolvedValue('4');

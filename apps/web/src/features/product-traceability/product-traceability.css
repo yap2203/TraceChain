@@ -48,14 +48,26 @@
   .product-trace-muted {
     color: #92a8bf;
   }
-  .product-trace-status {
-    @apply inline-flex p-[5px_10px] rounded-[999px] text-[length:12px] font-bold;
-    background: #083d35;
-    color: #52edbd;
-  }
-  .product-trace-status.attention {
-    background: #4a2c0c;
-    color: #ffcf70;
+  /* This public page sits outside .workspace-ui, so give the shared Badge its status colours (dark values). */
+  .product-trace-page {
+    --c-green: #00e676;
+    --c-green-bg: rgba(0, 230, 118, 0.1);
+    --c-amber: #ffd740;
+    --c-amber-bg: rgba(255, 215, 64, 0.1);
+    --c-red: #ff5252;
+    --c-red-bg: rgba(255, 82, 82, 0.1);
+    --c-purple: #a78bfa;
+    --c-purple-bg: rgba(167, 139, 250, 0.14);
+    --c-grey: #546e7a;
+    --c-grey-bg: rgba(84, 110, 122, 0.15);
+    --c-teal: #00e5ff;
+    --c-teal-light: rgba(0, 229, 255, 0.1);
+    --c-surface: #0b1728;
+    --c-surface2: #101928;
+    --c-border2: #2d5068;
+    --c-on-accent: #041119;
+    --c-text2: #93aac0;
+    --c-text3: #8199b0;
   }
   .product-trace-fields {
     @apply grid grid-cols-[repeat(2,_1fr)] gap-[14px];
@@ -108,7 +120,10 @@
     @apply p-[12px] rounded-[10px];
   }
   .product-trace-controls {
-    @apply grid gap-[12px] max-w-[680px] m-[40px_auto_0];
+    @apply grid gap-[12px] mt-[40px];
+  }
+  .product-trace-again {
+    @apply mt-[16px];
   }
   .product-trace-controls textarea {
     @apply w-[100%] min-h-[90px];
@@ -125,27 +140,11 @@
   .product-qr-actions {
     justify-content: center;
   }
-  .product-trace-page button:not(.page-back-navigation__control),
-  .product-qr-label :is(button, .product-qr-actions a) {
-    @apply inline-flex flex-nowrap items-center justify-center gap-[6px] leading-none;
-    border: 1px solid #2d5068;
-    @apply rounded-[8px] p-[9px_13px];
-    background: #0e2639;
-    color: #e9f7fa;
-    @apply cursor-pointer;
-  }
-  .product-trace-page button > svg,
-  .product-qr-label button > svg {
-    @apply block shrink-0 m-0;
-  }
-  .product-trace-page button.primary {
-    background: #11cbd6;
-    color: #041119;
-    border-color: #11cbd6;
-    @apply font-bold;
-  }
-  .product-trace-page button:disabled {
-    @apply opacity-[0.5] cursor-not-allowed;
+  /* "Open link" is an anchor, so it mirrors the shared outline Btn. */
+  .product-qr-actions a {
+    @apply inline-flex items-center justify-center min-h-[38px] px-[18px] py-[9px] rounded-[8px] font-semibold text-[length:var(--text-body,14px)] leading-none;
+    border: 1px solid var(--c-border2, #243d5a);
+    color: var(--c-text2, #93aac0);
   }
   .product-trace-camera video {
     @apply w-[100%] max-h-[340px] rounded-[10px];

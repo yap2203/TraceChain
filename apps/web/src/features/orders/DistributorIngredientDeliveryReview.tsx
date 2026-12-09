@@ -121,7 +121,7 @@ export function DistributorIngredientDeliveryReview({
 
   return (
     <section className="distributor-delivery-review" aria-label="Ingredient delivery review">
-      <BackNavigation onClick={onBack}>Ingredient deliveries</BackNavigation>
+      <BackNavigation onClick={onBack}>Back to ingredient deliveries</BackNavigation>
       <header className="workspace-arrival-detail__header">
         <span className="workspace-arrival-detail__header-icon" aria-hidden="true">
           <Truck size={30} />

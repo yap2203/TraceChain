@@ -3,7 +3,7 @@ import { decodeBytes32String, isHexString } from 'ethers';
 export const recordStatuses = ['Unknown', 'Active', 'Suspended', 'Recalled'] as const;
 export const transferStatuses = [
   'Unknown',
-  'Awaiting Receipt',
+  'Awaiting receipt',
   'Received',
   'Rejected',
   'Cancelled',
@@ -11,8 +11,8 @@ export const transferStatuses = [
 ] as const;
 export const evidenceStatuses = [
   'Unknown',
-  'Awaiting Response',
-  'Evidence Received',
+  'Awaiting response',
+  'Evidence received',
   'Accepted',
   'Declined',
   'Rejected',

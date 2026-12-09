@@ -247,7 +247,7 @@ it('shows unavailable rather than incomplete on read failure, with a read-only r
   render(
     <AppDetail app={approvedApp} onBack={() => undefined} onChanged={async () => undefined} />,
   );
-  fireEvent.click(await screen.findByRole('button', { name: 'Retry status check' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
   await screen.findByText('Credential active');
   expect(mocks.issue).not.toHaveBeenCalled();
   expect(mocks.send).not.toHaveBeenCalled();

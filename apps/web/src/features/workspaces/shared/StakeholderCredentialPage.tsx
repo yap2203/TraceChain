@@ -9,7 +9,8 @@ import {
   type CompanyIdentityResponse,
 } from '../../auth/auth.api';
 import { CredentialCard } from './CredentialCard';
-import { Alert, Badge, Btn, Card, SectionTitle, T, TechnicalDetails } from './ui';
+import { credentialStatusBadge } from './credential-status';
+import { Alert, Badge, Btn, Card, LoadFailed, SectionTitle, T, TechnicalDetails } from './ui';
 import './company-identity.css';
 import { CompanyBrandingPanel } from './CompanyBrandingPanel';
 
@@ -87,10 +88,10 @@ export function StakeholderCredentialPage({
     return (
       <div>
         <SectionTitle title="Company identity" sub="Company digital identity card" />
-        <Alert type="error" message={error || 'No credential is available for this wallet.'} />
-        <Btn style={{ marginTop: 12 }} variant="outline" onClick={() => void load()}>
-          Retry
-        </Btn>
+        <LoadFailed
+          message={error || 'No credential is available for this wallet.'}
+          onRetry={() => void load()}
+        />
       </div>
     );
 
@@ -162,10 +163,7 @@ export function StakeholderCredentialPage({
             <div>
               <dt>Credential</dt>
               <dd>
-                <Badge
-                  label={statusLabel(identity.lifecycleStatus)}
-                  variant={lifecycleVariant(identity.lifecycleStatus)}
-                />
+                <Badge {...credentialStatusBadge(identity.lifecycleStatus)} />
               </dd>
             </div>
             <div>
@@ -254,16 +252,6 @@ export function StakeholderCredentialPage({
     </div>
   );
 }
-
-const statusLabel = (status: string) => status.charAt(0) + status.slice(1).toLowerCase();
-const lifecycleVariant = (status: string) =>
-  status === 'ACTIVE'
-    ? 'active'
-    : status === 'SUSPENDED'
-      ? 'suspended'
-      : status === 'EXPIRED'
-        ? 'expired'
-        : 'revoked';
 
 function displayRole(role: string) {
   return role

@@ -11,10 +11,21 @@ import { getCompanyCredentials, type ChainCredential } from '../../../blockchain
 import { sendPreparedTransaction } from '../../../blockchain/blockchain.api';
 import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
 import { prepareAdministratorCredentialOnChain } from '../../../auth/auth.api';
-import { Badge, Btn, Card, EmptyState, SectionTitle, T, Table, TD, TR } from '../../shared/ui';
+import { credentialStatusBadge } from '../../shared/credential-status';
+import {
+  Badge,
+  Btn,
+  Card,
+  EmptyState,
+  SectionTitle,
+  StatusTabs,
+  Table,
+  TD,
+  TR,
+} from '../../shared/ui';
 import { CredDetail } from './CredentialDetail';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
-import { Alert } from '../../shared/ui';
+import { Alert, LoadFailed } from '../../shared/ui';
 
 export function CompanyCredentials() {
   const [credentials, setCredentials] = useState<ChainCredential[]>([]);
@@ -113,7 +124,7 @@ export function CompanyCredentials() {
   if (selectedId)
     return (
       <div className="admin-company-detail">
-        <BackNavigation onClick={() => selectCredential()}>Back to Manage companies</BackNavigation>
+        <BackNavigation onClick={() => selectCredential()}>Back to companies</BackNavigation>
         {error ? (
           <Alert type="error" message={error} />
         ) : (
@@ -146,7 +157,7 @@ export function CompanyCredentials() {
         title="Manage companies"
         sub={
           loading
-            ? 'Reading CredentialRegistry...'
+            ? 'Loading companies…'
             : `${credentials.length} company records. Manage access, credentials and individual permissions.`
         }
         action={
@@ -158,7 +169,7 @@ export function CompanyCredentials() {
                 disabled={connectingAdmin}
                 onClick={() => void connectAdministratorCredential()}
               >
-                {connectingAdmin ? 'Connecting Admin credential...' : 'Connect Admin credential'}
+                {connectingAdmin ? 'Connecting Admin credential…' : 'Connect Admin credential'}
               </Btn>
             )}
             <Btn
@@ -168,26 +179,11 @@ export function CompanyCredentials() {
               disabled={loading || connectingAdmin}
               onClick={() => void load()}
             >
-              {loading ? 'Refreshing...' : 'Refresh companies'}
+              {loading ? 'Refreshing…' : 'Refresh companies'}
             </Btn>
           </div>
         }
       />
-      <div className="admin-company-role-stats" aria-label="Company statistics by role">
-        {roles.map((name) => (
-          <button
-            key={name}
-            type="button"
-            aria-pressed={roleFilter === name}
-            onClick={() => setRoleFilter(roleFilter === name ? 'all' : name)}
-          >
-            <span>{name}s</span>{' '}
-            <strong>
-              {credentials.filter((record) => displayRole(record.role) === name).length}
-            </strong>
-          </button>
-        ))}
-      </div>
       <div className="admin-company-filters">
         <p className="admin-company-note">
           Credential records:{' '}
@@ -198,18 +194,20 @@ export function CompanyCredentials() {
             )
             .join(' · ')}
         </p>
-        <nav className="workspace-choice-tabs" aria-label="Filter companies by role">
-          {['all', ...roles].map((name) => (
-            <button
-              key={name}
-              type="button"
-              aria-pressed={roleFilter === name}
-              onClick={() => setRoleFilter(name)}
-            >
-              {name === 'all' ? 'All companies' : name}
-            </button>
-          ))}
-        </nav>
+        <StatusTabs
+          label="Filter companies by role"
+          value={roleFilter}
+          onChange={setRoleFilter}
+          tabs={['all', ...roles].map((name) => ({
+            value: name,
+            label: name === 'all' ? 'All companies' : name,
+            count: loading
+              ? undefined
+              : name === 'all'
+                ? credentials.length
+                : credentials.filter((record) => displayRole(record.role) === name).length,
+          }))}
+        />
         <div className="admin-company-search-row">
           <label className="admin-company-search">
             <Search size={17} aria-hidden="true" />
@@ -237,14 +235,7 @@ export function CompanyCredentials() {
           company access are recorded separately.
         </p>
       </div>
-      {error && (
-        <div style={{ color: T.red, marginBottom: 12, fontSize: 12 }}>
-          {error}{' '}
-          <Btn size="xs" variant="outline" onClick={() => void load()}>
-            Retry
-          </Btn>
-        </div>
-      )}
+      {error && <LoadFailed message={error} onRetry={() => void load()} />}
       <Card padding="0">
         {(!error || credentials.length > 0) && (
           <PaginatedRecords records={filtered} resetKey={[search, roleFilter, accessFilter]}>
@@ -292,13 +283,10 @@ export function CompanyCredentials() {
                         <TD muted>{date(credential.issuedAt)}</TD>
                         <TD muted>{date(credential.expiresAt)}</TD>
                         <TD>
-                          <Badge label={credential.status} variant={badge(credential.status)} />
+                          <Badge {...credentialStatusBadge(credential.status)} />
                         </TD>
                         <TD>
-                          <Badge
-                            label={credential.stakeholderStatus}
-                            variant={badge(credential.stakeholderStatus)}
-                          />
+                          <Badge {...credentialStatusBadge(credential.stakeholderStatus)} />
                         </TD>
                         <TD>
                           <Btn
@@ -336,7 +324,4 @@ function displayRole(role: string) {
     .toLowerCase()
     .replaceAll('_', ' ')
     .replace(/\b\w/g, (letter) => letter.toUpperCase());
-}
-function badge(status: ChainCredential['status']) {
-  return status === 'active' ? 'active' : status === 'suspended' ? 'suspended' : 'rejected';
 }

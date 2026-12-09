@@ -32,7 +32,7 @@ import {
 } from './request-reconciliation';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ClipboardList, RefreshCw } from 'lucide-react';
+import { ClipboardList } from 'lucide-react';
 import { targetChainId } from '../../config/chain';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
@@ -54,7 +54,7 @@ import {
   Input,
   Modal,
   SelectField,
-  T,
+  StatusTabs,
   TechnicalDetails,
 } from '../workspaces/shared/ui';
 import { workspacePath } from '../workspaces/workspace-paths';
@@ -391,7 +391,7 @@ export function OrdersPage({
           trackRequest(pending);
           if (attachCredentialId && receipt?.status === 1) {
             if (ownerScope === authRequestScope())
-              setRequestPhase('Confirm Company Role VC attachment in MetaMask…');
+              setRequestPhase('Confirm the company credential attachment in MetaMask…');
             await attachCompanyCredential({
               target: 0,
               resourceId: prepared.resultId,
@@ -527,7 +527,6 @@ export function OrdersPage({
         />
       }
       refreshDisabled={busy || loading}
-      refreshLabel="Refresh data"
       onRefresh={() =>
         void run(async () => {
           await load();
@@ -577,95 +576,80 @@ export function OrdersPage({
             }
           />
         ) : (
-          <header className="orders-page-header">
-            <div>
-              <h2 style={{ color: T.navy }}>
-                <ClipboardList size={21} aria-hidden="true" />
-                {evidenceOnly
-                  ? 'Company evidence request'
-                  : mode === 'manage'
-                    ? role === 'distributor'
-                      ? 'Ingredient deliveries'
-                      : fixedDirection === 'received'
-                        ? role === 'supplier'
-                          ? 'Ingredient requests'
-                          : 'Product requests'
-                        : role === 'retailer'
-                          ? 'Product requests'
-                          : 'Ingredient requests'
-                    : mode === 'browse'
-                      ? role === 'retailer'
-                        ? 'Browse products'
-                        : 'Supplier ingredients'
-                      : role === 'supplier'
-                        ? evidenceOnly
-                          ? 'Company evidence request'
-                          : 'Incoming quantity requests'
-                        : 'Browse & requests'}
-              </h2>
-              <p>
-                {mode === 'manage'
+          <ListPageHeader
+            title={
+              evidenceOnly
+                ? 'Company evidence request'
+                : mode === 'manage'
                   ? role === 'distributor'
-                    ? 'Review assigned deliveries and confirm physical pickup.'
-                    : role === 'manufacturer' && fixedDirection !== 'received'
-                      ? 'Track requests to Suppliers.'
+                    ? 'Ingredient deliveries'
+                    : fixedDirection === 'received'
+                      ? role === 'supplier'
+                        ? 'Ingredient requests'
+                        : 'Product requests'
                       : role === 'retailer'
-                        ? 'Track requests to Manufacturers.'
-                        : role === 'manufacturer'
-                          ? 'Review requests from Retailers.'
-                          : 'Review requests from Manufacturers.'
+                        ? 'Product requests'
+                        : 'Ingredient requests'
                   : mode === 'browse'
-                    ? role === 'manufacturer'
-                      ? 'Browse supplier ingredients, check stock, or request evidence.'
-                      : 'Open an item to see its registered details or send a request.'
+                    ? role === 'retailer'
+                      ? 'Browse products'
+                      : 'Supplier ingredients'
                     : role === 'supplier'
                       ? evidenceOnly
-                        ? 'Manage company evidence linked to this request. Verification does not approve the order automatically.'
-                        : 'Review quantity requests and approve or reject them.'
-                      : 'Find products, request quantities and track delivery. No payments are processed.'}
-              </p>
-            </div>
-            <div className="orders-page-header__actions">
+                        ? 'Company evidence request'
+                        : 'Incoming quantity requests'
+                      : 'Browse & requests'
+            }
+            icon={<ClipboardList size={30} />}
+            subtitle={
+              mode === 'manage'
+                ? role === 'distributor'
+                  ? 'Review assigned deliveries and confirm physical pickup.'
+                  : role === 'manufacturer' && fixedDirection !== 'received'
+                    ? 'Track requests to Suppliers.'
+                    : role === 'retailer'
+                      ? 'Track requests to Manufacturers.'
+                      : role === 'manufacturer'
+                        ? 'Review requests from Retailers.'
+                        : 'Review requests from Manufacturers.'
+                : mode === 'browse'
+                  ? role === 'manufacturer'
+                    ? 'Browse supplier ingredients, check stock, or request evidence.'
+                    : 'Open an item to see its registered details or send a request.'
+                  : role === 'supplier'
+                    ? evidenceOnly
+                      ? 'Manage company evidence linked to this request. Verification does not approve the order automatically.'
+                      : 'Review quantity requests and approve or reject them.'
+                    : 'Find products, request quantities and track delivery. No payments are processed.'
+            }
+            status={
               <ReadModelStatus
                 pending={!!reconciliation.pending}
                 state={data}
                 refreshing={!!data && loading}
                 failed={refreshFailed}
               />
-              <Btn
-                variant="outline"
-                icon={<RefreshCw size={16} />}
-                disabled={busy || loading}
-                onClick={() =>
-                  void run(async () => {
-                    await load();
-                  })
-                }
-              >
-                {tab === 'orders' ? 'Refresh' : 'Refresh data'}
-              </Btn>
-            </div>
-          </header>
+            }
+            refreshDisabled={busy || loading}
+            onRefresh={() =>
+              void run(async () => {
+                await load();
+              })
+            }
+          />
         ))}
       {!selected && role !== 'supplier' && mode === 'combined' && !evidenceOnly && (
-        <nav aria-label="Browse and requests" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <Btn
-            variant={tab === 'catalogue' ? 'primary' : 'outline'}
-            aria-pressed={tab === 'catalogue'}
-            disabled={busy}
-            onClick={() => openTab('catalogue')}
-          >
-            Browse items
-          </Btn>
-          <Btn
-            variant={tab === 'orders' ? 'primary' : 'outline'}
-            aria-pressed={tab === 'orders'}
-            disabled={busy}
-            onClick={() => openTab('orders')}
-          >
-            My requests
-          </Btn>
-        </nav>
+        <StatusTabs
+          variant="tabs"
+          label="Browse and requests"
+          value={tab}
+          disabled={busy}
+          onChange={openTab}
+          tabs={[
+            { value: 'catalogue', label: 'Browse items' },
+            { value: 'orders', label: 'My requests' },
+          ]}
+        />
       )}
       {error && <Alert type="error" message={error} />}
       {data?.ingredientDeliverySupported === false &&
@@ -1151,7 +1135,7 @@ export function OrdersPage({
                                   actor: data.actor,
                                 });
                               } catch {
-                                followUps.push('Your Company Role VC was not attached.');
+                                followUps.push('Your company credential was not attached.');
                               }
                             }
                           }
@@ -1205,7 +1189,6 @@ export function OrdersPage({
                                   },
                                   controller.signal,
                                   {
-                                    delays: [1500, 3000, 5000],
                                     pendingCode: 'DECISION_INDEX_PENDING',
                                     message:
                                       'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
@@ -1313,7 +1296,7 @@ export function OrdersPage({
                                   disabled={busy || !decisionReason.trim()}
                                   onClick={() => decide(pendingDecision, decisionReason.trim())}
                                 >
-                                  Confirm rejection
+                                  {busy ? 'Rejecting…' : 'Confirm rejection'}
                                 </Btn>
                               </div>
                             </Modal>
@@ -1461,6 +1444,7 @@ export function OrdersPage({
                           Preview requested Company Role VP
                         </Btn>
                         <Btn
+                          variant="outline"
                           disabled={busy}
                           onClick={() =>
                             void run(async () => {

@@ -83,7 +83,7 @@ it('keeps unavailable evidence distinct from an empty request list', async () =>
     </MemoryRouter>,
   );
   expect(await screen.findByText('Evidence service unavailable')).toBeTruthy();
-  expect(screen.getByRole('heading', { name: 'Evidence Exchange' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Evidence exchange' })).toBeTruthy();
   expect(screen.queryByText('No evidence requests')).toBeNull();
   expect(screen.queryByText('0 requests')).toBeNull();
 });
@@ -97,7 +97,7 @@ it('places a stable contextual header before evidence category tabs without relo
       </InformationRequestsWorkspace>
     </MemoryRouter>,
   );
-  const heading = screen.getByRole('heading', { name: 'Evidence Exchange' });
+  const heading = screen.getByRole('heading', { name: 'Evidence exchange' });
   const tabs = screen.getByRole('tablist', { name: 'Request direction' });
   expect(heading.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(heading.closest('.workspace-page')).toBeTruthy();
@@ -107,7 +107,7 @@ it('places a stable contextual header before evidence category tabs without relo
   await screen.findByRole('button', { name: 'Respond request from Warehouse Company' });
   fireEvent.click(screen.getByRole('button', { name: /^Ingredient evidence/ }));
   expect(await screen.findByText('Ingredient request list')).toBeTruthy();
-  expect(screen.getByRole('heading', { name: 'Evidence Exchange' })).toBe(heading);
+  expect(screen.getByRole('heading', { name: 'Evidence exchange' })).toBe(heading);
   expect(
     screen.getByRole('button', { name: /^Ingredient evidence/ }).getAttribute('aria-pressed'),
   ).toBe('true');
@@ -237,7 +237,7 @@ it.each(['received', 'sent'] as const)(
     expect(screen.queryByRole('button', { name: 'Requests I sent' })).toBeNull();
   },
 );
-it('provides one Evidence Exchange navigation entry for participating companies', () => {
+it('provides one Evidence exchange navigation entry for participating companies', () => {
   for (const role of ['supplier', 'manufacturer', 'distributor', 'retailer'] as const) {
     expect(workspaceNavigation[role].some(([id]) => id === 'requests')).toBe(true);
     expect(
@@ -627,7 +627,7 @@ it('lets a Supplier review, selectively disclose, and approve or reject Custody 
     </MemoryRouter>,
   );
 
-  expect(await screen.findByText('Ingredient Batch · Custody VP')).toBeTruthy();
+  expect(await screen.findByText('Ingredient batch credential')).toBeTruthy();
   expect(screen.getByText('Verify origin before custody intake')).toBeTruthy();
   expect(screen.getByText('Request pending')).toBeTruthy();
   const table = screen.getByRole('table', { name: 'Evidence requests' });
@@ -735,8 +735,8 @@ it('surfaces Custody VP list errors and formats structured claims, friendly labe
     </MemoryRouter>,
   );
 
-  expect(await screen.findByText('Ingredient Batch · Custody VP')).toBeTruthy();
-  expect(screen.getByText('Company Identity · Custody VP')).toBeTruthy();
+  expect(await screen.findByText('Ingredient batch credential')).toBeTruthy();
+  expect(screen.getByText('Company credential')).toBeTruthy();
   expect(screen.getByText('Request pending')).toBeTruthy();
   expect(screen.getByText('Expired')).toBeTruthy();
   expect(screen.getByRole('button', { name: /Open custody VP request/ })).toBeTruthy();
@@ -788,7 +788,7 @@ it('lets a requester filter, open, and verify a submitted Custody VP request fro
     </MemoryRouter>,
   );
 
-  expect(await screen.findByText('Company Identity · Custody VP')).toBeTruthy();
+  expect(await screen.findByText('Company credential')).toBeTruthy();
   expect(screen.getByText('Submitted')).toBeTruthy();
 
   // Filter by "Needs your action" — submitted sent request needs requester verification

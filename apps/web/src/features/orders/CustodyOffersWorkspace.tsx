@@ -87,11 +87,11 @@ const statusLabel: Record<CustodyOffer['status'], string> = {
 const statusVariant: Record<CustodyOffer['status'], BadgeVariant> = {
   REQUESTED: 'pending',
   ACCEPTED: 'pending',
-  SCHEDULED: 'verified',
+  SCHEDULED: 'accepted',
   DISPATCHED: 'moving',
   RECEIVED: 'verified',
   REJECTED: 'rejected',
-  CANCELLED: 'rejected',
+  CANCELLED: 'expired',
   EXPIRED: 'rejected',
 };
 const inShipment = (offer: CustodyOffer) =>
@@ -112,7 +112,7 @@ export const custodyShipmentPath = (role: WorkspaceRole, offer: CustodyOffer) =>
   (offer.shipmentId
     ? '?shipmentId=' + encodeURIComponent(offer.shipmentId)
     : '?offerId=' + encodeURIComponent(offer.offerId));
-/** The custody offer's company evidence request in Evidence Exchange. */
+/** The custody offer's company evidence request in Evidence exchange. */
 const custodyEvidencePath = (role: WorkspaceRole, offerId: string, receiver: boolean) =>
   workspacePath(role, receiver ? 'sent-requests' : 'requests') +
   '?context=custody&referenceId=' +
@@ -426,7 +426,7 @@ function CustodyRequestDetail({
                   <Link className="workspace-custody-detail__evidence-link" to={evidenceHref}>
                     {deciding && gate.expired
                       ? 'Request company evidence again'
-                      : 'View in Evidence Exchange'}
+                      : 'View in Evidence exchange'}
                   </Link>
                 )}
               </section>
@@ -736,7 +736,6 @@ export function CustodyOffersWorkspace({
         },
         controller.signal,
         {
-          delays: [1500, 3000, 5000],
           pendingCode: 'CUSTODY_OFFER_INDEX_PENDING',
           message: 'Your transaction is confirmed. The latest details are taking longer to appear.',
         },
@@ -1060,6 +1059,7 @@ export function CustodyOffersWorkspace({
             <h2>Custody offer</h2>
             <Btn
               variant="outline"
+              size="sm"
               icon={<RefreshCw size={16} />}
               loading={busy === 'refresh'}
               disabled={loading || !!busy}

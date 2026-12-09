@@ -165,7 +165,7 @@ describe('My Company Identity', () => {
     expect(
       await screen.findByText('No Company Role Credential is linked to this wallet yet.'),
     ).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
   it('creates an accurate identity-summary payload with the required disclaimer', () => {

@@ -180,7 +180,7 @@ export function ShipmentWorkflowDetail({
 
       <Card>
         <div className="workspace-arrival-summary__heading">
-          <h3>Shipment Summary</h3>
+          <h3>Shipment summary</h3>
           {statusLabel && !(qrVerified && !complete) ? (
             <Badge label={statusLabel} variant={shipmentStatusVariant(statusLabel)} />
           ) : (
@@ -238,7 +238,7 @@ export function ShipmentWorkflowDetail({
       <div className="workspace-arrival-detail__columns">
         <section className="workspace-arrival-panel" aria-labelledby="arrival-delivery-title">
           <h3 id="arrival-delivery-title">
-            <Truck size={20} aria-hidden="true" /> Delivery Information
+            <Truck size={20} aria-hidden="true" /> Delivery information
           </h3>
           <dl className="workspace-arrival-delivery-list">
             <div>

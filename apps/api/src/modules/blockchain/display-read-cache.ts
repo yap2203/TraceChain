@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomically } from '../storage/json-cache.js';
 import { extractLogIdentifiers, onEventIndexUpdate } from './contract-events.js';
+import { tipReadBlock } from './read-timing.js';
 
 // Same bounds as the Orders read model so every gateway's display reads behave alike.
 const MAX_ENTRIES = 15_000;
@@ -181,6 +182,8 @@ export function withDisplayReadScope<T>(
   fn: () => Promise<T>,
   refresh: boolean | 'sync' = false,
 ): Promise<T> {
+  // A tip read bypasses every display cache (no scope means cachedDisplayRead and the read model read live).
+  if (tipReadBlock() !== undefined) return fn();
   // An enclosing refresh (a client asking for fresh data after its own write) is never downgraded.
   const outer = displayScope.getStore();
   const mode: DisplayMode =

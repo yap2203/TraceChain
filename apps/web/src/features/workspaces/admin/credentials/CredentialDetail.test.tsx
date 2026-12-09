@@ -427,12 +427,12 @@ describe('persisted permissions and company navigation', () => {
       ],
     });
     page();
-    const stats = await screen.findByLabelText('Company statistics by role');
-    expect(within(stats).getByRole('button', { name: 'Suppliers 1' })).toBeTruthy();
-    fireEvent.click(within(stats).getByRole('button', { name: 'Manufacturers 1' }));
+    const stats = await screen.findByLabelText('Filter companies by role');
+    expect(within(stats).getByRole('button', { name: 'Supplier1' })).toBeTruthy();
+    fireEvent.click(within(stats).getByRole('button', { name: 'Manufacturer1' }));
     expect(screen.queryByText(company.companyName)).toBeNull();
     expect(screen.getByText('Manufacturer Company')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'All companies' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All companies3' }));
     fireEvent.change(screen.getByLabelText('Company access'), { target: { value: 'suspended' } });
     expect(screen.queryByText('Retailer Company')).toBeNull();
     fireEvent.change(screen.getByLabelText('Company access'), { target: { value: 'all' } });
@@ -442,7 +442,7 @@ describe('persisted permissions and company navigation', () => {
     expect(screen.queryByText('Manufacturer Company')).toBeNull();
     fireEvent.click(screen.getByText('Manage'));
     await screen.findByRole('heading', { name: 'Retailer Company' });
-    fireEvent.click(screen.getByText('Back to Manage companies'));
+    fireEvent.click(screen.getByText('Back to companies'));
     expect((screen.getByLabelText('Search companies') as HTMLInputElement).value).toBe(
       'Retailer Company',
     );
@@ -475,7 +475,7 @@ describe('persisted permissions and company navigation', () => {
         expect(mocks.sendPreparedTransaction).toHaveBeenCalledTimes(1);
         return;
       }
-      await waitFor(() => expect(screen.queryByText('Waiting for confirmation...')).toBeNull());
+      await waitFor(() => expect(screen.queryByText('Waiting for confirmation…')).toBeNull());
       expect(screen.getByText('Denied')).toBeTruthy();
       expect(select.value).toBe('2');
       {
@@ -530,7 +530,7 @@ describe('persisted permissions and company navigation', () => {
     fireEvent.click(screen.getByText('Refresh record'));
     await waitFor(() => expect(mocks.getCompanyCredentials).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('heading', { name: company.companyName })).toBeTruthy();
-    fireEvent.click(screen.getByText('Back to Manage companies'));
+    fireEvent.click(screen.getByText('Back to companies'));
     await screen.findByText('Manage');
     expect(screen.getByLabelText('Current URL').textContent).toBe('');
     cleanup();

@@ -29,7 +29,7 @@ it('returns from a direct receipt QR to the role-appropriate shipment list witho
       <ReceiptDestination />
     </MemoryRouter>,
   );
-  await screen.findByRole('heading', { name: 'Custody Intake' });
+  await screen.findByRole('heading', { name: 'Custody intake' });
   fireEvent.click(screen.getByRole('button', { name: 'Back to shipments' }));
   await waitFor(() =>
     expect(screen.getByLabelText('Receipt destination').textContent).toBe('/distributor/arrivals'),
@@ -444,7 +444,7 @@ describe('unified warehouse shipments', () => {
       <ShipmentsWorkspace role="distributor" section="intake" initialShipmentId={shipmentId} />,
     );
 
-    expect(await screen.findByRole('heading', { name: 'Custody Intake' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Custody intake' })).toBeTruthy();
     expect(screen.getByText('Review shipment details and confirm warehouse receipt.')).toBeTruthy();
     const progress = screen.getByRole('list', { name: 'Shipment progress' });
     expect(within(progress).getAllByRole('listitem')).toHaveLength(4);
@@ -621,9 +621,9 @@ describe('unified warehouse shipments', () => {
     const initialOffers = mocks.offers.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await screen.findByText('Handoff confirmed. View the shipment to track delivery.');
-    expect(screen.queryByRole('heading', { name: 'Delivery Tracking' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Delivery tracking' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'View shipment' }));
-    await screen.findByRole('heading', { name: 'Delivery Tracking' });
+    await screen.findByRole('heading', { name: 'Delivery tracking' });
     expect(mocks.offers).toHaveBeenCalledTimes(initialOffers + 1);
     const refreshedReads = mocks.get.mock.calls
       .slice(initialReads)
@@ -919,7 +919,7 @@ describe('unified warehouse shipments', () => {
   it('uses Supplier-specific tracking and no inbound acceptance controls', async () => {
     mocks.get.mockResolvedValue({ ...structuredClone(state), actor: supplier });
     render(<ShipmentsWorkspace role="supplier" initialShipmentId={shipmentId} />);
-    expect(await screen.findByRole('heading', { name: 'Shipment Tracking' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Shipment tracking' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Accept custody delivery' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Scan package QR' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Send stock to custody' })).toBeTruthy();
@@ -978,7 +978,7 @@ describe('unified warehouse shipments', () => {
         initialView="transfer"
       />,
     );
-    expect(await screen.findByRole('heading', { name: 'Delivery Tracking' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Delivery tracking' })).toBeTruthy();
     expect(screen.getByText('Actual flour')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Arrange onward transfer' })).toBeNull();
     expect(screen.queryByLabelText('Receiving company')).toBeNull();
@@ -1249,7 +1249,7 @@ it('opens a confirmed order shipment directly, deduplicates the list and support
       <ShipmentRouteProbe />
     </MemoryRouter>,
   );
-  expect(await screen.findByRole('heading', { name: 'Delivery Tracking' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Delivery tracking' })).toBeTruthy();
   expect(screen.queryByText('Open product shipment & scanned Retailer receipt')).toBeNull();
   expect(screen.queryByRole('region', { name: 'Shipment records' })).toBeNull();
   await waitFor(() =>
@@ -1258,9 +1258,9 @@ it('opens a confirmed order shipment directly, deduplicates the list and support
   fireEvent.click(screen.getByRole('button', { name: 'Back to shipments' }));
   expect(await screen.findByRole('region', { name: 'Shipment records' })).toBeTruthy();
   expect(screen.getAllByRole('button', { name: 'View details' })).toHaveLength(1);
-  expect(screen.queryByRole('heading', { name: 'Delivery Tracking' })).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Delivery tracking' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Browser Back' }));
-  expect(await screen.findByRole('heading', { name: 'Delivery Tracking' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Delivery tracking' })).toBeTruthy();
   expect(mocks.prepare).not.toHaveBeenCalled();
   expect(mocks.sign).not.toHaveBeenCalled();
 });

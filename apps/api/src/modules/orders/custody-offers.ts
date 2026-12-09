@@ -98,6 +98,19 @@ interface Dependencies {
   prepare: (sessionId: string | undefined, input: any, signal?: AbortSignal) => Promise<any>;
   proofCheck: (sessionId: string | undefined, offer: CustodyOffer) => Promise<void>;
 }
+/** Starts `run` now; the returned thunk replays its result or error only when awaited, so a rejection is never unhandled or surfaced early. */
+function deferred<T>(run: () => Promise<T>): () => Promise<T> {
+  const settled = (async () => run())().then(
+    (value: T) => ({ value }) as const,
+    (error: unknown) => ({ error }) as const,
+  );
+  return async () => {
+    const outcome = await settled;
+    if ('error' in outcome) throw outcome.error;
+    return outcome.value;
+  };
+}
+
 export class CustodyOffers {
   private locks = new Set<string>();
   constructor(private dependencies: Dependencies) {}
@@ -595,6 +608,54 @@ export class CustodyOffers {
       `custody-offer:${gateway.chainId}:${gateway.address.toLowerCase()}:${session.address.toLowerCase()}:${input.operationId}`,
     );
     return this.exclusive(offerId, async () => {
+      // Independent reads start together (and share a Multicall batch); results are consumed in the
+      // original validation order so the first error, its code and status are unchanged.
+      const batchRead = deferred(() =>
+        gateway.read(
+          input.kind === 1 ? 'ingredients' : 'products',
+          input.kind === 1 ? 'getBatch' : 'getProduct',
+          [input.batchId],
+        ),
+      );
+      const batchCredentialRead = deferred(async () => {
+        const { credentialId } = await batchRead();
+        return typeof credentialId === 'string' && !same(credentialId, ZeroHash)
+          ? this.optionalCredentialRead('isCredentialValid', [credentialId])
+          : undefined;
+      });
+      const supplierCredentialRead =
+        input.supplierCredentialId && !same(input.supplierCredentialId, ZeroHash)
+          ? deferred(() =>
+              this.optionalCredentialRead('isValidCompanyRoleCredential', [
+                input.supplierCredentialId,
+                session.address,
+              ]),
+            )
+          : undefined;
+      const authorizedRead = deferred(() =>
+        gateway.read('stakeholders', 'isAuthorized', [input.distributor, 4]),
+      );
+      const warehouseRead = deferred(() =>
+        gateway.read('delivery', 'warehouses', [input.toLocation]),
+      );
+      const fromOwnerRead = deferred(() =>
+        gateway.read('orders', 'locationOwner', [input.fromLocation]),
+      );
+      const toOwnerRead = deferred(() =>
+        gateway.read('orders', 'locationOwner', [input.toLocation]),
+      );
+      const productStockRead =
+        input.kind === 2
+          ? deferred(async () =>
+              readProductAvailableAtLocation(
+                gateway,
+                input.batchId,
+                session.address,
+                input.fromLocation,
+                await batchRead(),
+              ),
+            )
+          : undefined;
       if (this.isOnChain()) {
         const existing = await gateway.read('custodyOffers', 'getOffer', [offerId]);
         if (Number(existing.status ?? 0) !== 0)
@@ -607,17 +668,17 @@ export class CustodyOffers {
           'OFFER_EXISTS',
           'This request has already been created. Refresh to view it.',
         );
-      const batch = await gateway.read(
-        input.kind === 1 ? 'ingredients' : 'products',
-        input.kind === 1 ? 'getBatch' : 'getProduct',
-        [input.batchId],
-      );
+      const batch = await batchRead();
       if (!same(input.kind === 1 ? batch.supplier : batch.manufacturer, session.address))
         throw new CustodyOfferError(
           'BATCH_NOT_FOUND',
           'Only your company’s stock can be offered.',
           404,
         );
+      // Started only for the owner's own batch: it fetches and decrypts batch evidence from IPFS.
+      const batchReadyRead = deferred(async () =>
+        this.dependencies.batchReady?.(input.kind, input.batchId, session.address),
+      );
       if (Number(batch.status) !== 1 || Number(batch.expiresAt) <= Date.now() / 1000)
         throw new CustodyOfferError(
           'SOURCE_UNAVAILABLE',
@@ -631,7 +692,7 @@ export class CustodyOffers {
             'INGREDIENT_CREDENTIAL_INVALID',
             'This ingredient batch does not have a valid credential.',
           );
-        const valid = await this.optionalCredentialRead('isCredentialValid', [credentialId]);
+        const valid = await batchCredentialRead();
         if (valid === false)
           throw new CustodyOfferError(
             'INGREDIENT_CREDENTIAL_INVALID',
@@ -639,11 +700,8 @@ export class CustodyOffers {
           );
       }
       let supplierCredentialId: string | undefined;
-      if (input.supplierCredentialId && !same(input.supplierCredentialId, ZeroHash)) {
-        const valid = await this.optionalCredentialRead('isValidCompanyRoleCredential', [
-          input.supplierCredentialId,
-          session.address,
-        ]);
+      if (supplierCredentialRead) {
+        const valid = await supplierCredentialRead();
         if (valid === false)
           throw new CustodyOfferError(
             'INVALID_COMPANY_CREDENTIAL',
@@ -652,24 +710,18 @@ export class CustodyOffers {
           );
         if (valid !== undefined) supplierCredentialId = input.supplierCredentialId;
       }
-      await this.dependencies.batchReady?.(input.kind, input.batchId, session.address);
+      await batchReadyRead();
       if (
-        !(await gateway.read('stakeholders', 'isAuthorized', [input.distributor, 4])) ||
-        !same(
-          (await gateway.read('delivery', 'warehouses', [input.toLocation])).distributor,
-          input.distributor,
-        )
+        !(await authorizedRead()) ||
+        !same((await warehouseRead()).distributor, input.distributor)
       )
         throw new CustodyOfferError(
           'WAREHOUSE_UNAVAILABLE',
           'Choose an authorized Distributor warehouse.',
         );
       if (
-        !same(
-          await gateway.read('orders', 'locationOwner', [input.fromLocation]),
-          session.address,
-        ) ||
-        !same(await gateway.read('orders', 'locationOwner', [input.toLocation]), input.distributor)
+        !same(await fromOwnerRead(), session.address) ||
+        !same(await toOwnerRead(), input.distributor)
       )
         throw new CustodyOfferError(
           'LOCATION_NOT_OWNED',
@@ -677,17 +729,7 @@ export class CustodyOffers {
           403,
         );
       const available =
-        input.kind === 1
-          ? batch.availableQuantity
-          : (
-              await readProductAvailableAtLocation(
-                gateway,
-                input.batchId,
-                session.address,
-                input.fromLocation,
-                batch,
-              )
-            ).available;
+        input.kind === 1 ? batch.availableQuantity : (await productStockRead!()).available;
       if (BigInt(input.quantity) > BigInt(available))
         throw new CustodyOfferError(
           'INSUFFICIENT_STOCK',

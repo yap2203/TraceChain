@@ -118,7 +118,7 @@ export class EthersProductTraceabilityGateway implements ProductTraceabilityGate
 
   async getIngredient(batchId: string) {
     return cachedDisplayRead(
-      `${this.chainId}:${this.addresses.ingredient.toLowerCase()}:getBatch:${batchId.toLowerCase()}`,
+      `${this.chainId}:${this.addresses.ingredient.toLowerCase()}:getTraceBatch:${batchId.toLowerCase()}`,
       async () => {
         try {
           const record = await this.ingredients.getBatch(batchId);

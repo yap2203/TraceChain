@@ -366,7 +366,7 @@ function HolderShare({ request, actor, company, onChanged }: SideProps) {
               disabled={!!busy}
               onClick={() => void decline()}
             >
-              Decline request
+              {busy === 'decline' ? 'Declining…' : 'Decline request'}
             </Btn>
             {credential && (
               <Btn

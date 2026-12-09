@@ -279,6 +279,23 @@ Company names come from confirmed signed application manifests, cross-checked ag
 
 Company registration numbers, raw credentials, encrypted payloads, private profile data, and keys are never returned by this endpoint. Wallet addresses remain the authoritative identifiers for authorization and transactions; company names are verified presentation data.
 
+## Reading after a confirmed write (`X-Min-Block`)
+
+Reads of confirmed records lag the chain by `CHAIN_EVENT_CONFIRMATIONS` blocks (default 2, about 24 s on Sepolia).
+After a write is confirmed, the web app sends the receipt block on later GET requests as `X-Min-Block: <block>` to
+the orders, production-flow, custody-transfers and ingredient-batches routers.
+
+- If the confirmed event index has reached that block, the request is served as usual and the response carries
+  `X-Index-Block: <indexed block>` as proof. The client stops sending the header only when it sees this proof.
+- If the index is behind, the server starts a bounded index catch-up and answers at once with
+  `409 { "code": "INDEX_UPDATING", "message", "indexedBlock", "minimumBlock" }` and `Retry-After: 3`. It never holds the
+  request. The client waits and retries for up to 30 s, then reads without the header.
+- A non-numeric header is rejected with `400 INVALID_REQUEST`. Requests without a session cookie ignore the header so
+  the route can answer 401. A cold index (none verified yet) is served without the proof header.
+- **Tip reads.** For single-record GETs only (custody offer, order detail, confirmed order, credential-presentation request, custody transfer, evidence request, company location), a behind index is not waited on: the record is read at the receipt block (`X-Min-Block`) and answered `200` with `X-Read-Source: tip` and `X-Read-Block`. Tip reads bypass every display cache and snapshot, never fill one, and never carry `X-Index-Block`. A block more than 64 ahead of the index is refused (409). Lists and anything assembled from event history keep the 409 wait.
+- **Client rule.** The web app keeps the tip body in memory per record until a read carries `X-Index-Block` at or above the tip's block; an older indexed or cached answer never replaces it, and the confirmed read replaces it even when it differs (a reorganised transaction disappears). A "Confirming your latest change…" notice shows meanwhile. If the wait for a list exceeds 30 s the read is served with a visible notice and the block stays pending; it is never dropped silently.
+- Only GET requests are affected. Writes, role checks and every action preflight still read the live chain.
+
 ## Environment
 
 Copy the repository-root `.env.example` to the repository-root `.env`. The API loads this file using a repository-relative absolute path, independent of the terminal working directory. Available API values are:

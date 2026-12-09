@@ -421,7 +421,7 @@ export function ingredientRequestGroup(
   return ingredientEvidenceActionGroup(request, side);
 }
 
-/** One status filter for every Evidence Exchange list. */
+/** One status filter for every Evidence exchange list. */
 export function EvidenceStatusSelect({
   value,
   onChange,

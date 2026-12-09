@@ -492,7 +492,7 @@ describe('browse and request-only UI', () => {
       /Propose & reserve/,
     ])
       expect(screen.queryByRole('button', { name })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Browse items' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Browse items' })).toBeNull();
     expect(screen.getByText('No incoming requests')).toBeTruthy();
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });
@@ -874,7 +874,7 @@ describe('browse and request-only UI', () => {
     fireEvent.change(screen.getByLabelText(/Requested quantity/), { target: { value: '0' } });
     expect(submit.disabled).toBe(true);
     fireEvent.click(screen.getByLabelText('Close dialog'));
-    fireEvent.click(screen.getByRole('button', { name: 'My requests' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'My requests' }));
     await screen.findAllByRole('button', { name: 'View details' });
     expect(container.querySelector('.requests-desktop')).toBeTruthy();
     expect(container.querySelector('.requests-mobile')).toBeTruthy();
@@ -985,8 +985,8 @@ describe('browse and request-only UI', () => {
     );
     await screen.findByRole('button', { name: 'Request quantity' });
     expect(screen.queryByRole('button', { name: 'Request evidence or information' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Browse items' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'My requests' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Browse items' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'My requests' })).toBeNull();
     expect(screen.queryByText('Own finished product')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Back to catalogue' }));
     expect(screen.getByRole('searchbox', { name: 'Search catalogue' })).toBeTruthy();
@@ -1099,7 +1099,7 @@ describe('browse and request-only UI', () => {
     );
     await screen.findAllByText('Supplier A');
     expect(screen.queryByText('Retailer A')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Browse items' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Browse items' })).toBeNull();
     expect(screen.getByRole('table')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Received from buyers' }));
     expect((await screen.findAllByText('Retailer A')).length).toBeGreaterThan(0);
@@ -1373,5 +1373,5 @@ it('gives a Retailer product order one credential section, delivery facts and a 
   expect(await screen.findByText('Distributor stock delivery')).toBeTruthy();
   expect(screen.getByRole('button', { name: /View shipment & receipt/ })).toBeTruthy();
   expect(screen.getByText('Awaiting receipt')).toBeTruthy();
-  await waitFor(() => expect(screen.getAllByText('Company Role VC Attachments')).toHaveLength(1));
+  await waitFor(() => expect(screen.getAllByText('Company credentials')).toHaveLength(1));
 });

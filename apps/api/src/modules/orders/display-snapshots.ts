@@ -1,3 +1,5 @@
+import { tipReadBlock } from '../blockchain/read-timing.js';
+
 export interface ReadModelState {
   updatedAt: string;
   stale: boolean;
@@ -54,6 +56,16 @@ export class DisplaySnapshots<T> {
   }
 
   async get(key: string, load: () => Promise<T>, force = false) {
+    if (tipReadBlock() !== undefined)
+      return {
+        value: await load(),
+        readModel: {
+          updatedAt: new Date().toISOString(),
+          stale: false,
+          refreshing: false,
+          refreshFailed: false,
+        } satisfies ReadModelState,
+      };
     let entry = this.entries.get(key);
     if (!entry) {
       entry = {};

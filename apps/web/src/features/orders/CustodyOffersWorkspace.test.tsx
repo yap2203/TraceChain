@@ -99,7 +99,7 @@ beforeEach(() => {
     return { offer };
   });
   api.prepare.mockResolvedValue({ transaction: { to: 'registry' }, resultId: 'shipment' });
-  api.companyIdentity.mockRejectedValue(new Error('No active Company Role VC'));
+  api.companyIdentity.mockRejectedValue(new Error('No active company credential'));
   api.sign.mockResolvedValue({});
   api.identity.mockResolvedValue({ status: 'NOT_REQUESTED' });
 });
@@ -223,7 +223,7 @@ it('disables accept and reject until requested company evidence is verified', as
   expect((screen.getByRole('button', { name: 'Reject offer' }) as HTMLButtonElement).disabled).toBe(
     true,
   );
-  expect(screen.getByRole('link', { name: 'View in Evidence Exchange' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'View in Evidence exchange' })).toBeTruthy();
 });
 it('reports an expired company request and lets the Distributor request again or decide', async () => {
   api.identity.mockResolvedValue({
@@ -520,7 +520,7 @@ it('pre-selects the batch from ?batchId= when navigating from My ingredients', a
   expect(screen.getByText(/New custody offer/)).toBeTruthy();
 });
 
-it('allows Supplier to create a custody offer with or without attaching Company Role VC', async () => {
+it('allows Supplier to create a custody offer with or without attaching Company credential', async () => {
   cleanup();
   const batchId = '0x' + 'aa'.repeat(32);
   const fromLoc = '0x' + 'bb'.repeat(32);
@@ -600,7 +600,7 @@ it('allows Supplier to create a custody offer with or without attaching Company 
       /Ingredient Batch VC reference is mandatory and included automatically/i,
     ),
   ).toBeTruthy();
-  const attachRadio = await screen.findByLabelText('Attach Company Role VC');
+  const attachRadio = await screen.findByLabelText('Attach company credential');
 
   // Fill required fields
   fireEvent.click(screen.getByRole('button', { name: /Choose pickup location/i }));
@@ -618,7 +618,7 @@ it('allows Supplier to create a custody offer with or without attaching Company 
     target: { value: futureDate.toISOString().slice(0, 16) },
   });
 
-  // Attach Company Role VC and submit
+  // Attach company credential and submit
   fireEvent.click(attachRadio);
   fireEvent.click(screen.getByRole('button', { name: /Send custody offer/i }));
 
@@ -629,7 +629,7 @@ it('allows Supplier to create a custody offer with or without attaching Company 
   );
 });
 
-it('supports Distributor accept with Company Role VC, VP request, VP verify, and disclosed-only preview modal', async () => {
+it('supports Distributor accept with Company credential, VP request, VP verify, and disclosed-only preview modal', async () => {
   cleanup();
   const distCredId = '0x' + 'ee'.repeat(32);
   const vpReqId = '0x' + 'ff'.repeat(32);
@@ -736,8 +736,8 @@ it('supports Distributor accept with Company Role VC, VP request, VP verify, and
   expect(screen.getByText('Disclosed Dist Co')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
 
-  // 4. Accept offer with optional Company Role VC
-  fireEvent.click(await screen.findByLabelText('Attach Company Role VC'));
+  // 4. Accept offer with optional Company credential
+  fireEvent.click(await screen.findByLabelText('Attach company credential'));
   const futurePickup = new Date(Date.now() + 3600_000);
   futurePickup.setMinutes(futurePickup.getMinutes() - futurePickup.getTimezoneOffset());
   const futureEta = new Date(Date.now() + 7200_000);

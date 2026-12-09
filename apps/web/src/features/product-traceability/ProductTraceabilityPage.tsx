@@ -14,8 +14,11 @@ import {
   ProductTraceabilityApiError,
   resolveProductTraceability,
 } from './product-traceability.api';
+import { credentialStatusBadge } from '../workspaces/shared/credential-status';
+import { Badge, Btn } from '../workspaces/shared/ui';
 import { createConfiguredProductQrPayload } from './product-qr';
 import type { ProductTraceabilityResponse } from './product-traceability.types';
+import '../workspaces/workspace.css';
 import './product-traceability.css';
 
 export function ProductTraceabilityPage({
@@ -159,22 +162,28 @@ export function ProductTraceabilityPage({
               value={payload}
             />
             <div className="product-trace-buttons">
-              <button
-                className="primary"
+              <Btn
+                icon={<Search size={16} />}
                 disabled={!payload.trim()}
                 onClick={() => void resolve(payload)}
               >
-                <Search size={16} /> Verify product
-              </button>
+                Verify product
+              </Btn>
               <input
                 ref={fileInputRef}
                 aria-label="Upload product QR image"
-                accept="image/*"
+                accept="image/png,image/jpeg,image/webp"
                 hidden
                 type="file"
                 onChange={(event) => {
                   const file = event.target.files?.[0];
+                  event.target.value = '';
                   if (!file) return;
+                  if (file.size > 5 * 1024 * 1024) {
+                    setError('Select a supported image up to 5 MB.');
+                    setState('error');
+                    return;
+                  }
                   void readerRef.current
                     .decodeImage(file)
                     .then((value) => {
@@ -187,18 +196,23 @@ export function ProductTraceabilityPage({
                     });
                 }}
               />
-              <button type="button" onClick={() => fileInputRef.current?.click()}>
-                <FileImage size={16} /> Upload QR image
-              </button>
-              <button type="button" onClick={() => void startCamera()}>
-                <Camera size={16} /> Use camera
-              </button>
+              <Btn
+                variant="outline"
+                icon={<FileImage size={16} />}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                Upload QR image
+              </Btn>
+              <Btn variant="outline" icon={<Camera size={16} />} onClick={() => void startCamera()}>
+                Use camera
+              </Btn>
             </div>
+            <small className="product-trace-muted">QR image: PNG, JPEG or WebP, up to 5 MB.</small>
             <div className="product-trace-camera" hidden={!cameraActive}>
               <video ref={videoRef} muted playsInline />
-              <button type="button" onClick={stopCamera}>
+              <Btn variant="outline" onClick={stopCamera}>
                 Stop camera
-              </button>
+              </Btn>
             </div>
             <small className="product-trace-muted">
               Scanning is read-only. It cannot confirm receipt or change custody.
@@ -207,16 +221,18 @@ export function ProductTraceabilityPage({
         )}
 
         {state === 'verified' && (
-          <div style={{ marginTop: 16 }}>
-            <button
+          <div className="product-trace-again">
+            <Btn
+              variant="outline"
+              icon={<RotateCcw size={15} />}
               onClick={() => {
                 setResult(undefined);
                 setPayload('');
                 setState('idle');
               }}
             >
-              <RotateCcw size={15} /> Verify another product
-            </button>
+              Verify another product
+            </Btn>
           </div>
         )}
       </div>
@@ -226,6 +242,7 @@ export function ProductTraceabilityPage({
 
 function TraceabilityRecord({ result }: { result: ProductTraceabilityResponse }) {
   const attention = result.product.status !== 'ACTIVE';
+  const productStatus = credentialStatusBadge(result.product.status);
   return (
     <div className="product-trace-summary">
       <section className="product-trace-card">
@@ -235,12 +252,10 @@ function TraceabilityRecord({ result }: { result: ProductTraceabilityResponse })
         {result.product.description && (
           <p className="product-trace-muted">{result.product.description}</p>
         )}
-        <span className={`product-trace-status ${attention ? 'attention' : ''}`}>
-          {result.product.status}
-        </span>
+        <Badge {...productStatus} />
         {attention && (
           <div className="product-trace-warning" style={{ marginTop: 14 }}>
-            This product record requires attention: {result.product.status.toLowerCase()}.
+            This product record requires attention: {productStatus.label.toLowerCase()}.
           </div>
         )}
         <dl className="product-trace-fields">
@@ -298,9 +313,8 @@ function TraceabilityRecord({ result }: { result: ProductTraceabilityResponse })
                 <div>
                   <strong>{event.organizationName}</strong>
                   <div className="product-trace-muted">{event.action}</div>
-                  <small className="product-trace-muted">
-                    {formatDateTime(event.timestamp)} · {event.status}
-                  </small>
+                  <small className="product-trace-muted">{formatDateTime(event.timestamp)} </small>
+                  <Badge {...credentialStatusBadge(event.status)} size="xs" />
                 </div>
               </div>
             ))}
@@ -319,9 +333,16 @@ function TraceabilityRecord({ result }: { result: ProductTraceabilityResponse })
                   <strong>{ingredient.reference}</strong>
                   <div className="product-trace-muted">{ingredient.supplierName}</div>
                 </div>
-                <span className={`product-trace-status ${ingredient.verified ? '' : 'attention'}`}>
-                  {ingredient.verified ? 'Verified' : ingredient.credentialStatus}
-                </span>
+                <Badge
+                  {...credentialStatusBadge(
+                    ingredient.verified
+                      ? 'VERIFIED'
+                      : // An active credential on an unverified batch must not read as healthy.
+                        ingredient.credentialStatus === 'ACTIVE'
+                        ? 'NOT_VERIFIED'
+                        : ingredient.credentialStatus,
+                  )}
+                />
               </div>
             ))}
           </div>

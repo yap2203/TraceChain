@@ -3,6 +3,7 @@ import { Check, Copy, Download, Printer, QrCode } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
 import type { TransferQrConfiguration } from './custody-transfer.types';
+import { Btn, BtnLink } from '../workspaces/shared/ui';
 import { createTransferQrModel, type TransferQrModel } from './transfer-qr';
 import './custody-transfer.css';
 
@@ -100,34 +101,33 @@ export function TransferQrDisplay({
         </svg>
       </div>
       <div className="transfer-qr-actions">
-        <a
-          className="transfer-qr-secondary"
-          href={result.model.payload}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
+        <BtnLink variant="outline" href={result.model.payload} external>
           Open link
-        </a>
-        <button
-          className="transfer-qr-button"
+        </BtnLink>
+        <Btn
+          icon={<Download aria-hidden="true" size={16} />}
           onClick={() => downloadPng(result.model!, transferId)}
-          type="button"
         >
-          <Download aria-hidden="true" size={16} /> Download PNG
-        </button>
-        <button
-          className="transfer-qr-secondary"
+          Download PNG
+        </Btn>
+        <Btn
+          variant="outline"
+          icon={
+            copied ? <Check aria-hidden="true" size={16} /> : <Copy aria-hidden="true" size={16} />
+          }
           onClick={() =>
             void navigator.clipboard.writeText(result.model!.payload).then(() => setCopied(true))
           }
-          type="button"
         >
-          {copied ? <Check aria-hidden="true" size={16} /> : <Copy aria-hidden="true" size={16} />}
           {copied ? 'Copied' : 'Copy link'}
-        </button>
-        <button className="transfer-qr-secondary" onClick={() => window.print()} type="button">
-          <Printer aria-hidden="true" size={16} /> Print label
-        </button>
+        </Btn>
+        <Btn
+          variant="outline"
+          icon={<Printer aria-hidden="true" size={16} />}
+          onClick={() => window.print()}
+        >
+          Print label
+        </Btn>
       </div>
       <p>
         Only the intended recipient can sign in and confirm receipt. This is separate from the

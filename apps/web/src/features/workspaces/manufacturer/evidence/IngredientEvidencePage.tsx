@@ -49,7 +49,7 @@ import { textError, futureDateError } from '../../../validation/form-validation'
 
 const selectableClaims = INGREDIENT_REQUEST_CLAIMS;
 
-// Switching Evidence Exchange filters remounts this list; keep the last records on screen while it
+// Switching Evidence exchange filters remounts this list; keep the last records on screen while it
 // refreshes. Keyed by wallet session and view so nothing crosses accounts or requests.
 let lastLoaded:
   | { key: string; ingredients: ProductionIngredient[]; requests: ProductionEvidenceRequest[] }

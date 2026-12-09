@@ -12,7 +12,7 @@ const api = vi.hoisted(() => ({
 vi.mock('./orders.api', () => api);
 vi.mock('../auth/auth.api', async (original) => ({
   ...(await original<typeof import('../auth/auth.api')>()),
-  getMyCompanyIdentity: () => Promise.reject(new Error('No Company Role VC')),
+  getMyCompanyIdentity: () => Promise.reject(new Error('No Company credential')),
 }));
 const submit = vi.hoisted(() => vi.fn());
 vi.mock('../production-flow/production-flow.transaction', () => ({
@@ -119,7 +119,12 @@ describe('Ingredient Credential on the order detail', () => {
   it('approves once without issuing a credential or releasing delivery', async () => {
     open('supplier', 0);
     await approve();
-    await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(3));
+    // The third call is the first (immediate) attempt of the default reconcile schedule.
+    expect(api.getOrders.mock.calls[2]).toEqual([
+      'order-detail',
+      expect.objectContaining({ refresh: 'sync' }),
+    ]);
     expect(submit).toHaveBeenCalledTimes(1);
     expect(api.prepareLogistics).not.toHaveBeenCalled();
     expect(posts).toEqual([]);
@@ -137,7 +142,12 @@ describe('Ingredient Credential on the order detail', () => {
       data: { shipmentReviewSupported: true },
     });
     await approve();
-    await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.getOrders).toHaveBeenCalledTimes(3));
+    // The third call is the first (immediate) attempt of the default reconcile schedule.
+    expect(api.getOrders.mock.calls[2]).toEqual([
+      'order-detail',
+      expect.objectContaining({ refresh: 'sync' }),
+    ]);
     expect(api.prepareOrder.mock.calls[0][0]).not.toHaveProperty('withRelease');
     expect(wallet.sendPreparedBatch).not.toHaveBeenCalled();
     expect(api.prepareLogistics).not.toHaveBeenCalled();

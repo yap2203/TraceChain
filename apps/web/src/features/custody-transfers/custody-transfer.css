@@ -48,8 +48,6 @@
     color: var(--c-text2, #5a7a96);
     @apply text-[length:12px] leading-[1.6] text-center;
   }
-  .transfer-qr-button,
-  .transfer-qr-secondary,
   .transfer-scanner-close,
   .transfer-scanner-tabs button {
     @apply inline-flex flex-nowrap items-center justify-center gap-[6px] rounded-[8px];
@@ -57,33 +55,8 @@
     line-height: 1;
     @apply cursor-pointer;
   }
-  :is(
-      .transfer-qr-button,
-      .transfer-qr-secondary,
-      .transfer-scanner-close,
-      .transfer-scanner-tabs button
-    )
-    > svg {
+  :is(.transfer-scanner-close, .transfer-scanner-tabs button) > svg {
     @apply block shrink-0 m-0;
-  }
-  .transfer-qr-button,
-  .transfer-qr-secondary {
-    @apply min-h-[40px] p-[8px_14px];
-  }
-  .transfer-qr-button {
-    border: 1px solid var(--c-teal, #00e5ff);
-    background: var(--c-teal, #00e5ff);
-    color: var(--c-on-accent, #04121c);
-    @apply font-bold;
-  }
-  .transfer-qr-secondary {
-    border: 1px solid var(--c-border2, #243d5a);
-    background: transparent;
-    color: var(--c-text, #cdd9e5);
-  }
-  .transfer-qr-button:disabled,
-  .transfer-qr-secondary:disabled {
-    @apply cursor-not-allowed opacity-[0.55];
   }
   .transfer-qr-error,
   .transfer-scanner-error {
@@ -95,7 +68,6 @@
     @apply text-[length:12px];
   }
   .transfer-scanner {
-    @apply max-w-[820px] m-[0_auto];
     overflow: hidden;
     border: 1px solid var(--c-border, #1c2c40);
     @apply rounded-[14px];
@@ -225,19 +197,6 @@
     color: var(--c-navy, #a8c8e8);
     @apply text-[length:17px];
   }
-  .resolved-transfer-heading strong {
-    @apply p-[6px_10px];
-    border: 1px solid color-mix(in srgb, var(--c-amber, #ffd740) 30%, transparent);
-    @apply rounded-[999px];
-    background: var(--c-amber-bg, rgba(255, 215, 64, 0.1));
-    color: var(--c-amber, #ffd740);
-    @apply text-[length:11px];
-  }
-  .resolved-transfer-heading .resolved-transfer-status-received {
-    border-color: color-mix(in srgb, var(--c-green, #00e676) 30%, transparent);
-    background: color-mix(in srgb, var(--c-green, #00e676) 10%, transparent);
-    color: var(--c-green, #00e676);
-  }
   .transfer-confirmation-panel {
     @apply flex gap-[18px] items-center justify-between mt-[14px] p-[16px_18px];
     border: 1px solid var(--c-border, #1c2c40);
@@ -287,30 +246,20 @@
   .receipt-reconciliation small {
     @apply mt-[4px];
     color: var(--c-text2, #7792aa);
-    @apply text-[length:11px];
+    @apply text-[length:13px];
   }
-  .receipt-reconciliation label {
-    @apply grid gap-[6px];
+  .receipt-actions {
+    @apply flex flex-wrap items-center justify-between gap-[12px];
+  }
+  .receipt-actions__primary {
+    @apply ml-auto flex flex-wrap items-center justify-end gap-[12px];
+  }
+  .receipt-evidence {
+    @apply grid content-start justify-items-start gap-[5px];
+  }
+  .receipt-evidence__label {
     color: var(--c-text2, #7792aa);
-    @apply text-[length:11px] font-semibold;
-  }
-  .receipt-reconciliation input,
-  .receipt-reconciliation select,
-  .receipt-reconciliation textarea {
-    @apply w-[100%];
-    box-sizing: border-box;
-    @apply p-[10px_11px];
-    border: 1px solid var(--c-border, #1c2c40);
-    @apply rounded-[7px];
-    outline: none;
-    background: var(--c-bg, #07101b);
-    color: var(--c-text, #cdd9e5);
-    font: inherit;
-  }
-  .receipt-reconciliation input:focus,
-  .receipt-reconciliation select:focus,
-  .receipt-reconciliation textarea:focus {
-    border-color: var(--c-teal, #00e5ff);
+    @apply text-[length:13px] font-semibold;
   }
   .receipt-quantity-grid {
     @apply grid grid-cols-[repeat(2,_minmax(0,_1fr))] gap-[12px];
@@ -338,19 +287,6 @@
     border: 1px solid color-mix(in srgb, #f05d68 25%, transparent);
     @apply rounded-[9px];
     background: color-mix(in srgb, #f05d68 5%, transparent);
-  }
-  .transfer-qr-danger {
-    @apply p-[10px_14px];
-    border: 1px solid #f05d68;
-    @apply rounded-[7px];
-    background: transparent;
-    color: #ff8790;
-    @apply cursor-pointer;
-    font: inherit;
-    @apply text-[length:12px] font-bold;
-  }
-  .transfer-qr-danger:disabled {
-    @apply cursor-not-allowed opacity-[0.5];
   }
   .resolved-transfer-grid {
     @apply grid grid-cols-[repeat(2,_minmax(0,_1fr))];

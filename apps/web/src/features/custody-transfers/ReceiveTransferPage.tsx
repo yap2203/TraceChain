@@ -6,6 +6,7 @@ import { useMemo } from 'react';
 import { Brand } from '../../components/brand/Brand';
 import { useWalletAuthentication } from '../auth/useWalletAuthentication';
 import { TransferQrScanner } from './TransferQrScanner';
+import { Btn } from '../workspaces/shared/ui';
 import { loadTransferQrConfiguration } from './transfer-qr';
 import './receive-transfer.css';
 
@@ -65,7 +66,7 @@ export function ReceiveTransferPage() {
           <span className="receive-transfer-kicker">
             <ShieldCheck size={16} /> Secure recipient action
           </span>
-          <h1>Shipment receipt confirmation</h1>
+          <h1>Shipment receipt</h1>
           <p>Review the shipment before confirming physical receipt.</p>
         </section>
         {validation.error ? (
@@ -86,17 +87,13 @@ export function ReceiveTransferPage() {
           !allowedRole ? (
           <section className="receive-transfer-state" role="alert">
             <h2>Recipient authorization required</h2>
-            <p>Only an authorized Distributor or Retailer can confirm this custody transfer.</p>
-            <button
-              type="button"
-              className="transfer-qr-secondary"
-              onClick={() => void auth.logout()}
-            >
+            <p>Only an authorized Distributor or Retailer can confirm this shipment receipt.</p>
+            <Btn variant="outline" onClick={() => void auth.logout()}>
               Switch wallet
-            </button>
+            </Btn>
           </section>
         ) : (
-          <QrSignInPanel auth={auth} returnTo={returnTo} title="Custody transfer receipt" />
+          <QrSignInPanel auth={auth} returnTo={returnTo} title="Shipment receipt" />
         )}
       </div>
     </main>

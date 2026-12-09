@@ -22,6 +22,7 @@ vi.mock('ethers', async (importOriginal) => ({
     }
   },
 }));
+import { MemoryRouter } from 'react-router-dom';
 import AccessControl from './AccessControlPage';
 import { PersonalPermissions } from './PersonalPermissions';
 import { OPERATIONAL_PERMISSIONS, permissionCompatible } from '@tracechain/shared';
@@ -51,9 +52,13 @@ describe('individual company permissions UI', () => {
     expect(workspacePath('admin', 'credentials')).toBe('/admin/credentials');
   });
   it('keeps only role permissions and the matrix in Access Control', async () => {
-    render(<AccessControl />);
-    expect(await screen.findByRole('button', { name: 'Role defaults' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Permission matrix' })).toBeTruthy();
+    render(
+      <MemoryRouter>
+        <AccessControl />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('tab', { name: 'Role defaults' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Permission matrix' })).toBeTruthy();
     expect(screen.queryByText('Individual Permissions')).toBeNull();
     expect(mocks.getPersonalPermissions).not.toHaveBeenCalled();
   });
@@ -65,7 +70,11 @@ describe('individual company permissions UI', () => {
         roles: { '2': true },
       })),
     });
-    render(<AccessControl />);
+    render(
+      <MemoryRouter>
+        <AccessControl />
+      </MemoryRouter>,
+    );
     fireEvent.click(
       await screen.findByRole('button', {
         name: 'Change role default: Register ingredient batches',
@@ -75,7 +84,7 @@ describe('individual company permissions UI', () => {
     expect(screen.getByText('This changes the default for every Supplier company.')).toBeTruthy();
     expect(mocks.prepareRolePermission).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Permission matrix' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Permission matrix' }));
     expect(screen.queryByRole('button', { name: /Change role default/ })).toBeNull();
     expect(mocks.prepareRolePermission).not.toHaveBeenCalled();
   });

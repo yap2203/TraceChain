@@ -375,10 +375,7 @@ export function InformationRequestsWorkspace({
         {loading && !data ? (
           <LoadingIndicator page layout="detail" label="Loading request…" />
         ) : !vpReq || !data?.actor ? (
-          <Alert
-            type="warning"
-            message="This Custody VP request is not available to your company."
-          />
+          <Alert type="warning" message="This evidence request is not available to your company." />
         ) : (
           <CustodyVpDetailCard
             key={vpReq.requestId}
@@ -567,7 +564,7 @@ export function InformationRequestsWorkspace({
   return (
     <div className="information-requests-page workspace-page">
       <ListPageHeader
-        title="Evidence Exchange"
+        title="Evidence exchange"
         subtitle="Review requests to share or verify evidence."
         icon={<BadgeCheck size={30} />}
         status={<ReadModelStatus state={data} refreshing={loading} failed={!!error} />}
@@ -1365,9 +1362,9 @@ type UnifiedEvidenceItem =
   | { kind: 'custodyVp'; requestId: string; expiresAt: number; req: CustodyVpRequest };
 
 function vpCategoryLabel(credentialKind: CustodyVpRequest['credentialKind']) {
-  if (credentialKind === 'INGREDIENT_BATCH') return 'Ingredient Batch · Custody VP';
-  if (credentialKind === 'PRODUCT_BATCH') return 'Product Batch · Custody VP';
-  return 'Company Identity · Custody VP';
+  if (credentialKind === 'INGREDIENT_BATCH') return 'Ingredient batch credential';
+  if (credentialKind === 'PRODUCT_BATCH') return 'Product batch credential';
+  return 'Company credential';
 }
 
 /** A requested claim covers its own key and, for certifications, the per-item keys it expands to. */
@@ -1613,7 +1610,9 @@ function CustodyVpDetailCard({
         setSelectedClaims(Array.from(new Set([...mandatoryKeys, ...requestedKeys])));
       })
       .catch((cause) => {
-        if (cancelled) return;
+        // Already answered: the list is catching up, so there is nothing to load or report.
+        if (cancelled || (cause as { code?: string }).code === 'PRESENTATION_REQUEST_ANSWERED')
+          return;
         setError(reportError(cause, 'Could not load credential material for this VP request.'));
       })
       .finally(() => {

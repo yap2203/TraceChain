@@ -579,7 +579,7 @@ export function SelectiveDisclosure({
                     label: 'Credential expiry',
                     value: typeof preview.exp === 'number' ? chainDate(preview.exp) : 'Unavailable',
                   },
-                  { label: 'Holder signing DID', value: holderDid || 'Unavailable' },
+                  { label: 'Signer identifier', value: holderDid || 'Unavailable' },
                 ]
               : []),
           ]}

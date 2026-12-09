@@ -122,12 +122,15 @@ export function StatusTabs<T extends string>({
   value,
   onChange,
   variant = 'chips',
+  disabled = false,
 }: {
   label: string;
   tabs: Array<StatusTab<T>>;
   value: T;
   onChange: (value: T) => void;
   variant?: 'chips' | 'tabs';
+  /** Greys the tabs out while a transaction is running. */
+  disabled?: boolean;
 }) {
   const navigation = variant === 'tabs';
   const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -167,6 +170,7 @@ export function StatusTabs<T extends string>({
                 ? actionCountLabel(tab.actionCount, tab.label)
                 : undefined
             }
+            disabled={disabled}
             onClick={() => onChange(tab.value)}
           >
             {tab.icon && <span aria-hidden="true">{tab.icon}</span>}

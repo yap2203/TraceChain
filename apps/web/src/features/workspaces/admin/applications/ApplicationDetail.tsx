@@ -17,7 +17,19 @@ import {
   sendPreparedTransaction,
 } from '../../../blockchain/blockchain.api';
 import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
-import { Alert, Badge, Btn, Card, Input, Modal, T, Textarea } from '../../shared/ui';
+import { credentialStatusBadge } from '../../shared/credential-status';
+import {
+  Alert,
+  Badge,
+  Btn,
+  Card,
+  Input,
+  LoadFailed,
+  Modal,
+  SectionTitle,
+  T,
+  Textarea,
+} from '../../shared/ui';
 import type { ChainApplication } from './types';
 import { textError, futureDateError } from '../../../validation/form-validation';
 import { CompanyAvatar } from '../../../orders/CatalogueMedia';
@@ -221,7 +233,7 @@ export function AppDetail({
     ['Application ID', app.id],
     ['Applicant wallet', app.applicant],
     ['Requested role', app.requestedRole],
-    ['Status', app.status],
+    ['Status', credentialStatusBadge(app.status).label],
     ['Submitted', new Date(app.submittedAt * 1000).toLocaleString()],
     ['Updated', new Date(app.updatedAt * 1000).toLocaleString()],
     ['Profile hash', app.profileHash],
@@ -245,21 +257,11 @@ export function AppDetail({
   return (
     <div>
       <BackNavigation onClick={onBack}>Back to applications</BackNavigation>
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 24 }}>
-        <h2 style={{ fontSize: 18, fontWeight: 700, color: T.navy, margin: 0 }}>
-          On-chain application
-        </h2>
-        <Badge
-          label={app.status}
-          variant={
-            app.status === 'approved'
-              ? 'verified'
-              : app.status === 'rejected'
-                ? 'rejected'
-                : 'pending'
-          }
-        />
-      </div>
+      <SectionTitle
+        title={app.companyName || 'Company application'}
+        sub="On-chain application"
+        action={<Badge {...credentialStatusBadge(app.status)} />}
+      />
       <Card>
         <div className="workspace-company-review">
           <CompanyAvatar
@@ -322,13 +324,8 @@ export function AppDetail({
           message="Application approval is not confirmed. Refresh applications before continuing."
         />
       )}
-      {statusError && <Alert type="error" message={statusError} />}
-      {statusError && (
-        <Btn variant="outline" onClick={() => void refreshStatus()}>
-          Retry status check
-        </Btn>
-      )}
-      {error && <div style={{ marginTop: 12, color: T.red, fontSize: 12 }}>{error}</div>}
+      {statusError && <LoadFailed message={statusError} onRetry={() => void refreshStatus()} />}
+      {error && <Alert type="error" message={error} />}
       {(app.status === 'pending' || app.status === 'approved') && (
         <div style={{ marginTop: 16 }} className="action-row">
           {app.status === 'pending' &&
@@ -426,7 +423,7 @@ export function AppDetail({
                 onClick={() => void approve()}
               >
                 {busy
-                  ? 'Issuing and confirming...'
+                  ? 'Issuing and confirming…'
                   : registrationPending
                     ? 'Resume issuance'
                     : 'Issue and approve'}

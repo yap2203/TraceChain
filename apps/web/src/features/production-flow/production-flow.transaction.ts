@@ -11,6 +11,7 @@ import {
   type TransactionTrace,
 } from '../blockchain/transaction-timing';
 import { authRequestScope } from '../auth/auth-request-scope';
+import { recordConfirmedBlock } from '../blockchain/min-block';
 import { getAuthSession } from '../auth/auth.api';
 
 const confirmedWorkflowSteps = new Set<string>();
@@ -185,6 +186,7 @@ export async function submitProductionTransaction(
         );
       if (trace) trace.recordMinedReceipt(performance.now() - receiptStarted, receipt.blockNumber);
       confirmedReceipt = receipt;
+      recordConfirmedBlock(receipt.blockNumber);
       invalidateNavigationActions(undefined, receipt.blockNumber);
       notify('Blockchain transaction confirmed.', 'success');
       if (workflowKey) {

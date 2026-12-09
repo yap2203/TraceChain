@@ -13,12 +13,9 @@
   backdrop-filter: blur(14px);
 }
 .receive-transfer-shell {
-  width: min(820px, calc(100% - 32px));
-  margin: 0 auto;
-  padding: clamp(36px, 7vw, 72px) 0;
+  padding: clamp(36px, 7vw, 72px) clamp(18px, 4vw, 56px);
 }
 .receive-transfer-intro {
-  max-width: 650px;
   margin-bottom: 26px;
 }
 .receive-transfer-kicker {
@@ -84,15 +81,10 @@
 }
 @media (max-width: 560px) {
   .receive-transfer-shell {
-    width: min(100% - 22px, 820px);
     padding-top: 28px;
   }
   .receive-transfer-state {
     padding: 18px;
-  }
-  .receive-transfer-login .transfer-qr-button,
-  .receive-transfer-login .transfer-qr-secondary {
-    width: 100%;
   }
 }
 @media (prefers-reduced-motion: reduce) {

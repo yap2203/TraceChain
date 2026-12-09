@@ -29,7 +29,7 @@ import {
   WorkflowRefreshPendingError,
 } from '../production-flow/production-flow.transaction';
 import { beginWorkflowProgress } from '../blockchain/transaction-progress';
-import { timedFetch } from '../blockchain/transaction-timing';
+import { gatedFetch, pendingMinBlock } from '../blockchain/min-block';
 export type OrderRecord = Record<string, any>;
 export interface SupplierStock {
   batchId: string;
@@ -92,7 +92,7 @@ async function request<T>(
     const live =
       /^\/(custody-offers|information-requests|credential-vp)(\/|\?|$)/.test(path) ||
       /^\/(profile|branding\/me)(\?|$)/.test(path);
-    const response = await timedFetch(
+    const response = await gatedFetch(
       base + '/api/orders' + (live ? refreshAfterWrite(countScope, path) : path),
       {
         credentials: 'include',
@@ -101,6 +101,7 @@ async function request<T>(
         headers: body ? { 'Content-Type': 'application/json' } : undefined,
         body: body ? JSON.stringify(body) : undefined,
       },
+      countScope,
     ).catch((cause) => {
       observeNavigationData(path, undefined, countScope, true);
       throw cause;
@@ -192,7 +193,7 @@ export const getOrders = (
     query.set('refresh', scope === 'order-list' || options.refresh === true ? '1' : 'sync');
   const path = query.size ? `?${query}` : '';
   // A request started before the latest transaction is never reused.
-  const key = `${scopeKey}:${writes}:${locationsAtStart}:${path}`;
+  const key = `${scopeKey}:${writes}:${pendingMinBlock(scopeKey) ?? ''}:${locationsAtStart}:${path}`;
   const existing = ordersRequests.get(key);
   if (existing) return existing;
   const pending = request<OrdersState>(path, undefined, 'GET', AbortSignal.timeout(60_000)).then(

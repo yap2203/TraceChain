@@ -13,6 +13,8 @@ import type { PreparedTransaction } from '../blockchain/blockchain-gateway.servi
 export type ChainRecord = Record<string, any>;
 export interface OrdersGateway {
   actionIndexBlock?(): number | undefined;
+  /** Catches the confirmed event index up to the confirmed head. */
+  syncEvents?(): Promise<void>;
   assertDeployment?(): Promise<void>;
   /** The configured credential registry has code and belongs to the configured stakeholder registry. */
   credentialRegistryLinked?(): Promise<boolean>;

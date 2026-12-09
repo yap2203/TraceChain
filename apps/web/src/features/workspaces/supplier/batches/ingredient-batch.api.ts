@@ -6,6 +6,7 @@ import type {
   CertificationDocument,
 } from '@tracechain/shared';
 import type { PreparedTransaction } from '../../../blockchain/blockchain.api';
+import { gatedFetch } from '../../../blockchain/min-block';
 import { authRequestScope } from '../../../auth/auth-request-scope';
 import { deduplicatedRead, invalidateReadCache } from '../../shared/read-cache';
 
@@ -235,11 +236,15 @@ async function ingredientBatchRequest<T>(path: string, init?: RequestInit): Prom
   const isGet = !init?.method || init.method === 'GET';
   if (!isGet) invalidateReadCache(scope);
   const execute = async () => {
-    const response = await fetch(`${API_BASE_URL}/api/ingredient-batches${path}`, {
-      ...init,
-      credentials: 'include',
-      headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
-    });
+    const response = await gatedFetch(
+      `${API_BASE_URL}/api/ingredient-batches${path}`,
+      {
+        ...init,
+        credentials: 'include',
+        headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
+      },
+      scope,
+    );
     if (!response.ok) {
       const body = (await response.json().catch(() => ({}))) as {
         error?: { code?: string; message?: string };

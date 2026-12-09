@@ -1,6 +1,7 @@
 import { BrowserProvider } from 'ethers';
 import { getConnectedWalletProvider } from '../auth/metamask-connection';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { credentialStatusBadge } from '../workspaces/shared/credential-status';
 import { Alert, Badge, Btn, Card, TechnicalDetails } from '../workspaces/shared/ui';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { authRequestScope, subscribeAuthRequestScope } from '../auth/auth-request-scope';
@@ -207,24 +208,19 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
         <h3 className="m-0">Product credential</h3>
         {detail && (
           <Badge
-            label={
+            {...credentialStatusBadge(
               detail.expired
-                ? 'Expired'
+                ? 'EXPIRED'
                 : detail.status === 'REGISTERED'
                   ? detail.valid
-                    ? 'Verified'
-                    : 'Verification failed'
-                  : detail.status === 'PENDING'
-                    ? 'Pending'
-                    : detail.status === 'REVOKED'
-                      ? 'Revoked'
-                      : 'Unavailable'
-            }
-            variant={
-              detail.status === 'REGISTERED' && detail.valid && !detail.expired
-                ? 'verified'
-                : 'pending'
-            }
+                    ? 'VERIFIED'
+                    : 'VERIFICATION_FAILED'
+                  : detail.status === 'NOT_ISSUED'
+                    ? 'NOT_REGISTERED'
+                    : ['PENDING', 'REVOKED', 'SUSPENDED'].includes(detail.status)
+                      ? detail.status
+                      : 'UNAVAILABLE',
+            )}
           />
         )}
       </div>

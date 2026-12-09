@@ -311,7 +311,7 @@ checks open under **View credential details**. Evidence is shared through holder
 Company evidence, notes and identifiers are below the workflow in **More order information**.
 Standalone shipment tracking retains its own timeline.
 
-In Evidence Exchange, a company can request selected fields from a Retailer. The Retailer chooses
+In Evidence exchange, a company can request selected fields from a Retailer. The Retailer chooses
 which optional fields to share; the requester verifies and then accepts or rejects. The requester can
 read values only until the request deadline and not after rejecting. Order ID, product batch ID,
 Manufacturer wallet and holder wallet are always shared.
@@ -409,19 +409,20 @@ docs/           Guides and reference
 See the [deadline quality review](docs/QUALITY_REVIEW.md) for current findings, local measurements,
 remaining limitations and safe release checks.
 
-| Guide                                                    | Contents                            |
-| -------------------------------------------------------- | ----------------------------------- |
-| [User guide](docs/USER_GUIDE.md)                         | Using TraceChain, role by role      |
-| [Deployment](docs/DEPLOYMENT.md)                         | Sepolia, RPC, IPFS, troubleshooting |
-| [Storage and recovery](docs/STORAGE_AND_RECOVERY.md)     | What is stored where, backups       |
-| [API reference](docs/api/README.md)                      | HTTP endpoints and QR formats       |
-| [Self-sovereign identity](docs/ssi/README.md)            | DIDs and credentials                |
-| [Smart contract notes](docs/smart-contracts/README.md)   | Order, delivery and custody rules   |
-| [Ingredient creation](docs/INGREDIENT_CREATION.md)       | Ingredient form, claims and storage |
-| [Disclosure policy](docs/DISCLOSURE_POLICY.md)           | Which claims can be shared          |
-| [Wallet presentations](docs/WALLET_PRESENTATIONS.md)     | Wallet-signed evidence exchange     |
-| [Custody offer workflow](docs/CUSTODY_OFFER_WORKFLOW.md) | Supplier to Distributor handover    |
-| [Performance work](docs/performance/completion-audit.md) | Read caching, RPC counts, live test |
+| Guide                                                                                     | Contents                            |
+| ----------------------------------------------------------------------------------------- | ----------------------------------- |
+| [User guide](docs/USER_GUIDE.md)                                                          | Using TraceChain, role by role      |
+| [Deployment](docs/DEPLOYMENT.md)                                                          | Sepolia, RPC, IPFS, troubleshooting |
+| [Storage and recovery](docs/STORAGE_AND_RECOVERY.md)                                      | What is stored where, backups       |
+| [API reference](docs/api/README.md)                                                       | HTTP endpoints and QR formats       |
+| [Self-sovereign identity](docs/ssi/README.md)                                             | DIDs and credentials                |
+| [Smart contract notes](docs/smart-contracts/README.md)                                    | Order, delivery and custody rules   |
+| [Ingredient creation](docs/INGREDIENT_CREATION.md)                                        | Ingredient form, claims and storage |
+| [Disclosure policy](docs/DISCLOSURE_POLICY.md)                                            | Which claims can be shared          |
+| [Wallet presentations](docs/WALLET_PRESENTATIONS.md)                                      | Wallet-signed evidence exchange     |
+| [Custody offer workflow](docs/CUSTODY_OFFER_WORKFLOW.md)                                  | Supplier to Distributor handover    |
+| [Performance work](docs/performance/completion-audit.md)                                  | Read caching, RPC counts, live test |
+| [Read-after-write header](docs/api/README.md#reading-after-a-confirmed-write-x-min-block) | `X-Min-Block` / `X-Index-Block`     |
 
 Refactor deployment preparation uses the fresh `tracechain-v4` Ignition journal. Configuration verifies
 CompanyProofRegistry wiring and atomic approval policy 2 and preserves an existing data-directory

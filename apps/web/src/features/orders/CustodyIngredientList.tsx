@@ -15,6 +15,7 @@ import {
   SelectField,
   openCardOnClick,
 } from '../workspaces/shared/ui';
+import { credentialStatusBadge } from '../workspaces/shared/credential-status';
 import { CatalogueImage } from './CatalogueMedia';
 import type { OrderRecord } from './orders.api';
 
@@ -269,14 +270,15 @@ function CustodyIngredientCard({
   );
   const credential = (
     <Badge
-      label={credentialActive ? 'Active' : 'Status unavailable'}
-      variant={credentialActive ? 'verified' : 'pending'}
+      {...(credentialActive
+        ? { label: 'Active', variant: 'verified' as const }
+        : credentialStatusBadge('UNAVAILABLE'))}
       size="xs"
     />
   );
   const status = item.active
     ? { label: 'Available', variant: 'active' as const }
-    : { label: 'Unavailable', variant: 'pending' as const };
+    : credentialStatusBadge('UNAVAILABLE');
   const identity = (
     <div className="ingredient-card__identity">
       <h3 title={item.name}>{item.name}</h3>

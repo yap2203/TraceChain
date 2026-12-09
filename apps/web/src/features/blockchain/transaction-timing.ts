@@ -12,6 +12,8 @@ export interface HttpTimingEntry {
   durationMs: number;
   serverTiming: string | UnavailableMetric;
   readBlock: number | UnavailableMetric;
+  /** 'tip' when the server answered at the receipt block before the confirmed index reached it. */
+  readSource?: string;
 }
 
 export interface ReconcileAttemptTiming {
@@ -110,6 +112,7 @@ export function recordHttpTiming(input: {
   status: number | null;
   durationMs: number;
   serverTimingHeader: string | null;
+  readSource?: string | null;
 }) {
   if (!isTransactionTimingEnabled() || !activeHttpBucket) return;
   const parsed = parseServerTiming(input.serverTimingHeader);
@@ -120,6 +123,7 @@ export function recordHttpTiming(input: {
     durationMs: roundMs(input.durationMs),
     serverTiming: parsed.serverTiming,
     readBlock: parsed.readBlock,
+    ...(input.readSource ? { readSource: input.readSource } : {}),
   });
 }
 
@@ -299,6 +303,7 @@ export async function timedFetch(url: string, init: RequestInit = {}): Promise<R
         status: response.status ?? null,
         durationMs: performance.now() - started,
         serverTimingHeader: response.headers?.get?.('Server-Timing') ?? null,
+        readSource: response.headers?.get?.('X-Read-Source') ?? null,
       });
     }
     return response;

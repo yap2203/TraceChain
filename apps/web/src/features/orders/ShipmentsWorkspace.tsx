@@ -52,6 +52,7 @@ import {
   LoadFailed,
   SectionTitle,
   SelectField,
+  StatusTabs,
   StatusTimeline,
   TechnicalDetails,
 } from '../workspaces/shared/ui';
@@ -729,7 +730,7 @@ export function ShipmentsWorkspace({
             actor: data!.actor,
           });
         } catch {
-          setNotice('Dispatch confirmed. Your Company Role VC was not attached.');
+          setNotice('Dispatch confirmed. Your company credential was not attached.');
         }
         setDispatchVc({ attach: false, credentialId: null });
       }
@@ -847,6 +848,7 @@ export function ShipmentsWorkspace({
           <ReadModelStatus state={data} refreshing={!!data && refreshing} failed={refreshFailed} />
           <Btn
             variant="outline"
+            size="sm"
             icon={<RefreshCw size={16} />}
             disabled={busy || !data}
             onClick={() =>
@@ -1238,35 +1240,31 @@ export function ShipmentsWorkspace({
         !reviewDeliveryOrder &&
         pageHeader}
       {!section && (
-        <nav className="workspace-task-toolbar" aria-label="Shipment actions">
-          <Btn
-            variant={view === 'shipments' ? 'primary' : 'outline'}
-            aria-pressed={view === 'shipments'}
-            onClick={() => {
-              setView('shipments');
+        <>
+          <StatusTabs
+            variant="tabs"
+            label="Shipment sections"
+            value={view === 'locations' ? 'locations' : 'shipments'}
+            onChange={(next) => {
+              setView(next);
               navigateShipment('');
             }}
-          >
-            Shipments
-          </Btn>
+            tabs={[
+              { value: 'shipments', label: 'Shipments' },
+              { value: 'locations', label: 'Locations' },
+            ]}
+          />
           {(role === 'supplier' || role === 'manufacturer') && (
-            <Btn
-              icon={<Plus size={16} />}
-              onClick={() => compose(role === 'supplier' ? 'ingredient' : 'product')}
-            >
-              {role === 'supplier' ? 'Send stock to custody' : 'Transfer products'}
-            </Btn>
+            <div className="workspace-task-toolbar">
+              <Btn
+                icon={<Plus size={16} />}
+                onClick={() => compose(role === 'supplier' ? 'ingredient' : 'product')}
+              >
+                {role === 'supplier' ? 'Send stock to custody' : 'Transfer products'}
+              </Btn>
+            </div>
           )}
-          <Btn
-            variant="outline"
-            onClick={() => {
-              setView('locations');
-              navigateShipment('');
-            }}
-          >
-            Locations
-          </Btn>
-        </nav>
+        </>
       )}
       {error && <Alert type="error" announce={false} message={error} />}{' '}
       {notice && <Alert type="success" message={notice} />}
@@ -1425,7 +1423,6 @@ export function ShipmentsWorkspace({
                     },
                     controller.signal,
                     {
-                      delays: [1500, 3000, 5000],
                       pendingCode: 'HANDOFF_INDEX_PENDING',
                       message:
                         'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
@@ -1511,7 +1508,6 @@ export function ShipmentsWorkspace({
                   },
                   signal,
                   {
-                    delays: [1500, 3000, 5000],
                     pendingCode: 'DELIVERY_INDEX_PENDING',
                     message:
                       'Your transaction is confirmed. The latest details are taking longer to appear.',
@@ -1629,27 +1625,17 @@ export function ShipmentsWorkspace({
                   <Btn onClick={() => navigateOrder(entry.orderId)}>View details</Btn>
                 </Card>
               ))}
-            {!section && (
-              <div className="flex flex-wrap gap-[8px]" role="tablist" aria-label="Shipment type">
-                {role !== 'retailer' && (
-                  <>
-                    <Btn
-                      onClick={() => setKind('ingredient')}
-                      variant={kind === 'ingredient' ? 'primary' : 'outline'}
-                    >
-                      Ingredients
-                    </Btn>
-                  </>
-                )}
-                {role !== 'supplier' && (
-                  <Btn
-                    onClick={() => setKind('product')}
-                    variant={kind === 'product' ? 'primary' : 'outline'}
-                  >
-                    Products
-                  </Btn>
-                )}
-              </div>
+            {!section && role !== 'retailer' && role !== 'supplier' && (
+              <StatusTabs
+                variant="tabs"
+                label="Shipment type"
+                value={kind}
+                onChange={setKind}
+                tabs={[
+                  { value: 'ingredient', label: 'Ingredients' },
+                  { value: 'product', label: 'Products' },
+                ]}
+              />
             )}
             {role === 'distributor' && section === 'deliveries' && kind === 'ingredient' ? (
               <DistributorIngredientDeliveries
@@ -2031,14 +2017,14 @@ export function ShipmentsWorkspace({
           busy={busy}
           title={
             distributorIngredientDelivery
-              ? 'Ingredient Delivery'
+              ? 'Ingredient delivery'
               : section === 'intake'
-                ? 'Custody Intake'
+                ? 'Custody intake'
                 : role === 'retailer'
-                  ? 'Product Receipt'
+                  ? 'Shipment receipt'
                   : role === 'distributor'
-                    ? 'Delivery Tracking'
-                    : 'Shipment Tracking'
+                    ? 'Delivery tracking'
+                    : 'Shipment tracking'
           }
           subtitle={
             distributorIngredientDelivery

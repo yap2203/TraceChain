@@ -17,6 +17,15 @@ type Counts = {
   durations: Record<'queue' | 'rpc' | 'scans' | 'ipfs' | 'backoff', number>;
 };
 const context = new AsyncLocalStorage<Counts>();
+/**
+ * A per-record read made right after the caller's own confirmed write, before the confirmed event index
+ * reaches it. It reads chain state at the receipt block and must never touch or fill a display cache: this
+ * data is shallower than the confirmation depth and is shown only as provisional.
+ */
+const tipStore = new AsyncLocalStorage<{ block: number }>();
+export const runTipRead = <T>(block: number, operation: () => T): T =>
+  tipStore.run({ block }, operation);
+export const tipReadBlock = () => tipStore.getStore()?.block;
 export function recordReadDuration(kind: keyof Counts['durations'], milliseconds: number) {
   const counts = context.getStore();
   if (counts) counts.durations[kind] += Math.max(0, milliseconds);
@@ -78,7 +87,8 @@ export async function timeOrderRead<T>(
     ipfsBlocked: 0,
     failovers: 0,
     endpointLabels: new Set(),
-    pinReads,
+    ...(tipReadBlock() === undefined ? {} : { confirmedBlock: tipReadBlock() }),
+    pinReads: pinReads || tipReadBlock() !== undefined,
     req: ++requestSequence,
     label,
     startedAt: performance.now(),

@@ -120,6 +120,25 @@ it('does not turn event-sync failure into cache success or hide live RPC failure
   }
 });
 
+it('does not start another event scan while the last one failed recently, and recovers after', async () => {
+  const f = fixture(true);
+  const gateway = f.gateway as ReadModelGateway;
+  f.inner.syncEvents.mockRejectedValue(new Error('429'));
+  await expect(gateway.syncEvents()).rejects.toThrow('429');
+  const scans = f.inner.syncEvents.mock.calls.length;
+  for (let call = 0; call < 5; call += 1) await expect(gateway.syncEvents()).rejects.toThrow('429');
+  expect(f.inner.syncEvents).toHaveBeenCalledTimes(scans); // gate retries add no provider load
+  const now = Date.now();
+  vi.spyOn(Date, 'now').mockReturnValue(now + 3_000);
+  f.inner.syncEvents.mockResolvedValue(undefined);
+  try {
+    await expect(gateway.syncEvents()).resolves.toBeUndefined();
+    expect(f.inner.syncEvents).toHaveBeenCalledTimes(scans + 1);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
 it('reuses the workspace action snapshot when opening an order list without another history read', async () => {
   const f = fixture(false);
   const actions = await f.reader.actions(actor, 'SUPPLIER');

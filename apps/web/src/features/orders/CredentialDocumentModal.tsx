@@ -1,6 +1,6 @@
 import { Building2, FileCheck2, PackageCheck, ShieldCheck } from 'lucide-react';
 import { Badge, Btn, Modal } from '../workspaces/shared/ui';
-import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
+import { credentialStatusBadge } from '../workspaces/shared/credential-status';
 import './credential-ui.css';
 
 export type CredentialDocumentType = 'COMPANY_ROLE' | 'INGREDIENT_BATCH' | 'PRODUCT_BATCH';
@@ -69,29 +69,8 @@ const VC_ENVELOPE_KEYS = new Set([
   'vc',
 ]);
 
-const CREDENTIAL_STATUS_LABELS: Record<string, string> = {
-  ACTIVE: 'Active',
-  VERIFIED: 'Verified',
-  SUSPENDED: 'Suspended',
-  REVOKED: 'Revoked',
-  EXPIRED: 'Expired',
-  INVALID: 'Invalid',
-  VERIFICATION_FAILED: 'Verification failed',
-  REQUESTED: 'Requested',
-  REQUEST_PENDING: 'Request pending',
-  SUBMITTED: 'Submitted',
-  REJECTED: 'Rejected',
-  NOT_DISCLOSED: 'Not disclosed',
-  NOT_REQUESTED: 'Not disclosed',
-  UNAVAILABLE: 'Unavailable',
-};
-
 export function friendlyCredentialStatus(status?: string | null): string | null {
-  if (!status) return null;
-  const normalized = status.trim().toUpperCase();
-  if (!normalized) return null;
-  if (CREDENTIAL_STATUS_LABELS[normalized]) return CREDENTIAL_STATUS_LABELS[normalized];
-  return normalized.charAt(0) + normalized.slice(1).toLowerCase().replaceAll('_', ' ');
+  return status?.trim() ? credentialStatusBadge(status).label : null;
 }
 
 function looksLikeJwt(value: string): boolean {
@@ -312,17 +291,6 @@ function readDisclosedValue(
   return null;
 }
 
-function statusBadgeVariant(status?: string | null): BadgeVariant {
-  const normalized = status?.toUpperCase();
-  if (normalized === 'ACTIVE' || normalized === 'VERIFIED') return 'verified';
-  if (normalized === 'REVOKED') return 'revoked';
-  if (normalized === 'EXPIRED') return 'expired';
-  if (normalized === 'SUSPENDED') return 'suspended';
-  if (normalized === 'REJECTED') return 'rejected';
-  if (normalized === 'INVALID' || normalized === 'VERIFICATION_FAILED') return 'invalid';
-  return 'default';
-}
-
 function ClaimGrid({ title, fields }: { title: string; fields: ClaimField[] }) {
   if (fields.length === 0) return null;
 
@@ -530,9 +498,9 @@ export function CredentialDocumentModal({
             </p>
           </div>
           <div className="cred-doc__badges">
-            <Badge variant="verified" label="Verified VP" />
+            <Badge variant="verified" label="Verified details" />
             {statusLabel && statusRaw && (
-              <Badge variant={statusBadgeVariant(statusRaw)} label={statusLabel} />
+              <Badge variant={credentialStatusBadge(statusRaw).variant} label={statusLabel} />
             )}
           </div>
         </div>
@@ -543,28 +511,28 @@ export function CredentialDocumentModal({
           </p>
         ) : isCompanyRole && companySections ? (
           <>
-            <ClaimGrid title="Disclosed Company Identity" fields={companySections.primaryFields} />
-            <ClaimGrid title="Issuance & Verification" fields={companySections.metadataFields} />
+            <ClaimGrid title="Disclosed company identity" fields={companySections.primaryFields} />
+            <ClaimGrid title="Issuance & verification" fields={companySections.metadataFields} />
           </>
         ) : isProductBatch && productSections ? (
           <>
-            <ClaimGrid title="Disclosed Product Batch" fields={productSections.batchFields} />
+            <ClaimGrid title="Disclosed product batch" fields={productSections.batchFields} />
             <ClaimGrid
-              title="Quality, Certifications & Ingredients"
+              title="Quality, certifications & ingredients"
               fields={productSections.evidenceFields}
             />
-            <ClaimGrid title="Issuance & Verification" fields={productSections.metadataFields} />
+            <ClaimGrid title="Issuance & verification" fields={productSections.metadataFields} />
           </>
         ) : (
           ingredientSections && (
             <>
-              <ClaimGrid title="Disclosed Batch & Origin" fields={ingredientSections.batchFields} />
+              <ClaimGrid title="Disclosed batch & origin" fields={ingredientSections.batchFields} />
               <ClaimGrid
-                title="Quality, Allergens & Certifications"
+                title="Quality, allergens & certifications"
                 fields={ingredientSections.complianceFields}
               />
               <ClaimGrid
-                title="Issuance & Verification"
+                title="Issuance & verification"
                 fields={ingredientSections.metadataFields}
               />
             </>

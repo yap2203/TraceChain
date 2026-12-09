@@ -26,7 +26,7 @@ export const workspaces: Record<WorkspaceKey, WorkspaceDefinition> = {
     navigation: nav('admin', [
       ['applications', 'Applications', 'applications'],
       ['credentials', 'Manage companies', 'credentials'],
-      ['information-requests', 'Evidence Exchange', 'evidence'],
+      ['information-requests', 'Evidence exchange', 'evidence'],
     ]),
   },
   supplier: {
@@ -36,7 +36,7 @@ export const workspaces: Record<WorkspaceKey, WorkspaceDefinition> = {
       ['ingredients', 'Ingredients', 'ingredients'],
       ['credentials', 'Credentials', 'credentials'],
       ['inventory', 'Custody inventory', 'inventory'],
-      ['information-requests', 'Evidence Exchange', 'evidence'],
+      ['information-requests', 'Evidence exchange', 'evidence'],
     ]),
   },
   manufacturer: {
@@ -44,7 +44,7 @@ export const workspaces: Record<WorkspaceKey, WorkspaceDefinition> = {
     organisation: 'Manufacturer organisation',
     navigation: nav('manufacturer', [
       ['inventory', 'Custody inventory', 'inventory'],
-      ['information-requests', 'Evidence Exchange', 'evidence'],
+      ['information-requests', 'Evidence exchange', 'evidence'],
       ['product-batches', 'Product batches', 'boxes'],
       ['transfers', 'Transfers', 'transfers'],
     ]),
@@ -55,7 +55,7 @@ export const workspaces: Record<WorkspaceKey, WorkspaceDefinition> = {
     navigation: nav('distributor', [
       ['shipments', 'Shipments', 'transfers'],
       ['inventory', 'Inventory', 'inventory'],
-      ['information-requests', 'Evidence Exchange', 'evidence'],
+      ['information-requests', 'Evidence exchange', 'evidence'],
       ['transfers', 'Transfers', 'transfers'],
     ]),
   },
@@ -66,7 +66,7 @@ export const workspaces: Record<WorkspaceKey, WorkspaceDefinition> = {
       ['shipments', 'Shipments', 'transfers'],
       ['incoming-products', 'Incoming products', 'boxes'],
       ['reports', 'Reports', 'reports'],
-      ['information-requests', 'Evidence Exchange', 'evidence'],
+      ['information-requests', 'Evidence exchange', 'evidence'],
     ]),
   },
 };

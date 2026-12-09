@@ -1,5 +1,6 @@
 import { apiErrorMessage } from '../../components/ui/feedback';
 import { authRequestScope } from '../auth/auth-request-scope';
+import { gatedFetch } from '../blockchain/min-block';
 import {
   deduplicatedRead,
   invalidateReadCache,
@@ -106,14 +107,17 @@ async function custodyTransferRequest<T>(path: string, init?: RequestInit): Prom
   const execute = async () => {
     let response: Response;
     try {
-      response = await fetch(
+      response = await gatedFetch(
         `${API_BASE_URL}/api/custody-transfers${isGet && path === '/discrepancies' ? refreshAfterWrite(scope, path) : path}`,
         {
           ...init,
           credentials: 'include',
         },
+        scope,
       );
-    } catch {
+    } catch (cause) {
+      if ((cause as { code?: string }).code === 'INDEX_UPDATING')
+        throw new CustodyTransferResolutionError('INDEX_UPDATING', (cause as Error).message, 409);
       throw new CustodyTransferResolutionError(
         'NETWORK_ERROR',
         'TraceChain could not reach the transfer service.',

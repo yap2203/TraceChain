@@ -162,6 +162,18 @@ describe('product traceability QR and page', () => {
     expect(await screen.findByText('Dark Chocolate Bar')).toBeTruthy();
   });
 
+  it('rejects a QR image over 5 MB without decoding it', async () => {
+    const qrReader = reader();
+    render(<ProductTraceabilityPage reader={qrReader} />);
+    const file = new File(['image'], 'big.png', { type: 'image/png' });
+    Object.defineProperty(file, 'size', { value: 5 * 1024 * 1024 + 1 });
+    fireEvent.change(screen.getByLabelText('Upload product QR image'), {
+      target: { files: [file] },
+    });
+    expect(await screen.findByText('Select a supported image up to 5 MB.')).toBeTruthy();
+    expect(qrReader.decodeImage).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['PRODUCT_NOT_FOUND', 'No product record was found for this batch.'],
     ['QR_CHAIN_MISMATCH', 'This QR is for a different blockchain network.'],
@@ -187,7 +199,7 @@ describe('product traceability QR and page', () => {
       target: { value: PAYLOAD },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Verify product' }));
-    expect(await screen.findByText('RECALLED')).toBeTruthy();
+    expect(await screen.findByText('Recalled')).toBeTruthy();
     expect(screen.getByText(/requires attention: recalled/i)).toBeTruthy();
   });
 });

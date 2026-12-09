@@ -11,7 +11,7 @@ import { apiErrorMessage } from '../../components/ui/feedback';
 import type { CompanyRole } from '@tracechain/shared';
 
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
-import { timedFetch } from '../blockchain/transaction-timing';
+import { gatedFetch } from '../blockchain/min-block';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(
   /\/$/,
@@ -32,11 +32,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const execute = async () => {
     if (isGet) beginNavigationData(path, countScope);
     const url = `${API_BASE_URL}/api/production-flow${isGet ? refreshAfterWrite(countScope, path) : path}`;
-    const response = await timedFetch(url, {
-      ...init,
-      credentials: 'include',
-      headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
-    }).catch((cause) => {
+    const response = await gatedFetch(
+      url,
+      {
+        ...init,
+        credentials: 'include',
+        headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
+      },
+      countScope,
+    ).catch((cause) => {
       observeNavigationData(path, undefined, countScope, true);
       throw cause;
     });

@@ -34,7 +34,7 @@ const DISTRIBUTOR = '0x3333333333333333333333333333333333333333';
 const CRED_ID = '0x' + 'ab'.repeat(32);
 
 describe('OptionalCompanyVcSection', () => {
-  it('lets the user attach or skip their Company Role VC during creation without showing raw JWT', async () => {
+  it('lets the user attach or skip their Company credential during creation without showing raw JWT', async () => {
     api.getMyCompanyIdentity.mockResolvedValue({
       identity: {
         associatedWallet: SUPPLIER,
@@ -59,7 +59,7 @@ describe('OptionalCompanyVcSection', () => {
     expect(screen.queryByText('REG-9988')).toBeNull();
     expect(screen.queryByText(/eyJ/)).toBeNull();
 
-    const toggle = screen.getByRole('switch', { name: 'Attach Company Role VC' });
+    const toggle = screen.getByRole('switch', { name: 'Attach company credential' });
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(toggle);
     expect(onChange).toHaveBeenCalledWith(true, CRED_ID);
@@ -112,7 +112,7 @@ describe('OptionalCompanyVcSection', () => {
       />,
     );
 
-    expect(screen.getByText('Company Identity')).toBeTruthy();
+    expect(screen.getByText('Company identity')).toBeTruthy();
     expect(screen.getByText('No credential attached')).toBeTruthy();
     expect(screen.getByText('Nordic Farms Ltd')).toBeTruthy();
 
@@ -122,7 +122,7 @@ describe('OptionalCompanyVcSection', () => {
     expect(onRequestVp).toHaveBeenCalledWith(SUPPLIER);
 
     const attachBtn = await screen.findByRole('switch', {
-      name: 'Attach my Company Role VC (optional)',
+      name: 'Attach my company credential (optional)',
     });
     expect(attachBtn.closest('.cred-card__actions')).toBeTruthy();
     fireEvent.click(attachBtn);
@@ -208,21 +208,23 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
     );
 
     expect(screen.getByText('3 attached')).toBeTruthy();
-    expect(screen.getByText('1 pending VP')).toBeTruthy();
+    expect(screen.getByText('1 pending')).toBeTruthy();
     expect(screen.getByText('1 verified')).toBeTruthy();
 
-    expect(screen.getByText('Batch Evidence')).toBeTruthy();
+    expect(screen.getByText('Batch evidence')).toBeTruthy();
     expect(screen.getByText('Mandatory')).toBeTruthy();
-    expect(screen.getByText('Company Identity')).toBeTruthy();
+    expect(screen.getByText('Company identity')).toBeTruthy();
     expect(screen.getByText('Optional')).toBeTruthy();
 
-    expect(screen.getAllByText('Company Role VC')).toHaveLength(3);
-    expect(screen.getByText('Ingredient Batch VC')).toBeTruthy();
+    expect(screen.getAllByText('Company credential')).toHaveLength(3);
+    expect(screen.getByText('Ingredient batch credential')).toBeTruthy();
     expect(screen.getByText('Verified')).toBeTruthy();
     expect(screen.getByText('Request pending')).toBeTruthy();
     expect(screen.getByText('Not disclosed')).toBeTruthy();
 
-    const attachBtn = screen.getByRole('switch', { name: 'Attach my Company Role VC (optional)' });
+    const attachBtn = screen.getByRole('switch', {
+      name: 'Attach my company credential (optional)',
+    });
     expect(attachBtn.closest('.cred-card__actions')).toBeTruthy();
     fireEvent.click(attachBtn);
     expect(onAttachCompanyRole).toHaveBeenCalledWith(items[3]);
@@ -236,7 +238,7 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
     expect(previewBtn.parentElement?.className).toContain('cred-card__actions');
     fireEvent.click(previewBtn);
     expect(screen.getByText('Verified Credential Document')).toBeTruthy();
-    expect(screen.getByText('Disclosed Company Identity')).toBeTruthy();
+    expect(screen.getByText('Disclosed company identity')).toBeTruthy();
     expect(screen.queryByText('Registration no.')).toBeNull();
     expect(screen.queryByText(/eyJhbGci/)).toBeNull();
   });
@@ -324,7 +326,7 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
     expect(screen.queryByRole('button', { name: 'Request details' })).toBeNull();
   });
 
-  it('renders PRODUCT_BATCH under Batch Evidence and previews Unix timestamps, quality, and ingredientLinks without JWTs', () => {
+  it('renders PRODUCT_BATCH under Batch evidence and previews Unix timestamps, quality, and ingredientLinks without JWTs', () => {
     const producedAtSec = 1767225600; // 2026-01-01T00:00:00Z
     const expiresAtSec = 1798761600; // 2027-01-01T00:00:00Z
     const expectedProduced = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(
@@ -378,15 +380,15 @@ describe('CredentialAttachmentPanel & CredentialDocumentModal', () => {
 
     render(<CredentialAttachmentPanel actor={DISTRIBUTOR} items={items} />);
 
-    expect(screen.getByText('Batch Evidence')).toBeTruthy();
+    expect(screen.getByText('Batch evidence')).toBeTruthy();
     expect(screen.getByText('Mandatory')).toBeTruthy();
-    expect(screen.getByText('Product Batch VC')).toBeTruthy();
+    expect(screen.getByText('Product batch credential')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'View details' }));
 
     expect(screen.getByText('Product Batch Credential')).toBeTruthy();
-    expect(screen.getByText('Disclosed Product Batch')).toBeTruthy();
-    expect(screen.getByText('Quality, Certifications & Ingredients')).toBeTruthy();
+    expect(screen.getByText('Disclosed product batch')).toBeTruthy();
+    expect(screen.getByText('Quality, certifications & ingredients')).toBeTruthy();
     expect(screen.getByText('PROD-2026-42')).toBeTruthy();
     expect(screen.getByText('Confectionery')).toBeTruthy();
     expect(screen.getByText('Zurich Plant A')).toBeTruthy();

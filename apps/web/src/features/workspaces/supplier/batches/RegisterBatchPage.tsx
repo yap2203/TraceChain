@@ -495,7 +495,7 @@ export function RegisterBatch({
       </BackNavigation>
       <header className="ingredient-create-header">
         <h2>Register ingredient batch</h2>
-        <p>Record a new batch on chain. You confirm it in MetaMask at the last step.</p>
+        <p>Register a new batch. You confirm it in MetaMask at the last step.</p>
       </header>
       {error && <Alert type="error" message={error} />}
       {mode === 'choose' ? (

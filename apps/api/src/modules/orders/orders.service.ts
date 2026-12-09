@@ -125,6 +125,13 @@ interface CustodyOfferListOptions {
 export class OrdersService {
   private summaryReader?: OrderSummaryReader;
   private actionSnapshots = new DisplaySnapshots<Awaited<ReturnType<typeof readActionSummary>>>();
+  /** Index watermark and catch-up for the X-Min-Block gate; one provider index serves every module. */
+  indexSource() {
+    return {
+      indexedBlock: () => this.gateway.actionIndexBlock?.(),
+      sync: () => this.gateway.syncEvents?.() ?? Promise.resolve(),
+    };
+  }
   async actionCounts(sessionId: string | undefined, refresh = false, minimumBlock?: number) {
     const session = await this.session(sessionId);
     const role = String(session.role).toLowerCase();
@@ -3121,7 +3128,9 @@ export class OrdersService {
       async () =>
         // Credential statuses are display data here (actions re-read them live), so they ride in the snapshot.
         this.withProductCredentials(
-          await display<ChainRecord & { shipments: ChainRecord[]; actor: string; orders: ChainRecord[] }>(() =>
+          await display<
+            ChainRecord & { shipments: ChainRecord[]; actor: string; orders: ChainRecord[] }
+          >(() =>
             scope === 'custody-inventory'
               ? this.custodyInventory(session)
               : this.buildState(session, scope, detailOrderId),

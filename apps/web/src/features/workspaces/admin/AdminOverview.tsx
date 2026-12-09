@@ -1,7 +1,7 @@
 import { LoadingIndicator } from '../../../components/ui/LoadingIndicator';
 import { ClipboardList, Database, Network, ShieldCheck } from 'lucide-react';
 import { chainConfig } from '../../../config/chain';
-import { Alert, Btn, Card, EmptyState, SectionTitle, StatCard, T } from '../shared/ui';
+import { Btn, Card, EmptyState, LoadFailed, SectionTitle, StatCard, T } from '../shared/ui';
 import { useChainApplications } from './applications/useChainApplications';
 import { WorkspaceGuide } from '../WorkspaceGuide';
 
@@ -21,40 +21,35 @@ export function AdminOverview({ onNav }: { onNav: (tab: string) => void }) {
       <div className="workspace-metrics">
         <StatCard
           label="Applications"
-          value={loading ? '…' : String(applications.length)}
+          value={String(applications.length)}
           color={T.teal}
           icon={<Database size={22} />}
           delta={chainConfig.name}
         />
         <StatCard
           label="Pending review"
-          value={loading ? '…' : String(pending.length)}
+          value={String(pending.length)}
           color={T.amber}
           icon={<ClipboardList size={22} />}
           delta="Awaiting a decision"
         />
         <StatCard
           label="Approved"
-          value={loading ? '…' : String(approved.length)}
+          value={String(approved.length)}
           color={T.green}
           icon={<ShieldCheck size={22} />}
           delta="Approved applications"
         />
         <StatCard
           label="Rejected"
-          value={loading ? '…' : String(rejected.length)}
+          value={String(rejected.length)}
           color={T.red}
           icon={<Network size={22} />}
           delta="Rejected applications"
         />
       </div>
       {error && (
-        <Card>
-          <Alert type="error" message={`Applications unavailable: ${error}`} />
-          <Btn onClick={() => void reload()} size="sm" variant="outline">
-            Retry
-          </Btn>
-        </Card>
+        <LoadFailed message={`Applications unavailable: ${error}`} onRetry={() => void reload()} />
       )}
       <Card>
         <SectionTitle
@@ -65,7 +60,7 @@ export function AdminOverview({ onNav }: { onNav: (tab: string) => void }) {
             </Btn>
           }
         />
-        {!loading && pending.length === 0 ? (
+        {pending.length === 0 ? (
           <EmptyState
             icon={<ClipboardList size={40} />}
             title="No pending applications"

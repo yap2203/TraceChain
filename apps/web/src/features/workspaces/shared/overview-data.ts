@@ -119,17 +119,18 @@ export function orderTasks(orders: OrderRecord[], onOpen: () => void): OverviewT
   });
 }
 
+// Same labels and colours as the custody offer list (CustodyOffersWorkspace statusLabel/statusVariant).
 export const OFFER_STATUS: Record<
   CustodyOffer['status'],
   { label: string; variant: OverviewTask['badge']['variant'] }
 > = {
   REQUESTED: { label: 'Awaiting acceptance', variant: 'pending' },
-  ACCEPTED: { label: 'Accepted', variant: 'accepted' },
+  ACCEPTED: { label: 'Pickup time needed', variant: 'pending' },
   SCHEDULED: { label: 'Pickup arranged', variant: 'accepted' },
-  DISPATCHED: { label: 'In transit', variant: 'shared' },
+  DISPATCHED: { label: 'In shipment', variant: 'moving' },
   RECEIVED: { label: 'Received', variant: 'verified' },
   REJECTED: { label: 'Rejected', variant: 'rejected' },
-  CANCELLED: { label: 'Cancelled', variant: 'rejected' },
+  CANCELLED: { label: 'Cancelled', variant: 'expired' },
   EXPIRED: { label: 'Expired', variant: 'rejected' },
 };
 

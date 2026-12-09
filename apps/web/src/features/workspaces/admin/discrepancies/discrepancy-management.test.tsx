@@ -66,7 +66,7 @@ describe('Admin receipt discrepancy management', () => {
     expect(screen.getByText(/CocoaCraft Manufacturing/)).toBeTruthy();
     expect(screen.getByText(/Swift Distribution/)).toBeTruthy();
     expect(screen.getByText('Five cartons were missing.')).toBeTruthy();
-    expect(screen.getByText('Administrator review required')).toBeTruthy();
+    expect(screen.getByText('Review required')).toBeTruthy();
     expect(screen.getByText('Technical details')).toBeTruthy();
   });
 

@@ -119,7 +119,7 @@ describe('custody-transfer QR frontend', () => {
       </StrictMode>,
     );
 
-    expect(await screen.findByText('Custody transfer found')).toBeTruthy();
+    expect(await screen.findByText('Shipment found')).toBeTruthy();
     expect(resolvePayload).toHaveBeenCalledOnce();
     expect(resolvePayload).toHaveBeenCalledWith(QR_PAYLOAD);
     expect(prepareConfirmation).not.toHaveBeenCalled();
@@ -135,12 +135,12 @@ describe('custody-transfer QR frontend', () => {
     render(<TransferQrScanner reader={reader()} />);
     uploadQrImage();
 
-    expect(await screen.findByText('Custody transfer found')).toBeTruthy();
+    expect(await screen.findByText('Shipment found')).toBeTruthy();
     expect(screen.getByText('CocoaCraft Manufacturing Sdn. Bhd.')).toBeTruthy();
     expect(screen.getByText('Swift Distribution Sdn. Bhd.')).toBeTruthy();
     expect(screen.getByText('Technical details')).toBeTruthy();
     expect(screen.getAllByText('250')).toHaveLength(2);
-    expect(screen.getByText('Awaiting Receipt')).toBeTruthy();
+    expect(screen.getByText('Awaiting receipt')).toBeTruthy();
 
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, request] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -214,7 +214,7 @@ describe('custody-transfer QR frontend', () => {
 
     await waitFor(() => expect(resolvePayload).toHaveBeenCalledOnce());
     finish?.(TRANSFER);
-    expect(await screen.findByText('Custody transfer found')).toBeTruthy();
+    expect(await screen.findByText('Shipment found')).toBeTruthy();
   });
 
   it('stops camera resources when closed and when unmounted', async () => {
@@ -259,7 +259,7 @@ describe('custody-transfer QR frontend', () => {
 
     emitResult?.(QR_PAYLOAD);
 
-    expect(await screen.findByText('Custody transfer found')).toBeTruthy();
+    expect(await screen.findByText('Shipment found')).toBeTruthy();
     expect(stop).toHaveBeenCalledOnce();
   });
 
@@ -359,10 +359,10 @@ describe('custody-transfer QR frontend', () => {
       />,
     );
     uploadQrImage();
-    fireEvent.change(await screen.findByLabelText('Damaged quantity'), {
+    fireEvent.change(await screen.findByLabelText(/^Damaged quantity/), {
       target: { value: '10' },
     });
-    fireEvent.change(screen.getByLabelText('Rejected quantity'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText(/^Rejected quantity/), { target: { value: '5' } });
 
     expect(screen.getByText('235')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm reconciled receipt' }));
@@ -384,11 +384,11 @@ describe('custody-transfer QR frontend', () => {
       />,
     );
     uploadQrImage();
-    fireEvent.change(await screen.findByLabelText('Actual quantity received'), {
+    fireEvent.change(await screen.findByLabelText(/^Actual quantity received/), {
       target: { value: '10' },
     });
-    fireEvent.change(screen.getByLabelText('Damaged quantity'), { target: { value: '8' } });
-    fireEvent.change(screen.getByLabelText('Rejected quantity'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText(/^Damaged quantity/), { target: { value: '8' } });
+    fireEvent.change(screen.getByLabelText(/^Rejected quantity/), { target: { value: '3' } });
 
     expect(screen.getByText('Damaged plus rejected cannot exceed actual received.')).toBeTruthy();
     expect(
@@ -418,7 +418,7 @@ describe('custody-transfer QR frontend', () => {
       />,
     );
     uploadQrImage();
-    fireEvent.change(await screen.findByLabelText('Actual quantity received'), {
+    fireEvent.change(await screen.findByLabelText(/^Actual quantity received/), {
       target: { value: actual },
     });
     fireEvent.change(screen.getByLabelText(/Receipt notes/), {
@@ -450,10 +450,8 @@ describe('custody-transfer QR frontend', () => {
     );
     uploadQrImage();
     fireEvent.click(await screen.findByRole('button', { name: 'Reject or wrong product' }));
-    fireEvent.change(screen.getByLabelText('Rejection type'), {
-      target: { value: 'WRONG_PRODUCT' },
-    });
-    fireEvent.change(screen.getByLabelText('Reason'), {
+    fireEvent.click(screen.getByRole('radio', { name: 'Wrong product' }));
+    fireEvent.change(screen.getByLabelText(/^Reason/), {
       target: { value: 'Product does not match the manifest.' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Submit rejection through MetaMask' }));
@@ -502,7 +500,7 @@ describe('custody-transfer QR frontend', () => {
         'The MetaMask transaction was cancelled. The transfer remains awaiting receipt.',
       ),
     ).toBeTruthy();
-    expect(screen.getByText('Awaiting Receipt')).toBeTruthy();
+    expect(screen.getByText('Awaiting receipt')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Confirm reconciled receipt' })).toBeTruthy();
   });
 
@@ -541,7 +539,7 @@ describe('custody-transfer QR frontend', () => {
       'The MetaMask transaction was cancelled. The transfer remains awaiting receipt.',
     );
 
-    fireEvent.change(screen.getByLabelText('Damaged quantity'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText(/^Damaged quantity/), { target: { value: '2' } });
     fireEvent.change(screen.getByLabelText(/Receipt notes/), {
       target: { value: 'Corrected after reviewing the delivery.' },
     });
@@ -624,6 +622,6 @@ describe('custody-transfer QR frontend', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm reconciled receipt' }));
 
     expect(await screen.findByText(message)).toBeTruthy();
-    expect(screen.getByText('Awaiting Receipt')).toBeTruthy();
+    expect(screen.getByText('Awaiting receipt')).toBeTruthy();
   });
 });

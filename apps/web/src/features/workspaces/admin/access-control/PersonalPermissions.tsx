@@ -206,11 +206,7 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
         </p>
       )}
       {loading && permissions.length === 0 && (
-        <LoadingIndicator
-          page
-          layout="form"
-          label="Reading company permissions from the blockchain..."
-        />
+        <LoadingIndicator page layout="form" label="Loading company permissions…" />
       )}
       {account && !loading && !error && permissions.length === 0 && (
         <p className="admin-company-note">
@@ -372,7 +368,7 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
                 Cancel
               </Btn>
               <Btn disabled={busy} onClick={() => void save()}>
-                {busy ? 'Waiting for confirmation...' : 'Confirm permission'}
+                {busy ? 'Waiting for confirmation…' : 'Confirm permission'}
               </Btn>
             </div>
           </div>

@@ -14,7 +14,7 @@ import {
   selectCompanyBranding,
   useCompanyBrandingState,
 } from '../shared/company-branding.state';
-import { Alert, Btn, Card, Input, ListPageHeader } from '../shared/ui';
+import { Alert, Btn, Card, Input, ListPageHeader, LoadFailed } from '../shared/ui';
 import { LoadingIndicator } from '../../../components/ui/LoadingIndicator';
 import { readableError } from '../../../components/ui/feedback';
 
@@ -148,11 +148,13 @@ export function OrganisationProfilePage() {
         icon={<Building2 />}
       />
       {loading && <LoadingIndicator label="Loading organisation profile…" />}
-      {error && <Alert type="error" message={error} />}
-      {!loading && (!profile || refreshPending) && (
-        <Btn variant="outline" onClick={() => void load()}>
-          Retry loading
-        </Btn>
+      {!loading && (!profile || refreshPending) ? (
+        <LoadFailed
+          message={error || 'The organisation profile could not be loaded.'}
+          onRetry={() => void load()}
+        />
+      ) : (
+        error && <Alert type="error" message={error} />
       )}
       {profile && (
         <Card>

@@ -2,7 +2,7 @@ export { T } from './tokens';
 export { UI } from './tokens';
 export { MONO } from './tokens';
 export { Badge } from './Badge';
-export { Btn } from './Button';
+export { Btn, BtnLink } from './Button';
 export { Card } from './Card';
 export { FormField } from './FormFields';
 export { Input } from './FormFields';

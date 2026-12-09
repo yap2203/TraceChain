@@ -50,7 +50,7 @@ describe('application review list', () => {
     render(<Applications />);
     expect(screen.getByText('Applications unavailable: RPC unavailable')).toBeTruthy();
     expect(screen.queryByText('No applications found')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 });
 

@@ -3,6 +3,7 @@ import { authRequestScope } from '../auth/auth-request-scope';
 import { deduplicatedRead, invalidateReadCache } from '../workspaces/shared/read-cache';
 import { invalidateNavigationActions } from '../workspaces/action-counts';
 import { apiErrorMessage } from '../../components/ui/feedback';
+import { recordConfirmedBlock } from './min-block';
 import { timedFetch } from './transaction-timing';
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(
   /\/$/,
@@ -355,6 +356,7 @@ export async function sendPreparedTransaction(
           const receipt = await wait(...args);
           if (receipt?.status === 1) {
             progress.succeed(receipt.hash);
+            recordConfirmedBlock(receipt.blockNumber);
             invalidateNavigationActions(undefined, receipt.blockNumber);
           } else if (receipt?.status === 0)
             progress.fail('The mined transaction failed. Refresh the record before retrying.');

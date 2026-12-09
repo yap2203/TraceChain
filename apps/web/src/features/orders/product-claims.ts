@@ -1,4 +1,5 @@
 import type { BadgeVariant } from '../workspaces/shared/ui/Badge';
+import { credentialStatusBadge } from '../workspaces/shared/credential-status';
 
 export const CREDENTIAL_STATUS: Record<string, [string, BadgeVariant]> = {
   NOT_ISSUED: ['Not issued', 'pending'],
@@ -7,8 +8,9 @@ export const CREDENTIAL_STATUS: Record<string, [string, BadgeVariant]> = {
   REVOKED: ['Revoked', 'revoked'],
   SUSPENDED: ['Suspended', 'suspended'],
 };
+const unavailable = credentialStatusBadge('UNAVAILABLE');
 export const statusBadge = (status: string): [string, BadgeVariant] =>
-  CREDENTIAL_STATUS[status] ?? ['Status unavailable', 'default'];
+  CREDENTIAL_STATUS[status] ?? [unavailable.label, unavailable.variant];
 
 export const credentialChecks = (signed: string) =>
   [

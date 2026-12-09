@@ -1287,3 +1287,137 @@ describe('Track A1 credential validation on custody offers', () => {
     expect(listed.offers[0].status).toBe('DISPATCHED');
   });
 });
+
+describe('custody offer creation reads independent chain state concurrently', () => {
+  type Fixture = ReturnType<typeof fixture>;
+  const wrap = (
+    f: Fixture,
+    hook: (contract: string, method: string, args?: any[]) => Promise<unknown> | undefined,
+    delayMs = 0,
+  ) => {
+    const base = f.gateway.read;
+    let inFlight = 0,
+      peak = 0;
+    f.gateway.read = vi.fn(async (contract: string, method: string, args?: any[]) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      try {
+        if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return (await hook(contract, method, args)) ?? (await base(contract, method, args));
+      } finally {
+        inFlight--;
+      }
+    });
+    return () => peak;
+  };
+
+  it.each([1, 2] as const)('starts independent reads together for kind %i', async (kind) => {
+    const f = fixture();
+    f.actor(source, kind === 1 ? CompanyRole.SUPPLIER : CompanyRole.MANUFACTURER);
+    const peak = wrap(f, () => undefined, 5);
+    await f.offers.create('s', { ...input, kind });
+    expect(peak()).toBeGreaterThan(3);
+  });
+
+  const failures: Array<[string, string, (f: Fixture) => () => number, any?]> = [
+    [
+      'BATCH_NOT_FOUND',
+      'batch not owned',
+      (f) =>
+        wrap(f, (_c, m) => (m === 'getBatch' ? Promise.resolve({ supplier: foreign }) : undefined)),
+    ],
+    [
+      'SOURCE_UNAVAILABLE',
+      'source unavailable',
+      (f) =>
+        wrap(f, (_c, m) =>
+          m === 'getBatch'
+            ? Promise.resolve({ supplier: source, status: 0, expiresAt: 1 })
+            : undefined,
+        ),
+    ],
+    [
+      'INGREDIENT_CREDENTIAL_INVALID',
+      'credential invalid',
+      (f) => wrap(f, (_c, m) => (m === 'isCredentialValid' ? Promise.resolve(false) : undefined)),
+    ],
+    [
+      'WAREHOUSE_UNAVAILABLE',
+      'warehouse unavailable',
+      (f) => wrap(f, (_c, m) => (m === 'isAuthorized' ? Promise.resolve(false) : undefined)),
+    ],
+    [
+      'LOCATION_NOT_OWNED',
+      'location not owned',
+      (f) => wrap(f, (_c, m) => (m === 'locationOwner' ? Promise.resolve(foreign) : undefined)),
+    ],
+    ['INSUFFICIENT_STOCK', 'insufficient stock', () => () => 0, { quantity: '1000' }],
+  ];
+
+  it.each(failures)('keeps %s (%s) as the surfaced error', async (code, _name, arrange, extra) => {
+    const f = fixture();
+    arrange(f);
+    await expect(f.offers.create('s', { ...input, ...extra })).rejects.toMatchObject({ code });
+  });
+
+  it('does not fetch batch evidence for a batch the sender does not own', async () => {
+    const f = fixture();
+    const batchReady = vi.fn(async () => undefined);
+    (f.offers as any).dependencies.batchReady = batchReady;
+    wrap(f, (_c, m) => (m === 'getBatch' ? Promise.resolve({ supplier: foreign }) : undefined));
+    await expect(f.offers.create('s', input)).rejects.toMatchObject({ code: 'BATCH_NOT_FOUND' });
+    expect(batchReady).not.toHaveBeenCalled();
+  });
+
+  it('keeps OFFER_EXISTS first even when later reads reject', async () => {
+    const f = fixture();
+    await f.offers.create('s', input);
+    wrap(f, (_c, m) => (m === 'getBatch' ? Promise.reject(new Error('rpc down')) : undefined));
+    await expect(f.offers.create('s', input)).rejects.toMatchObject({ code: 'OFFER_EXISTS' });
+  });
+
+  it.each([
+    [
+      'getBatch ownership',
+      'BATCH_NOT_FOUND',
+      (m: string) => (m === 'getBatch' ? { supplier: foreign } : undefined),
+      ['locationOwner', 'warehouses', 'isAuthorized', 'isCredentialValid'],
+    ],
+    [
+      'credential validity',
+      'INGREDIENT_CREDENTIAL_INVALID',
+      (m: string) => (m === 'isCredentialValid' ? false : undefined),
+      ['locationOwner', 'warehouses', 'isAuthorized'],
+    ],
+    [
+      'warehouse authorization',
+      'WAREHOUSE_UNAVAILABLE',
+      (m: string) => (m === 'isAuthorized' ? false : undefined),
+      ['locationOwner', 'warehouses'],
+    ],
+  ])(
+    'an earlier %s failure wins over a later rejecting read',
+    async (_n, code, failing, rejecting) => {
+      const f = fixture();
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      wrap(f, (_c, m) => {
+        const value = failing(m);
+        if (value !== undefined) return Promise.resolve(value);
+        return rejecting.includes(m) ? Promise.reject(new Error(`rpc ${m}`)) : undefined;
+      });
+      await expect(f.offers.create('s', input)).rejects.toMatchObject({ code });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      process.off('unhandledRejection', unhandled);
+      expect(unhandled).not.toHaveBeenCalled();
+    },
+  );
+
+  it('surfaces a rejecting read when the original order would have reached it', async () => {
+    const f = fixture();
+    wrap(f, (_c, m) =>
+      m === 'locationOwner' ? Promise.reject(new Error('rpc locationOwner')) : undefined,
+    );
+    await expect(f.offers.create('s', input)).rejects.toThrow('rpc locationOwner');
+  });
+});

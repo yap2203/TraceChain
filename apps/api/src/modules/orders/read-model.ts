@@ -7,6 +7,7 @@ import {
   type EventIndexUpdate,
   type StoredLog,
 } from '../blockchain/contract-events.js';
+import { tipReadBlock } from '../blockchain/read-timing.js';
 import type { ChainRecord, OrdersGateway } from './orders.gateway.js';
 
 /**
@@ -261,6 +262,8 @@ export class ReadModelGateway implements OrdersGateway {
   private mode = new AsyncLocalStorage<Mode>();
   private inflight = new Map<string, Promise<unknown>>();
   private synced?: { at: number; promise?: Promise<void> };
+  /** After a failed catch-up, no new scan starts until `until`; the wait doubles per consecutive failure. */
+  private syncFailure?: { until: number; streak: number; error: unknown };
 
   constructor(private inner: OrdersGateway & { syncEvents(): Promise<void> }) {
     const current = `${inner.chainId}:${inner.address.toLowerCase()}`;
@@ -286,6 +289,10 @@ export class ReadModelGateway implements OrdersGateway {
   }
   actionIndexBlock() {
     return this.inner.actionIndexBlock?.();
+  }
+  /** Throttled and deduplicated catch-up, so repeated gate retries never pile up scans. */
+  syncEvents() {
+    return this.sync(true);
   }
   receiptEvent(contract: string, event: string, transactionHash: string) {
     return (
@@ -313,6 +320,7 @@ export class ReadModelGateway implements OrdersGateway {
    * without re-reading every unrelated record.
    */
   async display<T>(build: () => Promise<T>, refresh: boolean | 'sync' = false): Promise<T> {
+    if (tipReadBlock() !== undefined) return build();
     try {
       // A plain page read never waits on the 5 s event catch-up once an earlier one succeeded: the sync runs
       // behind it, and results the new events touch are dropped when it lands. Forced reads still wait.
@@ -328,16 +336,26 @@ export class ReadModelGateway implements OrdersGateway {
 
   private sync(refresh = false) {
     if (this.synced?.promise) return this.synced.promise;
+    // Repeated callers (gate retries from every tab) must not re-hit a provider that just failed.
+    if (this.syncFailure && Date.now() < this.syncFailure.until)
+      return Promise.reject(this.syncFailure.error);
     const minInterval = refresh ? FORCED_SYNC_MIN_INTERVAL_MS : SYNC_INTERVAL_MS;
     if (!this.synced || Date.now() - this.synced.at >= minInterval) {
       const promise = this.inner.syncEvents();
       this.synced = { at: Date.now(), promise };
       void promise.then(
         () => {
+          this.syncFailure = undefined;
           if (this.synced?.promise === promise)
             this.synced = { at: Date.now(), promise: undefined };
         },
-        () => {
+        (error: unknown) => {
+          const streak = (this.syncFailure?.streak ?? 0) + 1;
+          this.syncFailure = {
+            until: Date.now() + Math.min(30_000, 2_000 * 2 ** (streak - 1)),
+            streak,
+            error,
+          };
           if (this.synced?.promise === promise) this.synced = undefined;
         },
       );

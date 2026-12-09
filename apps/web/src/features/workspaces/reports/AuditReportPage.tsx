@@ -78,30 +78,21 @@ export default function AuditReport() {
     <div>
       <SectionTitle
         title="Activity log"
-        sub={
-          loading
-            ? 'Reading records from the configured TraceChain contracts...'
-            : `Current authorized-wallet snapshot generated ${generatedAt.toLocaleString()}`
-        }
+        sub={`Current authorized-wallet snapshot generated ${generatedAt.toLocaleString()}`}
         action={
           <div className="action-row">
-            <Btn
-              size="sm"
-              variant="outline"
-              disabled={loading || rows.length === 0}
-              onClick={exportCsv}
-            >
+            <Btn size="sm" variant="outline" disabled={rows.length === 0} onClick={exportCsv}>
               Export CSV
             </Btn>
             <Btn
               size="sm"
               variant="outline"
-              disabled={loading || rows.length === 0}
+              disabled={rows.length === 0}
               onClick={() => window.print()}
             >
               Print
             </Btn>
-            <Btn size="sm" variant="outline" disabled={loading} onClick={() => void reload()}>
+            <Btn size="sm" variant="outline" onClick={() => void reload()}>
               <RefreshCw size={14} /> Refresh chain data
             </Btn>
           </div>
@@ -121,7 +112,7 @@ export default function AuditReport() {
           <Alert type="error" message={`Blockchain audit data is unavailable: ${error}`} />
         </div>
       )}
-      {!loading && !error && rows.length === 0 ? (
+      {!error && rows.length === 0 ? (
         <Card>
           <EmptyState
             icon={<FileSearch size={44} />}
@@ -131,7 +122,7 @@ export default function AuditReport() {
         </Card>
       ) : (
         <div style={{ display: 'grid', gap: 16 }}>
-          <Summary data={data} loading={loading} />
+          <Summary data={data} />
           <StatusTabs
             label="Filter audit records by type"
             value={category}
@@ -245,7 +236,7 @@ export default function AuditReport() {
   );
 }
 
-function Summary({ data, loading }: { data: OperationalData; loading: boolean }) {
+function Summary({ data }: { data: OperationalData }) {
   const values = [
     ['Ingredient batches', data.ingredientBatches.length],
     ['Product batches', data.productBatches.length],
@@ -269,7 +260,7 @@ function Summary({ data, loading }: { data: OperationalData; loading: boolean })
           >
             <div style={{ color: T.text2, fontSize: 12 }}>{label}</div>
             <div style={{ color: T.navy, fontSize: 22, fontWeight: 700, marginTop: 3 }}>
-              {loading ? '...' : value}
+              {value}
             </div>
           </div>
         ))}

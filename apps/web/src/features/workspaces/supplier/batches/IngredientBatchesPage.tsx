@@ -5,6 +5,7 @@ import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { PaginationBar, usePagination } from '../../../../components/ui/PaginatedTable';
 import './ingredients.css';
+import { credentialStatusBadge } from '../../shared/credential-status';
 import { hasPresentationValue } from '../../shared/operational-format';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -449,7 +450,7 @@ export function IngredientBatches({
         <EmptyState
           icon={<Boxes size={44} />}
           title="No registered ingredients"
-          sub="Register your first on-chain ingredient batch to begin managing inventory."
+          sub="Register your first ingredient batch to start managing inventory."
           action={<Btn onClick={onNew}>Register ingredient batch</Btn>}
         />
       ) : !shown.length ? (
@@ -712,13 +713,7 @@ function IngredientIdentity({ item }: { item: InventoryItem }) {
 }
 
 function CredentialStatus({ active }: { active: boolean }) {
-  return (
-    <Badge
-      label={active ? 'Active' : 'Status unavailable'}
-      variant={active ? 'verified' : 'pending'}
-      size="xs"
-    />
-  );
+  return <Badge {...credentialStatusBadge(active ? 'ACTIVE' : 'UNAVAILABLE')} size="xs" />;
 }
 
 function IngredientDetailPage({

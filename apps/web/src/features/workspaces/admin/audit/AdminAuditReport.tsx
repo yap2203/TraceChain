@@ -16,6 +16,7 @@ import {
   EmptyState,
   Input,
   InventorySummaryCard,
+  LoadFailed,
   SectionTitle,
   StatusTabs,
   T,
@@ -111,11 +112,7 @@ export default function AdminAuditReport() {
     <div>
       <SectionTitle
         title="Audit reports"
-        sub={
-          loading
-            ? 'Reading authoritative registries...'
-            : `Snapshot generated ${new Date().toLocaleString()}`
-        }
+        sub={`Snapshot generated ${new Date().toLocaleString()}`}
         action={
           <div className="action-row">
             <Btn
@@ -159,14 +156,7 @@ export default function AdminAuditReport() {
         indexed. IDs, hashes, wallet subjects, lifecycle states, and timestamps come from the
         configured contracts; company labels come from persisted issuance metadata.
       </div>
-      {error && (
-        <div style={{ color: T.red, marginBottom: 12 }}>
-          {error}{' '}
-          <Btn size="xs" variant="outline" onClick={() => void load()}>
-            Retry
-          </Btn>
-        </div>
-      )}
+      {error && <LoadFailed message={error} onRetry={() => void load()} />}
       <div className="admin-audit-summary" aria-label="Registry audit summary">
         <InventorySummaryCard
           icon={<FileClock size={20} />}

@@ -5,7 +5,19 @@ import { ListPageHeader, ListToolbar, ListResultCount } from '../../shared/ui/Li
 import { ReadModelStatus } from '../../../orders/ReadModelStatus';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { ClipboardList } from 'lucide-react';
-import { Alert, Badge, Btn, Card, EmptyState, StatusTabs, Table, TD, TR } from '../../shared/ui';
+import { credentialStatusBadge } from '../../shared/credential-status';
+import {
+  Alert,
+  Badge,
+  Btn,
+  Card,
+  EmptyState,
+  LoadFailed,
+  StatusTabs,
+  Table,
+  TD,
+  TR,
+} from '../../shared/ui';
 import { AppDetail } from './ApplicationDetail';
 import type { ApplicationStatus, ChainApplication } from './types';
 import { useChainApplications } from './useChainApplications';
@@ -68,7 +80,7 @@ export function Applications() {
         icon={<ClipboardList size={30} />}
         status={<ReadModelStatus refreshing={loading} failed={!!error} />}
         refreshDisabled={loading}
-        refreshLabel={error ? 'Retry' : 'Refresh applications'}
+        refreshLabel="Refresh applications"
         onRefresh={() => void reload()}
       />
       <ListToolbar
@@ -106,7 +118,7 @@ export function Applications() {
         />
       )}
       {error && (
-        <Alert type="error" announce={false} message={`Applications unavailable: ${error}`} />
+        <LoadFailed message={`Applications unavailable: ${error}`} onRetry={() => void reload()} />
       )}
       {loading && !applications.length ? (
         <LoadingIndicator page layout="table" label="Loading applications…" />
@@ -154,16 +166,7 @@ export function Applications() {
                         <TD>{application.requestedRole}</TD>
                         <TD muted>{new Date(application.submittedAt * 1000).toLocaleString()}</TD>
                         <TD>
-                          <Badge
-                            label={application.status}
-                            variant={
-                              application.status === 'approved'
-                                ? 'verified'
-                                : application.status === 'rejected'
-                                  ? 'rejected'
-                                  : 'pending'
-                            }
-                          />
+                          <Badge {...credentialStatusBadge(application.status)} />
                         </TD>
                         <TD>
                           <Btn variant="outline" size="sm" onClick={() => setSelected(application)}>

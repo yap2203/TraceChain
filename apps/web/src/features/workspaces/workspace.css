@@ -488,12 +488,10 @@
     @apply text-[12px] mt-[4px];
     color: var(--c-text2);
   }
-  .workspace-section-title h2,
-  .orders-page-header h2 {
+  .workspace-section-title h2 {
     @apply text-[22px] font-bold leading-snug tracking-[-0.02em];
   }
-  .workspace-section-title p,
-  .orders-page-header p {
+  .workspace-section-title p {
     @apply text-[13px] leading-relaxed;
     color: var(--c-text2);
     max-width: 76ch;
@@ -595,8 +593,7 @@
     .workspace-task-toolbar > button:last-child {
       @apply ml-0;
     }
-    .workspace-section-title h2,
-    .orders-page-header h2 {
+    .workspace-section-title h2 {
       @apply text-[20px];
     }
   }
@@ -1028,38 +1025,6 @@
     display: grid;
     gap: 12px;
     width: 100%;
-  }
-  .orders-page-header {
-    @apply flex items-start justify-between gap-[16px] flex-wrap;
-  }
-  .orders-page-header > div {
-    @apply grid gap-[4px] max-w-[850px];
-  }
-  .orders-page-header h2,
-  .orders-page-header p {
-    @apply m-0;
-  }
-  .orders-page-header h2 {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: var(--text-title);
-  }
-  .orders-page-header h2 > svg {
-    flex-shrink: 0;
-    color: var(--c-teal);
-  }
-  .orders-page-header > .orders-page-header__actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-    max-width: 100%;
-    margin-left: auto;
-  }
-  .orders-page-header p {
-    @apply text-[13px] leading-[1.5];
-    color: var(--c-text2);
   }
   .catalogue-heading,
   .requests-overview__heading {
@@ -6216,7 +6181,7 @@
 .workspace-page {
   row-gap: var(--workspace-control-gap);
 }
-.workspace-page > :is(.workspace-section-title, .orders-page-header) {
+.workspace-page > .workspace-section-title {
   margin-block: 0 calc(var(--workspace-heading-body-gap) - var(--workspace-control-gap));
   align-items: flex-start;
 }

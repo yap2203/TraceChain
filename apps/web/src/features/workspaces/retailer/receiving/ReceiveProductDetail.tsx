@@ -39,12 +39,12 @@ export function ReceiveProduct({
   }, [shipmentId]);
   const transfer = data.transfers.find((entry) => entry.transferId === shipmentId);
   if (error) return <Alert type="error" message={error} />;
-  if (loading) return <LoadingIndicator page layout="detail" label="Reading CustodyTransfer…" />;
+  if (loading) return <LoadingIndicator page layout="detail" label="Loading transfer…" />;
   if (!transfer)
     return (
       <EmptyState
         icon={<span />}
-        title="Transfer not found on chain"
+        title="Transfer not found"
         sub="This transfer is not addressed to the authenticated wallet."
       />
     );
@@ -61,7 +61,7 @@ export function ReceiveProduct({
           <Box size={31} />
         </span>
         <div>
-          <h2>Product Receipt</h2>
+          <h2>Shipment receipt</h2>
           <p>Review the transfer and continue to verified receipt confirmation.</p>
         </div>
       </header>
@@ -99,7 +99,7 @@ export function ReceiveProduct({
 
       <Card>
         <div className="workspace-arrival-summary__heading">
-          <h3>Transfer Summary</h3>
+          <h3>Transfer summary</h3>
           <Badge
             label={transferStatuses[transfer.status] ?? 'Unknown'}
             variant={shipmentStatusVariant(transferStatuses[transfer.status] ?? 'Unknown')}
@@ -122,10 +122,10 @@ export function ReceiveProduct({
 
       <div className="workspace-arrival-detail__columns">
         <section className="workspace-arrival-panel">
-          <h3>Delivery Information</h3>
+          <h3>Delivery information</h3>
           <dl className="workspace-arrival-delivery-list">
             {[
-              ['Sender', transfer.senderName ?? 'Verified Distributor'],
+              ['Sender', transfer.senderName ?? 'Distributor'],
               ['Recipient', transfer.recipientName ?? 'Receiving company'],
               ['Usable received', transfer.usable],
               ['Damaged', transfer.damaged],

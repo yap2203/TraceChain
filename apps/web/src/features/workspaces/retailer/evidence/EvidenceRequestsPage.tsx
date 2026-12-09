@@ -47,7 +47,7 @@ import { Alert, Badge, Btn, EmptyState, Input } from '../../shared/ui';
 import { chainDate, shortChainId } from '../../shared/operational-format';
 import { textError } from '../../../validation/form-validation';
 
-// Switching Evidence Exchange filters remounts this list; showing the last loaded records while
+// Switching Evidence exchange filters remounts this list; showing the last loaded records while
 // it refreshes avoids a blank reload. Keyed by wallet session so nothing crosses accounts.
 let lastLoaded:
   | {

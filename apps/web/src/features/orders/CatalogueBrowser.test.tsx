@@ -490,7 +490,7 @@ describe('CatalogueBrowser list/grid view and clickable cards', () => {
         items: [
           {
             credentialKind: 'PRODUCT_BATCH',
-            label: 'Product Batch VC',
+            label: 'Product batch credential',
             holderWallet: '0x3000000000000000000000000000000000000003',
             holderRole: 'MANUFACTURER',
             attached: true,
@@ -519,7 +519,7 @@ describe('CatalogueBrowser list/grid view and clickable cards', () => {
     );
 
     fireEvent.click(container.querySelector('.ingredient-card.is-clickable')!);
-    expect(screen.getAllByText('Product Batch VC').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Product batch credential').length).toBeGreaterThan(0);
     expect(await screen.findByRole('button', { name: /Request details/i })).toBeTruthy();
   });
 });

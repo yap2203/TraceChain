@@ -1,6 +1,7 @@
 import { Clock3, PackageCheck, Route, WalletCards } from 'lucide-react';
 
-import { TechnicalDetails } from '../workspaces/shared/ui';
+import { shipmentStatusVariant } from '../workspaces/shared/shipment-status';
+import { Badge, TechnicalDetails } from '../workspaces/shared/ui';
 import { OptionalCompanyVcSection } from '../orders/OptionalCompanyVcSection';
 import type { ResolvedCustodyTransfer } from './custody-transfer.types';
 import './custody-transfer.css';
@@ -14,14 +15,15 @@ function formatTimestamp(timestamp: number) {
 
 export function ResolvedTransferCard({ transfer }: { transfer: ResolvedCustodyTransfer }) {
   const received = transfer.status === 2;
+  const label = statusLabel(transfer.status);
   const fields = [
     { icon: PackageCheck, label: 'Product', value: transfer.productName },
     { icon: PackageCheck, label: 'Batch reference', value: transfer.productReference },
-    { icon: WalletCards, label: 'Sender', value: transfer.senderName ?? 'Verified sender' },
+    { icon: WalletCards, label: 'Sender', value: transfer.senderName ?? 'Sender' },
     {
       icon: WalletCards,
       label: 'Recipient',
-      value: transfer.recipientName ?? 'Verified recipient',
+      value: transfer.recipientName ?? 'Recipient',
     },
     { icon: Route, label: 'Expected quantity', value: transfer.quantity },
     { icon: Clock3, label: 'Dispatch time', value: formatTimestamp(transfer.dispatchedAt) },
@@ -46,9 +48,10 @@ export function ResolvedTransferCard({ transfer }: { transfer: ResolvedCustodyTr
           <span>API verified</span>
           <h3 id="resolved-transfer-title">{heading(transfer.status)}</h3>
         </div>
-        <strong className={received ? 'resolved-transfer-status-received' : undefined}>
-          {statusLabel(transfer.status)}
-        </strong>
+        <Badge
+          label={label}
+          variant={label === 'Unknown' ? 'default' : shipmentStatusVariant(label)}
+        />
       </div>
       {received && (
         <div className="resolved-transfer-totals">
@@ -98,22 +101,21 @@ function formatDateTime(value: string) {
 
 function statusLabel(status: number) {
   return (
-    ['Unknown', 'Awaiting Receipt', 'Received', 'Rejected', 'Cancelled', 'Discrepancy Reported'][
-      status
-    ] ?? 'Unknown'
+    ['Unknown', 'Awaiting receipt', 'Received', 'Rejected', 'Cancelled', 'Discrepancy'][status] ??
+    'Unknown'
   );
 }
 
 function heading(status: number) {
-  if (status === 2) return 'Custody transfer received';
-  if (status === 3) return 'Custody transfer rejected';
-  if (status === 4) return 'Custody transfer cancelled';
+  if (status === 2) return 'Shipment received';
+  if (status === 3) return 'Shipment rejected';
+  if (status === 4) return 'Shipment cancelled';
   if (status === 5) return 'Receipt discrepancy reported';
-  return 'Custody transfer found';
+  return 'Shipment found';
 }
 
 function statusDescription(status: number) {
-  if (status === 2) return 'The recipient confirmed this custody transfer on-chain.';
+  if (status === 2) return 'The recipient confirmed this shipment on-chain.';
   if (status === 3) return 'The intended recipient rejected this shipment on-chain.';
   if (status === 4) return 'This transfer was cancelled and is no longer open for receipt.';
   if (status === 5)

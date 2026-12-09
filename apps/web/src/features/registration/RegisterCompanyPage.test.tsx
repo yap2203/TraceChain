@@ -184,6 +184,7 @@ describe('company registration logo', () => {
     expect(
       (screen.getByRole('button', { name: 'Submit application' }) as HTMLButtonElement).disabled,
     ).toBe(true);
+    expect(screen.getByText('Confirm the declaration above to submit.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Preview Company-registration-proof.pdf' }));
     expect(screen.getByRole('dialog', { name: 'Document preview' })).toBeTruthy();
     expect(screen.getByTitle('Selected PDF document').getAttribute('sandbox')).toBe('');

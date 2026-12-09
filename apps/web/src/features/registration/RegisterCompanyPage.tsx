@@ -30,6 +30,7 @@ import { notify, readableError } from '../../components/ui/feedback';
 
 import { Brand } from '../../components/brand/Brand';
 import { Button, Card, Input, Modal, Select, StatusBadge } from '../../components/ui';
+import { Alert } from '../workspaces/shared/ui';
 import { chainConfig, targetChainId } from '../../config/chain';
 import {
   checkCompanyRegistrationEligibility,
@@ -482,7 +483,7 @@ export function RegisterCompanyPage() {
       const logoPayload = logo ? await imageFilePayload(logo) : undefined;
       let manifest = preparedManifest.current;
       if (!manifest) {
-        setSubmissionStage('Preparing encrypted application content...');
+        setSubmissionStage('Preparing encrypted application content…');
         const configuration = await getApplicationManifestConfiguration();
         if (BigInt(configuration.chainId) !== targetChainId)
           throw new Error('The application storage service targets a different chain.');
@@ -524,11 +525,11 @@ export function RegisterCompanyPage() {
           requestedRole: roleValues[data.requestedRole],
           submissionTime,
         };
-        setSubmissionStage('Confirm application content in MetaMask...');
+        setSubmissionStage('Confirm application content in MetaMask…');
         const contentAuthorizationSignature = await signer.signMessage(
           companyApplicationContentAuthorizationMessage(contentAuthorization),
         );
-        setSubmissionStage('Encrypting and uploading application content...');
+        setSubmissionStage('Encrypting and uploading application content…');
         progress = beginWorkflowProgress([], 0, 'Uploading your application');
         manifest = await prepareApplicationManifest({
           applicationId,
@@ -572,11 +573,11 @@ export function RegisterCompanyPage() {
       });
       if (BigInt(prepared.chainId) !== targetChainId)
         throw new Error('The API transaction targets a different chain.');
-      setSubmissionStage('Submit the application transaction in MetaMask...');
+      setSubmissionStage('Submit the application transaction in MetaMask…');
       const pending = await sendPreparedTransaction(signer, prepared);
       broadcastTransaction = { applicationId, hash: pending.hash };
       setTransaction({ ...broadcastTransaction, status: 'pending' });
-      setSubmissionStage('Waiting for blockchain confirmation...');
+      setSubmissionStage('Waiting for blockchain confirmation…');
       const receipt = await pending.wait();
       if (!receipt || receipt.status !== 1)
         throw new Error('The application transaction was not confirmed successfully.');
@@ -705,9 +706,9 @@ export function RegisterCompanyPage() {
                               onChange={(e) => update('useAsFirstLocation', e.target.checked)}
                             />
                             <span>
-                              Use this address for pickups and deliveries. It will be filled in
-                              when you add your first location. You can add or change locations
-                              later in Profile.
+                              Use this address for pickups and deliveries. It will be filled in when
+                              you add your first location. You can add or change locations later in
+                              Profile.
                             </span>
                           </label>
                           <div className="registration-logo-field">
@@ -1066,25 +1067,27 @@ export function RegisterCompanyPage() {
               </section>
             )}
             {transaction && (
-              <p aria-live="polite" className="registration-success">
-                <strong>
-                  {transaction.status === 'confirmed'
-                    ? `Application submitted on ${chainConfig.name}.`
-                    : 'Application transaction submitted; confirmation is still being checked.'}
-                </strong>
-                <span>Transaction: {transaction.hash}</span>
-                <span>Application ID: {transaction.applicationId}</span>
-              </p>
+              <div className="workspace-ui registration-alert" role="status">
+                <Alert
+                  type="success"
+                  announce={false}
+                  message={`${
+                    transaction.status === 'confirmed'
+                      ? `Application submitted on ${chainConfig.name}.`
+                      : 'Application transaction submitted; confirmation is still being checked.'
+                  } Transaction: ${transaction.hash}. Application ID: ${transaction.applicationId}.`}
+                />
+              </div>
             )}
             {error && (
-              <p aria-live="polite" className="registration-error">
-                {error}
-              </p>
+              <div className="workspace-ui registration-alert">
+                <Alert type="error" announce={false} message={error} />
+              </div>
             )}
             {submitting && submissionStage && (
-              <p aria-live="polite" className="registration-status">
-                {submissionStage}
-              </p>
+              <div className="workspace-ui registration-alert" role="status">
+                <Alert type="info" announce={false} message={submissionStage} />
+              </div>
             )}
             <footer className="registration-actions">
               {step > 0 && !transaction && (
@@ -1110,15 +1113,20 @@ export function RegisterCompanyPage() {
                   Continue
                 </Button>
               ) : (
-                <Button
-                  key="submit-registration"
-                  data-registration-submit="true"
-                  disabled={!data.declaration || Boolean(transaction)}
-                  loading={submitting}
-                  type="submit"
-                >
-                  {transaction ? 'Application submitted' : 'Submit application'}
-                </Button>
+                <>
+                  {!data.declaration && !transaction && (
+                    <p className="registration-hint">Confirm the declaration above to submit.</p>
+                  )}
+                  <Button
+                    key="submit-registration"
+                    data-registration-submit="true"
+                    disabled={!data.declaration || Boolean(transaction)}
+                    loading={submitting}
+                    type="submit"
+                  >
+                    {transaction ? 'Application submitted' : 'Submit application'}
+                  </Button>
+                </>
               )}
             </footer>
           </Card>

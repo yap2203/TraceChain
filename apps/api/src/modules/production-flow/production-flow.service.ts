@@ -2438,7 +2438,9 @@ export class ProductionFlowService {
     // Availability is a pre-transaction rule. Once the product exists, the linked ingredients
     // are verified from the product record above because exact consumption legitimately leaves
     // the location balance at zero.
-    for (const link of input.ingredientLinks) {
+    // Links are independent reads: check them with bounded concurrency, but report the error of the
+    // first failing link in input order, as the sequential loop did.
+    const checkLink = async (link: (typeof input.ingredientLinks)[number]) => {
       const batch = await this.requireActiveIngredient(link.batchId);
       const received = await this.dependencies.gateway.getReceivedAvailable?.(
         link.batchId,
@@ -2483,7 +2485,16 @@ export class ProductionFlowService {
           409,
         );
       }
-    }
+    };
+    const linkOutcomes = await mapBounded(input.ingredientLinks, 4, async (link) => {
+      try {
+        await checkLink(link);
+        return undefined;
+      } catch (error) {
+        return { error };
+      }
+    });
+    for (const outcome of linkOutcomes) if (outcome) throw outcome.error;
     if (this.batchRuntime) {
       const reference = await this.batchRuntime.prepareProductDraft(session.address, {
         batchId,

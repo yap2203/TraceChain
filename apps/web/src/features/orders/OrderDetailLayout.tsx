@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { Clock3, Truck } from 'lucide-react';
+import { Clock3, RefreshCw, Truck } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { Badge, Btn, TechnicalDetails } from '../workspaces/shared/ui';
@@ -143,7 +143,13 @@ export function OrderDetailLayout({
           <BackNavigation onClick={onBack}>{backLabel}</BackNavigation>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2>{wording.kind === 'product' ? 'Product order' : 'Ingredient order'}</h2>
-            <Btn variant="outline" disabled={busy} onClick={onRefresh}>
+            <Btn
+              variant="outline"
+              size="sm"
+              icon={<RefreshCw size={16} />}
+              disabled={busy}
+              onClick={onRefresh}
+            >
               Refresh
             </Btn>
           </div>

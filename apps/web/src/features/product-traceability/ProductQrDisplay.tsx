@@ -2,6 +2,7 @@ import { requirePhoneQrOrigin } from '../auth/qr-navigation';
 import { reportError } from '../../components/ui/feedback';
 import { Check, Clipboard, Download, Printer, QrCode } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { Btn } from '../workspaces/shared/ui';
 import { getProductQrConfiguration } from './product-traceability.api';
 
 import {
@@ -102,21 +103,24 @@ export function ProductQrDisplay({
         <a href={model.payload} target="_blank" rel="noopener noreferrer">
           Open link
         </a>
-        <button type="button" onClick={() => downloadPng(model, batchReference, !!encodedPayload)}>
-          <Download size={15} /> Download PNG
-        </button>
-        <button
-          type="button"
+        <Btn
+          icon={<Download size={15} />}
+          onClick={() => downloadPng(model, batchReference, !!encodedPayload)}
+        >
+          Download PNG
+        </Btn>
+        <Btn
+          variant="outline"
+          icon={copied ? <Check size={15} /> : <Clipboard size={15} />}
           onClick={() => {
             void navigator.clipboard.writeText(model.payload).then(() => setCopied(true));
           }}
         >
-          {copied ? <Check size={15} /> : <Clipboard size={15} />}
           {copied ? 'Copied' : 'Copy link'}
-        </button>
-        <button type="button" onClick={() => window.print()}>
-          <Printer size={15} /> Print label
-        </button>
+        </Btn>
+        <Btn variant="outline" icon={<Printer size={15} />} onClick={() => window.print()}>
+          Print label
+        </Btn>
       </div>
       <small>
         {encodedPayload

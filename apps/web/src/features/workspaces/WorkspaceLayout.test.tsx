@@ -177,10 +177,10 @@ describe('workspace navigation and guidance', () => {
     ['manufacturer', 'transfers', 'Custody'],
     ['distributor', 'product-shipments', 'Deliveries'],
     ['distributor', 'product-inventory', 'Warehouse stock'],
-    ['supplier', 'sent-requests', 'Evidence Exchange'],
-    ['manufacturer', 'sent-requests', 'Evidence Exchange'],
-    ['distributor', 'sent-requests', 'Evidence Exchange'],
-    ['retailer', 'sent-requests', 'Evidence Exchange'],
+    ['supplier', 'sent-requests', 'Evidence exchange'],
+    ['manufacturer', 'sent-requests', 'Evidence exchange'],
+    ['distributor', 'sent-requests', 'Evidence exchange'],
+    ['retailer', 'sent-requests', 'Evidence exchange'],
   ] as const)(
     'expands %s %s on direct load using shared section destinations',
     (role, page, label) => {
@@ -334,7 +334,7 @@ describe('workspace navigation and guidance', () => {
   it('uses role-specific sidebar destinations instead of a page guidance panel', () => {
     show('orders');
     expect(screen.queryByText('How to use this page')).toBeNull();
-    expect(screen.getByRole('button', { name: /^Expand Evidence Exchange/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Expand Evidence exchange/ })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Sent requests' })).toBeNull();
   });
   it('closes mobile navigation with Escape and restores focus and scroll', () => {

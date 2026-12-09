@@ -5,7 +5,7 @@ import {
   workspaceNavigationPage,
 } from './workspace-navigation';
 
-it('defines Evidence Exchange directions once for all stakeholder sidebar and page switches', () => {
+it('defines Evidence exchange directions once for all stakeholder sidebar and page switches', () => {
   for (const role of ['supplier', 'manufacturer', 'distributor', 'retailer'] as const) {
     expect(workspaceSection(role, 'requests')?.pages).toEqual([
       ['requests', 'Received requests'],
@@ -67,7 +67,7 @@ it('replaces Manufacturer Browse navigation and keeps old evidence links usable'
   const labels = workspaceNavigationGroups('manufacturer').flatMap((group) =>
     group.items.map(([, label]) => label),
   );
-  expect(labels).toEqual(expect.arrayContaining(['My products', 'Orders', 'Evidence Exchange']));
+  expect(labels).toEqual(expect.arrayContaining(['My products', 'Orders', 'Evidence exchange']));
   for (const retired of ['Incoming product orders', 'Sent requests', 'Browse & requests'])
     expect(labels).not.toContain(retired);
   expect(workspacePage('manufacturer', 'ingredient-evidence')).toBe('sent-requests');
