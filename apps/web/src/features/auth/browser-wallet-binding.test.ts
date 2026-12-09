@@ -16,7 +16,9 @@ it('lets one browser use only the first wallet address in production', () => {
   expect(browserWalletConflict(second, true)).toMatch(/already used/);
 });
 
-it('does not restrict development or test use', () => {
+it('does not restrict by default or in development/test use', () => {
+  bindBrowserWallet(first);
+  expect(browserWalletConflict(second)).toBeUndefined();
   bindBrowserWallet(first, false);
   expect(browserWalletConflict(second, false)).toBeUndefined();
   expect(window.localStorage.getItem('tracechain.browserWallet')).toBeNull();

@@ -18,10 +18,20 @@ vi.mock('ethers', async (importOriginal) => {
       send() {
         return Promise.resolve([wallet]);
       }
+      getNetwork() {
+        return Promise.resolve({ chainId: 31337n });
+      }
+      getSigner() {
+        return Promise.resolve({
+          getAddress: async () => wallet,
+          signMessage: async () => '0xsig',
+        });
+      }
     },
   };
 });
 
+import * as blockchainApi from '../blockchain/blockchain.api';
 import { RegisterCompanyPage } from './RegisterCompanyPage';
 
 describe('company registration logo', () => {
@@ -315,6 +325,128 @@ describe('company registration logo', () => {
       expect(screen.getByRole('heading', { name: 'Supporting documents' })).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  async function renderReadyToSubmit() {
+    Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({ eligible: true, previousApplicationId: `0x${'00'.repeat(32)}` }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const configSpy = vi
+      .spyOn(blockchainApi, 'getApplicationManifestConfiguration')
+      .mockResolvedValue({
+        chainId: 31337,
+        declarationVersion: 'tracechain-company-registration-v1',
+        registryAddress: wallet,
+      });
+    const manifestSpy = vi.spyOn(blockchainApi, 'prepareApplicationManifest').mockResolvedValue({
+      applicationId: `0x${'11'.repeat(32)}`,
+      applicantWallet: wallet,
+      bindingMessage: 'bind',
+      companyName: 'Cocoa Works',
+      companyRegistrationNumber: 'REG-1',
+      encryptedProfileCid: 'bafy-test',
+      previousApplicationId: `0x${'00'.repeat(32)}`,
+      profileHash: `0x${'22'.repeat(32)}`,
+      requestedRole: 1,
+    });
+    const prepareSpy = vi.spyOn(blockchainApi, 'prepareCompanyApplication').mockResolvedValue({
+      chainId: 31337,
+      to: wallet,
+      data: '0x1234',
+      value: '0x0',
+    });
+
+    render(
+      <MemoryRouter>
+        <RegisterCompanyPage />
+      </MemoryRouter>,
+    );
+    goToWalletStep();
+    fireEvent.click(screen.getByRole('button', { name: 'Connect MetaMask' }));
+    await screen.findByText(wallet);
+    continueRegistration();
+    for (const label of [
+      /Company registration proof/,
+      /Business licence \/ role proof/,
+      /Representative authorisation/,
+    ]) {
+      fireEvent.change(screen.getByLabelText(label), {
+        target: { files: [new File(['valid'], 'doc.pdf', { type: 'application/pdf' })] },
+      });
+    }
+    continueRegistration();
+    await screen.findByText('Review your application');
+    fireEvent.click(screen.getByRole('checkbox', { name: /I confirm/i }));
+
+    return () => {
+      configSpy.mockRestore();
+      manifestSpy.mockRestore();
+      prepareSpy.mockRestore();
+      vi.unstubAllGlobals();
+    };
+  }
+
+  it('clears the pending lock and shows a revert error when the registration transaction reverts', async () => {
+    const restore = await renderReadyToSubmit();
+    const sendSpy = vi.spyOn(blockchainApi, 'sendPreparedTransaction').mockResolvedValue({
+      hash: `0x${'aa'.repeat(32)}`,
+      wait: async () => ({ status: 0, hash: `0x${'aa'.repeat(32)}` }),
+    } as never);
+    const submitForm = () => {
+      const button = screen.getByRole('button', { name: 'Submit application' });
+      const form = button.closest('form')!;
+      const submitEvent = new Event('submit', { bubbles: true, cancelable: true });
+      Object.defineProperty(submitEvent, 'submitter', { value: button });
+      fireEvent(form, submitEvent);
+    };
+
+    try {
+      submitForm();
+      await screen.findByText(/reverted on-chain/i);
+      expect(screen.queryByText(/could not confirm the registry readback/i)).toBeNull();
+      expect(
+        (screen.getByRole('button', { name: 'Submit application' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false);
+    } finally {
+      sendSpy.mockRestore();
+      restore();
+    }
+  });
+
+  it('preserves the pending lock and warns not to resubmit when wait fails with a network error', async () => {
+    const restore = await renderReadyToSubmit();
+    const sendSpy = vi.spyOn(blockchainApi, 'sendPreparedTransaction').mockResolvedValue({
+      hash: `0x${'aa'.repeat(32)}`,
+      wait: async () => {
+        throw new Error('network timeout');
+      },
+    } as never);
+    const submitForm = () => {
+      const button = screen.getByRole('button', { name: 'Submit application' });
+      const form = button.closest('form')!;
+      const submitEvent = new Event('submit', { bubbles: true, cancelable: true });
+      Object.defineProperty(submitEvent, 'submitter', { value: button });
+      fireEvent(form, submitEvent);
+    };
+    try {
+      submitForm();
+      await screen.findByText(/could not confirm the registry readback\. Do not submit it again/i);
+      expect(
+        (screen.getByRole('button', { name: 'Application submitted' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+    } finally {
+      sendSpy.mockRestore();
+      restore();
     }
   });
 });

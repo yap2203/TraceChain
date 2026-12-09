@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
+  attachCompanyCredential: vi.fn(),
   getOrders: vi.fn(),
   getUnavailableIngredientClaims: vi.fn().mockResolvedValue([]),
   getConfirmedOrder: vi.fn(),
@@ -43,8 +44,9 @@ const holderProof = vi.hoisted(() => ({
 vi.mock('../production-flow/wallet-presentation', () => ({
   createWalletPresentation: holderProof.selective,
 }));
+import * as authApi from '../auth/auth.api';
 import { OrdersPage } from './OrdersPage';
-import { resetRequestTrackingForTests, trackRequest } from './request-reconciliation';
+import { pendingRequestFor, resetRequestTrackingForTests, trackRequest } from './request-reconciliation';
 const actor = '0x1000000000000000000000000000000000000001';
 const state = {
   actor,
@@ -1374,4 +1376,98 @@ it('gives a Retailer product order one credential section, delivery facts and a 
   expect(screen.getByRole('button', { name: /View shipment & receipt/ })).toBeTruthy();
   expect(screen.getByText('Awaiting receipt')).toBeTruthy();
   await waitFor(() => expect(screen.getAllByText('Company credentials')).toHaveLength(1));
+});
+
+it('preserves confirmed order tracking and navigates to orders when optional Company Role VC attachment fails', async () => {
+  Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
+  const identitySpy = vi.spyOn(authApi, 'getMyCompanyIdentity').mockResolvedValue({
+    identity: {
+      registryCredentialId: '0x' + 'aa'.repeat(32),
+      credentialId: '0x' + 'aa'.repeat(32),
+      lifecycleStatus: 'ACTIVE',
+      companyName: 'Buyer Co',
+      role: 'MANUFACTURER',
+    },
+  } as Awaited<ReturnType<typeof authApi.getMyCompanyIdentity>>);
+  api.getOrders.mockResolvedValue({
+    ...state,
+    catalogue: [
+      {
+        itemId: 'item',
+        name: 'Tracked ingredient',
+        seller: 'supplier',
+        sellerName: 'Supplier Company',
+        kind: 1,
+        unit: 'kg',
+        active: true,
+        batches: ['batch'],
+        batchDetails: [{ status: 1, expiresAt: '2000000000', supplierAvailable: '50' }],
+        custodyPositions: [
+          {
+            positionId: 'position',
+            batchId: 'batch',
+            available: '20',
+            orderable: true,
+            warehouseName: 'Warehouse A',
+          },
+        ],
+      },
+    ],
+  });
+  api.prepareOrder.mockResolvedValue({
+    resultId: '0x' + 'bb'.repeat(32),
+    transaction: { chainId: 31337, to: actor, data: '0x1234', value: '0x0' },
+  });
+  transaction.submit.mockResolvedValueOnce({
+    status: 1,
+    hash: '0x' + 'cc'.repeat(64),
+    blockNumber: 42,
+  });
+  api.attachCompanyCredential.mockRejectedValueOnce(
+    Object.assign(new Error('The wallet request was cancelled.'), { code: 'REJECTED' }),
+  );
+  const notices: Array<{ message: string; type: string }> = [];
+  const onNotice = (event: Event) => {
+    notices.push((event as CustomEvent<{ message: string; type: string }>).detail);
+  };
+  window.addEventListener('tracechain:notice', onNotice);
+  try {
+    render(
+      <MemoryRouter>
+        <OrdersPage role="manufacturer" />
+      </MemoryRouter>,
+    );
+    await screen.findByText('Tracked ingredient');
+    fireEvent.click(screen.getByRole('button', { name: 'Request quantity' }));
+    const vcSwitch = await screen.findByRole('switch', { name: 'Attach company credential' });
+    fireEvent.click(vcSwitch);
+    fireEvent.change(screen.getByLabelText(/Requested quantity/), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText(/Response deadline/), {
+      target: { value: '2030-01-01T00:00' },
+    });
+    fireEvent.change(screen.getByLabelText(/Your receiving location/), {
+      target: { value: 'factory' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit request' }));
+
+    await waitFor(() => expect(api.attachCompanyCredential).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Submit request' })).toBeNull());
+    const tracked = pendingRequestFor({
+      wallet: actor,
+      chainId: 31337,
+      contractAddress: actor,
+    });
+    expect(tracked).toMatchObject({
+      requestId: '0x' + 'bb'.repeat(32),
+      stage: 'confirmed',
+    });
+    expect(
+      notices.some((entry) =>
+        /Order confirmed, but your Company Role VC was not attached/i.test(entry.message),
+      ),
+    ).toBe(true);
+  } finally {
+    window.removeEventListener('tracechain:notice', onNotice);
+    identitySpy.mockRestore();
+  }
 });

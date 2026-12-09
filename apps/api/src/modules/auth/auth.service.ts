@@ -253,6 +253,8 @@ export class AuthService {
       session,
       options.includeCompanyIdentity ?? true,
     );
+    // Do not resurrect a session deleted by concurrent logout while authorization was in flight.
+    if (!(await this.sessionRepository.find(sessionId, this.clock()))) return { authenticated: false };
     await this.sessionRepository.save(refreshed);
     return this.toAuthenticatedSession(refreshed);
   }
@@ -274,6 +276,9 @@ export class AuthService {
       session,
       options.includeCompanyIdentity ?? true,
     );
+    if (!(await this.sessionRepository.find(sessionId, this.clock()))) {
+      throw new AuthError('AUTHENTICATION_REQUIRED', 'Wallet authentication is required.', 401);
+    }
     await this.sessionRepository.save(refreshed);
     return refreshed;
   }
@@ -284,6 +289,9 @@ export class AuthService {
   ): Promise<AuthenticatedSession> {
     const session = await this.requireSession(sessionId);
     const updatedSession: SessionRecord = { ...session, credentialVerification: summary };
+    if (!(await this.sessionRepository.find(sessionId, this.clock()))) {
+      throw new AuthError('AUTHENTICATION_REQUIRED', 'Wallet authentication is required.', 401);
+    }
     await this.sessionRepository.save(updatedSession);
     return this.toAuthenticatedSession(updatedSession);
   }

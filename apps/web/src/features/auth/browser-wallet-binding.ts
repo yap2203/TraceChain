@@ -1,7 +1,10 @@
 const STORAGE_KEY = 'tracechain.browserWallet';
 
-// `vite build` (real deployment) is "production"; `vite` and tests are not, so local testing may switch accounts.
-const enforced = () => import.meta.env.MODE === 'production';
+// Opt-in only: browser-wallet locking requires `VITE_ENFORCE_BROWSER_WALLET=true` in production
+// builds so demo/test environments can switch MetaMask accounts freely by default.
+const enforced = () =>
+  import.meta.env.MODE === 'production' &&
+  import.meta.env.VITE_ENFORCE_BROWSER_WALLET === 'true';
 
 const stored = () => {
   try {

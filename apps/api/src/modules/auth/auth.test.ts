@@ -443,4 +443,56 @@ describe('SIWE authentication', () => {
       role: CompanyRole.MANUFACTURER,
     });
   });
+
+  it('does not resurrect a session deleted by concurrent logout while authorization refresh is in flight', async () => {
+    let resolvePending: ((value: { checkedAt: Date; status: 'AUTHORIZED'; role: CompanyRole }) => void) | undefined;
+    let calls = 0;
+    const authService = new AuthService({
+      authorizationResolver: {
+        resolve: () => {
+          calls += 1;
+          if (calls === 1) {
+            return Promise.resolve({
+              checkedAt: new Date(now),
+              role: CompanyRole.SUPPLIER,
+              status: 'AUTHORIZED' as const,
+            });
+          }
+          return new Promise((resolve) => {
+            resolvePending = resolve;
+          });
+        },
+      },
+      clock: () => new Date(now),
+      configuration: {
+        chainId: CHAIN_ID,
+        domain: DOMAIN,
+        nonceTtlMs: NONCE_TTL_MS,
+        sessionTtlMs: 8 * 60 * 60 * 1_000,
+        uri: URI,
+      },
+      nonceRepository: new InMemoryNonceRepository(),
+      sessionRepository: new InMemorySessionRepository(),
+    });
+    app = createApp({ authService });
+    const agent = request.agent(app);
+    await authenticate(agent, Wallet.createRandom());
+
+    const inFlightSession = agent.get('/api/auth/session').then((response) => response);
+    while (!resolvePending) await new Promise((resolve) => setTimeout(resolve, 5));
+
+    await agent.post('/api/auth/logout').expect(204);
+    resolvePending({
+      checkedAt: new Date(now),
+      role: CompanyRole.SUPPLIER,
+      status: 'AUTHORIZED',
+    });
+
+    const staleResponse = await inFlightSession;
+    expect(staleResponse.status).toBe(200);
+    expect(staleResponse.body).toEqual({ authenticated: false });
+
+    const followUp = await agent.get('/api/auth/session').expect(200);
+    expect(followUp.body).toEqual({ authenticated: false });
+  });
 });

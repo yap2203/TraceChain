@@ -5,7 +5,9 @@ import type { CompanyRole } from '@tracechain/shared';
 import { BrowserProvider, getAddress, isAddress } from 'ethers';
 
 import { chainConfig, targetChainId } from '../../config/network';
+import { resetAuthRequestScope } from './auth-request-scope';
 import { bindBrowserWallet, browserWalletConflict } from './browser-wallet-binding';
+import { clearOperationalDataCache } from '../blockchain/useOperationalData';
 import {
   deleteAuthSession,
   getAuthSession,
@@ -172,22 +174,44 @@ export function useWalletAuthentication(
   }, []);
 
   const clearSession = useCallback(
-    async (message = 'Wallet session ended') => {
+    async (
+      message = 'Wallet session ended',
+      options: { throwOnDeleteFailure?: boolean } = {},
+    ) => {
       const attempt = ++connectionAttempt.current;
+      const previousAddress = authenticatedAddress.current;
       connectionInFlight.current = true;
       authenticatedAddress.current = undefined;
       pendingConnection.current = undefined;
-      setWalletProvider(undefined);
-      setCredentialState({ message: '', phase: 'idle', reasons: [] });
-      setState({ ...emptyAuthorization, message, phase: 'idle' });
+      resetAuthRequestScope();
+      clearOperationalDataCache();
 
-      await Promise.allSettled([deleteAuthSession(), walletConnection.disconnect()]);
+      const [deleteResult] = await Promise.allSettled([
+        deleteAuthSession(),
+        walletConnection.disconnect(),
+      ]);
+      if (options.throwOnDeleteFailure && deleteResult.status === 'rejected') {
+        if (attempt === connectionAttempt.current) {
+          authenticatedAddress.current = previousAddress;
+          connectionInFlight.current = false;
+        }
+        throw deleteResult.reason;
+      }
+
       if (attempt === connectionAttempt.current) {
+        setWalletProvider(undefined);
+        setCredentialState({ message: '', phase: 'idle', reasons: [] });
+        setState({ ...emptyAuthorization, message, phase: 'idle' });
         connectionInFlight.current = false;
         signatureBlocked.current = false;
       }
     },
     [walletConnection],
+  );
+
+  const logout = useCallback(
+    (message?: string) => clearSession(message, { throwOnDeleteFailure: true }),
+    [clearSession],
   );
 
   useEffect(() => {
@@ -217,6 +241,7 @@ export function useWalletAuthentication(
 
   useEffect(() => {
     if (!walletProvider?.on) return;
+    let active = true;
 
     const handleAccountsChanged = (...args: unknown[]) => {
       const accounts = Array.isArray(args[0]) ? (args[0] as string[]) : [];
@@ -232,7 +257,10 @@ export function useWalletAuthentication(
     };
 
     const handleChainChanged = (...args: unknown[]) => {
-      const chainId = typeof args[0] === 'string' ? chainIdOf(args[0]) : null;
+      const chainId =
+        typeof args[0] === 'string' || typeof args[0] === 'number'
+          ? chainIdOf(String(args[0]))
+          : null;
       if (chainId !== targetChainId && authenticatedAddress.current) {
         void clearSession(
           `Wallet network changed. Return to ${chainConfig.name} and sign in again.`,
@@ -240,8 +268,30 @@ export function useWalletAuthentication(
       }
     };
     const handleDisconnect = () => {
-      if (authenticatedAddress.current)
-        void clearSession('Wallet disconnected. Sign in again to continue.');
+      const activeAddress = authenticatedAddress.current;
+      if (!activeAddress) return;
+
+      // EIP-1193 `disconnect` can fire on transient RPC/extension hiccups while the wallet stays connected.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const accountsCheck = walletProvider
+        .request({ method: 'eth_accounts' })
+        .then((result) => (Array.isArray(result) ? (result as string[]) : []))
+        .catch(() => [] as string[]);
+      const timeoutCheck = new Promise<string[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), 1_500);
+      });
+
+      void Promise.race([accountsCheck, timeoutCheck])
+        .finally(() => {
+          if (timer !== undefined) clearTimeout(timer);
+        })
+        .then((accounts) => {
+          if (!active || authenticatedAddress.current !== activeAddress) return;
+          const nextAddress =
+            accounts[0] && isAddress(accounts[0]) ? getAddress(accounts[0]) : null;
+          if (nextAddress && nextAddress.toLowerCase() === activeAddress.toLowerCase()) return;
+          void clearSession('Wallet disconnected. Sign in again to continue.');
+        });
     };
 
     walletProvider.on('accountsChanged', handleAccountsChanged);
@@ -249,6 +299,7 @@ export function useWalletAuthentication(
     walletProvider.on('disconnect', handleDisconnect);
 
     return () => {
+      active = false;
       walletProvider.removeListener?.('accountsChanged', handleAccountsChanged);
       walletProvider.removeListener?.('chainChanged', handleChainChanged);
       walletProvider.removeListener?.('disconnect', handleDisconnect);
@@ -511,7 +562,7 @@ export function useWalletAuthentication(
     connect,
     connectMobile: () => connect('mobile'),
     credentialState,
-    logout: clearSession,
+    logout,
     presentCredential,
     refreshSession,
     state,

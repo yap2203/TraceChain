@@ -122,9 +122,21 @@ export function AppDetail({
       if (BigInt(prepared.chainId) !== targetChainId)
         throw new Error('The API transaction targets a different chain.');
       const transaction = await sendPreparedTransaction(signer, prepared);
-      await transaction.wait();
+      const receipt = await transaction.wait();
+      if (!receipt || receipt.status !== 1)
+        throw new Error(
+          'The rejection transaction reverted on-chain. Refresh and check the application status before retrying.',
+        );
       setRejecting(false);
-      await onChanged();
+      notify('Application rejection confirmed.', 'success');
+      try {
+        await onChanged();
+      } catch (refreshError) {
+        reportError(
+          refreshError,
+          'Application rejection confirmed on-chain, but the list could not be refreshed. Refresh to verify.',
+        );
+      }
     } catch (cause) {
       setError(reportError(cause, 'Transaction failed.'));
     } finally {
@@ -441,6 +453,7 @@ export function AppDetail({
             placeholder="Reason is hashed before it is written on-chain."
             rows={3}
           />
+          {error && <Alert type="error" announce={false} message={error} />}
           <div style={{ marginTop: 14 }} className="action-row">
             <Btn onClick={() => setRejecting(false)} variant="outline">
               Cancel
