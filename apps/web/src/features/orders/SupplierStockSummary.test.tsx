@@ -26,10 +26,7 @@ it('maps the short labels to the existing stock quantities without presenting es
   ])
     expect(screen.getByText(label).parentElement?.querySelector('dd')?.textContent).toBe(amount);
   expect(screen.queryByText('Current on-chain stock')).toBeNull();
-  const help = screen.getByText('How stock is estimated').closest('details');
-  expect(help?.open).toBe(false);
-  expect(help?.textContent).toContain('not guaranteed');
-  expect(help?.textContent).toContain('do not reserve stock');
+  expect(screen.queryByText('How stock is estimated')).toBeNull();
   expect(document.querySelector('.supplier-stock__note')).toBeNull();
 });
 

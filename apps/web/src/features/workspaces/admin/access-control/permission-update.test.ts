@@ -72,7 +72,7 @@ it('retains a confirmed outcome after readback timeout and resumes only reads', 
   read.mockResolvedValue(0);
   const operation: PermissionUpdate = {};
   const pending = updatePermission(options(operation));
-  const failure = expect(pending).rejects.toThrow('Transaction confirmed');
+  const failure = expect(pending).rejects.toThrow('confirmed on the blockchain');
   await vi.advanceTimersByTimeAsync(65000);
   await failure;
   read.mockResolvedValue(2);

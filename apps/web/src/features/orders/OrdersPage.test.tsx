@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
   getOrders: vi.fn(),
+  getUnavailableIngredientClaims: vi.fn().mockResolvedValue([]),
   getConfirmedOrder: vi.fn(),
   invalidateOrderCaches: vi.fn(),
   prepareOrder: vi.fn(),
@@ -57,8 +58,8 @@ const state = {
 };
 describe('browse and request-only UI', () => {
   it.each([
-    ['sent', 'Orders', 'Track requests to Suppliers.'],
-    ['received', 'Orders', 'Review requests from Retailers.'],
+    ['sent', 'Ingredient requests to Suppliers', 'Track requests to Suppliers.'],
+    ['received', 'Product requests from Retailers', 'Review requests from Retailers.'],
   ] as const)(
     'keeps the %s content header stable through loading with a short contextual title',
     async (fixedDirection, title, subtitle) => {
@@ -97,7 +98,7 @@ describe('browse and request-only UI', () => {
         <OrdersPage role="manufacturer" mode="manage" fixedDirection="received" />
       </MemoryRouter>,
     );
-    const heading = screen.getByRole('heading', { name: 'Orders' });
+    const heading = screen.getByRole('heading', { name: 'Product requests from Retailers' });
     expect(
       heading.closest('header')?.querySelector('.shipment-list-heading__icon svg'),
     ).toBeTruthy();
@@ -112,6 +113,7 @@ describe('browse and request-only UI', () => {
           buyer: 'retailer',
           buyerName: 'Retailer A',
           kind: 2,
+          credentialStatus: 1,
           requested: '2',
           status: 1,
           decision: { status: 0 },
@@ -195,8 +197,12 @@ describe('browse and request-only UI', () => {
     await screen.findByText(/Page 2 of 5/);
     expect(api.getOrders.mock.calls.at(-1)![1]).toMatchObject({ page: 2, direction: 'received' });
     fireEvent.click(screen.getByRole('button', { name: 'View details' }));
-    await screen.findByText('Private note: Authorized private detail');
-    expect(api.getOrders.mock.calls.at(-1)).toEqual(['order-detail', { orderId: 'summary-order' }]);
+    await waitFor(() =>
+      expect(api.getOrders.mock.calls.at(-1)).toEqual([
+        'order-detail',
+        { orderId: 'summary-order' },
+      ]),
+    );
   });
   beforeEach(() => {
     batch.supported.mockReset();
@@ -411,9 +417,8 @@ describe('browse and request-only UI', () => {
     expect(container.querySelectorAll('.catalogue-dialog-alert')).toHaveLength(0);
     expect(screen.getByText(/does not independently prove physical quality/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Request evidence or information' }));
-    expect(container.querySelectorAll('.catalogue-dialog-alert')).toHaveLength(1);
-    expect(container.querySelector('.catalogue-request-form')).toBeTruthy();
-    expect(screen.getByLabelText('Ingredient expiry date disclosure')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Send request' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Ingredient expiry date' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Request quantity' })).toBeTruthy();
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });
@@ -567,6 +572,7 @@ describe('browse and request-only UI', () => {
             name: 'Product to request',
             seller: 'manufacturer',
             kind: 2,
+            credentialStatus: 1,
             unit: 'each',
             active: true,
             batches: ['batch'],
@@ -759,7 +765,7 @@ describe('browse and request-only UI', () => {
     expect(await screen.findByRole('button', { name: 'Request company evidence' })).toBeTruthy();
     expect(screen.queryByLabelText('Dispatch quantity')).toBeNull();
     expect(screen.queryByLabelText('Allocation quantity')).toBeNull();
-    expect(screen.getByText(/This request does not reserve stock/)).toBeTruthy();
+    expect(screen.queryByText(/This request does not reserve stock/)).toBeNull();
     expect(api.prepareOrder).not.toHaveBeenCalled();
   });
   it('searches, filters and clears a mixed responsive catalogue without commerce controls', async () => {
@@ -967,6 +973,7 @@ describe('browse and request-only UI', () => {
           name: 'Own finished product',
           seller: actor,
           kind: 2,
+          credentialStatus: 1,
           batches: ['finished'],
         },
       ],
@@ -976,8 +983,8 @@ describe('browse and request-only UI', () => {
         <OrdersPage role="manufacturer" mode="browse" initialBatchId="batch" />
       </MemoryRouter>,
     );
-    await screen.findByRole('button', { name: 'Request evidence or information' });
-    expect(screen.getByRole('button', { name: 'Request quantity' })).toBeTruthy();
+    await screen.findByRole('button', { name: 'Request quantity' });
+    expect(screen.queryByRole('button', { name: 'Request evidence or information' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Browse items' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'My requests' })).toBeNull();
     expect(screen.queryByText('Own finished product')).toBeNull();
@@ -1020,8 +1027,6 @@ describe('browse and request-only UI', () => {
     expect(screen.getByRole('region', { name: 'Next action' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'View shipment & receipt' })).toBeTruthy();
     expect(screen.getByText('COCOA-2026-012')).toBeTruthy();
-    expect(screen.getByText('More order information').closest('details')?.open).toBe(false);
-    fireEvent.click(screen.getByText('More order information'));
     expect(screen.getByRole('button', { name: 'Respond to evidence request' })).toBeTruthy();
     expect(screen.getByText('Technical details').closest('details')?.open).toBe(false);
     expect(container.querySelector('.manufacturer-order-detail__columns')).toBeNull();
@@ -1106,14 +1111,11 @@ describe('browse and request-only UI', () => {
     expect(screen.getByRole('button', { name: 'Reject' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Request company evidence' })).toBeTruthy();
     expect(api.prepareOrder).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-    expect(screen.getByRole('dialog', { name: 'Approve request' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Approve' }).hasAttribute('disabled')).toBe(true);
-    expect(screen.getByRole('button', { name: 'Reject' }).hasAttribute('disabled')).toBe(true);
-    expect(screen.getByRole('button', { name: 'Confirm approval' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    expect(screen.getByRole('dialog', { name: 'Reject request' })).toBeTruthy();
     expect(api.prepareOrder).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(screen.queryByRole('dialog', { name: 'Approve request' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Reject request' })).toBeNull();
     expect(api.prepareOrder).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Approve' }).hasAttribute('disabled')).toBe(false);
   });
@@ -1147,6 +1149,7 @@ describe('browse and request-only UI', () => {
             itemId: 'item',
             name: 'Custody product',
             kind: 2,
+            credentialStatus: 1,
             unit: 'each',
             batches: ['batch'],
             storageLocations: [],
@@ -1174,9 +1177,12 @@ describe('browse and request-only UI', () => {
       );
       fireEvent.click(await screen.findByRole('button', { name: choice }));
       expect(api.prepareLogistics).not.toHaveBeenCalled();
-      const reason = screen.getByLabelText(/Decision reason/);
-      fireEvent.change(reason, { target: { value: 'Checked' } });
-      fireEvent.click(screen.getByRole('button', { name: confirm }));
+      if (choice === 'Reject') {
+        fireEvent.change(screen.getByLabelText(/Decision reason/), {
+          target: { value: 'Checked' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: confirm }));
+      }
       await waitFor(() => expect(api.prepareLogistics).toHaveBeenCalledTimes(releases));
       await waitFor(() => expect(api.getOrders.mock.calls.length).toBeGreaterThan(1));
       expect(api.prepareLogistics).toHaveBeenCalledTimes(releases);
@@ -1229,7 +1235,6 @@ describe('browse and request-only UI', () => {
         </MemoryRouter>,
       );
       fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
       await waitFor(() => expect(api.getOrders.mock.calls.length).toBeGreaterThan(1));
       expect(api.prepareOrder.mock.calls[0][0]).not.toHaveProperty('withRelease');
       expect(batch.send).toHaveBeenCalledTimes(batches);
@@ -1245,6 +1250,7 @@ describe('browse and request-only UI', () => {
           itemId: 'item',
           name: 'Confirmed product',
           kind: 2,
+          credentialStatus: 1,
           unit: 'each',
           batches: ['batch'],
           storageLocations: [],
@@ -1271,7 +1277,6 @@ describe('browse and request-only UI', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
     await waitFor(() => expect(api.getOrders.mock.calls.length).toBeGreaterThan(1));
     expect(screen.queryByRole('button', { name: 'Arrange delivery' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Release delivery to Distributor' })).toBeNull();
@@ -1326,6 +1331,7 @@ it('gives a Retailer product order one credential section, delivery facts and a 
         itemId: 'item',
         name: 'Shop product',
         kind: 2,
+        credentialStatus: 1,
         unit: 'each',
         batches: ['batch'],
         storageLocations: [],

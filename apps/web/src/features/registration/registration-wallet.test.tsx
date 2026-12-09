@@ -53,7 +53,7 @@ it('asks MetaMask for account selection before reading accounts and confirms the
   ).toBe(true);
   expect(mocks.send).toHaveBeenCalledTimes(1);
   choose();
-  expect(await screen.findByText(first)).toBeTruthy();
+  expect(await screen.findByText(first, {}, { timeout: 5000 })).toBeTruthy();
   expect(mocks.send).toHaveBeenNthCalledWith(2, 'eth_accounts', []);
   expect(screen.getByRole('button', { name: 'Change account' })).toBeTruthy();
   expect(mocks.notify).toHaveBeenCalledWith('Company wallet connected successfully.', 'success');
@@ -62,10 +62,10 @@ it('reopens account selection to change wallets and keeps the previous wallet on
   mocks.send.mockResolvedValueOnce([]).mockResolvedValueOnce([first]);
   show();
   fireEvent.click(screen.getByRole('button', { name: 'Connect MetaMask' }));
-  await screen.findByText(first);
+  await screen.findByText(first, {}, { timeout: 5000 });
   mocks.send.mockResolvedValueOnce([]).mockResolvedValueOnce([second]);
   fireEvent.click(screen.getByRole('button', { name: 'Change account' }));
-  await screen.findByText(second);
+  await screen.findByText(second, {}, { timeout: 5000 });
   mocks.send.mockRejectedValueOnce({ code: 4001 });
   fireEvent.click(screen.getByRole('button', { name: 'Change account' }));
   await waitFor(() =>

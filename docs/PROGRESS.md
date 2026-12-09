@@ -3282,3 +3282,58 @@ contain pending uploads or workflow operations remain fail-closed. Verification 
 workspace typecheck passed; blockchain 174, ingredient-batch 42, production-flow 35,
 custody-transfer 42, SSI API 14, JSON-cache 5, and frontend 976 tests passed. Live chain/IPFS
 recovery and shared-directory multi-process safety remain unverified.
+## 2026-12-08 - System-wide read performance (offline-verified)
+
+- Custody-offer list/detail and the VP list now read through the display read model (`?refresh=1` forces live);
+  VP display verification is memoized for 30 s and cleared by confirmed chain events (`custody-credential-vp.ts`).
+  `verify()`, `respond()` and the duplicate-pending check in `createRequest` always verify fresh.
+- Four caller-independent views joined the Multicall allow-list; pinned page reads share one `eth_blockNumber`.
+- Custody-offer actions reconcile one offer instead of the whole list.
+- Not done: live before/after (needs redeploy with `RPC_TRANSPORT_LOG=1`), pagination, targeted invalidation,
+  audit of other pages. Details: `docs/performance/`.
+
+## 2026-12-08 - Custody-offer list paging (sender view)
+- `GET /api/orders/custody-offers` accepts `tab=current|history` with `page`/`pageSize`, returns the page, total
+  and both tab counts, and hydrates only that page; the Supplier/Manufacturer page uses it unless a search is typed.
+  The Distributor view still loads the full list (merged with on-chain handovers). See `docs/performance/`.
+
+## 2026-12-08 - Post-action reads (all pages)
+- New `refresh=sync` read mode: after a confirmed write, list reads catch the event index up and re-read only invalidated
+  records instead of rebuilding the page live. Reconcile loops and the first read after a write use it; manual Refresh stays live.
+  Custody-handoff reconcile polls one offer per attempt. See `docs/performance/implementation-log.md` section 15.
+
+## 2026-12-08: Removed unused pages
+
+- Removed the in-workspace **Traceability** page for every stakeholder (web route/menu entry, `TraceabilityWorkspace`, `GET /api/orders/traceability`, `business-traceability.ts`). The public product traceability / QR lookup is unchanged. Retailer "Received products" → View now opens the existing history detail.
+- Removed the **Request product fields** button and form (`?new=product`) from Evidence Exchange. Existing product-field requests stay readable and can still be answered; the create endpoint on the API is unchanged.
+
+## 2026-12-08: Calmer "confirmed, still updating" messages and registration address
+
+- After a confirmed transaction whose list has not caught up (location, order request, shipment/handoff, permissions), the app now says the action is confirmed and records are still updating, instead of an error-style "do not register/submit again" text. The profile location case uses the shared `TransactionSyncBanner` with a "Check for updates" button.
+- Company registration: the existing Business address now has a checked-by-default option "Use this address for pickups and deliveries". It sends the signed business address as the manifest's initial location (name "Head office"), which Profile pre-fills when adding the first location. Locations can still be added or changed in Profile.
+
+## Navigation, custody inventory and product evidence fixes
+- The Retailer "Received products" page and its Overview card were removed.
+- Sidebar entries, tabs and in-page headings now share one name through `workspacePageTitle` (Shipments, Orders, Stock at distributors, Send to custody, Applications, Audit reports, Activity log, My products).
+- Custody inventory (Supplier and Distributor) was empty because the API response did not include `actor`, which the page uses to keep only the company's own positions. It is now returned.
+- Evidence Exchange (Manufacturer and Retailer) has a "Product evidence" filter next to Company identity and Ingredient evidence.
+- Retailer product detail lists the product's ingredients in a paginated table with a per-ingredient "Request evidence" action; the "Ingredient links" claim was removed from the product credential request dialog. Browse now reads each product's ingredient links (with supplier names).
+- Distributor product delivery review: "Next action" uses the shared card style, and attachments below are status-only until dispatch, where the Company Role VC toggle lives.
+- Not verified in the browser.
+
+- Evidence Exchange filters (All / Company / Ingredient / Product) now share one search and status filter and cache their last records per wallet session, so switching no longer reloads. Retailers create ingredient evidence requests only from Browse products → product details (per-ingredient "Request evidence"); the inline "New evidence request" composer was removed from Ingredient evidence.
+- Ingredient evidence request (Browse products → product → ingredient) now uses the same "Request details" dialog design (`ClaimToggleGrid`) and only offers fields the Supplier's ingredient credential contains (`GET /credential-vp/available-ingredient-claims`, same role gate as a VP request; fails open to the Supplier's own response limits).
+
+## Performance pass 2 (2026-12-09)
+
+Measured first (live, Sepolia ~450 ms per RPC transport): most warm GETs cost 1.7-3.3 s because a non-allow-listed route paid a live three-round authorization on every call, custody offers / information requests / credential VP lists were rebuilt (~10 transports) on every call, and `display()` blocked on the event sync every 5 s.
+- Live authorization is now one read round for a known wallet: the credential status and record are read alongside the stakeholder using the credential last seen for that wallet, and used only when the stakeholder still points at it. Revocation, expiry, role and permission changes are still read live every time (offline tests cover revocation and a rotated credential).
+- Production-flow `getAccess` starts the credential-status read with the stakeholder read when the (write-once) credential id is already known.
+- 15 s positive authorization cache extended to pure display reads: `orders/action-counts`, `orders/credential-vp` (list), `blockchain/operations`, production-flow list GETs and `ingredient-batches` list. Evidence, material, document and write routes stay fully live.
+- `OrdersService.snapshotList`: custody offers (list and detail), information requests, credential VP list, company profile and own branding use the shared stale-while-revalidate snapshots (fresh 5 s, max 2 min, keyed by chain, contract, wallet, role and query). Any non-GET orders request clears them when it finishes, events touching the wallet clear them, and `refresh=1|sync` forces a rebuild. The web adds `refresh=sync` to these reads for 10 minutes after the session's own write.
+- `ReadModelGateway.display()` no longer waits for the 5 s event catch-up on a plain page read once one has succeeded; forced reads still wait.
+- Web: parallel `/api/auth/session` callers share one in-flight request.
+- Post-action latency floor is the chain confirmation depth (2 blocks), not the API.
+- The unscoped orders state (`GET /api/orders` without a scope or order detail; used by Shipments, Receive shipment and Orders) now also uses the page snapshot. Live probe before this step: 5-15 s on every call (23 RPC transports); the scoped pages were already 3-5 ms warm.
+- Live probe after the first batch (Manufacturer, Sepolia), cold -> warm: custody offers 883 -> 16 ms, information requests 13 -> 5 ms, credential-VP 1903 -> 3 ms, profile 948 -> 3 ms, action counts 5 ms (cache hit) / 1272 ms (live check), operations ~950 ms (3 transports, still live), company-role/me ~2 s (live decrypt), scoped `catalogue` 1634 -> 5 ms, `browse` 6262 -> 3 ms, `shipment-workspace` 3016 ms cold.
+- Order detail (`GET /api/orders?scope=order-detail&orderId=`) was not snapshotted and ignored `refresh`, so every open and every post-write poll rebuilt it live (10 s, 39 RPC transports observed). Every orders page state, including a single order, now uses the snapshot keyed by wallet, role, scope and order id, and the route honours `refresh=1|sync`.

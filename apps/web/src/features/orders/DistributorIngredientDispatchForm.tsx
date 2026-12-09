@@ -7,7 +7,6 @@ import {
   MapPin,
   PackageCheck,
   RefreshCw,
-  ShieldCheck,
   Truck,
   Warehouse,
 } from 'lucide-react';
@@ -42,7 +41,6 @@ export function DistributorIngredientDispatchForm({
   onExpectedAtChange,
   confirmed,
   onConfirmedChange,
-  evidenceHref,
   busy,
   valid,
   onBack,
@@ -69,7 +67,6 @@ export function DistributorIngredientDispatchForm({
   onExpectedAtChange: (value: string) => void;
   confirmed: boolean;
   onConfirmedChange: (value: boolean) => void;
-  evidenceHref: string;
   busy: boolean;
   valid: boolean;
   onBack: () => void;
@@ -258,9 +255,6 @@ export function DistributorIngredientDispatchForm({
           </ol>
 
           <div className="distributor-dispatch__actions">
-            <a className="workspace-custody-detail__evidence-link" href={evidenceHref}>
-              <ShieldCheck size={17} aria-hidden="true" /> Manage Supplier credential request
-            </a>
             {missingLocation && (
               <Btn variant="outline" onClick={onManageLocations}>
                 Set up a missing location
@@ -329,10 +323,6 @@ export function DistributorIngredientDispatchForm({
               vehicle.
             </span>
           </label>
-          <Alert
-            type="warning"
-            message="MetaMask confirmation is required. TraceChain prepares the transaction but never signs on your behalf."
-          />
           <div className="action-row">
             <Btn icon={<Truck size={17} />} disabled={busy || !valid} onClick={onSubmit}>
               {busy ? 'Recording dispatch…' : 'Confirm dispatch with MetaMask'}

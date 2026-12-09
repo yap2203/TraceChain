@@ -5,13 +5,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Boxes, Layers, MapPin, RefreshCw, Search, Warehouse } from 'lucide-react';
 import { ListPageHeader, ListToolbar, ListToolbarLoading } from '../workspaces/shared/ui/ListPage';
 import { StatusTabs } from '../workspaces/shared/ui';
+import { workspacePageTitle } from '../workspaces/workspace-navigation';
 import { useSearchParams } from 'react-router-dom';
 
 import { reportError } from '../../components/ui/feedback';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { getOrders, type OrderRecord, type OrdersState } from './orders.api';
 import { ReadModelStatus } from './ReadModelStatus';
-import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import { formatOperationalQuantity } from '../workspaces/shared/operational-format';
 import {
   Alert,
@@ -556,11 +556,7 @@ function CustodyInventoryDetail({
           value={formatOperationalQuantity(entry.quantity, entry.unit)}
         />
         <InventoryFact
-          label={
-            entry.kind === 'product'
-              ? 'Reserved / in transit (outside available stock)'
-              : 'Reserved quantity'
-          }
+          label="Reserved quantity"
           value={
             entry.reserved === undefined
               ? 'Unavailable'
@@ -578,40 +574,28 @@ function CustodyInventoryDetail({
           {entry.locations.map((location: OrderRecord) => (
             <p key={location.location}>
               <span>
-                {data.locations.find((candidate) => same(candidate.location, location.location))
-                  ?.label ?? short(location.location)}
+                {location.warehouseName ??
+                  data.locations.find((candidate) => same(candidate.location, location.location))
+                    ?.label ??
+                  short(location.location)}
               </span>
               <strong>{formatOperationalQuantity(location.available, entry.unit)}</strong>
             </p>
           ))}
         </section>
       )}
-      <section className="custody-inventory-detail__shipments">
-        <h4>Related shipments</h4>
-        {related.length ? (
-          related.map((shipment) => (
+      {!!related.length && (
+        <section className="custody-inventory-detail__shipments">
+          <h4>Related shipments</h4>
+          {related.map((shipment) => (
             <p key={shipment.shipmentId}>
               {shipment.senderName ?? short(shipment.sender)} →{' '}
               {shipment.recipientName ?? short(shipment.recipient)} ·{' '}
               {formatOperationalQuantity(shipment.quantity, shipment.unit)} · Received{' '}
               {formatOperationalQuantity(shipment.received ?? '0', shipment.unit)}
             </p>
-          ))
-        ) : (
-          <p>No related shipments are available.</p>
-        )}
-      </section>
-      {entry.positionId && (
-        <CredentialPanelWithModal
-          key={`attach-custody-${entry.positionId}`}
-          resourceType="CUSTODY_POSITION"
-          resourceId={entry.positionId}
-          batchId={entry.batchId}
-          actor={data.actor}
-          actorRole={role.toUpperCase()}
-          panel={entry.credentialPanel}
-          fallbackCredentials={entry.companyCredentials}
-        />
+          ))}
+        </section>
       )}
       <TechnicalDetails
         fields={[
@@ -668,9 +652,13 @@ function title(entry: InventoryRow, item: OrderRecord) {
 
 function locationName(data: OrdersState, entry: InventoryRow) {
   return (
-    entry.warehouseName ??
-    data.locations.find((location) => same(location.location, entry.location))?.label ??
-    'Product location ledger'
+    (entry.warehouseName ??
+      data.locations.find((location) => same(location.location, entry.location))?.label ??
+      (entry.locations ?? [])
+        .map((location: OrderRecord) => location.warehouseName)
+        .filter(Boolean)
+        .join(', ')) ||
+    'Not recorded'
   );
 }
 
@@ -788,26 +776,30 @@ function formatDate(value: unknown) {
 }
 
 function inventoryCopy(role: InventoryRole, kind: InventoryKind) {
+  const title = workspacePageTitle(
+    role,
+    role === 'distributor' && kind === 'product' ? 'product-inventory' : 'inventory',
+  );
   if (role === 'distributor')
     return kind === 'ingredient'
       ? {
-          title: 'Ingredient stock',
+          title,
           subtitle: 'Stock physically held at your warehouses.',
           resultNote: 'Physical custody balances for your Distributor company.',
         }
       : {
-          title: 'Product stock',
+          title,
           subtitle: 'Stock physically held at your warehouses.',
           resultNote: 'Physical custody balances for your Distributor company.',
         };
   if (role === 'manufacturer')
     return {
-      title: 'Custody inventory',
+      title,
       subtitle: 'Product stock held by Distributors.',
       resultNote: 'Manufacturer-owned stock in Distributor custody.',
     };
   return {
-    title: 'Custody inventory',
+    title,
     subtitle: 'Ingredient stock held by Distributors.',
     resultNote: 'Supplier-owned stock in Distributor custody.',
   };

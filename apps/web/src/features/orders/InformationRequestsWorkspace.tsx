@@ -51,7 +51,7 @@ import {
   proofStatusVariant,
 } from './DeliveryIdentityPanel';
 import { OrdersPage } from './OrdersPage';
-import { ProductPresentationDetail, ProductRequestForm } from './ProductPresentation';
+import { ProductPresentationDetail } from './ProductPresentation';
 import { productClaimLabel } from './product-claims';
 import { CompanyIdentityProofAction } from '../production-flow/CompanyIdentityProofAction';
 import {
@@ -140,55 +140,58 @@ export function InformationRequestsWorkspace({
         : (initialDirection ?? (params.get('direction') === 'sent' ? 'sent' : 'received'));
   const reference = params.get('referenceId') ?? params.get('orderId') ?? '',
     context = params.get('context') ?? 'order';
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    setCustodyVpError('');
-    try {
-      const [requests, vpList] = await Promise.all([
-        getInformationRequests(),
-        typeof listCustodyCredentialVpRequests === 'function'
-          ? Promise.resolve(listCustodyCredentialVpRequests()).catch((cause) => {
-              setCustodyVpError(
-                reportError(cause, 'Could not load Custody & Ingredient VP requests.'),
-              );
-              return [];
-            })
-          : Promise.resolve([]),
-      ]);
-      setRows(requests.requests);
-      setCustodyVpRequests(Array.isArray(vpList) ? vpList : []);
-      setUnreadable(requests.unavailableCount ?? 0);
-      setRetryable(requests.retryableCount ?? 0);
-      if (
-        requests.actor &&
-        (!reference ||
-          context === 'product' ||
-          context === 'unavailable' ||
-          context === 'retry' ||
-          requests.requests.every((row) => row.sharedReference))
-      )
-        setData({
-          actor: requests.actor,
-          role,
-          catalogue: [],
-          orders: [],
-          shipments: [],
-          locations: [],
-        });
-      else
-        setData(
-          await getOrders(
-            context === 'order' ? 'order-detail' : undefined,
-            context === 'order' ? { orderId: reference } : {},
-          ),
-        );
-    } catch (cause) {
-      setError(reportError(cause, 'Information requests unavailable.'));
-    } finally {
-      setLoading(false);
-    }
-  }, [role, reference, context]);
+  const load = useCallback(
+    async (refresh = false) => {
+      setLoading(true);
+      setError('');
+      setCustodyVpError('');
+      try {
+        const [requests, vpList] = await Promise.all([
+          getInformationRequests(refresh ? { refresh } : undefined),
+          typeof listCustodyCredentialVpRequests === 'function'
+            ? Promise.resolve(listCustodyCredentialVpRequests()).catch((cause) => {
+                setCustodyVpError(
+                  reportError(cause, 'Could not load Custody & Ingredient VP requests.'),
+                );
+                return [];
+              })
+            : Promise.resolve([]),
+        ]);
+        setRows(requests.requests);
+        setCustodyVpRequests(Array.isArray(vpList) ? vpList : []);
+        setUnreadable(requests.unavailableCount ?? 0);
+        setRetryable(requests.retryableCount ?? 0);
+        if (
+          requests.actor &&
+          (!reference ||
+            context === 'product' ||
+            context === 'unavailable' ||
+            context === 'retry' ||
+            requests.requests.every((row) => row.sharedReference))
+        )
+          setData({
+            actor: requests.actor,
+            role,
+            catalogue: [],
+            orders: [],
+            shipments: [],
+            locations: [],
+          });
+        else
+          setData(
+            await getOrders(
+              context === 'order' ? 'order-detail' : undefined,
+              context === 'order' ? { orderId: reference } : {},
+            ),
+          );
+      } catch (cause) {
+        setError(reportError(cause, 'Information requests unavailable.'));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [role, reference, context],
+  );
   useEffect(() => {
     void load();
   }, [load]);
@@ -218,6 +221,16 @@ export function InformationRequestsWorkspace({
     children &&
     (params.get('tab') === 'evidence' ||
       Boolean(params.get('batchId') || params.get('productBatchId')));
+  // The type switch opens on All; Company identity / Ingredient evidence narrow it.
+  const kind = !children
+    ? 'company'
+    : showEvidence
+      ? 'ingredient'
+      : params.get('tab') === 'company'
+        ? 'company'
+        : params.get('tab') === 'product' && role !== 'supplier'
+          ? 'product'
+          : 'all';
   const requestDetail = Boolean(reference && !showEvidence);
   const custodyDetail = requestDetail && context === 'custody';
   const detailDirection = selected?.direction ?? (custodyDetail ? 'sent' : direction);
@@ -256,12 +269,18 @@ export function InformationRequestsWorkspace({
     },
     [data?.companies, direction, search, status],
   );
+  const showsKind = useCallback(
+    (isProduct: boolean) =>
+      kind === 'product' ? isProduct : children && kind === 'company' ? !isProduct : true,
+    [children, kind],
+  );
   const visibleItems = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
     const companyItems: UnifiedEvidenceItem[] = directionRows
       .filter((row) => {
         const group = requestGroup(row, direction);
         return (
+          showsKind(row.context === 'product') &&
           matchesStatusFilter(status, group) &&
           (!query ||
             [row.company, row.purpose, proofStatusLabel(row.status), contextLabel(row.context)]
@@ -277,8 +296,10 @@ export function InformationRequestsWorkspace({
         row,
       }));
     const vpItems: UnifiedEvidenceItem[] = directionVpRequests
-      .filter((req) => !(children && req.credentialKind === 'INGREDIENT_BATCH'))
-      .filter((req) => matchesVp(req))
+      .filter(
+        (req) => !(children && kind === 'company' && req.credentialKind === 'INGREDIENT_BATCH'),
+      )
+      .filter((req) => showsKind(req.credentialKind === 'PRODUCT_BATCH') && matchesVp(req))
       .map((req) => ({
         kind: 'custodyVp',
         requestId: `custody-vp:${req.requestId}`,
@@ -287,7 +308,17 @@ export function InformationRequestsWorkspace({
       }));
     // Newest first; the API has no request time, so the latest deadline stands in for it.
     return [...companyItems, ...vpItems].sort((a, b) => b.expiresAt - a.expiresAt);
-  }, [children, direction, directionRows, directionVpRequests, matchesVp, search, status]);
+  }, [
+    children,
+    kind,
+    direction,
+    directionRows,
+    directionVpRequests,
+    matchesVp,
+    search,
+    showsKind,
+    status,
+  ]);
   const pagination = usePagination(
     visibleItems.map((item) => item.requestId),
     [search, status],
@@ -308,32 +339,22 @@ export function InformationRequestsWorkspace({
   const ingredientActionCount = ingredientVpAll.filter(
     (req) => vpRequestGroup(req, direction) === 'action',
   ).length;
+  const productActionCount =
+    directionRows.filter(
+      (row) => row.context === 'product' && requestGroup(row, direction) === 'action',
+    ).length +
+    directionVpRequests.filter(
+      (req) =>
+        req.credentialKind === 'PRODUCT_BATCH' && vpRequestGroup(req, direction) === 'action',
+    ).length;
   const actionCount =
     directionRows.filter((row) => requestGroup(row, direction) === 'action').length +
     directionVpRequests.filter(
       (req) =>
         req.credentialKind !== 'INGREDIENT_BATCH' && vpRequestGroup(req, direction) === 'action',
-    ).length;
-
-  if (params.get('new') === 'product' && role !== 'admin')
-    return (
-      <div className="information-requests-page is-detail">
-        <BackNavigation to={`${workspacePath(role, 'requests')}?direction=sent`}>
-          Back to evidence requests
-        </BackNavigation>
-        {error && <Alert type="error" message={error} />}
-        {data ? (
-          <ProductRequestForm
-            actor={data.actor}
-            onCreated={(requestId) => {
-              setParams({ context: 'product', referenceId: requestId });
-            }}
-          />
-        ) : (
-          !error && <LoadingIndicator page layout="detail" label="Loading…" />
-        )}
-      </div>
-    );
+    ).length -
+    (children ? productActionCount : 0);
+  const allActionCount = actionCount + ingredientActionCount + (children ? productActionCount : 0);
 
   if (requestDetail && context === 'custody-vp') {
     const vpReq = custodyVpRequests.find((item) => same(item.requestId, reference));
@@ -365,8 +386,8 @@ export function InformationRequestsWorkspace({
             role={role}
             actor={data.actor}
             companies={data.companies}
-            onChanged={load}
-            onRefresh={load}
+            onChanged={() => load(true)}
+            onRefresh={() => load(true)}
             refreshing={loading}
           />
         )}
@@ -420,7 +441,7 @@ export function InformationRequestsWorkspace({
                     aria-label="Refresh evidence request status"
                     title="Refresh"
                     disabled={loading}
-                    onClick={() => void load()}
+                    onClick={() => void load(true)}
                   >
                     <RefreshCw size={16} aria-hidden="true" />
                   </button>
@@ -434,7 +455,7 @@ export function InformationRequestsWorkspace({
             <EvidenceNextStep
               message="This request could not be loaded yet. Refresh to try again."
               action={
-                <Btn variant="outline" loading={loading} onClick={() => void load()}>
+                <Btn variant="outline" loading={loading} onClick={() => void load(true)}>
                   Refresh
                 </Btn>
               }
@@ -452,7 +473,7 @@ export function InformationRequestsWorkspace({
                 actor={data.actor}
                 company={selected?.company}
                 revision={rows}
-                onChanged={load}
+                onChanged={() => load(true)}
               />
             )
           ) : selected?.status === 'UNAVAILABLE' ? (
@@ -470,7 +491,7 @@ export function InformationRequestsWorkspace({
                 key={reference}
                 order={deliveryOrder!}
                 data={data}
-                onChanged={load}
+                onChanged={() => load(true)}
                 showHeading={false}
               />
             ) : (
@@ -498,28 +519,42 @@ export function InformationRequestsWorkspace({
     <div className="evidence-segmented" role="group" aria-label="Evidence type">
       {(
         [
+          ['all', 'All'],
           ['company', 'Company identity'],
           ['ingredient', 'Ingredient evidence'],
+          ['product', 'Product evidence'],
         ] as const
-      ).map(([value, label]) => (
-        <button
-          key={value}
-          type="button"
-          aria-pressed={(showEvidence ? 'ingredient' : 'company') === value}
-          onClick={() => {
-            setIngredientMount((count) => count + 1);
-            setParams({
-              ...(direction === 'sent' ? { direction: 'sent' } : {}),
-              ...(value === 'ingredient' ? { tab: 'evidence' } : {}),
-            });
-          }}
-        >
-          {label}
-          {!error && data && (
-            <strong>{value === 'company' ? actionCount : ingredientActionCount}</strong>
-          )}
-        </button>
-      ))}
+      )
+        .filter(([value]) => value !== 'product' || role !== 'supplier')
+        .map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={kind === value}
+            onClick={() => {
+              setIngredientMount((count) => count + 1);
+              setParams({
+                ...(direction === 'sent' ? { direction: 'sent' } : {}),
+                ...(value === 'ingredient' ? { tab: 'evidence' } : {}),
+                ...(value === 'company' ? { tab: 'company' } : {}),
+                ...(value === 'product' ? { tab: 'product' } : {}),
+              });
+            }}
+          >
+            {label}
+            {!error && data && (
+              <strong>
+                {value === 'all'
+                  ? allActionCount
+                  : value === 'company'
+                    ? actionCount
+                    : value === 'product'
+                      ? productActionCount
+                      : ingredientActionCount}
+              </strong>
+            )}
+          </button>
+        ))}
     </div>
   ) : undefined;
   // The ingredient list brings its own toolbar unless credential requests need the page's search and status filters.
@@ -537,16 +572,7 @@ export function InformationRequestsWorkspace({
         icon={<BadgeCheck size={30} />}
         status={<ReadModelStatus state={data} refreshing={loading} failed={!!error} />}
         refreshDisabled={loading}
-        onRefresh={() => void load()}
-        actions={
-          !showEvidence &&
-          direction === 'sent' &&
-          role !== 'admin' && (
-            <Btn variant="outline" onClick={() => setParams({ new: 'product' })}>
-              Request product fields
-            </Btn>
-          )
-        }
+        onRefresh={() => void load(true)}
       />
       <ParentListNavigation>
         <StatusTabs
@@ -601,7 +627,15 @@ export function InformationRequestsWorkspace({
                 value={status}
                 onChange={setStatus}
                 actionCount={
-                  data ? (showEvidence ? ingredientActionCount : actionCount) : undefined
+                  data
+                    ? showEvidence
+                      ? ingredientActionCount
+                      : kind === 'all'
+                        ? allActionCount
+                        : kind === 'product'
+                          ? productActionCount
+                          : actionCount
+                    : undefined
                 }
               />
             )
@@ -642,7 +676,13 @@ export function InformationRequestsWorkspace({
           {direction === (role === 'supplier' ? 'received' : 'sent') && (
             <ListToolbarExtraContext.Provider value={ingredientVpAll.length ? null : kindSwitch}>
               <SiblingListContext.Provider
-                value={ingredientVpAll.length > 0 ? { search, status } : null}
+                value={
+                  ingredientVpAll.length > 0
+                    ? { search, status, setSearch, setStatus, parentToolbar: true }
+                    : role === 'supplier'
+                      ? null
+                      : { search, status, setSearch, setStatus }
+                }
               >
                 <Fragment key={ingredientMount}>{children}</Fragment>
               </SiblingListContext.Provider>

@@ -1,4 +1,5 @@
 import { CompanyRole, TransferQrError, decodeTransferQrPayload } from '@tracechain/shared';
+import { withDisplayReadScope } from '../blockchain/display-read-cache.js';
 import { randomUUID } from 'node:crypto';
 import { getAddress, id, sha256, toUtf8Bytes, ZeroHash } from 'ethers';
 
@@ -57,6 +58,8 @@ interface CustodyTransferServiceDependencies {
     wallet: string,
     roleLabel: string,
     credentialId: string | undefined | null,
+    /** Lets the resolver find a reference attached to a related record (warehouse position). */
+    context?: { transferId: string; productBatchId: string; side: 'sender' | 'recipient' },
   ) => Promise<AttachedCompanyCredentialView>;
   isValidCompanyRoleCredential?: (credentialId: string, subject: string) => Promise<boolean>;
   buildCredentialPanel?: (input: {
@@ -302,6 +305,10 @@ export class CustodyTransferService {
   }
 
   async listDiscrepancies(sessionId: string | undefined) {
+    return withDisplayReadScope(() => this.listDiscrepanciesLive(sessionId));
+  }
+
+  private async listDiscrepanciesLive(sessionId: string | undefined) {
     const session = await this.requireAdmin(sessionId);
     let discrepancies;
     try {
@@ -685,10 +692,24 @@ export class CustodyTransferService {
     );
     const resolveCredential = this.dependencies.resolveCompanyCredential;
     const companyCredentials = resolveCredential
-      ? await Promise.all([
-          resolveCredential(transfer.sender, 'Sender', transfer.senderCredentialId),
-          resolveCredential(transfer.recipient, 'Recipient', transfer.recipientCredentialId),
-        ])
+      ? (
+          await Promise.all([
+            resolveCredential(transfer.sender, 'Sender', transfer.senderCredentialId, {
+              transferId,
+              productBatchId: transfer.productBatchId,
+              side: 'sender',
+            }),
+            resolveCredential(transfer.recipient, 'Recipient', transfer.recipientCredentialId, {
+              transferId,
+              productBatchId: transfer.productBatchId,
+              side: 'recipient',
+            }),
+          ])
+        ).map((credential) => ({
+          ...credential,
+          // Either party can still attach its own reference to the transfer.
+          attachTo: { resourceType: 'CUSTODY_TRANSFER' as const, resourceId: transferId },
+        }))
       : undefined;
     const credentialPanel = this.dependencies.buildCredentialPanel
       ? await this.dependencies.buildCredentialPanel({

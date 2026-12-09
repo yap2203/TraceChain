@@ -17,10 +17,13 @@ import { decodeShipmentQr } from '@tracechain/shared';
 import { shipmentAppOrigin } from './shipment-receipt-link';
 import {
   getOrders,
+  getCustodyOffer,
   getCustodyOffers,
   type CustodyOffer,
   prepareLogistics,
   prepareOrder,
+  attachCompanyCredential,
+  type CredentialPanelItem,
   type OrderRecord,
   type OrdersState,
 } from './orders.api';
@@ -52,7 +55,7 @@ import {
   StatusTimeline,
   TechnicalDetails,
 } from '../workspaces/shared/ui';
-import type { WorkspaceRole } from '../workspaces/workspace-navigation';
+import { workspacePageTitle, type WorkspaceRole } from '../workspaces/workspace-navigation';
 import { workspacePath } from '../workspaces/workspace-paths';
 import { ShipmentWorkflowDetail } from './ShipmentWorkflowDetail';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
@@ -86,7 +89,7 @@ const stateLabel = (shipment: OrderRecord) =>
           'Rejected — return pending',
           'Returned to Supplier',
         ][Number(shipment.status)] ?? 'Unknown')
-      : (['Unknown', 'Sent to manufacturer', 'Partially received', 'Received by manufacturer'][
+      : (['Unknown', 'Sent to manufacturer', 'Partially received', 'Received'][
           Number(shipment.status)
         ] ?? 'Unknown')
     : (['Unknown', 'Dispatched', 'Received', 'Rejected', 'Cancelled', 'Discrepancy'][
@@ -229,8 +232,7 @@ export function ShipmentsWorkspace({
     [checked, setChecked] = useState(''),
     [qrFileName, setQrFileName] = useState(''),
     [cameraActive, setCameraActive] = useState(false),
-    [receiveVehicle, setReceiveVehicle] = useState(''),
-    [recordVehicle, setRecordVehicle] = useState('');
+    [receiveVehicle, setReceiveVehicle] = useState('');
   const uploadAttempt = useRef(0);
   const lock = useRef(false),
     video = useRef<HTMLVideoElement>(null),
@@ -414,7 +416,7 @@ export function ShipmentsWorkspace({
               `shipment:${targetShipmentId}`,
               async () => {
                 const next = await getOrders(focusedList ? 'shipment-workspace' : undefined, {
-                  refresh: true,
+                  refresh: 'sync',
                 });
                 const row = next.logistics?.shipments.find((entry) =>
                   same(entry.shipmentId, targetShipmentId),
@@ -431,7 +433,7 @@ export function ShipmentsWorkspace({
               {
                 pendingCode: 'SHIPMENT_INDEX_PENDING',
                 message:
-                  'Confirmed, but records are still updating. Retry loading; do not submit again.',
+                  'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
               },
             );
             if (ownerScope === authRequestScope()) {
@@ -678,6 +680,10 @@ export function ShipmentsWorkspace({
     expected > at &&
     confirmed &&
     (kind === 'ingredient' || !!recipient);
+  const [dispatchVc, setDispatchVc] = useState<{ attach: boolean; credentialId: string | null }>({
+    attach: false,
+    credentialId: null,
+  });
   const recordDispatch = () =>
     void run(async () => {
       const result = await submit({
@@ -699,7 +705,37 @@ export function ShipmentsWorkspace({
         occurredAt: at,
         expectedAt: expected,
       });
+      if (
+        kind !== 'product' &&
+        role === 'distributor' &&
+        dispatchVc.attach &&
+        dispatchVc.credentialId
+      ) {
+        try {
+          // The order contract accepts only buyer and seller, so a Distributor attaches on the
+          // record the panel names (its custody position).
+          const target = order?.credentialPanel?.items.find(
+            (entry: CredentialPanelItem) =>
+              entry.credentialKind === 'COMPANY_ROLE' &&
+              same(entry.holderWallet, data!.actor) &&
+              entry.attachTarget,
+          )?.attachTarget;
+          if (!target) throw new Error('No attach target');
+          await attachCompanyCredential({
+            target:
+              target.resourceType === 'ORDER' ? 0 : target.resourceType === 'SHIPMENT' ? 1 : 2,
+            resourceId: target.resourceId,
+            credentialId: dispatchVc.credentialId,
+            actor: data!.actor,
+          });
+        } catch {
+          setNotice('Dispatch confirmed. Your Company Role VC was not attached.');
+        }
+        setDispatchVc({ attach: false, credentialId: null });
+      }
       const refreshed = await load(true).catch(() => undefined);
+      // Leave the review: the dispatch is recorded, so it must not offer to record it again.
+      setReviewDeliveryOrderId('');
       setView('shipments');
       if (
         refreshed?.logistics?.shipments?.some((entry) => same(entry.shipmentId, result.resultId))
@@ -725,8 +761,19 @@ export function ShipmentsWorkspace({
     setActual(localTime());
     setEta(localTime(4 * 3600000));
     setReceiveVehicle('');
-    setRecordVehicle('');
   };
+  // The review page records the dispatch in place, so load that order's dispatch state.
+  useEffect(() => {
+    if (role !== 'distributor' || !reviewDeliveryOrderId) return;
+    setKind('ingredient');
+    setOrderId(reviewDeliveryOrderId);
+    setVehicle('');
+    setQuantity('');
+    setConfirmed(false);
+    setActual(localTime());
+    setEta(localTime(4 * 3600000));
+    setDispatchVc({ attach: false, credentialId: null });
+  }, [role, reviewDeliveryOrderId]);
   const listLanding =
     view === 'shipments' &&
     !selected &&
@@ -735,7 +782,14 @@ export function ShipmentsWorkspace({
     !reviewDeliveryOrderId;
   const pageHeader = listLanding ? (
     <ListPageHeader
-      title="Shipments"
+      title={workspacePageTitle(
+        role,
+        section === 'intake'
+          ? 'arrivals'
+          : kind === 'product' && role !== 'retailer'
+            ? 'product-shipments'
+            : 'shipments',
+      )}
       subtitle="Track incoming and outgoing shipments."
       icon={<Truck size={30} />}
       status={
@@ -1238,47 +1292,6 @@ export function ShipmentsWorkspace({
           message="Custody accept/reject and Supplier-arranged delivery require the updated full contract suite. Existing records remain visible."
         />
       )}
-      {trackedOrder && (
-        <Card>
-          <h3>Supplier → Distributor → Manufacturer</h3>
-          <p>
-            {trackedOrder.sellerName ?? short(trackedOrder.seller)} ·{' '}
-            {trackedOrder.custodyOrder.warehouseName} ·{' '}
-            {trackedOrder.buyerName ?? short(trackedOrder.buyer)}
-          </p>
-          <ol
-            className="grid grid-cols-1 gap-[12px] pl-[20px] sm:grid-cols-2 lg:grid-cols-4"
-            aria-label="Order delivery progress"
-          >
-            <li>
-              Warehouse stock received
-              <br />
-              Reserved at placement: {trackedOrder.requested} {trackedOrder.custodyOrder.unit}
-            </li>
-            <li>
-              Supplier decision
-              <br />
-              {Number(trackedOrder.decision?.status) === 1
-                ? 'Approved'
-                : Number(trackedOrder.decision?.status) === 2
-                  ? 'Rejected; remaining reservation released'
-                  : 'Awaiting approval'}
-            </li>
-            <li>
-              Distributor dispatch
-              <br />
-              {trackedOrder.custodyOrder.dispatched} / {trackedOrder.requested}{' '}
-              {trackedOrder.custodyOrder.unit}
-            </li>
-            <li>
-              Manufacturer receipt
-              <br />
-              {trackedOrder.custodyOrder.received} / {trackedOrder.requested}{' '}
-              {trackedOrder.custodyOrder.unit}
-            </li>
-          </ol>
-        </Card>
-      )}
       {view === 'locations' && (
         <Card>
           <h3>
@@ -1375,7 +1388,7 @@ export function ShipmentsWorkspace({
               onChanged={async () => {
                 const ownerScope = authRequestScope();
                 const [offersResult, stateResult] = await Promise.all([
-                  getCustodyOffers(),
+                  getCustodyOffers({ refresh: true }),
                   load(true),
                 ]);
                 if (ownerScope !== authRequestScope()) return;
@@ -1391,39 +1404,43 @@ export function ShipmentsWorkspace({
                   const reconciled = await reconcileRecord(
                     `custody-handoff:${pickupOffer.offerId}`,
                     async () => {
-                      const [nextOffers, nextOrders] = await Promise.all([
-                        getCustodyOffers(),
-                        getOrders(focusedList ? 'shipment-workspace' : undefined, {
-                          refresh: true,
-                        }),
-                      ]);
-                      const updatedOffer = nextOffers.offers.find((entry) =>
-                        same(entry.offerId, pickupOffer.offerId),
-                      );
-                      if (
-                        !updatedOffer ||
-                        (updatedOffer.status === 'SCHEDULED' && !updatedOffer.shipmentId)
-                      ) {
+                      // Each attempt reads only this offer; the full lists load once it has moved on.
+                      const { offer: updatedOffer } = await getCustodyOffer(pickupOffer.offerId, {
+                        refresh: true,
+                      }).catch((cause) => {
+                        throw (cause as { status?: number }).status === 404
+                          ? Object.assign(cause as Error, {
+                              status: 409,
+                              code: 'HANDOFF_INDEX_PENDING',
+                            })
+                          : cause;
+                      });
+                      if (updatedOffer.status === 'SCHEDULED' && !updatedOffer.shipmentId) {
                         throw Object.assign(new Error('Handoff shipment still updating'), {
                           status: 409,
                           code: 'HANDOFF_INDEX_PENDING',
                         });
                       }
-                      return { nextOffers, nextOrders, updatedOffer };
+                      return updatedOffer;
                     },
                     controller.signal,
                     {
                       delays: [1500, 3000, 5000],
                       pendingCode: 'HANDOFF_INDEX_PENDING',
                       message:
-                        'Confirmed, but records are still updating. Retry loading; do not submit the handoff again.',
+                        'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
                     },
                   );
                   if (ownerScope !== authRequestScope()) return;
-                  setCustodyOffers(reconciled.nextOffers.offers);
-                  setData(reconciled.nextOrders);
-                  target = reconciled.updatedOffer;
-                  nextState = reconciled.nextOrders;
+                  const [nextOffers, nextOrders] = await Promise.all([
+                    getCustodyOffers({ refresh: true }),
+                    getOrders(focusedList ? 'shipment-workspace' : undefined, { refresh: 'sync' }),
+                  ]);
+                  if (ownerScope !== authRequestScope()) return;
+                  setCustodyOffers(nextOffers.offers);
+                  setData(nextOrders);
+                  target = reconciled;
+                  nextState = nextOrders;
                 }
                 if (target?.shipmentId) {
                   const hasShipment = (nextState?.logistics?.shipments ?? []).some((entry) =>
@@ -1479,7 +1496,7 @@ export function ShipmentsWorkspace({
                   async () => {
                     const next = await getOrders('order-detail', {
                       orderId: productDeliveryOrder.orderId,
-                      refresh: true,
+                      refresh: 'sync',
                     });
                     const target = next.orders.find((entry) =>
                       same(entry.orderId, productDeliveryOrder.orderId),
@@ -1569,15 +1586,27 @@ export function ShipmentsWorkspace({
             }
             destinationName={label(reviewDeliveryOrder.custodyOrder.receivingLocation)}
             busy={busy}
-            evidenceHref={
-              workspacePath(role, 'sent-requests') +
-              '?context=delivery&referenceId=' +
-              encodeURIComponent(reviewDeliveryOrder.orderId)
-            }
             onBack={() => setReviewDeliveryOrderId('')}
             onRefresh={() => void run(load)}
             onChanged={() => load(true)}
-            onRecordDispatch={() => compose('ingredient', reviewDeliveryOrder.orderId)}
+            onRecordDispatch={recordDispatch}
+            dispatch={{
+              available: available.toString(),
+              unit: unit ?? 'registered unit',
+              quantity,
+              onQuantityChange: setQuantity,
+              vehicle,
+              onVehicleChange: setVehicle,
+              actual,
+              onActualChange: setActual,
+              expectedAt: eta,
+              onExpectedAtChange: setEta,
+              confirmed,
+              onConfirmedChange: setConfirmed,
+              valid,
+            }}
+            vc={dispatchVc}
+            onVcChange={setDispatchVc}
           />
         )}
       {view === 'shipments' &&
@@ -1719,11 +1748,6 @@ export function ShipmentsWorkspace({
           onExpectedAtChange={setEta}
           confirmed={confirmed}
           onConfirmedChange={setConfirmed}
-          evidenceHref={
-            workspacePath(role, 'sent-requests') +
-            '?context=delivery&referenceId=' +
-            encodeURIComponent(order.orderId)
-          }
           busy={busy}
           valid={valid}
           onBack={() => {
@@ -2061,47 +2085,6 @@ export function ShipmentsWorkspace({
                     instruction="Attach to this shipment. The intended recipient scans this label before confirming physical receipt."
                   />
                 )}
-                {role === 'distributor' &&
-                  shipment.kind === 'ingredient' &&
-                  Number(shipment.status) < 3 &&
-                  same(shipment.recipient, data.actor) &&
-                  Number(shipment.custodyDecision) === 1 && (
-                    <section className="workspace-arrival-panel" aria-label="Vehicle record">
-                      <h3>
-                        <Truck size={20} aria-hidden="true" /> Vehicle record
-                      </h3>
-                      <p className="m-0 text-[12px] text-ws-text2">
-                        Record or update the vehicle registration after accepting this shipment.
-                      </p>
-                      <div className="workspace-arrival-detail__vehicle-form">
-                        <Input
-                          label="Vehicle registration number"
-                          value={recordVehicle}
-                          onChange={(value) => setRecordVehicle(value.toUpperCase())}
-                          placeholder={shipment.vehicle || 'e.g. VAB 1234'}
-                          maxLength={32}
-                        />
-                        <div className="action-row">
-                          <Btn
-                            disabled={busy || !/^[A-Z0-9 -]{2,32}$/.test(recordVehicle.trim())}
-                            onClick={() =>
-                              void run(async () => {
-                                await submit({
-                                  action: 'shipment-vehicle',
-                                  shipmentId: shipment.shipmentId,
-                                  vehicle: recordVehicle.trim(),
-                                });
-                                setRecordVehicle('');
-                                setNotice('Vehicle registration updated successfully.');
-                              })
-                            }
-                          >
-                            Save vehicle
-                          </Btn>
-                        </div>
-                      </div>
-                    </section>
-                  )}
                 <CredentialPanelWithModal
                   key={`attach-shipment-${shipment.shipmentId}`}
                   resourceType={shipment.kind === 'product' ? 'CUSTODY_TRANSFER' : 'SHIPMENT'}

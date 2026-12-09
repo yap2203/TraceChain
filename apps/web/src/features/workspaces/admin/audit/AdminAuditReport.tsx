@@ -110,7 +110,7 @@ export default function AdminAuditReport() {
   return (
     <div>
       <SectionTitle
-        title="Registry audit report"
+        title="Audit reports"
         sub={
           loading
             ? 'Reading authoritative registries...'

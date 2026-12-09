@@ -109,9 +109,17 @@ export class EthersCompanyProofReferences implements CompanyProofReferences {
     this.contract = new Contract(address, abi, provider);
     registerRpcMulticallTarget(provider, address);
   }
-  private async assertDeployment() {
-    if (getAddress(await this.contract.stakeholders()) !== getAddress(this.stakeholders))
-      throw new Error('Company proof registry belongs to another deployment.');
+  private deploymentVerified?: Promise<void>;
+  /** The registry's stakeholder reference never changes, so a verified deployment is checked once. */
+  private assertDeployment() {
+    this.deploymentVerified ??= (async () => {
+      if (getAddress(await this.contract.stakeholders()) !== getAddress(this.stakeholders))
+        throw new Error('Company proof registry belongs to another deployment.');
+    })();
+    this.deploymentVerified.catch(() => {
+      this.deploymentVerified = undefined;
+    });
+    return this.deploymentVerified;
   }
   async get(requestId: string) {
     await this.assertDeployment();

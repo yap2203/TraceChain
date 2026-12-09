@@ -69,7 +69,6 @@ export function safeListReturn(value: unknown, role: WorkspaceRole): string | un
       'applications',
       'credentials',
       'accesscontrol',
-      'history',
       'audit',
       'receive',
       'incoming',
@@ -281,7 +280,6 @@ export function listDestinationLabel(path: string) {
   if (/\/intake$|\/transfers$/.test(path)) return 'custody offers';
   if (/shipment|\/arrivals$/.test(path)) return 'shipments';
   if (/order/.test(path)) return 'orders';
-  if (/received-products/.test(path)) return 'receipt history';
   if (/ingredient/.test(path)) return 'ingredients';
   if (/product-batches|\/products$/.test(path)) return 'products';
   if (/inventory/.test(path)) return 'custody inventory';

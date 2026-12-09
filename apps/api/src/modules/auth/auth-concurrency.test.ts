@@ -52,6 +52,38 @@ describe('Fresh concurrent authorization checks', () => {
     });
     expect(resolve).toHaveBeenCalledTimes(2);
   });
+  it('reads the chain once per live request but again on the next request', async () => {
+    const sessions = new InMemorySessionRepository();
+    const now = new Date();
+    await sessions.save({
+      id: 'session',
+      address: '0x1111111111111111111111111111111111111111',
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + 60_000),
+    });
+    const resolve = vi
+      .fn()
+      .mockResolvedValue({ checkedAt: now, status: 'AUTHORIZED', role: CompanyRole.SUPPLIER });
+    const service = new AuthService({
+      configuration: {
+        chainId: 11155111,
+        domain: 'localhost',
+        uri: 'http://localhost',
+        nonceTtlMs: 60_000,
+        sessionTtlMs: 60_000,
+      },
+      nonceRepository: new InMemoryNonceRepository(),
+      sessionRepository: sessions,
+      authorizationResolver: { resolve },
+    });
+    await runWithAuthorizationFreshness(true, async () => {
+      await service.getSession('session');
+      await service.requireSession('session'); // a sub-service in the same request
+    });
+    expect(resolve).toHaveBeenCalledTimes(1);
+    await runWithAuthorizationFreshness(true, () => service.getSession('session'));
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
   describe('short authorization cache for read-only requests', () => {
     const address = '0x1111111111111111111111111111111111111111';
     async function cached(resolve: ReturnType<typeof vi.fn>) {
@@ -116,6 +148,12 @@ describe('Fresh concurrent authorization checks', () => {
         '/api/orders/custody-offers',
         '/api/orders/custody-offers/0xabc',
         '/api/orders/information-requests',
+        '/api/orders/action-counts',
+        '/api/orders/credential-vp',
+        '/api/blockchain/operations',
+        '/api/production-flow/evidence-requests',
+        '/api/production-flow/distributor/inventory',
+        '/api/ingredient-batches',
       ])
         expect(mayUseCachedAuthorization('GET', path)).toBe(true);
       for (const [method, path] of [
@@ -128,6 +166,10 @@ describe('Fresh concurrent authorization checks', () => {
         ['GET', '/api/didcomm/mailbox'],
         ['GET', '/api/orders/recall/0x1'],
         ['GET', '/api/orders/branding/0x1/logo'],
+        ['GET', '/api/orders/credential-vp/0x1/material'],
+        ['GET', '/api/production-flow/evidence-requests/0x1'],
+        ['GET', '/api/orders/credential-vp/available-claims'],
+        ['POST', '/api/orders/action-counts'],
       ])
         expect(mayUseCachedAuthorization(method, path)).toBe(false);
     });

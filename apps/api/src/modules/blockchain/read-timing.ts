@@ -11,6 +11,9 @@ type Counts = {
   endpointLabels: Set<string>;
   confirmedBlock?: number;
   pinReads: boolean;
+  req: number;
+  label: string;
+  startedAt: number;
   durations: Record<'queue' | 'rpc' | 'scans' | 'ipfs' | 'backoff', number>;
 };
 const context = new AsyncLocalStorage<Counts>();
@@ -52,8 +55,20 @@ export function setConfirmedReadBlock(block: number) {
   const counts = context.getStore();
   if (counts) counts.confirmedBlock = block;
 }
+let requestSequence = 0;
+/** Request id, label and start for diagnostic RPC logs; undefined outside a timed request. */
+export function currentReadContext() {
+  const counts = context.getStore();
+  return counts
+    ? { req: counts.req, label: counts.label, ordinal: counts.rpc, offsetMs: performance.now() - counts.startedAt }
+    : undefined;
+}
 // pinReads: only page loads use the confirmed snapshot; actions must check the newest state.
-export async function timeOrderRead<T>(operation: () => Promise<T>, pinReads = true) {
+export async function timeOrderRead<T>(
+  operation: () => Promise<T>,
+  pinReads = true,
+  label = 'request',
+) {
   const counts: Counts = {
     rpc: 0,
     scans: 0,
@@ -64,6 +79,9 @@ export async function timeOrderRead<T>(operation: () => Promise<T>, pinReads = t
     failovers: 0,
     endpointLabels: new Set(),
     pinReads,
+    req: ++requestSequence,
+    label,
+    startedAt: performance.now(),
     durations: { queue: 0, rpc: 0, scans: 0, ipfs: 0, backoff: 0 },
   };
   const started = performance.now();

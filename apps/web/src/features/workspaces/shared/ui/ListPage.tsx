@@ -63,10 +63,13 @@ export function ListPageHeader({
 
 /** A page can inject a control into the status row of every ListToolbar rendered below it. */
 export const ListToolbarExtraContext = createContext<ReactNode>(null);
-/** Set when the page already lists requests of this kind and owns the search and status filter: the list below uses them and drops its own toolbar. */
+/** The page owns the search and status filter, so they stay the same across Evidence Exchange filters. `parentToolbar` means the page also draws the toolbar and the list below drops its own. */
 export const SiblingListContext = createContext<{
   search: string;
   status: 'all' | 'action' | 'open' | 'closed';
+  setSearch?: (value: string) => void;
+  setStatus?: (value: 'all' | 'action' | 'open' | 'closed') => void;
+  parentToolbar?: boolean;
 } | null>(null);
 
 export function ListToolbar({

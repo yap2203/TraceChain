@@ -1,13 +1,21 @@
-import { reportError } from '../../components/ui/feedback';
+import { notify, reportError } from '../../components/ui/feedback';
 import { useEffect, useRef, useState } from 'react';
-import { Factory, Store, Truck } from 'lucide-react';
+import { Factory, PackageCheck, ShieldCheck, Store, Truck, XCircle } from 'lucide-react';
 import { Alert, Btn, Input, StatusTimeline, WorkflowHelp } from '../workspaces/shared/ui';
-import { prepareLogistics, type OrdersState, type OrderRecord } from './orders.api';
+import {
+  attachTransferCompanyCredential,
+  prepareLogistics,
+  type OrdersState,
+  type OrderRecord,
+} from './orders.api';
+import { OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
 import { TransactionSyncBanner } from './TransactionSyncBanner';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { workspacePath } from '../workspaces/workspace-paths';
-import { DeliveryIdentityPanel } from './DeliveryIdentityPanel';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
+/** Link that looks like the page's outline buttons. */
+const linkButton =
+  'workspace-button inline-flex w-full min-h-[38px] items-center justify-center gap-[6px] rounded-[8px] border border-solid border-ws-border2 bg-transparent px-[18px] py-[9px] text-[length:var(--text-body,14px)] font-semibold text-ws-text2 no-underline';
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const localTime = (offset = 0) => {
   const d = new Date(Date.now() + offset);
@@ -21,6 +29,7 @@ export function ProductDeliveryPanel({
   onChanged,
   reconcile,
   embedded = false,
+  hideShipmentLink = false,
   hideCredentialPanel = false,
 }: {
   data: OrdersState;
@@ -29,6 +38,8 @@ export function ProductDeliveryPanel({
   onChanged: () => Promise<void>;
   reconcile?: (ready: (order: OrderRecord) => boolean, signal: AbortSignal) => Promise<boolean>;
   embedded?: boolean;
+  /** The page already offers a "View shipment & receipt" button. */
+  hideShipmentLink?: boolean;
   /** Set where the surrounding page already shows this order's credential panel. */
   hideCredentialPanel?: boolean;
   credentialReady?: boolean;
@@ -60,6 +71,10 @@ export function ProductDeliveryPanel({
   const [confirmedAtStage, setConfirmedAtStage] = useState<number>();
   const [syncing, setSyncing] = useState<{ txHash?: string; status: 'syncing' | 'timeout' }>();
   const [credentialRequired, setCredentialRequired] = useState('');
+  const [vc, setVc] = useState<{ attach: boolean; credentialId: string | null }>({
+    attach: false,
+    credentialId: null,
+  });
   const stageLocked = refreshRequired || !!syncing || confirmedAtStage === stage;
   const syncController = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
@@ -67,7 +82,6 @@ export function ProductDeliveryPanel({
     setConfirmedAtStage(undefined);
     setSyncing(undefined);
   }, [stage]);
-  const [requestEvidence, setRequestEvidence] = useState(false);
   const lock = useRef(false);
   useEffect(() => () => syncController.current?.abort(), []);
   useEffect(() => {
@@ -99,6 +113,21 @@ export function ProductDeliveryPanel({
       const receipt = await submitProductionTransaction(p.transaction, data.actor);
       mined = true;
       minedHash = receipt?.hash;
+      // The dispatch is already final; a skipped or failed VC attachment never undoes it.
+      if (input.action === 'product-order-dispatch' && vc.attach && vc.credentialId) {
+        try {
+          await attachTransferCompanyCredential({
+            transferId: p.resultId,
+            credentialId: vc.credentialId,
+            actor: data.actor,
+          });
+        } catch {
+          notify(
+            'Dispatch recorded. You can attach your Company Role VC from the shipment.',
+            'info',
+          );
+        }
+      }
       setConfirmedAtStage(stage);
       setSyncing({ txHash: minedHash, status: 'syncing' });
       if (reconcile) {
@@ -148,6 +177,17 @@ export function ProductDeliveryPanel({
     (!r.identityCredentialHash ||
       /^0x0+$/.test(r.identityCredentialHash) ||
       Number(r.identityValidUntil) <= Date.now() / 1000);
+  const ownVcAttached = [
+    ...(order.credentialPanel?.items ?? []),
+    ...(order.companyCredentials ?? []),
+  ].some(
+    (entry: OrderRecord) =>
+      same(entry.holderWallet ?? entry.wallet, data.actor) &&
+      (entry.credentialKind ?? 'COMPANY_ROLE') === 'COMPANY_ROLE' &&
+      entry.attached,
+  );
+  const dispatching = carrier && stage === 3 && Number(r?.mode) === 2;
+  const canAttachOwn = dispatching && !ownVcAttached;
   if (stage === 0) return null;
   return (
     <section
@@ -250,43 +290,24 @@ export function ProductDeliveryPanel({
           message="Approval authorizes delivery. Refresh to load the confirmed Distributor assignment; do not approve again."
         />
       )}
-      {r &&
-        stage >= 2 &&
-        stage <= 3 &&
-        (carrier || manufacturer) &&
-        (carrier ? (
-          <Btn variant="outline" onClick={() => setRequestEvidence(true)}>
-            Request Manufacturer company evidence
-          </Btn>
-        ) : (
-          <a
-            href={`/manufacturer/information-requests?context=delivery&referenceId=${encodeURIComponent(order.orderId)}`}
-          >
-            Manage requested company evidence
-          </a>
-        ))}
-      {requestEvidence && (
-        <DeliveryIdentityPanel
-          requestOnly
-          requestContextLabel="product delivery"
-          data={data}
-          order={{
-            ...order,
-            delivery: {
-              ...r,
-              batchId: order.requestedBatch,
-              distributor: r?.distributor,
-              identityChallenge: r?.identityChallenge ?? '',
-            },
-          }}
-          onChanged={onChanged}
-          requestedBy={r?.distributorName}
-          onRequestClose={() => setRequestEvidence(false)}
-        />
+      {r && stage >= 2 && stage <= 3 && manufacturer && !carrier && (
+        <a
+          className={linkButton}
+          href={`/manufacturer/information-requests?context=delivery&referenceId=${encodeURIComponent(order.orderId)}`}
+        >
+          <ShieldCheck size={16} aria-hidden="true" />
+          Manage requested company evidence
+        </a>
       )}
       {carrier && stage === 3 && Number(r?.mode) === 2 && (
         <div className="delivery-action-section grid gap-[12px]">
           <h4>Record physical dispatch</h4>
+          {canAttachOwn && (
+            <OptionalCompanyVcSelector
+              attach={vc.attach}
+              onChange={(attach, credentialId) => setVc({ attach, credentialId })}
+            />
+          )}
           {proofBlocked && (
             <Alert
               type="warning"
@@ -342,20 +363,24 @@ export function ProductDeliveryPanel({
           </div>
         </div>
       )}
-      {stage >= 4 && stage <= 5 && (
+      {stage >= 4 && stage <= 5 && !hideShipmentLink && (
         <a
+          className={linkButton}
           href={
             workspacePath(role, role === 'retailer' ? 'shipments' : 'product-shipments') +
             '?shipmentId=' +
             encodeURIComponent(r.transferId)
           }
         >
+          <PackageCheck size={16} aria-hidden="true" />
           Open product shipment & scanned Retailer receipt
         </a>
       )}
       {((manufacturer && stage >= 2 && stage < 4) || (stage === 6 && r?.reservationActive)) && (
         <Btn
           variant="outline"
+          full
+          icon={<XCircle size={16} />}
           disabled={busy || stageLocked}
           onClick={() => void run({ action: 'product-order-close' })}
         >
@@ -373,6 +398,7 @@ export function ProductDeliveryPanel({
           batchId={order.requestedBatch ?? order.proposedBatch ?? item?.batches?.[0]}
           panel={order.credentialPanel}
           fallbackCredentials={order.companyCredentials}
+          statusOnly={canAttachOwn}
           onChanged={onChanged}
           title={carrier ? 'Shared product details' : undefined}
           description={

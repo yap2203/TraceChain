@@ -4,6 +4,8 @@ import { ChevronDown, Download, Eye, FileText, LockKeyhole } from 'lucide-react'
 import { Alert, Btn, Card, Modal, SectionTitle } from '../workspaces/shared/ui';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { notify, readableError } from '../../components/ui/feedback';
+import { deduplicatedRead } from '../workspaces/shared/read-cache';
+import { authRequestScope } from '../auth/auth-request-scope';
 
 const base =
   (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '') +
@@ -120,8 +122,13 @@ function ApplicationDocumentsContent({
       void load(applicationId);
       return;
     }
-    void request('/applications/documents/me')
-      .then((r) => r.json())
+    // Strict-mode remounts run this twice; share the in-flight request (nothing is kept afterwards).
+    void deduplicatedRead(
+      authRequestScope(),
+      'application-documents/me',
+      () => request('/applications/documents/me').then((r) => r.json()),
+      { ttlMs: 0 },
+    )
       .then((result) => {
         if (!active) return;
         setApplications(result.applications);

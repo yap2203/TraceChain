@@ -36,7 +36,7 @@ import { ReceiveProduct } from './ReceiveProductDetail';
 
 describe('retailer receipt process detail', () => {
   it('uses the shared four-stage process layout and keeps technical values collapsed', () => {
-    render(<ReceiveProduct shipmentId={transferId} onBack={vi.fn()} onViewHistory={vi.fn()} />);
+    render(<ReceiveProduct shipmentId={transferId} onBack={vi.fn()} />);
 
     expect(screen.getByRole('heading', { name: 'Product Receipt' })).toBeTruthy();
     const progress = screen.getByRole('list', { name: 'Retailer receipt progress' });

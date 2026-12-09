@@ -698,9 +698,6 @@ See [storage and recovery](../STORAGE_AND_RECOVERY.md).
 
 ### Role workflows (2026-11-16)
 
-- `GET /api/orders/traceability?kind=ingredient|product&batchId=<bytes32>` returns company-scoped
-  trace roots and safe linked batch/event stages. Unrelated roots are not available. The response is
-  not a credential-signature verification result and contains no private proof or stock payloads.
 - `GET /api/orders/profile` returns only the session company's locations and optional initial draft.
   Each current location includes `contentHash`. `PATCH /api/orders/profile/locations/:location`
   accepts `{expectedHash,label,address?}` and returns unsigned preparation/confirmation state.
@@ -710,6 +707,8 @@ See [storage and recovery](../STORAGE_AND_RECOVERY.md).
 - `GET|PUT /api/orders/:referenceId/pickup` reads/saves `{pickupAt}` for accepted direct carriers.
   Only actual participants may read and only the accepted Distributor may arrange pickup.
 - `GET|POST /api/orders/custody-offers` lists participant offers/creates an owned-stock offer.
+  `GET` also takes `tab=current|history`, `page`, `pageSize` (returns `pagination.total` and `counts`) and `refresh=1` to bypass the display cache.
+  Display `GET`s on orders, production-flow and custody-transfers take `refresh=1` (live) or `refresh=sync` (event index caught up, unchanged records served).
   `GET /api/orders/custody-offers/:offerId` returns one authorized offer.
   `POST .../:offerId/action` accepts `accept`, `reject` or `schedule` plus `pickupAt` for schedule.
   `POST .../:offerId/prepare` returns unsigned existing dispatch calldata after checking sender,

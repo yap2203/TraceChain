@@ -60,7 +60,7 @@ import {
 import { workspacePath } from '../workspaces/workspace-paths';
 import { OrderDetailLayout, OrderDetailRegion } from './OrderDetailLayout';
 import { orderSellerWording } from './order-wording';
-import type { WorkspaceRole } from '../workspaces/workspace-navigation';
+import { workspacePageTitle, type WorkspaceRole } from '../workspaces/workspace-navigation';
 import { getEvidenceDetails, prepareEvidenceRequest } from '../production-flow/production-flow.api';
 import { CatalogueBrowser, CatalogueSkeleton } from './CatalogueBrowser';
 import { SupplierStockSummary } from './SupplierStockSummary';
@@ -74,13 +74,7 @@ import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import { attachCompanyCredential } from './orders.api';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { ManufacturerIngredientOrderDetail } from './ManufacturerIngredientOrderDetail';
-import {
-  companyEvidenceStatus,
-  nextAction,
-  requestStatus,
-  RequestsLoading,
-  RequestsOverview,
-} from './RequestsOverview';
+import { nextAction, requestStatus, RequestsLoading, RequestsOverview } from './RequestsOverview';
 
 const short = (value?: string) =>
   value ? `${value.slice(0, 10)}…${value.slice(-6)}` : 'Unavailable';
@@ -348,7 +342,7 @@ export function OrdersPage({
       await load();
     } catch {
       throw new Error(
-        'Transaction confirmed, but refresh failed. Refresh the page; do not repeat the transaction.',
+        'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
       );
     }
   };
@@ -474,6 +468,7 @@ export function OrdersPage({
           actor={data.actor}
           seller={seller}
           revision={data}
+          hideWhenValid
         />
       </>
     );
@@ -550,7 +545,12 @@ export function OrdersPage({
         !evidenceOnly &&
         (mode === 'manage' || (role === 'supplier' && tab === 'orders')) ? (
           <ListPageHeader
-            title="Orders"
+            title={workspacePageTitle(
+              role,
+              role === 'manufacturer' && fixedDirection === 'received'
+                ? 'product-orders'
+                : 'orders',
+            )}
             icon={<ClipboardList size={30} />}
             subtitle={
               role === 'supplier'
@@ -942,12 +942,18 @@ export function OrdersPage({
                       <dt>Response deadline</dt>
                       <dd>{timestamp(order.expiresAt)}</dd>
                     </div>
-                    <div>
-                      <dt>Company evidence</dt>
-                      <dd>{companyEvidenceStatus(order, item)}</dd>
-                    </div>
                   </dl>
                 )}
+                {role === 'supplier' &&
+                  data.supplierStock
+                    ?.filter((stock) =>
+                      same(
+                        stock.batchId,
+                        order.requestedBatch ??
+                          (item?.batches?.length === 1 ? item.batches[0] : undefined),
+                      ),
+                    )
+                    .map((stock) => <SupplierStockSummary key={stock.batchId} stock={stock} />)}
                 {evidenceOnly && (
                   <Alert
                     type="info"
@@ -973,9 +979,6 @@ export function OrdersPage({
                       Respond to company evidence request
                     </Btn>
                   )}
-                {!buyerOrderDetail && (
-                  <p>Private note: {order.details?.note || 'No note recorded'}</p>
-                )}
                 {ingredientCredential && (
                   <OrderDetailRegion area="credential">{ingredientCredential}</OrderDetailRegion>
                 )}
@@ -992,6 +995,7 @@ export function OrdersPage({
                         actor={data.actor}
                         seller={seller}
                         revision={data}
+                        hideWhenValid
                       />
                     </OrderDetailRegion>
                   )}
@@ -1005,6 +1009,7 @@ export function OrdersPage({
                       }
                       embedded
                       hideCredentialPanel
+                      hideShipmentLink={buyerOrderDetail && !!orderShipment}
                       key={`product-delivery:${order.orderId}`}
                       data={data}
                       order={order}
@@ -1025,11 +1030,12 @@ export function OrdersPage({
                       actor={data.actor}
                       actorRole={role.toUpperCase()}
                       panel={order.credentialPanel}
+                      statusOnly={seller && Number(order.decision?.status) === 0}
                       onChanged={async () => {
                         await load();
                       }}
                     />
-                  ) : (
+                  ) : seller && Number(order.decision?.status) === 0 ? null : (
                     <OptionalCompanyVcSection
                       key={`attach-order-${order.orderId}`}
                       resourceType="ORDER"
@@ -1043,46 +1049,26 @@ export function OrdersPage({
                     />
                   )}
                 </OrderDetailRegion>
-                {order.custodyOrder && !buyerOrderDetail && (
-                  <OrderDetailRegion area="action">
-                    <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-1">
-                      <Btn
-                        variant="primary"
-                        onClick={() =>
-                          navigate(
-                            workspacePath(role, 'shipments') +
-                              '?orderId=' +
-                              encodeURIComponent(order.orderId),
-                          )
-                        }
-                      >
-                        View shipments & receipt
-                      </Btn>
-                    </div>
-                  </OrderDetailRegion>
-                )}
-                {order.decision?.reason && <p>Seller decision reason: {order.decision.reason}</p>}
-                {!buyerOrderDetail && (
-                  <p>
-                    {order.custodyOrder
-                      ? 'Warehouse stock is reserved at request placement. Supplier approval permits Distributor dispatch; only Manufacturer physical receipt credits production stock.'
-                      : order.delivery
-                        ? 'Approval is separate from custody. Distributor pickup sets goods aside; only Manufacturer receipt credits usable production stock.'
-                        : order.isRequestOnly || order.details?.requestOnly
-                          ? 'This request does not reserve stock, dispatch goods or confirm delivery.'
-                          : 'Earlier physical-flow records are preserved. Removing fulfilment controls does not undo any existing reservations or shipments.'}
-                  </p>
-                )}
-                {role === 'supplier' &&
-                  data.supplierStock
-                    ?.filter((stock) =>
-                      same(
-                        stock.batchId,
-                        order.requestedBatch ??
-                          (item?.batches?.length === 1 ? item.batches[0] : undefined),
-                      ),
-                    )
-                    .map((stock) => <SupplierStockSummary key={stock.batchId} stock={stock} />)}
+                {order.custodyOrder &&
+                  !buyerOrderDetail &&
+                  Number(order.decision?.status) === 1 && (
+                    <OrderDetailRegion area="action">
+                      <div className="mt-auto flex flex-wrap items-center justify-end gap-2 pt-1">
+                        <Btn
+                          variant="primary"
+                          onClick={() =>
+                            navigate(
+                              workspacePath(role, 'shipments') +
+                                '?orderId=' +
+                                encodeURIComponent(order.orderId),
+                            )
+                          }
+                        >
+                          View shipments & receipt
+                        </Btn>
+                      </div>
+                    </OrderDetailRegion>
+                  )}
 
                 {!order.credentialPanel &&
                   seller &&
@@ -1126,213 +1112,215 @@ export function OrdersPage({
                           onRetry={() => void load()}
                         />
                       )}
-                    <div className="action-row">
-                      {Number(order.decision?.status) === 0 && (
-                        <>
-                          <Btn
-                            variant="danger"
-                            disabled={
-                              busy ||
-                              !!pendingDecision ||
-                              confirmedDecision?.orderId === order.orderId ||
-                              !activeOrder ||
-                              !order.isRequestOnly ||
-                              Number(order.decision?.status) !== 0
-                            }
-                            onClick={() => {
-                              setError('');
-                              setPendingDecision(2);
-                              setDecisionReason('');
-                            }}
-                          >
-                            Reject
-                          </Btn>
-                          <Btn
-                            disabled={
-                              (batchPreview?.orderId === order.orderId &&
-                                batchPreview?.model === 'batch-v1' &&
-                                !batchPreview?.verification?.verified) ||
-                              busy ||
-                              !!pendingDecision ||
-                              confirmedDecision?.orderId === order.orderId ||
-                              !activeOrder ||
-                              !order.isRequestOnly ||
-                              Number(order.decision?.status) !== 0
-                            }
-                            onClick={() => {
-                              setError('');
-                              if (
-                                batchPreview?.orderId === order.orderId &&
-                                batchPreview?.model === 'batch-v1' &&
-                                !batchPreview?.verification?.verified
-                              ) {
-                                setError('Verify the Batch VC before approving this request.');
-                                return;
-                              }
-                              setPendingDecision(1);
-                              setDecisionReason('Request approved');
-                              setApprovalVc({ attach: false, credentialId: null });
-                            }}
-                          >
-                            Approve
-                          </Btn>
-                        </>
-                      )}
-                    </div>
-                    {pendingDecision && Number(order.decision?.status) === 0 && (
-                      <Modal
-                        title={pendingDecision === 1 ? 'Approve request' : 'Reject request'}
-                        onClose={() => {
-                          if (!busy) setPendingDecision(undefined);
-                        }}
-                      >
-                        {error && <Alert type="error" announce={false} message={error} />}
-                        <p>
-                          {pendingDecision === 1
-                            ? 'Approves this request and authorizes the Distributor to deliver in one transaction. No stock moves yet.'
-                            : 'Records your rejection. No stock moves.'}
-                        </p>
-                        <Input
-                          label="Decision reason"
-                          value={decisionReason}
-                          onChange={setDecisionReason}
-                          required
-                          maxLength={1000}
+                    {Number(order.decision?.status) === 0 &&
+                      !order.companyCredentials?.some(
+                        (entry: { wallet: string; attached: boolean }) =>
+                          same(entry.wallet, data.actor) && entry.attached,
+                      ) && (
+                        <OptionalCompanyVcSelector
+                          attach={approvalVc.attach}
+                          onChange={(attach, credentialId) =>
+                            setApprovalVc({ attach, credentialId })
+                          }
                         />
-                        {pendingDecision === 1 &&
-                          !order.companyCredentials?.some(
-                            (entry: { wallet: string; attached: boolean }) =>
-                              same(entry.wallet, data.actor) && entry.attached,
-                          ) && (
-                            <OptionalCompanyVcSelector
-                              attach={approvalVc.attach}
-                              onChange={(attach, credentialId) =>
-                                setApprovalVc({ attach, credentialId })
+                      )}
+                    {(() => {
+                      const decide = (decision: 1 | 2, reason: string) =>
+                        run(async () => {
+                          const prepared = await prepareOrder({
+                            action: 'decide-request',
+                            operationId: crypto.randomUUID(),
+                            orderId: order.orderId,
+                            decision,
+                            reason,
+                          });
+                          const receipt = await submitProductionTransaction(
+                            prepared.transaction,
+                            data.actor,
+                          );
+                          // The approval is final from here: a failed follow-up must not
+                          // leave the dialog offering to approve again.
+                          const followUps: string[] = [];
+                          if (decision === 1) {
+                            if (approvalVc.attach && approvalVc.credentialId) {
+                              try {
+                                await attachCompanyCredential({
+                                  target: 0,
+                                  resourceId: order.orderId,
+                                  credentialId: approvalVc.credentialId,
+                                  actor: data.actor,
+                                });
+                              } catch {
+                                followUps.push('Your Company Role VC was not attached.');
                               }
-                            />
-                          )}
-                        <div className="action-row">
-                          <Btn
-                            variant="outline"
-                            disabled={busy}
-                            onClick={() => setPendingDecision(undefined)}
-                          >
-                            Cancel
-                          </Btn>
-                          <Btn
-                            variant={pendingDecision === 2 ? 'danger' : 'primary'}
-                            loading={busy}
-                            disabled={busy || !decisionReason.trim()}
-                            onClick={() =>
-                              void run(async () => {
-                                const prepared = await prepareOrder({
-                                  action: 'decide-request',
-                                  operationId: crypto.randomUUID(),
-                                  orderId: order.orderId,
-                                  decision: pendingDecision,
-                                  reason: decisionReason.trim(),
-                                });
-                                const receipt = await submitProductionTransaction(
-                                  prepared.transaction,
-                                  data.actor,
-                                );
-                                // The approval is final from here: a failed follow-up must not
-                                // leave the dialog offering to approve again.
-                                const followUps: string[] = [];
-                                if (pendingDecision === 1) {
-                                  if (approvalVc.attach && approvalVc.credentialId) {
-                                    try {
-                                      await attachCompanyCredential({
-                                        target: 0,
-                                        resourceId: order.orderId,
-                                        credentialId: approvalVc.credentialId,
-                                        actor: data.actor,
-                                      });
-                                    } catch {
-                                      followUps.push('Your Company Role VC was not attached.');
+                            }
+                          }
+                          setConfirmedDecision({
+                            orderId: order.orderId,
+                            status: decision,
+                            txHash: receipt?.hash,
+                          });
+                          setPendingDecision(undefined);
+                          setNotice('Confirmed. Updating your order…');
+                          let refreshed: OrdersState | undefined;
+                          try {
+                            refreshed = await load();
+                          } catch {
+                            setConfirmedDecision((current) =>
+                              current && current.orderId === order.orderId
+                                ? { ...current, timedOut: true }
+                                : current,
+                            );
+                            throw new Error(
+                              'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
+                            );
+                          }
+                          const updated = refreshed?.orders.find((entry) =>
+                            same(entry.orderId, order.orderId),
+                          );
+                          const ownerScope = authRequestScope();
+                          if (updated && Number(updated.decision?.status) === 0) {
+                            decisionSyncController.current?.abort();
+                            const controller = new AbortController();
+                            decisionSyncController.current = controller;
+                            void (async () => {
+                              try {
+                                const reconciled = await reconcileRecord(
+                                  `decision:${order.orderId}`,
+                                  async () => {
+                                    const next = await getOrders('order-detail', {
+                                      orderId: order.orderId,
+                                      refresh: 'sync',
+                                    });
+                                    const row = next.orders.find((entry) =>
+                                      same(entry.orderId, order.orderId),
+                                    );
+                                    if (!row || Number(row.decision?.status) === 0) {
+                                      throw Object.assign(
+                                        new Error('Decision index still updating'),
+                                        { status: 409, code: 'DECISION_INDEX_PENDING' },
+                                      );
                                     }
-                                  }
-                                }
-                                setConfirmedDecision({
-                                  orderId: order.orderId,
-                                  status: pendingDecision,
-                                  txHash: receipt?.hash,
-                                });
-                                setPendingDecision(undefined);
-                                setNotice('Confirmed. Updating your order…');
-                                let refreshed: OrdersState | undefined;
-                                try {
-                                  refreshed = await load();
-                                } catch {
+                                    return next;
+                                  },
+                                  controller.signal,
+                                  {
+                                    delays: [1500, 3000, 5000],
+                                    pendingCode: 'DECISION_INDEX_PENDING',
+                                    message:
+                                      'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
+                                  },
+                                );
+                                if (ownerScope === authRequestScope()) setData(reconciled);
+                              } catch {
+                                if (ownerScope === authRequestScope()) {
                                   setConfirmedDecision((current) =>
                                     current && current.orderId === order.orderId
                                       ? { ...current, timedOut: true }
                                       : current,
                                   );
-                                  throw new Error(
-                                    'Confirmed, but records are still updating. Retry loading; do not repeat approval.',
-                                  );
                                 }
-                                const updated = refreshed?.orders.find((entry) =>
-                                  same(entry.orderId, order.orderId),
-                                );
-                                const ownerScope = authRequestScope();
-                                if (updated && Number(updated.decision?.status) === 0) {
-                                  decisionSyncController.current?.abort();
-                                  const controller = new AbortController();
-                                  decisionSyncController.current = controller;
-                                  void (async () => {
-                                    try {
-                                      const reconciled = await reconcileRecord(
-                                        `decision:${order.orderId}`,
-                                        async () => {
-                                          const next = await getOrders('order-detail', {
-                                            orderId: order.orderId,
-                                            refresh: true,
-                                          });
-                                          const row = next.orders.find((entry) =>
-                                            same(entry.orderId, order.orderId),
-                                          );
-                                          if (!row || Number(row.decision?.status) === 0) {
-                                            throw Object.assign(
-                                              new Error('Decision index still updating'),
-                                              { status: 409, code: 'DECISION_INDEX_PENDING' },
-                                            );
-                                          }
-                                          return next;
-                                        },
-                                        controller.signal,
-                                        {
-                                          delays: [1500, 3000, 5000],
-                                          pendingCode: 'DECISION_INDEX_PENDING',
-                                          message:
-                                            'Confirmed, but records are still updating. Retry loading; do not repeat approval.',
-                                        },
+                              }
+                            })();
+                          }
+                          setNotice(
+                            'Decision recorded — syncing confirmed records if still updating. Dispatch is separate.',
+                          );
+                          if (followUps.length) setError(`Approved. ${followUps.join(' ')}`);
+                        });
+                      return (
+                        <>
+                          <div className="action-row">
+                            {Number(order.decision?.status) === 0 && (
+                              <>
+                                <Btn
+                                  variant="danger"
+                                  disabled={
+                                    busy ||
+                                    !!pendingDecision ||
+                                    confirmedDecision?.orderId === order.orderId ||
+                                    !activeOrder ||
+                                    !order.isRequestOnly ||
+                                    Number(order.decision?.status) !== 0
+                                  }
+                                  onClick={() => {
+                                    setError('');
+                                    setPendingDecision(2);
+                                    setDecisionReason('');
+                                  }}
+                                >
+                                  Reject
+                                </Btn>
+                                <Btn
+                                  disabled={
+                                    (batchPreview?.orderId === order.orderId &&
+                                      batchPreview?.model === 'batch-v1' &&
+                                      !batchPreview?.verification?.verified) ||
+                                    busy ||
+                                    !!pendingDecision ||
+                                    confirmedDecision?.orderId === order.orderId ||
+                                    !activeOrder ||
+                                    !order.isRequestOnly ||
+                                    Number(order.decision?.status) !== 0
+                                  }
+                                  onClick={() => {
+                                    setError('');
+                                    if (
+                                      batchPreview?.orderId === order.orderId &&
+                                      batchPreview?.model === 'batch-v1' &&
+                                      !batchPreview?.verification?.verified
+                                    ) {
+                                      setError(
+                                        'Verify the Batch VC before approving this request.',
                                       );
-                                      if (ownerScope === authRequestScope()) setData(reconciled);
-                                    } catch {
-                                      if (ownerScope === authRequestScope()) {
-                                        setConfirmedDecision((current) =>
-                                          current && current.orderId === order.orderId
-                                            ? { ...current, timedOut: true }
-                                            : current,
-                                        );
-                                      }
+                                      return;
                                     }
-                                  })();
-                                }
-                                setNotice(
-                                  'Decision recorded — syncing confirmed records if still updating. Dispatch is separate.',
-                                );
-                                if (followUps.length) setError(`Approved. ${followUps.join(' ')}`);
-                              })
-                            }
-                          >
-                            {`Confirm ${pendingDecision === 1 ? 'approval' : 'rejection'}`}
-                          </Btn>
-                        </div>
-                      </Modal>
-                    )}
+                                    void decide(1, 'Request approved');
+                                  }}
+                                >
+                                  Approve
+                                </Btn>
+                              </>
+                            )}
+                          </div>
+                          {pendingDecision === 2 && Number(order.decision?.status) === 0 && (
+                            <Modal
+                              title="Reject request"
+                              onClose={() => {
+                                if (!busy) setPendingDecision(undefined);
+                              }}
+                            >
+                              {error && <Alert type="error" announce={false} message={error} />}
+                              <p>Records your rejection. No stock moves.</p>
+                              <Input
+                                label="Decision reason"
+                                value={decisionReason}
+                                onChange={setDecisionReason}
+                                required
+                                maxLength={1000}
+                              />
+                              <div className="action-row">
+                                <Btn
+                                  variant="outline"
+                                  disabled={busy}
+                                  onClick={() => setPendingDecision(undefined)}
+                                >
+                                  Cancel
+                                </Btn>
+                                <Btn
+                                  variant="danger"
+                                  loading={busy}
+                                  disabled={busy || !decisionReason.trim()}
+                                  onClick={() => decide(pendingDecision, decisionReason.trim())}
+                                >
+                                  Confirm rejection
+                                </Btn>
+                              </div>
+                            </Modal>
+                          )}
+                        </>
+                      );
+                    })()}
                   </OrderDetailRegion>
                 )}
                 {!buyerOrderDetail && (

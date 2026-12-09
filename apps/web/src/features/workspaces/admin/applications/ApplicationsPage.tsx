@@ -63,7 +63,7 @@ export function Applications() {
   return (
     <div className="grid min-w-0 gap-[16px]">
       <ListPageHeader
-        title="Company applications"
+        title="Applications"
         subtitle="Review company applications."
         icon={<ClipboardList size={30} />}
         status={<ReadModelStatus refreshing={loading} failed={!!error} />}

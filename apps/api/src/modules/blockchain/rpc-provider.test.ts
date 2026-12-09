@@ -1060,6 +1060,31 @@ describe('Multi-RPC routing', () => {
     ).toBe(true);
   });
 
+  it('shares one eth_blockNumber lookup inside the head cache window and retries after an empty reply', async () => {
+    let lookups = 0;
+    let empty = true;
+    vi.spyOn(JsonRpcProvider.prototype, '_send').mockImplementation(async (input) => {
+      const entry = input as JsonRpcPayload;
+      lookups++;
+      return empty
+        ? [{ jsonrpc: '2.0', id: entry.id, error: { code: -32000, message: 'no head' } } as any]
+        : [{ jsonrpc: '2.0', id: entry.id, result: '0x64' }];
+    });
+    const provider = pool() as unknown as { headBlock(): Promise<string | undefined> };
+    const first = provider.headBlock();
+    await vi.runAllTimersAsync();
+    expect(await first).toBeUndefined();
+    empty = false;
+    const second = Promise.all([provider.headBlock(), provider.headBlock()]);
+    await vi.runAllTimersAsync();
+    expect(await second).toEqual(['0x64', '0x64']);
+    const before = lookups;
+    const third = provider.headBlock();
+    await vi.runAllTimersAsync();
+    expect(await third).toBe('0x64');
+    expect(lookups).toBe(before); // served from the shared lookup
+  });
+
   it('does not open a circuit lockout when only a single ordinary endpoint is configured', async () => {
     const single = new MultiRpcProvider(
       { primary: 'https://primary.invalid', logsPrimary: 'https://logs.invalid', multi: true },

@@ -100,7 +100,7 @@ export default function AccessControl({ section }: { section?: Tab } = {}) {
       setProgress('');
       setError(
         operation.current.transaction
-          ? 'Transaction submitted. Retry loading to confirm its outcome and effective role default; do not resend.'
+          ? 'We are still waiting for the blockchain to confirm your action. Check MetaMask activity, then check again.'
           : reportError(cause, 'Permission update failed.'),
       );
     } finally {

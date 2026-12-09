@@ -9,6 +9,7 @@ import {
   CustodyCredentialVpError,
   resolveIngredientCredential,
   resolveProductCredential,
+  clearDisplayVerifications,
   type CustodyCredentialVpService,
   type CustodyVpRequestSummary,
   type IngredientCredentialView,
@@ -44,7 +45,6 @@ import type { OrderAction } from './orders.schema.js';
 import { productPresentationSchema, organisationProfileSchema } from './orders.schema.js';
 import { supplierStock } from './supplier-stock.js';
 import { readLogistics } from './logistics-state.js';
-import { readBusinessTraceability } from './business-traceability.js';
 import { readProductInventorySnapshot } from './product-inventory.js';
 import {
   OrderSummaryReader,
@@ -114,6 +114,14 @@ type PanelRecord = {
   credentialPanel?: CredentialPanelData;
 };
 
+/** Offers in these states leave the "current" tab; the web page uses the same split. */
+const CUSTODY_HISTORY_STATUSES = ['RECEIVED', 'REJECTED', 'CANCELLED', 'EXPIRED'];
+interface CustodyOfferListOptions {
+  page?: number;
+  pageSize?: number;
+  tab?: 'current' | 'history';
+}
+
 export class OrdersService {
   private summaryReader?: OrderSummaryReader;
   private actionSnapshots = new DisplaySnapshots<Awaited<ReturnType<typeof readActionSummary>>>();
@@ -160,7 +168,36 @@ export class OrdersService {
       readModel: snapshot.readModel,
     };
   }
-  private displaySnapshots = new DisplaySnapshots<ChainRecord & { shipments: ChainRecord[] }>();
+  // Holds page states and the per-wallet display lists below; every write path clears it the same way.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private displaySnapshots = new DisplaySnapshots<any>();
+  /** Any write through the orders API may change what a list shows, so none outlives it. */
+  invalidateDisplaySnapshots() {
+    this.displaySnapshots.invalidate();
+    this.actionSnapshots.invalidate();
+  }
+  /**
+   * Serves a per-wallet display list from the snapshot (fresh for 5 s, then served while it refreshes in the
+   * background, at most 2 min old). A forced read (`refresh=1|sync`), an event touching the wallet, or any
+   * write through this service rebuilds it. Authorization is checked first on every call.
+   */
+  private async snapshotList<T>(
+    sessionId: string | undefined,
+    name: string,
+    variant: unknown,
+    refresh: boolean | 'sync',
+    build: () => Promise<T>,
+  ): Promise<T> {
+    const session = await this.authorizedSession(sessionId);
+    const key =
+      `${this.gateway.chainId}:${this.gateway.address}:${session.address}:${session.role}:${name}:${JSON.stringify(variant ?? null)}`.toLowerCase();
+    const snapshot = await this.displaySnapshots.get(
+      key,
+      () => (this.gateway.display ? this.gateway.display(build, refresh) : build()),
+      refresh !== false,
+    );
+    return snapshot.value as T;
+  }
   async listOrders(sessionId: string | undefined, query: OrderListQuery) {
     const session = await this.session(sessionId);
     if (!session.role)
@@ -290,6 +327,70 @@ export class OrdersService {
     );
     return this.discoverBatch(offer.kind, offer.batchId, batch);
   }
+  /**
+   * Both parties see the same references. Before the handoff only the offer holds them; after it,
+   * each party may attach to the shipment, and a Distributor reference placed on the warehouse
+   * position or the order carries into this view.
+   */
+  private async offerCompanyCredentials(
+    offer: CustodyOffer,
+    resolver: ReturnType<typeof createCompanyCredentialResolver>,
+  ): Promise<AttachedCompanyCredentialView[]> {
+    const senderRole = offer.kind === 2 ? 'Manufacturer' : 'Supplier';
+    const product = offer.kind === 2;
+    const linked =
+      offer.shipmentId && (offer.status === 'DISPATCHED' || offer.status === 'RECEIVED')
+        ? offer.shipmentId
+        : undefined;
+    const [transfer, road] = linked
+      ? await Promise.all([
+          product
+            ? this.gateway.read('custody', 'getTransfer', [linked]).catch(() => undefined)
+            : undefined,
+          product
+            ? undefined
+            : this.gateway.read('delivery', 'getRoadShipment', [linked]).catch(() => undefined),
+        ])
+      : [undefined, undefined];
+    const carryFrom = [
+      ...(product
+        ? [
+            solidityPackedKeccak256(
+              ['bytes32', 'address', 'bytes32'],
+              [offer.batchId, offer.distributor, offer.toLocation],
+            ),
+          ]
+        : []),
+      ...[road?.positionId, road?.orderId].filter(
+        (value): value is string => typeof value === 'string' && !same(value, ZeroHash),
+      ),
+    ];
+    const attachTo = linked
+      ? {
+          resourceType: product ? ('CUSTODY_TRANSFER' as const) : ('SHIPMENT' as const),
+          resourceId: linked,
+        }
+      : undefined;
+    return this.attachedCompanyCredentials(
+      linked ?? offer.offerId,
+      [
+        {
+          wallet: offer.sender,
+          roleLabel: senderRole,
+          ...(attachTo ? { attachTo } : {}),
+          ownCredentialId: transfer?.senderCredentialId ?? offer.supplierCredentialId,
+        },
+        {
+          wallet: offer.distributor,
+          roleLabel: 'Distributor',
+          ...(attachTo ? { attachTo } : {}),
+          carryFrom,
+          ownCredentialId: transfer?.recipientCredentialId ?? offer.distributorCredentialId,
+        },
+      ],
+      resolver,
+    );
+  }
   private async offerView(
     offer: CustodyOffer,
     shared?: {
@@ -311,18 +412,7 @@ export class OrdersService {
         offer.kind === 2
           ? resolveProductCredential(this.gateway, this.store, offer.batchId)
           : Promise.resolve(undefined),
-        Promise.all([
-          companyCredentialResolver(
-            offer.sender,
-            offer.kind === 2 ? 'Manufacturer' : 'Supplier',
-            offer.supplierCredentialId,
-          ),
-          companyCredentialResolver(
-            offer.distributor,
-            'Distributor',
-            offer.distributorCredentialId,
-          ),
-        ]),
+        this.offerCompanyCredentials(offer, companyCredentialResolver),
       ]);
     const identities = resolved ?? [];
     const name = (wallet: string) =>
@@ -371,12 +461,65 @@ export class OrdersService {
       .then((res) => res.requests)
       .catch(() => []);
   }
-  async listCustodyOffers(sessionId?: string, options?: { page?: number; pageSize?: number }) {
-    const [result, vpRequests, session] = await Promise.all([
-      this.offers().list(sessionId, options),
+  /** Page display: served from the confirmed read model (invalidated by chain events), never for actions. */
+  listCustodyOffers(
+    sessionId?: string,
+    options?: CustodyOfferListOptions,
+    refresh: boolean | 'sync' = false,
+  ) {
+    return this.snapshotList(sessionId, 'custody-offers', options, refresh, () =>
+      this.listCustodyOffersLive(sessionId, options),
+    );
+  }
+  getCustodyOfferForDisplay(
+    sessionId: string | undefined,
+    offerId: string,
+    refresh: boolean | 'sync' = false,
+  ) {
+    return this.snapshotList(sessionId, 'custody-offer', offerId, refresh, () =>
+      this.getCustodyOffer(sessionId, offerId),
+    );
+  }
+  private async listCustodyOffersLive(sessionId?: string, options?: CustodyOfferListOptions) {
+    const [listed, vpRequests, session] = await Promise.all([
+      // A tab filter needs every offer's status first; only the chosen page is then hydrated below.
+      this.offers().list(sessionId, options?.tab ? undefined : options),
       this.listCustodyVpForSession(sessionId),
       this.session(sessionId).catch(() => undefined),
     ]);
+    let result: typeof listed & {
+      pagination?: {
+        page: number;
+        pageSize: number;
+        total: number;
+        counts?: Record<string, number>;
+      };
+    } = listed;
+    if (options?.tab) {
+      const history = (offer: { status: string }) =>
+        CUSTODY_HISTORY_STATUSES.includes(offer.status);
+      const matching = listed.offers
+        .filter((offer) => history(offer) === (options.tab === 'history'))
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+      const pageSize = Math.min(100, Math.max(1, options.pageSize ?? 25));
+      const page = Math.min(
+        Math.max(1, options.page ?? 1),
+        Math.max(1, Math.ceil(matching.length / pageSize)),
+      );
+      result = {
+        ...listed,
+        offers: matching.slice((page - 1) * pageSize, page * pageSize),
+        pagination: {
+          page,
+          pageSize,
+          total: matching.length,
+          counts: {
+            current: listed.offers.filter((offer) => !history(offer)).length,
+            history: listed.offers.filter(history).length,
+          },
+        },
+      };
+    }
     const companyCredentialResolver = createCompanyCredentialResolver(this.gateway, this.store);
     const unavailableOffers = [...(result.unavailableOffers ?? [])];
     const offers: Array<Awaited<ReturnType<OrdersService['offerView']>>> = [];
@@ -469,7 +612,13 @@ export class OrdersService {
         404,
       );
   }
-  async informationRequests(sessionId?: string) {
+  /** Page display: served from the confirmed read model unless refresh is requested. */
+  informationRequests(sessionId?: string, refresh: boolean | 'sync' = false) {
+    return this.snapshotList(sessionId, 'information-requests', null, refresh, () =>
+      this.informationRequestsLive(sessionId),
+    );
+  }
+  private async informationRequestsLive(sessionId?: string) {
     const session = await this.session(sessionId);
     if (!this.repository.listEvidence || !this.flow)
       throw new OrdersError(
@@ -1434,11 +1583,18 @@ export class OrdersService {
   async listCustodyCredentialVp(
     sessionId: string | undefined,
     filter?: Parameters<CustodyCredentialVpService['listRequests']>[1],
+    refresh: boolean | 'sync' = false,
   ) {
-    return this.requireCustodyCredentialVp().listRequests(sessionId, filter);
+    if (refresh) clearDisplayVerifications();
+    return this.snapshotList(sessionId, 'credential-vp', filter, refresh, () =>
+      this.requireCustodyCredentialVp().listRequests(sessionId, filter),
+    );
   }
   async availableCustodyVpClaims(sessionId: string | undefined, input: unknown) {
     return this.requireCustodyCredentialVp().availableRequestClaims(sessionId, input);
+  }
+  async availableIngredientClaims(sessionId: string | undefined, input: unknown) {
+    return this.requireCustodyCredentialVp().availableIngredientClaims(sessionId, input);
   }
   async requestCustodyCredentialVp(
     sessionId: string | undefined,
@@ -1466,7 +1622,11 @@ export class OrdersService {
         'This company has not attached that credential here yet.',
         409,
       );
-    return service.createRequest(sessionId, input);
+    try {
+      return await service.createRequest(sessionId, input);
+    } finally {
+      this.displaySnapshots?.invalidate();
+    }
   }
   private async credentialPanelFor(
     sessionId: string | undefined,
@@ -1528,17 +1688,29 @@ export class OrdersService {
     requestId: string,
     presentation: string,
   ) {
-    return this.requireCustodyCredentialVp().respond(sessionId, requestId, presentation);
+    try {
+      return await this.requireCustodyCredentialVp().respond(sessionId, requestId, presentation);
+    } finally {
+      this.displaySnapshots?.invalidate();
+    }
   }
   async verifyCustodyCredentialVp(sessionId: string | undefined, requestId: string) {
-    return this.requireCustodyCredentialVp().verify(sessionId, requestId);
+    try {
+      return await this.requireCustodyCredentialVp().verify(sessionId, requestId);
+    } finally {
+      this.displaySnapshots?.invalidate();
+    }
   }
   async rejectCustodyCredentialVp(
     sessionId: string | undefined,
     requestId: string,
     reason?: string,
   ) {
-    return this.requireCustodyCredentialVp().reject(sessionId, requestId, reason);
+    try {
+      return await this.requireCustodyCredentialVp().reject(sessionId, requestId, reason);
+    } finally {
+      this.displaySnapshots?.invalidate();
+    }
   }
   /** Allows older deployments, where the reader reports ALLOWED. */
   private async requireIngredientCredential(
@@ -1557,53 +1729,6 @@ export class OrdersService {
             ? 'The administrator revoked an Ingredient Credential for this order, so the goods cannot move.'
             : 'The Supplier must register a valid Ingredient Credential before the goods can move.',
       );
-  }
-  async traceability(
-    sessionId: string | undefined,
-    selection: { kind?: string; batchId?: string },
-  ) {
-    const session = await this.session(sessionId);
-    if (session.role === CompanyRole.SYSTEM_ADMIN)
-      throw new OrdersError(
-        'ROLE_NOT_ALLOWED',
-        'Business traceability is for participating companies.',
-        403,
-      );
-    const state = await this.state(sessionId);
-    const result = await readBusinessTraceability(
-      this.gateway,
-      state,
-      selection,
-      async (wallets) => {
-        const identities = (await this.directory?.resolveMany(wallets)) ?? [];
-        return new Map(
-          await Promise.all(
-            identities.map(
-              async (identity) =>
-                [
-                  identity.walletAddress.toLowerCase(),
-                  {
-                    companyName: identity.companyName,
-                    logoPath: (await this.hasCompanyLogo(
-                      identity.walletAddress,
-                      identity.applicationId,
-                    ))
-                      ? `/branding/${getAddress(identity.walletAddress)}/logo`
-                      : undefined,
-                  },
-                ] as const,
-            ),
-          ),
-        );
-      },
-    );
-    if (selection.batchId && !result.root)
-      throw new OrdersError(
-        'TRACE_NOT_FOUND',
-        'This batch is not available in your company traceability records.',
-        404,
-      );
-    return result;
   }
   private async locationDetails(location: string, owner: string) {
     const [contentHash, cid] = await Promise.all([
@@ -1641,7 +1766,7 @@ export class OrdersService {
     if (!order)
       throw new OrdersError(
         'ORDER_INDEX_PENDING',
-        'This request is not yet available in your confirmed order records. Retry loading.',
+        'Your request is confirmed. It is taking a moment to appear in your orders, so check again shortly.',
         409,
       );
     this.summaryReader?.invalidate();
@@ -1655,7 +1780,12 @@ export class OrdersService {
     };
   }
 
-  async companyProfile(sessionId?: string) {
+  companyProfile(sessionId?: string, refresh: boolean | 'sync' = false) {
+    return this.snapshotList(sessionId, 'profile', null, refresh, () =>
+      this.companyProfileLive(sessionId),
+    );
+  }
+  private async companyProfileLive(sessionId?: string) {
     const session = await this.session(sessionId);
     if (session.role === CompanyRole.SYSTEM_ADMIN)
       throw new OrdersError(
@@ -2837,7 +2967,12 @@ export class OrdersService {
     return { ...image, fileName: `organisation.${extensionFor(image.mimeType)}` };
   }
 
-  async myBranding(sessionId: string | undefined) {
+  myBranding(sessionId: string | undefined, refresh: boolean | 'sync' = false) {
+    return this.snapshotList(sessionId, 'branding', null, refresh, () =>
+      this.myBrandingLive(sessionId),
+    );
+  }
+  private async myBrandingLive(sessionId: string | undefined) {
     const session = await this.authorizedSession(sessionId);
     if (session.role === CompanyRole.SYSTEM_ADMIN) return this.organisationProfile(sessionId);
     const identity = await this.directory?.resolve(session.address);
@@ -2973,37 +3108,31 @@ export class OrdersService {
     scope?:
       'supplier-inventory' | 'shipment-workspace' | 'custody-inventory' | 'catalogue' | 'browse',
     detailOrderId?: string,
-    refresh = false,
+    refresh: boolean | 'sync' = false,
   ) {
     const session = await this.session(sessionId);
     // Page display only; actions re-read the live chain outside this wrapper.
     const display = <T>(build: () => Promise<T>) =>
       this.gateway.display ? this.gateway.display(build, refresh) : build();
-    if (
-      scope === 'shipment-workspace' ||
-      scope === 'custody-inventory' ||
-      scope === 'catalogue' ||
-      scope === 'browse'
-    ) {
-      const key = `${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${session.address.toLowerCase()}:${session.role}:${scope}`;
-      const snapshot = await this.displaySnapshots.get(
-        key,
-        () =>
-          display<ChainRecord & { shipments: ChainRecord[] }>(() =>
+    // Every page state is a snapshot: fresh for 5 s, served while it refreshes, forced by `refresh`.
+    const key = `${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${session.address.toLowerCase()}:${session.role}:${scope ?? 'all'}${detailOrderId ? `:${detailOrderId.toLowerCase()}` : ''}`;
+    const snapshot = await this.displaySnapshots.get(
+      key,
+      async () =>
+        // Credential statuses are display data here (actions re-read them live), so they ride in the snapshot.
+        this.withProductCredentials(
+          await display<ChainRecord & { shipments: ChainRecord[]; actor: string; orders: ChainRecord[] }>(() =>
             scope === 'custody-inventory'
               ? this.custodyInventory(session)
-              : this.buildState(session, scope),
+              : this.buildState(session, scope, detailOrderId),
           ),
-        refresh,
-      );
-      return this.withProductCredentials({
-        ...(snapshot.value as Awaited<ReturnType<OrdersService['buildState']>>),
-        readModel: snapshot.readModel,
-      });
-    }
-    return this.withProductCredentials(
-      await display(() => this.buildState(session, scope, detailOrderId)),
+        ),
+      refresh !== false,
     );
+    return {
+      ...(snapshot.value as Awaited<ReturnType<OrdersService['buildState']>>),
+      readModel: snapshot.readModel,
+    };
   }
 
   private async custodyInventory(session: Awaited<ReturnType<OrdersService['session']>>) {
@@ -3092,6 +3221,7 @@ export class OrdersService {
     const name = (wallet: string) =>
       identities.find((i) => same(i.walletAddress, wallet))?.companyName;
     return {
+      actor,
       role: session.role,
       chainId: this.gateway.chainId,
       ordersAddress: this.gateway.address,
@@ -3111,6 +3241,7 @@ export class OrdersService {
           ...p,
           distributorName: name(p.distributor),
         })),
+        productStock: logistics.productStock.map((p) => ({ ...p, distributorName: name(actor) })),
       },
     };
   }
@@ -3188,10 +3319,18 @@ export class OrdersService {
             ),
       inventoryOnly || skipOrdersAndShipments
         ? []
-        : this.gateway.events('orders', 'ShipmentDispatched'),
+        : this.gateway
+            .events('orders', 'ShipmentDispatched')
+            .then((events) =>
+              detailOrderId ? events.filter((e) => same(e.orderId, detailOrderId)) : events,
+            ),
       inventoryOnly || skipOrdersAndShipments
         ? []
-        : this.gateway.events('custody', 'OrderTransferLinked'),
+        : this.gateway
+            .events('custody', 'OrderTransferLinked')
+            .then((events) =>
+              detailOrderId ? events.filter((e) => same(e.orderId, detailOrderId)) : events,
+            ),
       inventoryOnly || catalogueOnly ? [] : this.gateway.events('custody', 'InventoryInitialized'),
     ]);
     // Deployment policy flags are independent reads; fetch them together.
@@ -3340,8 +3479,30 @@ export class OrdersService {
                     : Promise.resolve(undefined),
                   this.gateway.read('products', 'productionRecordedAt', [batchId]),
                   this.gateway.read('products', 'productionLocation', [batchId]),
-                  !shipmentOnly && !skipOrdersAndShipments
-                    ? this.gateway.read('products', 'getIngredientLinks', [batchId])
+                  // Browse shows each product's ingredients so a Retailer can ask for their evidence.
+                  !shipmentOnly && (!skipOrdersAndShipments || browseOnly)
+                    ? this.gateway
+                        .read('products', 'getIngredientLinks', [batchId])
+                        .then((links: ChainRecord[]) =>
+                          Promise.all(
+                            links.map(async (link) => {
+                              const source = await this.catalogueBatch(1, link.batchId);
+                              const summary = await this.discoverBatch(
+                                1,
+                                link.batchId,
+                                source,
+                              ).catch(() => undefined);
+                              return {
+                                batchId: link.batchId,
+                                quantity: link.quantity,
+                                supplier: source.supplier,
+                                name: summary?.name,
+                                batchReference: summary?.batchReference,
+                                unit: summary?.unit ?? this.batchUnit(source.unit),
+                              };
+                            }),
+                          ),
+                        )
                     : Promise.resolve(undefined),
                 ])
               : [undefined, undefined, undefined, undefined];
@@ -3500,6 +3661,25 @@ export class OrdersService {
         } as any);
       }
     }
+    // A listed item the event scan did not reach would keep the contract's placeholder name
+    // ("Registered ingredient"); read its batch directly so the real name and reference show.
+    await Promise.all(
+      catalogue
+        .filter((entry) => !(entry as ChainRecord).batchSummaries && entry.batches?.length)
+        .map(async (entry) => {
+          const batchId = entry.batches[0];
+          try {
+            const batch = await this.catalogueBatch(Number(entry.kind), batchId);
+            const summary = await this.discoverBatch(Number(entry.kind), batchId, batch);
+            (entry as ChainRecord).batchSummaries = { [batchId]: summary };
+            const { name, ...rest } = summary;
+            Object.assign(entry, rest);
+            if (typeof name === 'string' && !/ name unavailable$/.test(name)) entry.name = name;
+          } catch {
+            // Keep the placeholder; a later read can still resolve it.
+          }
+        }),
+    );
     if (inventoryOnly) {
       const actor = session.address;
       const stockOrders = (
@@ -3888,6 +4068,11 @@ export class OrdersService {
     const wallets = [
       ...new Set([
         ...catalogue.map((item) => item.seller),
+        ...catalogue.flatMap((item) =>
+          (item.batchDetails ?? []).flatMap((detail: ChainRecord) =>
+            (detail.ingredientLinks ?? []).map((link: ChainRecord) => link.supplier),
+          ),
+        ),
         ...orders.flatMap((order) => [
           order.buyer,
           order.seller,
@@ -4088,6 +4273,15 @@ export class OrdersService {
             same(s.toLocation, position.location),
       );
       if (!matchingShipment) return fallbacks;
+      // A reference attached to the inbound ingredient shipment also belongs to the position.
+      if (kind === 'ingredient' && position.distributor) {
+        const attached = await this.optionalRead('orders', 'attachedCredentials', [
+          matchingShipment.shipmentId,
+          position.distributor,
+        ]).catch(() => undefined);
+        if (typeof attached === 'string' && !same(attached, ZeroHash))
+          fallbacks.set(position.distributor.toLowerCase(), attached);
+      }
       if (
         kind === 'product' &&
         typeof matchingShipment.senderCredentialId === 'string' &&
@@ -4725,6 +4919,17 @@ export class OrdersService {
               ...(fallbackCredentialPanel ?? {}),
               sellerName: name(item.seller),
               sellerRole: role(item.seller),
+              batchDetails: (item.batchDetails ?? []).map((detail: ChainRecord) =>
+                detail.ingredientLinks
+                  ? {
+                      ...detail,
+                      ingredientLinks: detail.ingredientLinks.map((link: ChainRecord) => ({
+                        ...link,
+                        supplierName: name(link.supplier),
+                      })),
+                    }
+                  : detail,
+              ),
               sellerLogoPath: logoWallets.has(item.seller.toLowerCase())
                 ? `/branding/${getAddress(item.seller)}/logo`
                 : undefined,
@@ -4767,6 +4972,11 @@ export class OrdersService {
               order.custodyOrder?.location ??
               order.productDelivery?.fromLocation,
           };
+          // The Distributor may also have attached on the onward shipment of this order.
+          const orderShipmentIds = (logistics?.shipments ?? [])
+            .filter((entry) => Number(entry.leg) === 2 && same(entry.orderId, order.orderId))
+            .map((entry) => entry.shipmentId)
+            .filter((value): value is string => typeof value === 'string');
           const inbound =
             order.productDelivery && !positionId && distributor
               ? await inboundTransferFor(positionRef)
@@ -4796,7 +5006,7 @@ export class OrdersService {
                                 resourceType: 'CUSTODY_POSITION' as const,
                                 resourceId: positionId,
                               },
-                              carryFrom: [positionId],
+                              carryFrom: [positionId, ...orderShipmentIds],
                             }
                           : inbound
                             ? {

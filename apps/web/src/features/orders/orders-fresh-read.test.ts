@@ -113,12 +113,13 @@ it('reads each view fresh once after a confirmed transaction', async () => {
   await getOrders('catalogue');
   await getOrders('order-list', { page: 1 });
   await getOrders('order-list', { page: 2 });
-  expect(urls().map((url) => url.includes('refresh=1'))).toEqual([
-    false,
-    true,
-    false,
-    true,
-    true,
-    false,
+  // Views poll with "sync" (event index caught up, unchanged records served); order lists take "1".
+  expect(urls().map((url) => new URL(url).searchParams.get('refresh'))).toEqual([
+    null,
+    'sync',
+    null,
+    'sync',
+    '1',
+    null,
   ]);
 });

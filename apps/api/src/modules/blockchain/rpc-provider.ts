@@ -7,6 +7,7 @@ import {
 } from 'ethers';
 import {
   countRead,
+  currentReadContext,
   recordReadDuration,
   currentConfirmedReadBlock,
   pinsConfirmedReads,
@@ -14,6 +15,7 @@ import {
   setConfirmedReadBlock,
 } from './read-timing.js';
 import { MulticallReads } from './multicall-reads.js';
+import { logRpcConfiguration, logTransport, rpcTransportLogEnabled } from './rpc-transport-log.js';
 
 const providers = new Map<string, JsonRpcProvider>();
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -377,6 +379,7 @@ export class ApiRpcProvider extends JsonRpcProvider {
       endpointMetrics(this.endpointLabel).transports += 1;
       recordRpcEndpoint(this.endpointLabel);
       countRead('rpc');
+      const logContext = rpcTransportLogEnabled ? currentReadContext() : undefined;
       try {
         const current = pending.length === 1 ? pending[0] : pending;
         measured = await this.scheduler.run(() => super._send(current), bulk);
@@ -384,6 +387,18 @@ export class ApiRpcProvider extends JsonRpcProvider {
         if (error instanceof ScheduledRpcFailure) {
           recordReadDuration('queue', error.queueWaitMs);
           recordReadDuration('rpc', error.durationMs);
+          logTransport({
+            payload: pending,
+            endpoint: this.endpointLabel,
+            attempt,
+            ordinal: logContext?.ordinal ?? 0,
+            issuedOffsetMs: logContext?.offsetMs ?? 0,
+            queueWaitMs: error.queueWaitMs,
+            durationMs: error.durationMs,
+            activeAtStart: error.activeAtStart,
+            outcome: 'error',
+            errorCode: String((error.cause as { code?: unknown })?.code ?? 'unknown'),
+          });
           error = error.cause;
         }
         if (!read || !isThrottled(error)) throw error;
@@ -397,6 +412,17 @@ export class ApiRpcProvider extends JsonRpcProvider {
         await pause(attempt, error);
         continue;
       }
+      logTransport({
+        payload: pending,
+        endpoint: this.endpointLabel,
+        attempt,
+        ordinal: logContext?.ordinal ?? 0,
+        issuedOffsetMs: logContext?.offsetMs ?? 0,
+        queueWaitMs: measured.queueWaitMs,
+        durationMs: measured.durationMs,
+        activeAtStart: measured.activeAtStart,
+        outcome: 'ok',
+      });
       metrics.queueWaitMs += measured.queueWaitMs;
       recordReadDuration('queue', measured.queueWaitMs);
       recordReadDuration('rpc', measured.durationMs);
@@ -662,6 +688,32 @@ export class MultiRpcProvider extends JsonRpcProvider {
   private readonly ordinary: EndpointState[];
   private readonly logs: EndpointState[];
   private nextInternalId = 900_000_000;
+  private headLookup?: { at: number; promise: Promise<string | undefined> };
+  /** One head lookup is shared by concurrent page reads for the same short window the event index uses. */
+  private headBlock() {
+    const ttl =
+      this.expectedChainId === 31_337
+        ? 0
+        : integerEnvironment('CHAIN_EVENT_HEAD_CACHE_MS', 3_000, 0, 60_000);
+    if (ttl && this.headLookup && Date.now() - this.headLookup.at < ttl)
+      return this.headLookup.promise;
+    const promise = this.route(
+      [{ jsonrpc: '2.0', id: ++this.nextInternalId, method: 'eth_blockNumber', params: [] }],
+      this.ordinary,
+      false,
+    ).then((replies) => {
+      const result = replies[0]?.result;
+      return typeof result === 'string' ? result : undefined;
+    });
+    const lookup = { at: Date.now(), promise };
+    this.headLookup = lookup;
+    const forget = () => {
+      if (this.headLookup === lookup) this.headLookup = undefined;
+    };
+    void promise.then((head) => head ?? forget(), forget);
+    return promise;
+  }
+
   private readonly cooldownMs = integerEnvironment(
     'RPC_ENDPOINT_COOLDOWN_MS',
     30_000,
@@ -741,21 +793,15 @@ export class MultiRpcProvider extends JsonRpcProvider {
     ) {
       let confirmed = currentConfirmedReadBlock();
       if (confirmed === undefined) {
-        const headReply = (
-          await this.route(
-            [{ jsonrpc: '2.0', id: ++this.nextInternalId, method: 'eth_blockNumber', params: [] }],
-            this.ordinary,
-            false,
-          )
-        )[0];
-        if (typeof headReply.result === 'string') {
+        const headResult = await this.headBlock();
+        if (typeof headResult === 'string') {
           const confirmations = integerEnvironment(
             'CHAIN_EVENT_CONFIRMATIONS',
             this.expectedChainId === 31_337 ? 0 : 2,
             0,
             1_000,
           );
-          confirmed = Math.max(0, Number(BigInt(headReply.result)) - confirmations);
+          confirmed = Math.max(0, Number(BigInt(headResult)) - confirmations);
           setConfirmedReadBlock(confirmed);
         }
       }
@@ -1087,6 +1133,7 @@ export class MultiRpcProvider extends JsonRpcProvider {
 }
 
 interface ScheduledResult<T> {
+  activeAtStart: number;
   durationMs: number;
   queueWaitMs: number;
   value: T;
@@ -1097,6 +1144,7 @@ class ScheduledRpcFailure extends Error {
     cause: unknown,
     readonly durationMs: number,
     readonly queueWaitMs: number,
+    readonly activeAtStart = 0,
   ) {
     super('Scheduled RPC attempt failed', { cause });
   }
@@ -1151,6 +1199,7 @@ class PriorityRpcScheduler {
       return;
     }
     const entry = this.queue.splice(index, 1)[0];
+    const activeAtStart = this.active;
     this.active += 1;
     if (entry.bulk) this.activeBulk += 1;
     const startedAt = Date.now();
@@ -1166,12 +1215,18 @@ class PriorityRpcScheduler {
         entry.resolve({
           durationMs: Date.now() - startedAt,
           queueWaitMs: startedAt - entry.enqueuedAt,
+          activeAtStart,
           value,
         }),
       )
       .catch((cause) =>
         entry.reject(
-          new ScheduledRpcFailure(cause, Date.now() - startedAt, startedAt - entry.enqueuedAt),
+          new ScheduledRpcFailure(
+            cause,
+            Date.now() - startedAt,
+            startedAt - entry.enqueuedAt,
+            activeAtStart,
+          ),
         ),
       )
       .finally(() => {
@@ -1184,6 +1239,12 @@ class PriorityRpcScheduler {
 }
 
 export function rpcConfiguration(chainId: number): RpcTransportConfiguration {
+  const configuration = resolveRpcConfiguration(chainId);
+  logRpcConfiguration({ chainId, ...configuration });
+  return configuration;
+}
+
+function resolveRpcConfiguration(chainId: number): RpcTransportConfiguration {
   const local = chainId === 31_337;
   const concurrency = integerEnvironment('RPC_READ_CONCURRENCY', local ? 16 : 4, 1, 64);
   return {

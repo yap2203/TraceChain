@@ -123,7 +123,6 @@ it('does not mark dispatch started just because approval is confirmed', () => {
   expect(within(timeline).getByText('Pickup & dispatch').closest('li')?.className).toContain(
     'is-pending',
   );
-  expect(screen.getByText('More order information').closest('details')?.open).toBe(false);
 });
 
 it.each([

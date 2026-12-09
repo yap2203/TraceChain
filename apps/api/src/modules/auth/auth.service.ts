@@ -47,14 +47,18 @@ export function assertAuthorizationAvailable(session: SessionRecord | SessionRes
     );
 }
 
-const freshAuthorization = new AsyncLocalStorage<boolean>();
+/** `memo` shares one live check across the sub-services of a single request. */
+const freshAuthorization = new AsyncLocalStorage<{
+  fresh: boolean;
+  memo: Map<string, Promise<OnChainAuthorizationSummary>>;
+}>();
 
 /**
  * Runs a request with or without a live on-chain authorization check. Requests that change
  * data or prepare transactions must pass true so they never rely on a cached result.
  */
 export function runWithAuthorizationFreshness<T>(fresh: boolean, operation: () => T): T {
-  return freshAuthorization.run(fresh, operation);
+  return freshAuthorization.run({ fresh, memo: new Map() }, operation);
 }
 
 // Fail closed: only these read-only page-list GETs may reuse a cached result. Anything else,
@@ -64,6 +68,11 @@ const cacheableReads = [
   /^\/api\/orders\/?$/,
   /^\/api\/orders\/(?:information-requests|custody-offers|branding\/me|profile)$/,
   /^\/api\/orders\/custody-offers\/[^/]+$/,
+  // Display lists and counts only: nothing here issues a credential, prepares an action or returns decrypted evidence files.
+  /^\/api\/orders\/(?:action-counts|credential-vp)$/,
+  /^\/api\/blockchain\/operations$/,
+  /^\/api\/production-flow\/(?:ingredients|evidence-requests|retailer\/evidence-options|distributors|retailers|distributor\/inventory)$/,
+  /^\/api\/ingredient-batches\/?$/,
 ];
 
 export function mayUseCachedAuthorization(method: string, path: string) {
@@ -340,7 +349,7 @@ export class AuthService {
   private async refreshAuthorization(
     session: SessionRecord,
     includeCompanyIdentity = true,
-    fresh = freshAuthorization.getStore() ?? false,
+    fresh = freshAuthorization.getStore()?.fresh ?? false,
   ): Promise<SessionRecord> {
     const key = `${session.address.toLowerCase()}:${includeCompanyIdentity}`;
     const cached = this.authorizationCache.get(key);
@@ -353,12 +362,17 @@ export class AuthService {
     // Live checks never join a read that a cached-path request started earlier.
     const pendingKey = fresh ? `${key}:fresh` : key;
     let pending = this.pendingAuthorizations.get(pendingKey);
+    // Later checks in the same request reuse its live result instead of re-reading the chain.
+    const memo = fresh ? freshAuthorization.getStore()?.memo : undefined;
+    const memoised = memo?.get(key);
+    if (!pending && memoised) pending = { startedAt: this.clock().getTime(), value: memoised };
     if (!pending) {
       pending = {
         startedAt: this.clock().getTime(),
         value: this.resolveAuthorization(session, includeCompanyIdentity),
       };
       this.pendingAuthorizations.set(pendingKey, pending);
+      memo?.set(key, pending.value);
     }
     const { startedAt } = pending;
     try {

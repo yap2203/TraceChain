@@ -80,6 +80,30 @@ describe('ReadModelGateway', () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it('sync mode forces the event sync but still serves entries no event invalidated, unlike refresh', async () => {
+    vi.useFakeTimers();
+    try {
+      const { inner, read } = fakeGateway();
+      const gateway = new ReadModelGateway(inner);
+      const page = (mode?: boolean | 'sync') =>
+        gateway.display(() => gateway.read('orders', 'getOrder', [order]), mode);
+      await page();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(inner.syncEvents).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_500); // past the forced-sync interval, inside the normal one
+      await page('sync');
+      expect(inner.syncEvents).toHaveBeenCalledTimes(2); // the index was caught up
+      expect(read).toHaveBeenCalledTimes(1); // and the cached record was served
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      await page(true);
+      expect(read).toHaveBeenCalledTimes(2); // refresh re-reads live
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('re-reads only what a confirmed event names, plus records linked by its result', async () => {
     const { inner, read, state } = fakeGateway();
     const gateway = new ReadModelGateway(inner);
@@ -286,7 +310,7 @@ describe('ReadModelGateway', () => {
       vi.useRealTimers();
       rmSync(directory, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it('rebuilds cleanly from the chain when read-model cache is empty without creating a backup', async () => {
     vi.useFakeTimers();

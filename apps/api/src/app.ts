@@ -1,3 +1,4 @@
+import { solidityPackedKeccak256 } from 'ethers';
 import { dataFile } from './config/data-directory.js';
 import { EthersCompanyProofReferences } from './modules/production-flow/company-proof.gateway.js';
 import { CompanyRole } from '@tracechain/shared';
@@ -406,14 +407,44 @@ export function createApp({
     lazyCredentialContentStore,
     lazyGateway,
   );
+  // Display names only: a full registry scan (3+ serial RPC reads) is shared for 30 s. Approved
+  // profile references never change; authorization and admin lists keep reading live.
+  let applicationScan:
+    { at: number; promise: ReturnType<typeof lazyGateway.listApplications> } | undefined;
+  const listApplicationsForDisplay = () => {
+    if (!applicationScan || Date.now() - applicationScan.at > 30_000) {
+      const scan = { at: Date.now(), promise: lazyGateway.listApplications() };
+      scan.promise.catch(() => {
+        if (applicationScan === scan) applicationScan = undefined;
+      });
+      applicationScan = scan;
+    }
+    return applicationScan.promise;
+  };
+  const applicantScans = new Map<
+    string,
+    { at: number; promise: ReturnType<typeof lazyGateway.listApplications> }
+  >();
+  const listApplicantApplicationsForDisplay = (wallet: string) => {
+    const key = wallet.toLowerCase();
+    const existing = applicantScans.get(key);
+    if (existing && Date.now() - existing.at <= 30_000) return existing.promise;
+    if (applicantScans.size >= 200) applicantScans.clear();
+    const scan = { at: Date.now(), promise: lazyGateway.listApplicationsForApplicant!(wallet) };
+    scan.promise.catch(() => {
+      if (applicantScans.get(key) === scan) applicantScans.delete(key);
+    });
+    applicantScans.set(key, scan);
+    return scan.promise;
+  };
   listManifestApplicationIdentities = async (walletAddresses) => {
     const selectedWallets = walletAddresses
       ? new Set(walletAddresses.map((wallet) => wallet.toLowerCase()))
       : undefined;
     const applications =
       walletAddresses?.length === 1 && lazyGateway.listApplicationsForApplicant
-        ? await lazyGateway.listApplicationsForApplicant(walletAddresses[0])
-        : await lazyGateway.listApplications();
+        ? await listApplicantApplicationsForDisplay(walletAddresses[0])
+        : await listApplicationsForDisplay();
     const values = await Promise.all(
       applications
         .filter(
@@ -594,7 +625,7 @@ export function createApp({
         (wallet) => applicationManifests.readInitialLocation(wallet),
         {
           read: async (applicationId, applicantWallet) => {
-            const application = (await lazyGateway.listApplications()).find(
+            const application = (await listApplicationsForDisplay()).find(
               (record) =>
                 record.id.toLowerCase() === applicationId.toLowerCase() &&
                 record.applicant.toLowerCase() === applicantWallet.toLowerCase() &&
@@ -1156,12 +1187,43 @@ function createDefaultCustodyTransferService(
     stakeholderDirectory,
     ...(resolveOrdersGateway
       ? {
-          resolveCompanyCredential: (wallet, roleLabel, credentialId) =>
-            createCompanyCredentialResolver(resolveOrdersGateway(), contentStore)(
+          resolveCompanyCredential: async (wallet, roleLabel, credentialId, context) => {
+            const gateway = resolveOrdersGateway();
+            let reference = credentialId;
+            if ((!reference || /^0x0{64}$/i.test(reference)) && context) {
+              // Another page may hold the reference: this transfer's warehouse position.
+              try {
+                const location = await gateway.read(
+                  'custody',
+                  context.side === 'sender' ? 'dispatchLocation' : 'receivingLocation',
+                  [context.transferId],
+                );
+                const sources = [
+                  context.transferId,
+                  solidityPackedKeccak256(
+                    ['bytes32', 'address', 'bytes32'],
+                    [context.productBatchId, wallet, location],
+                  ),
+                ];
+                for (const source of sources) {
+                  const held = await gateway
+                    .read('orders', 'attachedCredentials', [source, wallet])
+                    .catch(() => undefined);
+                  if (typeof held === 'string' && !/^0x0{64}$/i.test(held)) {
+                    reference = held;
+                    break;
+                  }
+                }
+              } catch {
+                // The transfer's own reference is all that can be shown.
+              }
+            }
+            return createCompanyCredentialResolver(gateway, contentStore)(
               wallet,
               roleLabel,
-              credentialId,
-            ),
+              reference,
+            );
+          },
           isValidCompanyRoleCredential: async (credentialId, subject) => {
             try {
               return Boolean(

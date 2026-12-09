@@ -13,7 +13,6 @@ import {
   Alert,
   Badge,
   Btn,
-  Input,
   LoadFailed,
   Modal,
   SelectField,
@@ -21,10 +20,8 @@ import {
   VerifyRow,
 } from '../workspaces/shared/ui';
 import { EvidenceDecision, EvidenceNextStep } from './EvidenceParts';
-import { getOrders } from './orders.api';
-import { PRODUCT_CLAIMS, productClaimLabel, productClaimValue } from './product-claims';
+import { productClaimLabel, productClaimValue } from './product-claims';
 import {
-  createProductPresentationRequest,
   declineProductPresentation,
   getProductPresentationMaterial,
   getProductPresentationRequest,
@@ -535,146 +532,5 @@ function RequesterReview({ request, actor, onChanged }: SideProps) {
         </>
       )}
     </>
-  );
-}
-
-export function ProductRequestForm({
-  actor,
-  onCreated,
-}: {
-  actor: string;
-  onCreated: (requestId: string) => void;
-}) {
-  const [manufacturers, setManufacturers] = useState<Array<{ value: string; label: string }>>();
-  const [manufacturer, setManufacturer] = useState('');
-  const [batch, setBatch] = useState('');
-  const [purpose, setPurpose] = useState('');
-  const [deadline, setDeadline] = useState('');
-  const [choice, setChoice] = useState<Record<string, string>>({});
-  const created = useRef('');
-  const { busy, error, run } = useAction(() => onCreated(created.current));
-  useEffect(() => {
-    let active = true;
-    getOrders().then(
-      (state) =>
-        active &&
-        setManufacturers(
-          (state.companies ?? [])
-            .filter(
-              (company) => /^manufacturer$/i.test(company.role) && !same(company.wallet, actor),
-            )
-            .map((company) => ({ value: company.wallet, label: company.companyName })),
-        ),
-      // The wallet can still be typed; the server checks that it is an active Manufacturer.
-      () => active && setManufacturers([]),
-    );
-    return () => {
-      active = false;
-    };
-  }, [actor]);
-  const pick = (kind: string) =>
-    PRODUCT_CLAIMS.filter(([key]) => choice[key] === kind).map(([key]) => key as string);
-  const required = pick('required');
-  const optional = pick('optional');
-  const expiresAt = deadline ? Math.floor(Date.parse(deadline) / 1000) : undefined;
-  const deadlineError =
-    expiresAt !== undefined && (past(expiresAt) || !past(expiresAt - 7 * 86_400))
-      ? 'Choose a time within the next seven days.'
-      : undefined;
-  const batchError =
-    batch && !/^0x[0-9a-fA-F]{64}$/.test(batch.trim())
-      ? 'Enter the 66-character product batch ID starting with 0x.'
-      : undefined;
-  const ready =
-    /^0x[0-9a-fA-F]{40}$/.test(manufacturer.trim()) &&
-    !!batch &&
-    !batchError &&
-    !deadlineError &&
-    required.length + optional.length > 0;
-  const submit = () =>
-    run('create', async () => {
-      const result = await createProductPresentationRequest({
-        presenterWallet: manufacturer.trim(),
-        productBatchId: batch.trim(),
-        requiredClaims: required,
-        optionalClaims: optional,
-        ...(purpose.trim() ? { purpose: purpose.trim() } : {}),
-        ...(expiresAt ? { expiresAt } : {}),
-      });
-      await submitProductionTransaction(result.transaction, actor);
-      created.current = result.requestId;
-    });
-  return (
-    <div className="evidence-panel">
-      <h2>Request product fields</h2>
-      {error && <Alert type="error" message={error} />}
-      <div className="workspace-form-grid">
-        {manufacturers?.length ? (
-          <SelectField
-            label="Manufacturer"
-            required
-            value={manufacturer}
-            onChange={setManufacturer}
-            options={[{ value: '', label: 'Select a Manufacturer' }, ...manufacturers]}
-          />
-        ) : (
-          <Input
-            label="Manufacturer wallet"
-            required
-            mono
-            value={manufacturer}
-            onChange={setManufacturer}
-            hint={
-              manufacturers
-                ? 'Enter the wallet of an active Manufacturer.'
-                : 'Loading Manufacturers…'
-            }
-          />
-        )}
-        <Input
-          label="Product batch ID"
-          required
-          mono
-          value={batch}
-          onChange={setBatch}
-          error={batchError}
-        />
-        <Input label="Purpose (optional)" value={purpose} onChange={setPurpose} maxLength={200} />
-        <Input
-          label="Deadline (optional)"
-          type="datetime-local"
-          value={deadline}
-          onChange={setDeadline}
-          error={deadlineError}
-          hint="Default 24 hours, at most 7 days. Your access to shared values ends at this time."
-        />
-      </div>
-      <fieldset className="grid gap-[8px] min-w-0 border-0 p-0">
-        <legend>
-          <strong>Fields to request (choose at least one)</strong>
-        </legend>
-        <div className="workspace-form-grid">
-          {PRODUCT_CLAIMS.map(([key, name]) => (
-            <SelectField
-              key={key}
-              label={name}
-              value={choice[key] ?? ''}
-              onChange={(value) => setChoice((current) => ({ ...current, [key]: value }))}
-              options={[
-                { value: '', label: 'Not requested' },
-                { value: 'required', label: 'Required' },
-                { value: 'optional', label: 'Optional' },
-              ]}
-            />
-          ))}
-        </div>
-      </fieldset>
-      <p>MetaMask asks you to confirm once to record the request.</p>
-      <div className="action-row">
-        <Btn loading={busy === 'create'} disabled={!ready || !!busy} onClick={() => void submit()}>
-          {busy ? 'Requesting…' : 'Request with MetaMask'}
-        </Btn>
-      </div>
-    </div>
   );
 }

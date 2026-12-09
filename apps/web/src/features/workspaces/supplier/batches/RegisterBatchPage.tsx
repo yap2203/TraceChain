@@ -3,7 +3,19 @@ import { beginWorkflowProgress } from '../../../blockchain/transaction-progress'
 import { useEffect, useRef, useState } from 'react';
 import { type Country } from 'react-phone-number-input';
 import flags from 'react-phone-number-input/flags';
-import { ArrowLeft, ArrowRight, FileSearch, Keyboard, LoaderCircle, Upload } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Award,
+  ClipboardList,
+  FileSearch,
+  Keyboard,
+  LoaderCircle,
+  MapPin,
+  Package,
+  Tag,
+  Upload,
+} from 'lucide-react';
 import {
   normalizeIngredientQuantity,
   ingredientCountryCodes,
@@ -745,12 +757,33 @@ export function RegisterBatch({
                 )}
                 {step === 2 && (
                   <div className="ingredient-create-review">
+                    <section className="ingredient-review-hero" aria-label="Batch summary">
+                      <span aria-hidden="true">
+                        <Package size={26} />
+                      </span>
+                      <div>
+                        <strong>{draft.name || 'Ingredient'}</strong>
+                        <small>Batch {draft.reference || '—'}</small>
+                      </div>
+                      <ul aria-label="Key facts">
+                        <li>
+                          {draft.quantity} {draft.unit}
+                        </li>
+                        <li>
+                          {draft.expiry
+                            ? `Expires ${formatReviewDate(draft.expiry)}`
+                            : 'No expiry set'}
+                        </li>
+                      </ul>
+                    </section>
                     <section
                       className="ingredient-review-section"
                       aria-labelledby="batch-review-heading"
                     >
                       <header className="ingredient-review-heading">
-                        <h3 id="batch-review-heading">Batch details</h3>
+                        <h3 id="batch-review-heading">
+                          <ClipboardList size={20} aria-hidden="true" /> Batch details
+                        </h3>
                         <Btn
                           variant="ghost"
                           size="sm"
@@ -799,7 +832,9 @@ export function RegisterBatch({
                       aria-labelledby="origin-review-heading"
                     >
                       <header className="ingredient-review-heading">
-                        <h3 id="origin-review-heading">Origin and allergens</h3>
+                        <h3 id="origin-review-heading">
+                          <MapPin size={20} aria-hidden="true" /> Origin and allergens
+                        </h3>
                         <Btn
                           variant="ghost"
                           size="sm"
@@ -837,7 +872,9 @@ export function RegisterBatch({
                       className="ingredient-review-section"
                       aria-labelledby="certifications-review-heading"
                     >
-                      <h3 id="certifications-review-heading">Certifications</h3>
+                      <h3 id="certifications-review-heading">
+                        <Award size={20} aria-hidden="true" /> Certifications
+                      </h3>
                       {legacyCerts.length > 0 && (
                         <p>
                           Legacy certification text: {legacyCerts.join(', ')}. Issuer, reference,
@@ -859,7 +896,7 @@ export function RegisterBatch({
                       <header className="ingredient-review-heading">
                         <div>
                           <h3 id="listing-heading" tabIndex={-1}>
-                            Optional listing details
+                            <Tag size={20} aria-hidden="true" /> Optional listing details
                           </h3>
                           <p className="ingredient-help">
                             Add a price or photo, or skip this section.

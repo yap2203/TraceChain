@@ -60,7 +60,7 @@ it('never opens a wallet request until Continue is explicitly pressed, and submi
   expect(mock.submit).not.toHaveBeenCalled();
   fireEvent.click(next);
   fireEvent.click(next);
-  expect(await screen.findByText(/Product credential registered/)).toBeTruthy();
+  await waitFor(() => expect(screen.queryByLabelText('Product credential')).toBeNull());
   expect(posts).toBe(1);
   expect(mock.submit).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole('button', { name: 'Register product credential' })).toBeNull();
@@ -89,7 +89,7 @@ it('preserves a known submission across remount and retries reads without submit
   expect(screen.queryByRole('button', { name: 'Register product credential' })).toBeNull();
   current = { ...pending, status: 'REGISTERED', valid: true, registrationAvailable: false };
   fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
-  await screen.findByText(/Product credential registered/);
+  await waitFor(() => expect(screen.queryByLabelText('Product credential')).toBeNull());
   expect(posts).toBe(1);
   expect(mock.submit).toHaveBeenCalledTimes(1);
 });

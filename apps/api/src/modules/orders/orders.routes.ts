@@ -48,6 +48,10 @@ function safeDiagnosticError(error: unknown, request: any) {
   };
 }
 
+/** `1` re-reads live; `sync` waits for the event index and reads only what changed. */
+const refreshMode = (value: unknown): boolean | 'sync' =>
+  value === 'sync' ? 'sync' : value === '1';
+
 export function createOrdersRouter(resolve: () => OrdersService, cookieName: string) {
   const router = Router();
   // Read-only dashboard lists may be revalidated: the browser still asks every time, and Express
@@ -57,6 +61,17 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
       response.setHeader('Cache-Control', 'private, no-cache');
       response.vary('Cookie');
     } else response.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  router.use((request, response, next) => {
+    if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS')
+      response.on('finish', () => {
+        try {
+          resolve().invalidateDisplaySnapshots();
+        } catch {
+          // the action itself already reported its failure
+        }
+      });
     next();
   });
   const action =
@@ -72,6 +87,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
         const timed = await timeOrderRead(
           () => operation(resolve(), request.cookies?.[cookieName], request),
           request.method === 'GET',
+          `${request.method} ${request.route?.path ?? request.path}`,
         );
         response.setHeader('Server-Timing', timed.header);
         response.json(timed.result);
@@ -102,10 +118,11 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
             .status(error.status)
             .json({ error: { code: error.code, message: error.message } });
         // No RPC URLs, calldata or private documents are reflected to clients/logs.
-        console.error(
-          '[orders-route] 503 ORDER_SERVICE_UNAVAILABLE',
-          safeDiagnosticError(error, request),
-        );
+        const diagnostic = safeDiagnosticError(error, request);
+        console.error('[orders-route] 503 ORDER_SERVICE_UNAVAILABLE', diagnostic);
+        // Redacted cause for local debugging only.
+        if (process.env.NODE_ENV !== 'production')
+          response.setHeader('X-Order-Diagnostic', JSON.stringify(diagnostic).slice(0, 400));
         return response.status(503).json({
           error: {
             code: 'ORDER_SERVICE_UNAVAILABLE',
@@ -126,6 +143,9 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
             .string()
             .regex(/^0x[0-9a-fA-F]{64}$/)
             .parse(request.query.orderId),
+          ((value) => (value === 'sync' ? 'sync' : value === '1'))(
+            z.enum(['1', 'sync']).optional().parse(request.query.refresh),
+          ),
         );
       }
       if (request.query.scope === 'order-list') {
@@ -172,7 +192,10 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
           .optional()
           .parse(request.query.scope),
         undefined,
-        z.enum(['1']).optional().parse(request.query.refresh) === '1',
+        // `sync`: wait for the event index to catch up, then read only what changed (post-write polling).
+        ((value) => (value === 'sync' ? 'sync' : value === '1'))(
+          z.enum(['1', 'sync']).optional().parse(request.query.refresh),
+        ),
       );
     }),
   );
@@ -188,17 +211,6 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
   );
   const hash = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
   router.get(
-    '/traceability',
-    action((service, session, request) =>
-      service.traceability(
-        session,
-        z
-          .object({ kind: z.enum(['ingredient', 'product']).optional(), batchId: hash.optional() })
-          .parse(request.query),
-      ),
-    ),
-  );
-  router.get(
     '/confirmed/:orderId',
     action((service, session, request) =>
       service.confirmedOrder(
@@ -212,7 +224,9 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
   );
   router.get(
     '/profile',
-    action((service, session) => service.companyProfile(session)),
+    action((service, session, request) =>
+      service.companyProfile(session, refreshMode(request.query.refresh)),
+    ),
   );
   router.get(
     '/profile/locations/:location',
@@ -250,7 +264,9 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
   );
   router.get(
     '/information-requests',
-    action((service, session) => service.informationRequests(session)),
+    action((service, session, request) =>
+      service.informationRequests(session, refreshMode(request.query.refresh)),
+    ),
   );
   const wallet = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
   const vehicleRegistration = z
@@ -272,15 +288,23 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
           ? {
               ...(Number.isSafeInteger(page) && page! >= 1 ? { page } : {}),
               ...(Number.isSafeInteger(pageSize) && pageSize! >= 1 ? { pageSize } : {}),
+              ...(request.query.tab === 'current' || request.query.tab === 'history'
+                ? { tab: request.query.tab }
+                : {}),
             }
           : undefined,
+        refreshMode(request.query.refresh),
       );
     }),
   );
   router.get(
     '/custody-offers/:offerId',
     action((service, session, request) =>
-      service.getCustodyOffer(session, hash.parse(request.params.offerId)),
+      service.getCustodyOfferForDisplay(
+        session,
+        hash.parse(request.params.offerId),
+        refreshMode(request.query.refresh),
+      ),
     ),
   );
   router.post(
@@ -365,7 +389,9 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
   });
   router.get(
     '/branding/me',
-    action((service, session) => service.myBranding(session)),
+    action((service, session, request) =>
+      service.myBranding(session, refreshMode(request.query.refresh)),
+    ),
   );
   router.get(
     '/organisation',
@@ -520,12 +546,22 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
   router.get(
     '/credential-vp',
     action((service, session, request) =>
-      service.listCustodyCredentialVp(session, vpFilterSchema.parse(request.query)),
+      service.listCustodyCredentialVp(
+        session,
+        vpFilterSchema.parse(request.query),
+        refreshMode(request.query.refresh),
+      ),
     ),
   );
   router.get(
     '/credential-vp/available-claims',
     action((service, session, request) => service.availableCustodyVpClaims(session, request.query)),
+  );
+  router.get(
+    '/credential-vp/available-ingredient-claims',
+    action((service, session, request) =>
+      service.availableIngredientClaims(session, request.query),
+    ),
   );
   router.post(
     '/credential-vp/request',

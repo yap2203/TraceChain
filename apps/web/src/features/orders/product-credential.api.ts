@@ -69,19 +69,6 @@ async function presentation<T>(path: string, method = 'POST', body: object = {})
 }
 const one = (requestId: string, action = '') => `/${encodeURIComponent(requestId)}${action}`;
 
-export const createProductPresentationRequest = (input: {
-  presenterWallet: string;
-  productBatchId: string;
-  requiredClaims: string[];
-  optionalClaims: string[];
-  purpose?: string;
-  expiresAt?: number;
-}) =>
-  presentation<{ requestId: string; expiresAt: number; transaction: PreparedTransaction }>(
-    '',
-    'POST',
-    input,
-  );
 export const getProductPresentationRequest = (requestId: string) =>
   presentation<ProductPresentationRequest>(one(requestId), 'GET');
 export const getProductPresentationMaterial = (requestId: string) =>

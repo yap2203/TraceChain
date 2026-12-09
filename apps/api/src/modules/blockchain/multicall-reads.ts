@@ -10,8 +10,7 @@ export const multicallInterface = new Interface([
 
 // Audited explicit-argument TraceChain getters. Calls relying on msg.sender, simulations,
 // state overrides, value transfers and unknown selectors never enter this path.
-const selectors = new Set(
-  [
+export const multicallSignatures = [
     'administrator()',
     'applicationCount()',
     'getApplicationIds(uint256,uint256)',
@@ -23,6 +22,11 @@ const selectors = new Set(
     'credentialIdByHash(bytes32)',
     'effectiveStatus(bytes32)',
     'getCredential(bytes32)',
+    // View-only with explicit arguments; no msg.sender dependence (CredentialRegistry/StakeholderRegistry).
+    'isCredentialValid(bytes32)',
+    'isValidCompanyRoleCredential(bytes32,address)',
+    'isAuthorized(address,uint8)',
+    'credentialHashOf(address)',
     'getBatch(bytes32)',
     'getProduct(bytes32)',
     'getIngredientLinks(bytes32)',
@@ -72,9 +76,11 @@ const selectors = new Set(
     'shipmentToOffer(bytes32)',
     'getRoadShipment(bytes32)',
     'locationTracked(bytes32)',
+    // Public mapping getter with explicit arguments (SupplyChainOrders).
+    'attachedCredentials(bytes32,address)',
     'isValidTraceabilitySource(bytes32)',
-  ].map((signature) => id(signature).slice(0, 10)),
-);
+];
+const selectors = new Set(multicallSignatures.map((signature) => id(signature).slice(0, 10)));
 
 type Pending = {
   payload: JsonRpcPayload;

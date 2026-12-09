@@ -28,6 +28,7 @@ function OrderCredentialPanel({
   revision,
   issuerName,
   onResolved,
+  hideWhenValid = false,
 }: {
   kind: keyof typeof READERS;
   orderId: string;
@@ -36,6 +37,8 @@ function OrderCredentialPanel({
   revision: unknown;
   issuerName?: string;
   onResolved?: (value: OrderCredentialDetail) => void;
+  /** Show the card only when the credential needs attention; its status is listed elsewhere. */
+  hideWhenValid?: boolean;
 }) {
   const scope = useSyncExternalStore(subscribeAuthRequestScope, authRequestScope);
   const context = `${scope}:${actor.toLowerCase()}:${kind}:${orderId}`;
@@ -104,6 +107,8 @@ function OrderCredentialPanel({
   const detail = current?.detail;
   const heading = kind === 'product' ? 'Product credential' : 'Ingredient credential';
   const onRetry = () => setReload((value) => value + 1);
+  // Nothing to show while a hidden-when-valid card is still loading; a failure still appears.
+  if (!detail && hideWhenValid && !current?.failure) return null;
   if (!detail)
     return (
       <section
@@ -133,6 +138,7 @@ function OrderCredentialPanel({
       issuerName={issuerName}
       failure={current?.failure}
       onRetry={onRetry}
+      hideWhenValid={hideWhenValid}
     />
   );
 }
@@ -144,6 +150,7 @@ function BatchEvidenceCard({
   issuerName,
   failure,
   onRetry,
+  hideWhenValid,
 }: {
   detail: OrderCredentialDetail;
   kind: 'ingredient' | 'product';
@@ -151,6 +158,7 @@ function BatchEvidenceCard({
   issuerName?: string;
   failure?: string;
   onRetry: () => void;
+  hideWhenValid?: boolean;
 }) {
   const c =
     detail.status === 'REGISTERED' && !detail.expired && !detail.orderDead
@@ -162,6 +170,7 @@ function BatchEvidenceCard({
     !detail.expired &&
     !detail.orderDead &&
     !failure;
+  if (valid && hideWhenValid && !detail.attachmentPending) return null;
   const prerequisite = failure
     ? 'Credential verification is unavailable. Check for updates before proceeding.'
     : detail.attachmentPending

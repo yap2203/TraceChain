@@ -351,14 +351,14 @@ export function CredentialAttachmentPanel({
                   to={item.respondVpHref}
                   className="workspace-button inline-flex flex-row flex-nowrap items-center justify-center gap-[6px] font-semibold font-ui min-w-0 max-w-full border border-solid transition-all duration-150 ease-[ease] bg-ws-teal text-ws-on-accent border-ws-teal min-h-[32px] px-[14px] py-[6px] text-[length:var(--text-label,13px)] rounded-[7px] no-underline"
                 >
-                  Review &amp; respond in Evidence Exchange
+                  Review &amp; respond
                 </Link>
               ) : (
                 <a
                   href={item.respondVpHref}
                   className="workspace-button inline-flex flex-row flex-nowrap items-center justify-center gap-[6px] font-semibold font-ui min-w-0 max-w-full border border-solid transition-all duration-150 ease-[ease] bg-ws-teal text-ws-on-accent border-ws-teal min-h-[32px] px-[14px] py-[6px] text-[length:var(--text-label,13px)] rounded-[7px] no-underline"
                 >
-                  Review &amp; respond in Evidence Exchange
+                  Review &amp; respond
                 </a>
               ))}
             {canAttach && (

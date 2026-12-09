@@ -12,6 +12,7 @@ import {
 } from '../../../orders/orders.api';
 import { reportError } from '../../../../components/ui/feedback';
 import { CatalogueImage, CompanyAvatar } from '../../../orders/CatalogueMedia';
+import { ProductBatchCredential } from '../../../orders/ProductBatchCredential';
 
 import { useOperationalData } from '../../../blockchain/useOperationalData';
 import {
@@ -20,6 +21,8 @@ import {
   type ProductTraceabilityResponse,
 } from '../../../product-traceability';
 import '../../supplier/batches/ingredients.css';
+import '../../supplier/batches/batch-detail.css';
+import { Facts, Section } from '../../supplier/batches/IngredientBatchDetail';
 import {
   Alert,
   Badge,
@@ -188,6 +191,58 @@ export function ProductBatchDetail({
     }
   };
 
+  if (signedOpen)
+    return (
+      <div className="batch-detail">
+        <BackNavigation onClick={() => setSignedOpen(false)}>Back to product</BackNavigation>
+        <header className="batch-detail__header">
+          <div>
+            <h2>{productName}</h2>
+            <p>
+              Batch {batchReference}
+              {catalogueItem?.category ? ` · ${catalogueItem.category}` : ''}
+            </p>
+          </div>
+          <Badge
+            label={recordStatuses[p.status] ?? 'Unknown'}
+            variant={p.status === 1 ? 'active' : 'pending'}
+          />
+        </header>
+        <div className="batch-detail__layout">
+          <div className="batch-detail__main">
+            <Section
+              title="Batch details"
+              note="Signed when the batch was registered; never changes."
+            >
+              <Facts
+                rows={[
+                  ['Product', productName],
+                  ['Batch reference', batchReference],
+                  ['Manufacturer', p.manufacturerName ?? 'Verified Manufacturer'],
+                  ['Quantity produced', formatOperationalQuantity(p.totalQuantity, p.unit)],
+                  ['Production date', chainDate(p.producedAt)],
+                  ['Expiry date', chainDate(p.expiresAt)],
+                  ['Production location', productionLocation],
+                ]}
+              />
+            </Section>
+          </div>
+          <aside className="batch-detail__aside">
+            <Section title="Privacy">
+              <TechnicalDetails
+                fields={[
+                  { label: 'Product batch ID', value: p.batchId },
+                  { label: 'Manufacturer wallet', value: p.manufacturer },
+                  { label: 'Metadata hash', value: p.metadataHash },
+                  { label: 'Public CID', value: p.publicCid },
+                ]}
+              />
+            </Section>
+          </aside>
+        </div>
+      </div>
+    );
+
   return (
     <section className="ingredient-detail-page" aria-label={productName}>
       <BackNavigation onClick={onBack}>Back to products</BackNavigation>
@@ -225,14 +280,16 @@ export function ProductBatchDetail({
                 className="ingredient-detail__link"
                 onClick={() => setSignedOpen(true)}
               >
-                <FileText size={15} aria-hidden="true" /> Signed details
+                <FileText size={15} aria-hidden="true" /> Signed details & certificates
               </button>
               <button type="button" className="ingredient-detail__link" onClick={onTransfer}>
-                <ArrowRightLeft size={15} aria-hidden="true" /> Transfer product
+                <ArrowRightLeft size={15} aria-hidden="true" /> Send to custody
               </button>
             </div>
           </div>
         </div>
+
+        <ProductBatchCredential batchId={batchId} />
 
         <div className="ingredient-detail__facts">
           <section>
@@ -463,54 +520,6 @@ export function ProductBatchDetail({
           ]}
         />
       </div>
-
-      {signedOpen && (
-        <Modal title="Signed product details" onClose={() => setSignedOpen(false)}>
-          <dl className="workspace-record-facts">
-            <div>
-              <dt>Product name</dt>
-              <dd>{productName}</dd>
-            </div>
-            <div>
-              <dt>Batch reference</dt>
-              <dd>{batchReference}</dd>
-            </div>
-            <div>
-              <dt>Manufacturer</dt>
-              <dd>{p.manufacturerName ?? 'Verified Manufacturer'}</dd>
-            </div>
-            <div>
-              <dt>Quantity produced</dt>
-              <dd>{formatOperationalQuantity(p.totalQuantity, p.unit)}</dd>
-            </div>
-            <div>
-              <dt>Produced</dt>
-              <dd>{chainDate(p.producedAt)}</dd>
-            </div>
-            <div>
-              <dt>Expires</dt>
-              <dd>{chainDate(p.expiresAt)}</dd>
-            </div>
-            <div>
-              <dt>Production location</dt>
-              <dd>{productionLocation}</dd>
-            </div>
-          </dl>
-          <TechnicalDetails
-            fields={[
-              { label: 'Product batch ID', value: p.batchId },
-              { label: 'Manufacturer wallet', value: p.manufacturer },
-              { label: 'Metadata hash', value: p.metadataHash },
-              { label: 'Public CID', value: p.publicCid },
-            ]}
-          />
-          <div className="action-row">
-            <Btn variant="outline" onClick={() => setSignedOpen(false)}>
-              Close
-            </Btn>
-          </div>
-        </Modal>
-      )}
 
       {editing && (
         <Modal

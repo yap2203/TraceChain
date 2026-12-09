@@ -256,13 +256,11 @@ it('times out safely on RPC failure and retries only loading while keeping exist
   await act(async () => {
     await vi.advanceTimersByTimeAsync(60_000);
   });
-  expect(
-    screen.getByText(/transaction confirmed, but your location list has not updated/),
-  ).toBeTruthy();
+  expect(screen.getByText(/location is confirmed on the blockchain/)).toBeTruthy();
   expect(api.confirmed).toHaveBeenCalledTimes(8);
   expect(screen.queryByLabelText('Loading Total locations')).toBeNull();
   api.confirmed.mockResolvedValue(verifiedLocation());
-  fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });

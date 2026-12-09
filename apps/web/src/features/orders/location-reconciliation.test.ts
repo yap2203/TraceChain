@@ -44,7 +44,7 @@ it('stops after bounded RPC failures and supports a read-only retry', async () =
     (cause) => cause,
   );
   await vi.advanceTimersByTimeAsync(10);
-  expect((await first).message).toContain('transaction confirmed');
+  expect((await first).message).toContain('confirmed on the blockchain');
   expect(api.read).toHaveBeenCalledTimes(2);
   api.read.mockResolvedValue(result);
   expect(await reconcileLocation(pending, new AbortController().signal, [0])).toEqual(result);

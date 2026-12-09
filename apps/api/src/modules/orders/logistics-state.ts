@@ -526,6 +526,7 @@ export async function readLogistics(
         tracked: inventory.tracked,
         locations: await mapBounded(locationIds, LOGISTICS_READ_CONCURRENCY, async (loc) => ({
           location: loc,
+          warehouseName: warehouses.find((warehouse) => same(warehouse.location, loc))?.name,
           available: await readLocationStock(batchId, actor, loc),
         })),
       };

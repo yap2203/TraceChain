@@ -250,3 +250,34 @@ it('falls back to individual eth_calls when aggregate3 returns -32603 internal e
   );
   expect(aggregateCalls).toHaveLength(1);
 });
+
+it('aggregates the credential and authorization views that never depend on the caller', async () => {
+  const views = new Interface([
+    'function isCredentialValid(bytes32) view returns(bool)',
+    'function isValidCompanyRoleCredential(bytes32,address) view returns(bool)',
+    'function isAuthorized(address,uint8) view returns(bool)',
+    'function credentialHashOf(address) view returns(bytes32)',
+  ]);
+  const zero = '0x' + '00'.repeat(32);
+  const wallet = '0x2000000000000000000000000000000000000002';
+  const data = [
+    views.encodeFunctionData('isCredentialValid', [zero]),
+    views.encodeFunctionData('isValidCompanyRoleCredential', [zero, wallet]),
+    views.encodeFunctionData('isAuthorized', [wallet, 1]),
+    views.encodeFunctionData('credentialHashOf', [wallet]),
+  ];
+  const f = fixture();
+  const result = Promise.all(
+    data.map((d, i) =>
+      f.reader.read({
+        jsonrpc: '2.0',
+        id: i + 1,
+        method: 'eth_call',
+        params: [{ to: address, data: d }, 'latest'],
+      }),
+    ),
+  );
+  await vi.runAllTimersAsync();
+  await result;
+  expect(f.send).toHaveBeenCalledTimes(2); // runtime check + one aggregate for all four
+});

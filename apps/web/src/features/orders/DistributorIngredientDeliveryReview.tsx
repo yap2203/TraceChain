@@ -3,6 +3,7 @@ import { BackNavigation } from '../../components/ui/BackNavigation';
 import {
   CalendarClock,
   ClipboardCheck,
+  Clock3,
   PackageCheck,
   RefreshCw,
   ShieldCheck,
@@ -12,8 +13,17 @@ import {
 
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
-import type { OrderRecord, OrdersState } from './orders.api';
-import { Alert, Badge, Btn, Card, StatusTimeline, TechnicalDetails } from '../workspaces/shared/ui';
+import { OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
+import { type CredentialPanelItem, type OrderRecord, type OrdersState } from './orders.api';
+import {
+  Alert,
+  Badge,
+  Btn,
+  Card,
+  Input,
+  StatusTimeline,
+  TechnicalDetails,
+} from '../workspaces/shared/ui';
 
 export function DistributorIngredientDeliveryReview({
   data,
@@ -22,11 +32,13 @@ export function DistributorIngredientDeliveryReview({
   warehouseName,
   destinationName,
   busy,
-  evidenceHref,
   onBack,
   onRefresh,
   onChanged,
   onRecordDispatch,
+  vc,
+  onVcChange,
+  dispatch,
 }: {
   data: OrdersState;
   order: OrderRecord;
@@ -34,11 +46,27 @@ export function DistributorIngredientDeliveryReview({
   warehouseName: string;
   destinationName: string;
   busy: boolean;
-  evidenceHref: string;
   onBack: () => void;
   onRefresh: () => void;
   onChanged: () => Promise<unknown>;
   onRecordDispatch: () => void;
+  vc: { attach: boolean; credentialId: string | null };
+  onVcChange: (value: { attach: boolean; credentialId: string | null }) => void;
+  dispatch: {
+    available: string;
+    unit: string;
+    quantity: string;
+    onQuantityChange: (value: string) => void;
+    vehicle: string;
+    onVehicleChange: (value: string) => void;
+    actual: string;
+    onActualChange: (value: string) => void;
+    expectedAt: string;
+    onExpectedAtChange: (value: string) => void;
+    confirmed: boolean;
+    onConfirmedChange: (value: boolean) => void;
+    valid: boolean;
+  };
 }) {
   const supplierName =
     order.sellerName ?? item?.sellerName ?? companyName(data, order.seller, 'Registered Supplier');
@@ -46,6 +74,16 @@ export function DistributorIngredientDeliveryReview({
     order.buyerName ?? companyName(data, order.buyer, 'Registered Manufacturer');
   const remaining = (BigInt(order.requested) - BigInt(order.custodyOrder.dispatched)).toString();
   const released = !!order.custodyOrder.arranged;
+  // The distributor's own Company Role VC is attached together with the dispatch.
+  const canAttachOwn = !!order.credentialPanel?.items.some(
+    (entry: CredentialPanelItem) =>
+      entry.credentialKind === 'COMPANY_ROLE' &&
+      same(entry.holderWallet, data.actor) &&
+      !!entry.attachTarget &&
+      (!entry.attached ||
+        entry.attachmentStatus === 'REVOKED' ||
+        entry.attachmentStatus === 'EXPIRED'),
+  );
   const evidenceCurrent =
     !!order.delivery?.identityCredentialHash &&
     !/^0x0+$/.test(order.delivery.identityCredentialHash) &&
@@ -152,7 +190,7 @@ export function DistributorIngredientDeliveryReview({
         </div>
       </Card>
 
-      <div className="workspace-arrival-detail__columns">
+      <div className="workspace-arrival-detail__columns distributor-delivery-review__columns">
         <section className="workspace-arrival-panel" aria-labelledby="delivery-parties-title">
           <h3 id="delivery-parties-title">
             <Truck size={20} aria-hidden="true" /> Delivery information
@@ -200,34 +238,87 @@ export function DistributorIngredientDeliveryReview({
           />
         </section>
 
-        <section className="workspace-arrival-panel" aria-labelledby="delivery-action-title">
+        <section
+          className="workspace-arrival-panel distributor-delivery-review__action"
+          aria-labelledby="delivery-action-title"
+        >
           <h3 id="delivery-action-title">
             <PackageCheck size={20} aria-hidden="true" /> Next action
           </h3>
-          <p className="distributor-delivery-review__next">
-            {released
-              ? 'Confirm the physical stock, route, vehicle and delivery times before recording dispatch.'
-              : `${supplierName} must release this approved order before you can record dispatch.`}
-          </p>
-          <div className="distributor-delivery-review__evidence">
-            <ShieldCheck size={19} aria-hidden="true" />
-            <div>
-              <span>Supplier company evidence</span>
-              <strong>{evidenceCurrent ? 'Current' : 'Not currently verified'}</strong>
-            </div>
+          <div className="workspace-custody-detail__next-copy workspace-custody-detail__next-copy--card">
+            <span aria-hidden="true">
+              {released ? <PackageCheck size={20} /> : <Clock3 size={20} />}
+            </span>
+            <p>
+              {released
+                ? 'Confirm the physical stock, route, vehicle and delivery times before recording dispatch.'
+                : `${supplierName} must release this approved order before you can record dispatch.`}
+            </p>
           </div>
-          <a className="workspace-custody-detail__evidence-link" href={evidenceHref}>
-            Manage Supplier credential request
-          </a>
+          {canAttachOwn && released && (
+            <OptionalCompanyVcSelector
+              attach={vc.attach}
+              onChange={(attach, credentialId) => onVcChange({ attach, credentialId })}
+            />
+          )}
           {released && (
             <>
-              <Alert
-                type="warning"
-                message="The final dispatch action requires confirmation in MetaMask. TraceChain never signs on your behalf."
-              />
-              <Btn icon={<Truck size={16} />} disabled={busy} onClick={onRecordDispatch}>
-                Record dispatch
-              </Btn>
+              <div className="distributor-dispatch__form-grid">
+                <Input
+                  label={`Actual quantity dispatched (${dispatch.unit})`}
+                  type="number"
+                  min="1"
+                  max={dispatch.available}
+                  step="1"
+                  value={dispatch.quantity}
+                  onChange={dispatch.onQuantityChange}
+                  required
+                />
+                <Input
+                  label="Vehicle registration number"
+                  value={dispatch.vehicle}
+                  onChange={(value) => dispatch.onVehicleChange(value.toUpperCase())}
+                  required
+                  maxLength={32}
+                  placeholder="e.g. VAB 1234"
+                />
+                <Input
+                  label="Actual dispatch date and time"
+                  type="datetime-local"
+                  step="1"
+                  value={dispatch.actual}
+                  onChange={dispatch.onActualChange}
+                  required
+                />
+                <Input
+                  label="Expected arrival"
+                  type="datetime-local"
+                  step="1"
+                  value={dispatch.expectedAt}
+                  onChange={dispatch.onExpectedAtChange}
+                  required
+                />
+              </div>
+              <label className="distributor-dispatch__confirmation">
+                <input
+                  type="checkbox"
+                  checked={dispatch.confirmed}
+                  onChange={(event) => dispatch.onConfirmedChange(event.target.checked)}
+                />
+                <span>
+                  I confirm these goods are physically leaving the selected location in the recorded
+                  vehicle.
+                </span>
+              </label>
+              <div className="distributor-delivery-review__footer">
+                <Btn
+                  icon={<Truck size={16} />}
+                  disabled={busy || !dispatch.valid}
+                  onClick={onRecordDispatch}
+                >
+                  {busy ? 'Recording dispatch…' : 'Record dispatch'}
+                </Btn>
+              </div>
             </>
           )}
         </section>
@@ -241,6 +332,7 @@ export function DistributorIngredientDeliveryReview({
           actor={data.actor}
           actorRole="DISTRIBUTOR"
           panel={order.credentialPanel}
+          statusOnly={canAttachOwn && released}
           onChanged={onChanged}
         />
       )}
@@ -296,6 +388,18 @@ export function DistributorProductDeliveryReview({
   // Contract stages: 2 asked, 3 accepted, 4 in transit, 5 received, 6 cancelled.
   const at = (current: boolean, complete: boolean) =>
     complete ? ('complete' as const) : current ? ('current' as const) : ('pending' as const);
+  // Until dispatch, the Distributor attaches its own Company Role VC in the dispatch step.
+  const canAttachOwn =
+    stage === 3 &&
+    !!order.credentialPanel?.items.some(
+      (entry: CredentialPanelItem) =>
+        entry.credentialKind === 'COMPANY_ROLE' &&
+        same(entry.holderWallet, data.actor) &&
+        !!entry.attachTarget &&
+        (!entry.attached ||
+          entry.attachmentStatus === 'REVOKED' ||
+          entry.attachmentStatus === 'EXPIRED'),
+    );
   const status =
     {
       2: 'Awaiting your acceptance',
@@ -433,7 +537,12 @@ export function DistributorProductDeliveryReview({
           <h3 id="delivery-action-title">
             <PackageCheck size={20} aria-hidden="true" /> Next action
           </h3>
-          <p className="distributor-delivery-review__next">{nextAction}</p>
+          <div className="workspace-custody-detail__next-copy workspace-custody-detail__next-copy--card">
+            <span aria-hidden="true">
+              {stage === 3 ? <PackageCheck size={20} /> : <Clock3 size={20} />}
+            </span>
+            <p>{nextAction}</p>
+          </div>
           {children}
         </section>
       </div>
@@ -446,6 +555,7 @@ export function DistributorProductDeliveryReview({
         actorRole="DISTRIBUTOR"
         panel={order.credentialPanel}
         fallbackCredentials={order.companyCredentials}
+        statusOnly={canAttachOwn}
         onChanged={onChanged}
         title="Shared product details"
         description="Request and verify specific product credential fields from the Manufacturer. Attachment alone does not disclose private claims."

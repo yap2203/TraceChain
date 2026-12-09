@@ -66,6 +66,7 @@ vi.mock('./orders.api', () => ({
   fetchCatalogueMedia: mocks.media,
   getOrders: mocks.get,
   getCustodyOffers: mocks.offers,
+  getCustodyOffer: vi.fn(),
   prepareLogistics: mocks.prepare,
   prepareOrder: mocks.prepare,
 }));
@@ -279,7 +280,13 @@ describe('unified warehouse shipments', () => {
       await waitFor(() =>
         expect(screen.queryByRole('status', { name: 'Loading shipments' })).toBeNull(),
       );
-      expect(screen.getAllByRole('heading', { name: 'Shipments' })).toHaveLength(1);
+      const title = {
+        supplier: 'Shipments',
+        manufacturer: 'Products leaving',
+        distributor: 'Ingredients to Manufacturers',
+        retailer: 'Products arriving',
+      }[role];
+      expect(screen.getAllByRole('heading', { name: title })).toHaveLength(1);
       expect(screen.getByText('Track incoming and outgoing shipments.')).toBeTruthy();
       expect(
         screen.queryByRole('heading', { name: /Ingredient shipments|Product shipments/ }),
@@ -289,8 +296,8 @@ describe('unified warehouse shipments', () => {
     },
   );
   it.each([
-    ['ingredient', 'Shipments'],
-    ['product', 'Shipments'],
+    ['ingredient', 'Ingredients arriving'],
+    ['product', 'Products leaving'],
   ] as const)(
     'keeps the Manufacturer %s header in place while loading and after records arrive',
     async (initialKind, title) => {
@@ -672,7 +679,9 @@ describe('unified warehouse shipments', () => {
 
     render(<ShipmentsWorkspace role="distributor" section="deliveries" initialKind="ingredient" />);
 
-    expect(await screen.findByRole('heading', { name: 'Shipments' })).toBeTruthy();
+    expect(
+      await screen.findByRole('heading', { name: 'Ingredients to Manufacturers' }),
+    ).toBeTruthy();
     expect(screen.getByText('Track incoming and outgoing shipments.')).toBeTruthy();
     expect(
       screen.getByText('Awaiting dispatch', { selector: '.ingredient-summary-card span' }),
@@ -719,12 +728,16 @@ describe('unified warehouse shipments', () => {
       screen.getByText(/Actual Supplier Company.*Warehouse A.*Actual Manufacturer Company/),
     ).toBeTruthy();
     expect(screen.getByText('Technical details').closest('details')?.open).toBe(false);
-    expect(screen.getByText(/requires confirmation in MetaMask/)).toBeTruthy();
+    expect(screen.queryByText(/requires confirmation in MetaMask/)).toBeNull();
     expect(mocks.prepare).not.toHaveBeenCalled();
     expect(mocks.sign).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Record dispatch' }));
-    expect(await screen.findByRole('heading', { name: 'Record ingredient dispatch' })).toBeTruthy();
+    // Dispatch is recorded in place: the fields are on the review page and the button waits for them.
+    expect(screen.getByLabelText(/Vehicle registration number/)).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Record ingredient dispatch' })).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: 'Record dispatch' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
     expect(mocks.prepare).not.toHaveBeenCalled();
     expect(mocks.sign).not.toHaveBeenCalled();
   });
@@ -824,8 +837,8 @@ describe('unified warehouse shipments', () => {
     expect(within(routePanel).getByText('Warehouse A')).toBeTruthy();
     expect(within(routePanel).getByText('Manufacturer receiving dock')).toBeTruthy();
     expect(
-      within(routePanel).getByRole('link', { name: /Manage Supplier credential request/ }),
-    ).toBeTruthy();
+      within(routePanel).queryByRole('link', { name: /Manage Supplier credential request/ }),
+    ).toBeNull();
     expect(
       within(routePanel).queryByRole('button', { name: 'Set up a missing location' }),
     ).toBeNull();
@@ -942,7 +955,10 @@ describe('unified warehouse shipments', () => {
       render(
         <ShipmentsWorkspace role="distributor" initialKind={initialKind} initialView="transfer" />,
       );
-      await screen.findByRole('heading', { name: 'Shipments' });
+      await screen.findByRole('heading', {
+        name:
+          initialKind === 'ingredient' ? 'Ingredients to Manufacturers' : 'Products to Retailers',
+      });
       expect(screen.queryByLabelText('Transfer type')).toBeNull();
       expect(screen.queryByRole('button', { name: 'Confirm dispatch with MetaMask' })).toBeNull();
       expect(screen.queryByText('1. Select stock or an approved order')).toBeNull();
@@ -1035,7 +1051,7 @@ describe('unified warehouse shipments', () => {
   });
   it('keeps custody inventory outside shipment navigation', async () => {
     render(<ShipmentsWorkspace role="distributor" />);
-    await screen.findByRole('heading', { name: 'Shipments' });
+    await screen.findByRole('heading', { name: 'Ingredients to Manufacturers' });
     expect(screen.queryByRole('button', { name: 'Custody inventory' })).toBeNull();
     expect(screen.queryByText(/In custody: 70 kg/)).toBeNull();
   });

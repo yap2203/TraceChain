@@ -138,7 +138,6 @@ describe('Supplier ingredient and request management', () => {
     });
     mount(<OrdersPage role="supplier" mode="manage" initialOrderId="order" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }, { timeout: 3_000 }));
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
     await waitFor(() =>
       expect(api.prepareOrder).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'decide-request', decision: 1 }),
@@ -174,7 +173,7 @@ describe('Supplier ingredient and request management', () => {
     grid.unmount();
     mount(<OrdersPage role="supplier" mode="manage" initialOrderId="order" />);
     await screen.findByText('88 g');
-    expect(screen.getByText(/Collected deliveries are already deducted/)).toBeTruthy();
+    expect(screen.queryByText(/Collected deliveries are already deducted/)).toBeNull();
   });
 
   it('labels the Supplier navigation as Ingredient requests from Manufacturers', () => {
@@ -259,12 +258,11 @@ describe('Supplier ingredient and request management', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'View details' })[0]);
     const dialog = await screen.findByRole('region', { name: 'Order details' });
     expect(dialog).toBeTruthy();
-    expect(screen.getByText(/For our next production run/)).toBeTruthy();
+    expect(screen.queryByText(/For our next production run/)).toBeNull();
     const technical = within(dialog).getByText('Technical details').closest('details');
     expect(technical?.open).toBe(false);
     expect(within(technical as HTMLElement).getByText('Request ID')).toBeTruthy();
     expect(within(technical as HTMLElement).getByText('Requester wallet')).toBeTruthy();
-    fireEvent.click(screen.getByText('More order information'));
     fireEvent.click(screen.getByText('Company evidence', { selector: 'summary' }));
     expect(screen.getByRole('button', { name: 'Request company evidence' })).toBeTruthy();
     expect(
@@ -275,9 +273,8 @@ describe('Supplier ingredient and request management', () => {
       (screen.getByRole('button', { name: 'Confirm rejection' }) as HTMLButtonElement).disabled,
     ).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     expect(api.prepareOrder).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     await waitFor(() =>
       expect(api.prepareOrder).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'decide-request', orderId: 'order', decision: 1 }),
@@ -290,9 +287,9 @@ describe('Supplier ingredient and request management', () => {
     await screen.findAllByRole('button', { name: 'View details' });
     fireEvent.click(screen.getAllByRole('button', { name: 'View details' })[0]);
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
-    const confirm = screen.getByRole('button', { name: 'Confirm approval' });
-    fireEvent.click(confirm);
-    fireEvent.click(confirm);
+    const approveButton = screen.getByRole('button', { name: 'Approve' });
+    fireEvent.click(approveButton);
+    fireEvent.click(approveButton);
     expect(api.prepareOrder).toHaveBeenCalledTimes(1);
   });
   it('shows a clear RPC-unavailable state without inserting requests', async () => {

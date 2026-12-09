@@ -32,6 +32,8 @@ export interface ApplicationIdentitySource {
   >;
 }
 
+const RECENT_AUTHORIZATION_MS = 10_000;
+
 export class VerifiedStakeholderDirectory implements StakeholderDirectory {
   constructor(
     private readonly authorizationResolver: LoginAuthorizationResolver,
@@ -59,23 +61,56 @@ export class VerifiedStakeholderDirectory implements StakeholderDirectory {
   async resolveMany(walletAddresses: string[]) {
     if (!walletAddresses.length) return [];
     const wallets = uniqueAddresses(walletAddresses);
-    const applications = await this.applicationIdentities.list(wallets);
-    return this.resolveCandidates(wallets, new Map(), applications);
+    // The application listing reads every application from the chain, so display lookups share it too.
+    const listKey = wallets
+      .map((wallet) => wallet.toLowerCase())
+      .sort()
+      .join(',');
+    let listing = this.recentApplications.get(listKey);
+    if (!listing || Date.now() - listing.at >= RECENT_AUTHORIZATION_MS) {
+      listing = { at: Date.now(), value: await this.applicationIdentities.list(wallets) };
+      if (this.recentApplications.size >= 200) this.recentApplications.clear();
+      this.recentApplications.set(listKey, listing);
+    }
+    const applications = listing.value;
+    // Names and roles on display pages: a company seen AUTHORIZED in the last 10 s is not re-read from the
+    // chain for every page build. Anything not AUTHORIZED is always read live, and actions check live.
+    const now = Date.now();
+    const known = new Map<string, OnChainAuthorizationSummary>();
+    for (const wallet of wallets) {
+      const hit = this.recentAuthorizations.get(wallet.toLowerCase());
+      if (hit && now - hit.at < RECENT_AUTHORIZATION_MS) known.set(wallet.toLowerCase(), hit.value);
+    }
+    return this.resolveCandidates(wallets, known, applications, (wallet, value) => {
+      if (this.recentAuthorizations.size >= 500) this.recentAuthorizations.clear();
+      this.recentAuthorizations.set(wallet.toLowerCase(), { at: Date.now(), value });
+    });
   }
+  private readonly recentApplications = new Map<
+    string,
+    { at: number; value: Awaited<ReturnType<ApplicationIdentitySource['list']>> }
+  >();
+  private readonly recentAuthorizations = new Map<
+    string,
+    { at: number; value: OnChainAuthorizationSummary }
+  >();
 
   private async resolveCandidates(
     wallets: string[],
     knownAuthorizations = new Map<string, OnChainAuthorizationSummary>(),
     applications: Awaited<ReturnType<ApplicationIdentitySource['list']>> = [],
+    remember?: (wallet: string, value: OnChainAuthorizationSummary) => void,
   ): Promise<StakeholderIdentity[]> {
     const candidates = (
       await Promise.all(
         wallets.map(async (walletAddress) => {
           try {
             const address = getAddress(walletAddress);
-            const authorization =
-              knownAuthorizations.get(address.toLowerCase()) ??
-              (await this.authorizationResolver.resolve(address));
+            let authorization = knownAuthorizations.get(address.toLowerCase());
+            if (!authorization) {
+              authorization = await this.authorizationResolver.resolve(address);
+              if (authorization.status === 'AUTHORIZED') remember?.(address, authorization);
+            }
             if (authorization.status !== 'AUTHORIZED' || !authorization.role) return null;
 
             const application = applications.find(

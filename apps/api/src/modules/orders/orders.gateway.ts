@@ -1,4 +1,5 @@
 import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rpc-provider.js';
+import { logLogicalRead } from '../blockchain/rpc-transport-log.js';
 import {
   queryContractEvents,
   syncContractEvents,
@@ -27,7 +28,7 @@ export interface OrdersGateway {
     transactionHash: string,
   ): Promise<ChainRecord | undefined>;
   /** Runs page-display reads through the local read model when the gateway has one. */
-  display?<T>(build: () => Promise<T>, refresh?: boolean): Promise<T>;
+  display?<T>(build: () => Promise<T>, refresh?: boolean | 'sync'): Promise<T>;
   prepare(
     actor: string,
     contract: string,
@@ -159,6 +160,7 @@ export class EthersOrdersGateway implements OrdersGateway {
     return contract;
   }
   async read(name: string, method: string, args: unknown[] = []) {
+    logLogicalRead(name, method);
     const contract = await this.contract(name);
     const fn = contract.getFunction(method);
     const result = await fn(...args);

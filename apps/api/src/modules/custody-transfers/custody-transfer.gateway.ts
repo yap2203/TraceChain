@@ -147,6 +147,13 @@ export class EthersCustodyTransferGateway implements CustodyTransferGateway {
   }
 
   async getDiscrepancy(transferId: string): Promise<CustodyDiscrepancyRecord | null> {
+    return cachedDisplayRead(
+      `${this.chainId}:${this.contractAddress.toLowerCase()}:getDiscrepancy:${transferId.toLowerCase()}`,
+      () => this.readDiscrepancy(transferId),
+    );
+  }
+
+  private async readDiscrepancy(transferId: string): Promise<CustodyDiscrepancyRecord | null> {
     const events = await queryContractEvents(
       this.contract,
       this.contract.filters.DiscrepancyReported(transferId),

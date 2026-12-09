@@ -79,7 +79,7 @@ export async function updatePermission<T>(options: {
     {
       pendingCode: 'PERMISSION_READ_PENDING',
       message:
-        'Transaction confirmed, but permissions have not updated. Retry loading; do not resend.',
+        'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
     },
   );
 }

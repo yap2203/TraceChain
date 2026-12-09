@@ -1,3 +1,4 @@
+import { withDisplayReadScope } from '../blockchain/display-read-cache.js';
 import type { NextFunction, Request, Response } from 'express';
 
 import { AuthError } from '../auth/auth.service.js';
@@ -37,7 +38,12 @@ export class CustodyTransferController {
 
   listDiscrepancies = async (request: Request, response: Response, next: NextFunction) => {
     await this.respond(request, response, next, () =>
-      this.service.listDiscrepancies(this.session(request)),
+      request.query.refresh === '1' || request.query.refresh === 'sync'
+        ? withDisplayReadScope(
+            () => this.service.listDiscrepancies(this.session(request)),
+            request.query.refresh === 'sync' ? 'sync' : true,
+          )
+        : this.service.listDiscrepancies(this.session(request)),
     );
   };
 

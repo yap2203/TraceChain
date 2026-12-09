@@ -8,17 +8,10 @@ import {
 } from '../../shared/ui/ListPage';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { IngredientEvidenceReview } from '../../../production-flow/IngredientEvidenceReview';
-import {
-  CURRENT_INGREDIENT_REQUEST_CLAIMS as INGREDIENT_REQUEST_CLAIMS,
-  INGREDIENT_EVIDENCE_CLAIMS,
-  type IngredientRequestPolicy,
-} from '@tracechain/shared';
-import { IngredientRequestPolicyFields } from '../../../production-flow/IngredientRequestPolicyFields';
-import { EvidenceClaimSelector } from '../../../production-flow/EvidenceClaimSelector';
 import { reportError } from '../../../../components/ui/feedback';
 import { useContext, useEffect, useState } from 'react';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
-import { FileCheck2, Plus, Search } from 'lucide-react';
+import { FileCheck2, Inbox, Search } from 'lucide-react';
 import { PaginatedTable } from '../../../../components/ui/PaginatedTable';
 import {
   EvidenceDecision,
@@ -38,7 +31,6 @@ import {
   listRetailerEvidenceOptions,
   prepareEvidenceAcceptance,
   prepareEvidenceClose,
-  prepareEvidenceRequest,
   reviewEvidence,
   verifyEvidence,
   type EvidenceReview,
@@ -46,84 +38,75 @@ import {
   type RetailerEvidenceOption,
 } from '../../../production-flow/production-flow.api';
 import { getOrders, type OrderRecord } from '../../../orders/orders.api';
+import { authRequestScope } from '../../../auth/auth-request-scope';
 import {
   completePreparedWorkflow,
   WorkflowRefreshPendingError,
 } from '../../../production-flow/production-flow.transaction';
 import { Alert, Badge, Btn, EmptyState, Input } from '../../shared/ui';
 import { chainDate, shortChainId } from '../../shared/operational-format';
-import { textError, futureDateError } from '../../../validation/form-validation';
+import { textError } from '../../../validation/form-validation';
 
-const claimOptions = INGREDIENT_REQUEST_CLAIMS;
+// Switching Evidence Exchange filters remounts this list; showing the last loaded records while
+// it refreshes avoids a blank reload. Keyed by wallet session so nothing crosses accounts.
+let lastLoaded:
+  | {
+      scope: string;
+      options: RetailerEvidenceOption[];
+      requests: ProductionEvidenceRequest[];
+      catalogue: OrderRecord[];
+    }
+  | undefined;
+const cachedRecords = () => (lastLoaded?.scope === authRequestScope() ? lastLoaded : undefined);
 
-export function RetailerEvidenceRequests({
-  embedded = false,
-  initialProductBatchId,
-  initialIngredientBatchId,
-}: {
-  embedded?: boolean;
-  initialProductBatchId?: string;
-  initialIngredientBatchId?: string;
-} = {}) {
-  const [options, setOptions] = useState<RetailerEvidenceOption[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [requests, setRequests] = useState<ProductionEvidenceRequest[]>([]);
-  const [catalogue, setCatalogue] = useState<OrderRecord[]>([]);
+export function RetailerEvidenceRequests({ embedded = false }: { embedded?: boolean } = {}) {
+  const [options, setOptions] = useState<RetailerEvidenceOption[]>(
+    () => cachedRecords()?.options ?? [],
+  );
+  const [loading, setLoading] = useState(() => !cachedRecords());
+  const [requests, setRequests] = useState<ProductionEvidenceRequest[]>(
+    () => cachedRecords()?.requests ?? [],
+  );
+  const [catalogue, setCatalogue] = useState<OrderRecord[]>(() => cachedRecords()?.catalogue ?? []);
   const sibling = useContext(SiblingListContext);
   const [ownStatusFilter, setStatusFilter] = useListState<EvidenceStatusFilter>(
     'EvidenceRequestsPage.statusFilter',
     'all',
   );
   const [ownSearch, setSearch] = useListState('EvidenceRequestsPage.search', '');
+  const parentOwns = !!sibling?.parentToolbar;
   const statusFilter: EvidenceStatusFilter = sibling ? sibling.status : ownStatusFilter;
-  const search = (sibling ? sibling.search : ownSearch).trim().toLowerCase();
-  const [selected, setSelected] = useState('');
-  const [reason, setReason] = useState('Retail product ingredient traceability review');
-  const [dueAt, setDueAt] = useState('');
-  const [policy, setPolicy] = useState<IngredientRequestPolicy>({
-    policyVersion: 2,
-    template: 'custom',
-  });
-  const [choices, setChoices] = useState<Record<string, 'none' | 'optional' | 'required'>>({
-    countryOfOrigin: 'required',
-    expiryDate: 'required',
-  });
+  const searchText = sibling ? sibling.search : ownSearch;
+  const changeSearch = sibling?.setSearch ?? setSearch;
+  const changeStatus = sibling?.setStatus ?? setStatusFilter;
+  const search = searchText.trim().toLowerCase();
   const [review, setReview] = useState<EvidenceReview>();
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [refreshPending, setRefreshPending] = useState(false);
-  // Arriving from a product link opens the request form straight away.
-  const [composing, setComposing] = useState(Boolean(initialIngredientBatchId));
   const load = async () => {
+    const scope = authRequestScope();
     const [available, current, orders] = await Promise.all([
       listRetailerEvidenceOptions(),
       listEvidenceRequests(),
       getOrders('catalogue'),
     ]);
     setOptions(available.options);
-    if (initialProductBatchId && initialIngredientBatchId) {
-      const index = available.options.findIndex(
-        (option) =>
-          option.productBatchId.toLowerCase() === initialProductBatchId.toLowerCase() &&
-          option.ingredientBatchId.toLowerCase() === initialIngredientBatchId.toLowerCase(),
-      );
-      if (index >= 0)
-        setSelected(
-          `${available.options[index].productBatchId}:${available.options[index].ingredientBatchId}`,
-        );
-    }
     setRequests(current.requests);
     setCatalogue(orders.catalogue);
+    lastLoaded = {
+      scope,
+      options: available.options,
+      requests: current.requests,
+      catalogue: orders.catalogue,
+    };
   };
   useEffect(() => {
     void load()
       .catch((cause) => setError(message(cause)))
       .finally(() => setLoading(false));
   }, []);
-  const chosen = options.find(
-    (item) => `${item.productBatchId}:${item.ingredientBatchId}` === selected,
-  );
   const visibleRequests = requests.filter(
     (request) =>
       matchesStatusFilter(statusFilter, retailerGroup(request)) &&
@@ -143,50 +126,6 @@ export function RetailerEvidenceRequests({
           .toLowerCase()
           .includes(search)),
   );
-  const requestEvidence = async () => {
-    if (!chosen) return;
-    const validationError =
-      textError(reason, 'Reason', 500) ||
-      futureDateError(dueAt, 'Response deadline') ||
-      (!claimOptions.some(([name]) => ['required', 'optional'].includes(choices[name] ?? 'none'))
-        ? 'Select at least one requested claim.'
-        : '');
-    if (validationError) {
-      setError(validationError);
-      return;
-    }
-    setBusy('request');
-    setError('');
-    setNotice('');
-    try {
-      const claims = claimOptions
-        .map(([name]) => name)
-        .filter((name) => (choices[name] ?? 'none') !== 'none');
-      const completed = await completePreparedWorkflow(() =>
-        prepareEvidenceRequest({
-          batchId: chosen.ingredientBatchId,
-          claims,
-          requiredClaims: claims.filter((name) => choices[name] === 'required'),
-          policy,
-          dueAt: new Date(`${dueAt}T23:59:59`).toISOString(),
-          operationId: crypto.randomUUID(),
-          productBatchId: chosen.productBatchId,
-          reason,
-        }),
-      );
-      if (!completed.requestId) throw new Error('The confirmed request ID is unavailable.');
-      setNotice('Request confirmed on chain and encrypted for the original Supplier.');
-      setSelected('');
-      await load();
-    } catch (cause) {
-      if (cause instanceof WorkflowRefreshPendingError) {
-        setNotice(cause.message);
-        setRefreshPending(true);
-      } else setError(message(cause));
-    } finally {
-      setBusy('');
-    }
-  };
   const [reviewId, setReviewId] = useRecordId('requestId');
   const openReview = async (requestId: string) => {
     setReviewId(requestId);
@@ -273,7 +212,7 @@ export function RetailerEvidenceRequests({
     }
   };
 
-  if (loading && sibling) return null;
+  if (loading && parentOwns) return null;
   if (loading)
     return <LoadingIndicator page layout="table" label="Loading ingredient evidence requests…" />;
   const contextFor = (request: { ingredientBatchId: string; productBatchId?: string }) =>
@@ -413,159 +352,56 @@ export function RetailerEvidenceRequests({
       <ListToolbar
         label="Ingredient evidence filters"
         search={
-          sibling ? undefined : (
+          parentOwns ? undefined : (
             <Input
-              label="Search ingredient evidence requests"
+              label="Search evidence requests"
               type="search"
               icon={<Search size={16} />}
-              placeholder="Search ingredient evidence…"
-              value={ownSearch}
-              onChange={setSearch}
+              placeholder="Search evidence requests…"
+              value={searchText}
+              onChange={changeSearch}
             />
           )
         }
         filters={
-          sibling ? undefined : (
+          parentOwns ? undefined : (
             <EvidenceStatusSelect
               value={statusFilter}
-              onChange={setStatusFilter}
+              onChange={changeStatus}
               actionCount={requests.filter((request) => retailerGroup(request) === 'action').length}
             />
           )
         }
-        extra={
-          <Btn
-            variant={composing ? 'outline' : 'primary'}
-            icon={<Plus size={16} />}
-            onClick={() => setComposing((open) => !open)}
-          >
-            {composing ? 'Close request form' : 'New evidence request'}
-          </Btn>
-        }
-        clear={!sibling && (statusFilter !== 'all' || !!ownSearch)}
+        clear={!parentOwns && (statusFilter !== 'all' || !!searchText)}
         onClear={() => {
-          setStatusFilter('all');
-          setSearch('');
+          changeStatus('all');
+          changeSearch('');
         }}
       />
-      {!sibling && (
+      {!parentOwns && (
         <ListResultCount
           count={loading ? undefined : ordered.length}
           singular="request"
           plural="requests"
         />
       )}
-      {composing && (
-        <section
-          className="evidence-request-details evidence-request-composer"
-          aria-label="New evidence request"
-        >
-          <h3 className="evidence-section-title">New evidence request</h3>
-          <div className="evidence-request-form">
-            <label className="evidence-select-field">
-              Product and linked ingredient
-              <select value={selected} onChange={(event) => setSelected(event.target.value)}>
-                <option value="">Select a product ingredient</option>
-                {options.map((option) => (
-                  <option
-                    key={`${option.productBatchId}:${option.ingredientBatchId}`}
-                    value={`${option.productBatchId}:${option.ingredientBatchId}`}
-                  >
-                    {option.productName ?? `Product ${shortChainId(option.productBatchId)}`} ·{' '}
-                    {option.ingredientName ??
-                      `Ingredient ${shortChainId(option.ingredientBatchId)}`}{' '}
-                    · {option.supplierName ?? shortChainId(option.supplier)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {chosen && (
-              <p className="evidence-panel__facts">
-                <span>
-                  Product <strong>{chosen.productName ?? 'Registered product'}</strong>
-                </span>
-                <span>
-                  Ingredient{' '}
-                  <strong>{chosen.ingredientName ?? shortChainId(chosen.ingredientBatchId)}</strong>
-                </span>
-                <span>
-                  Supplier <strong>{chosen.supplierName ?? 'Original Supplier'}</strong>
-                </span>
-              </p>
-            )}
-            <IngredientRequestPolicyFields
-              policy={policy}
-              onChange={setPolicy}
-              onRequirements={(required) =>
-                setChoices((current) => ({
-                  ...current,
-                  ...Object.fromEntries(
-                    INGREDIENT_REQUEST_CLAIMS.map(([key]) => [
-                      key,
-                      required.includes(key) ? ('required' as const) : ('none' as const),
-                    ]),
-                  ),
-                }))
-              }
-            />
-            <EvidenceClaimSelector
-              catalogue={INGREDIENT_EVIDENCE_CLAIMS.filter((claim) =>
-                claimOptions.some(([id]) => id === claim.id),
-              )}
-              required={claimOptions.map(([id]) => id).filter((id) => choices[id] === 'required')}
-              optional={claimOptions.map(([id]) => id).filter((id) => choices[id] === 'optional')}
-              onChange={(required, optional) =>
-                setChoices(
-                  Object.fromEntries(
-                    claimOptions.map(([id]) => [
-                      id,
-                      required.includes(id)
-                        ? 'required'
-                        : optional.includes(id)
-                          ? 'optional'
-                          : 'none',
-                    ]),
-                  ),
-                )
-              }
-            />
-            <Input label="Reason" value={reason} onChange={setReason} required />
-            <Input
-              label="Response deadline"
-              type="date"
-              value={dueAt}
-              onChange={setDueAt}
-              required
-            />
-            <div className="evidence-actions">
-              <span />
-              <Btn
-                disabled={!chosen || !dueAt || !reason.trim() || Boolean(busy)}
-                onClick={() => void requestEvidence()}
-              >
-                {busy === 'request' ? 'Confirming…' : 'Request evidence with MetaMask'}
-              </Btn>
-            </div>
-          </div>
-        </section>
-      )}
-      {requests.length === 0 ? (
-        sibling ? null : (
-          <EmptyState
-            icon={<FileCheck2 size={28} />}
-            title="No ingredient evidence requests yet"
-            sub="Choose New evidence request to ask a Supplier about an ingredient in a product you received."
-          />
-        )
-      ) : error && !requests.length ? null : (
+      {(error && !requests.length) || (parentOwns && !requests.length) ? null : (
         <PaginatedRecords records={ordered} resetKey={[statusFilter, search]}>
           {(page) => (
             <>
               {!ordered.length ? (
                 <EmptyState
-                  icon={<FileCheck2 size={28} />}
-                  title="No requests match this status"
-                  sub="Choose another status to see your other requests."
+                  icon={<Inbox size={30} />}
+                  title={
+                    requests.length
+                      ? 'No requests match these filters'
+                      : 'No ingredient evidence requests'
+                  }
+                  sub={
+                    requests.length
+                      ? 'Change the search or status filter.'
+                      : 'Open a product in Browse products and request evidence for one of its ingredients.'
+                  }
                 />
               ) : (
                 <div className="evidence-table-card">

@@ -46,6 +46,7 @@ import {
   CustodyCredentialVpError,
   CustodyCredentialVpService,
   resolveProductCredential,
+  clearDisplayVerifications,
 } from './custody-credential-vp.js';
 import { createOrdersRouter } from './orders.routes.js';
 import type { OrdersService } from './orders.service.js';
@@ -707,13 +708,16 @@ async function createFixture() {
     manufacturerDid,
     setNow: (value: number) => {
       now = value;
+      clearDisplayVerifications();
     },
     getNow: () => now,
     setIngredientValid: (valid: boolean) => {
       ingredientCredValid = valid;
+      clearDisplayVerifications(); // a real revocation is a confirmed event that clears the display memo
     },
     setCompanyValid: (valid: boolean) => {
       companyCredValid = valid;
+      clearDisplayVerifications();
     },
     setMissingCompanyCid: (missing: boolean) => {
       missingCompanyCid = missing;
@@ -1315,6 +1319,17 @@ describe('CustodyCredentialVpService', () => {
     f.setNow(created.expiresAt + 86_400 * 35);
     const listedAfterCredExp = await f.service.listRequests('distributor');
     expect(listedAfterCredExp.requests[0]!.status).toBe('VERIFICATION_FAILED');
+  });
+
+  it('reports missing ingredient fields for catalogue requests and refuses the holder', async () => {
+    const f = await createFixture();
+    const input = { batchId: BATCH_ID, holderWallet: supplierWallet.address };
+    const available = await f.service.availableIngredientClaims('distributor', input);
+    expect(available.unavailable).toEqual(expect.arrayContaining(['certifications']));
+    expect(available.unavailable).not.toContain('ingredientName');
+    await expect(f.service.availableIngredientClaims('supplier', input)).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    });
   });
 
   it('does not let a requester ask for fields the ingredient credential does not contain', async () => {
@@ -2036,5 +2051,43 @@ describe('CustodyCredentialVpService', () => {
     expect(result.status).toBe('VERIFICATION_FAILED');
     expect(result.reason).toBe('Ingredient credential verification is temporarily unavailable.');
     expect((result as { transaction?: unknown }).transaction).toBeUndefined();
+  });
+
+  it('lists and duplicate-checks without re-reading or re-verifying an unchanged VP', async () => {
+    const f = await createFixture();
+    const created = await f.service.createRequest('distributor', {
+      resourceType: 'CUSTODY_OFFER',
+      resourceId: OFFER_ID,
+      holderWallet: supplierWallet.address,
+      credentialKind: 'INGREDIENT_BATCH',
+      purpose: 'Verify origin country only',
+      requestedClaims: ['countryOfOrigin'],
+    });
+    f.applyTx(distributorWallet.address, created.transaction);
+    const material = await f.service.getMaterial('supplier', created.requestId);
+    const vp = await signWalletPresentation(supplierWallet, material.sdJwt, material.walletContext);
+    f.applyTx(
+      supplierWallet.address,
+      (await f.service.respond('supplier', created.requestId, vp)).transaction,
+    );
+    clearDisplayVerifications();
+    const reads = () => f.gateway.read.mock.calls.length;
+    const retrieves = () => f.contentStore.retrieveAndDecrypt.mock.calls.length;
+    const r0 = reads();
+    const i0 = retrieves();
+    const first = await f.service.listRequests('distributor');
+    const cost = { reads: reads() - r0, retrieves: retrieves() - i0 };
+    expect(cost.reads).toBeGreaterThan(0);
+    const r1 = reads();
+    const i1 = retrieves();
+    const second = await f.service.listRequests('distributor');
+    // Warm: the verified response is reused, so only the cheap request reference is read again.
+    expect(reads() - r1).toBeLessThan(cost.reads);
+    expect(retrieves() - i1).toBeLessThan(cost.retrieves);
+    expect(second.requests[0]!.status).toBe(first.requests[0]!.status);
+    expect(second.requests[0]!.disclosedClaims?.countryOfOrigin).toBe('Finland');
+    // A confirmed event clears the memo, so a later revocation is seen immediately.
+    f.setIngredientValid(false);
+    expect((await f.service.listRequests('distributor')).requests[0]!.status).toBe('REVOKED');
   });
 });

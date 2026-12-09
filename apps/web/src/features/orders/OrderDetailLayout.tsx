@@ -9,10 +9,11 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { Clock3, Truck } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { BackNavigation } from '../../components/ui/BackNavigation';
-import { Badge, Btn } from '../workspaces/shared/ui';
-import { CatalogueImage } from './CatalogueMedia';
+import { Badge, Btn, TechnicalDetails } from '../workspaces/shared/ui';
+import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { requestDisplayStatus } from './delivery-state';
 import { OrderLifecycle } from './OrderLifecycle';
 import { orderSellerWording } from './order-wording';
@@ -20,6 +21,18 @@ import type { OrderRecord, OrdersState } from './orders.api';
 import type { WorkspaceRole } from '../workspaces/workspace-navigation';
 
 type Area = 'action' | 'credential' | 'secondary';
+function OrderParty({ label, name, logoPath }: { label: string; name: string; logoPath?: string }) {
+  return (
+    <div>
+      <span>{label}</span>
+      <strong>
+        <CompanyAvatar name={name} logoPath={logoPath} size="md" />
+        {name}
+      </strong>
+    </div>
+  );
+}
+
 export function OrderDetailRegion({ children }: { area: Area; children: ReactNode }) {
   return <>{children}</>;
 }
@@ -79,6 +92,10 @@ export function OrderDetailLayout({
       sections[child.props.area].push(child);
     else sections.secondary.push(child);
   });
+  const technical = sections.secondary.filter(
+    (child) => isValidElement(child) && child.type === TechnicalDetails,
+  );
+  const details = sections.secondary.filter((child) => !technical.includes(child));
   const wording = orderSellerWording(order, item);
   const state = requestDisplayStatus(order, data.actor, item);
   const receiving =
@@ -133,10 +150,10 @@ export function OrderDetailLayout({
         </header>
         <section
           aria-label="Order summary"
-          className="rounded-xl border border-[var(--c-border)] p-4"
+          className="grid min-w-0 gap-4 rounded-xl border border-[var(--c-border)] p-4"
         >
-          <div className="flex min-w-0 items-start gap-4">
-            <div className="h-20 w-20 shrink-0 overflow-hidden rounded-lg">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg">
               <CatalogueImage
                 compact
                 packageFallback
@@ -145,38 +162,50 @@ export function OrderDetailLayout({
                 category={item?.category}
               />
             </div>
-            <div className="min-w-0 flex-1 break-words">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3>{item?.name ?? 'Requested item'}</h3>
-                <Badge label={state.label} variant={state.variant} />
-              </div>
-              <p className="text-ws-text2">
+            <div className="min-w-0 break-words">
+              <h3 className="m-0">{item?.name ?? 'Requested item'}</h3>
+              <p className="m-0 text-ws-text2">
                 {item?.batchReference ??
                   order.item?.batchReference ??
                   'Batch reference unavailable'}
               </p>
-              <dl className="mt-3 grid min-w-0 grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+            </div>
+            <Badge label={state.label} variant={state.variant} />
+          </div>
+          <OrderLifecycle order={order} item={item} actor={data.actor} role={role} embedded />
+          <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:items-stretch">
+            <section aria-label="Order information" className="workspace-arrival-panel h-fit">
+              <h3 id="order-information-title">
+                <Truck size={20} aria-hidden="true" /> Order information
+              </h3>
+              <div className="distributor-delivery-review__companies">
+                <OrderParty
+                  label="Buyer"
+                  name={order.buyerName ?? 'Requesting company'}
+                  logoPath={order.buyerLogoPath}
+                />
+                <OrderParty
+                  label={wording.company}
+                  name={order.sellerName ?? wording.company}
+                  logoPath={order.sellerLogoPath ?? item?.sellerLogoPath}
+                />
+              </div>
+              <dl className="workspace-arrival-delivery-list">
                 <div>
-                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">Quantity</dt>
-                  <dd className="m-0 font-semibold">
+                  <dt>Quantity</dt>
+                  <dd>
                     {order.requested} {item?.unit ?? order.item?.unit}
                   </dd>
                 </div>
+                {order.custodyOrder?.warehouseName && (
+                  <div>
+                    <dt>Distributor warehouse</dt>
+                    <dd>{order.custodyOrder.warehouseName}</dd>
+                  </div>
+                )}
                 <div>
-                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">Buyer</dt>
-                  <dd className="m-0 font-semibold">{order.buyerName ?? 'Requesting company'}</dd>
-                </div>
-                <div>
-                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">
-                    {wording.company}
-                  </dt>
-                  <dd className="m-0 font-semibold">{order.sellerName ?? wording.company}</dd>
-                </div>
-                <div>
-                  <dt className="text-[length:var(--text-label,13px)] text-ws-text2">
-                    Destination
-                  </dt>
-                  <dd className="m-0 font-semibold">
+                  <dt>Destination</dt>
+                  <dd>
                     {destination?.label ??
                       destination?.name ??
                       order.details?.receivingLocationName ??
@@ -184,58 +213,45 @@ export function OrderDetailLayout({
                   </dd>
                 </div>
               </dl>
-            </div>
+              {details}
+            </section>
+            <section
+              key="next-action"
+              aria-label="Next action"
+              className="flex h-full min-w-0 flex-col gap-3 rounded-xl border border-[var(--c-border)] bg-ws-surface p-4"
+            >
+              <h3 className="m-0 text-[length:var(--text-section,16px)] font-bold text-ws-text">
+                Next action
+              </h3>
+              {(prerequisite || (next !== 'Review request' ? next : '')) && (
+                <div
+                  role="status"
+                  className="workspace-custody-detail__next-copy workspace-custody-detail__next-copy--card"
+                >
+                  <span aria-hidden="true">
+                    <Clock3 size={20} />
+                  </span>
+                  <p>{prerequisite || next}</p>
+                </div>
+              )}
+              <div ref={setTarget} className="grid min-w-0 gap-3" />
+              {sections.action}
+              {onOpenShipment && (
+                <div className="mt-auto flex flex-wrap justify-end gap-2 pt-1">
+                  <Btn variant="primary" onClick={onOpenShipment}>
+                    View shipment &amp; receipt
+                  </Btn>
+                </div>
+              )}
+            </section>
           </div>
-        </section>
-        <OrderLifecycle order={order} item={item} actor={data.actor} role={role} embedded />
-        <div
-          className={`grid min-w-0 gap-4 lg:items-stretch ${
-            sections.credential.length > 0 ? 'lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]' : ''
-          }`}
-        >
           {sections.credential.length > 0 && (
-            <div className="grid h-full min-w-0 gap-4 [&>*]:h-full" key="primary-credential">
-              {sections.credential[0]}
+            <div className="grid min-w-0 gap-4" key="credentials">
+              {sections.credential}
             </div>
           )}
-          <section
-            key="next-action"
-            aria-label="Next action"
-            className="flex h-full min-w-0 flex-col gap-3 rounded-xl border border-[var(--c-border)] bg-ws-surface p-4"
-          >
-            <h3 className="m-0 text-[length:var(--text-section,16px)] font-bold text-ws-text">
-              Next action
-            </h3>
-            {(prerequisite || (next !== 'Review request' ? next : '')) && (
-              <p
-                role="status"
-                className="m-0 rounded-lg border border-[var(--c-border)] bg-ws-surface2 px-3.5 py-2.5 text-[length:var(--text-body,14px)] font-medium text-ws-text"
-              >
-                {prerequisite || next}
-              </p>
-            )}
-            <div ref={setTarget} className="grid min-w-0 gap-3" />
-            {sections.action}
-            {onOpenShipment && (
-              <div className="mt-auto flex flex-wrap justify-end gap-2 pt-1">
-                <Btn variant="primary" onClick={onOpenShipment}>
-                  View shipment &amp; receipt
-                </Btn>
-              </div>
-            )}
-          </section>
-        </div>
-        {sections.credential.length > 1 && (
-          <div className="grid min-w-0 gap-4" key="extra-credentials">
-            {sections.credential.slice(1)}
-          </div>
-        )}
-        {sections.secondary.length > 0 && (
-          <details className="min-w-0 rounded-xl border border-[var(--c-border)] p-4">
-            <summary className="cursor-pointer font-semibold">More order information</summary>
-            <div className="mt-4 grid min-w-0 gap-4">{sections.secondary}</div>
-          </details>
-        )}
+          {technical}
+        </section>
       </section>
     </Actions.Provider>
   );

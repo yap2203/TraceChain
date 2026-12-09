@@ -178,7 +178,7 @@ describe('multi-ingredient production', () => {
       target: { value: '1.25' },
     });
   };
-  it('defers the optional image and retries only that step after product creation', async () => {
+  it('opens the product page when the optional image fails, without creating again', async () => {
     await setup();
     fireEvent.click(screen.getByRole('button', { name: /Product presentation/ }));
     const file = new File(['image'], 'product.png', { type: 'image/png' });
@@ -188,15 +188,13 @@ describe('multi-ingredient production', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /Review and create/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Create product batch' }));
-    await screen.findByText('Product created. Add the image later from product details.');
+    await waitFor(() => expect(mocks.view).toHaveBeenCalledWith('product'));
     expect(mocks.uploadImage).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Resume photo attachment' }));
-    await waitFor(() => expect(mocks.uploadImage).toHaveBeenCalledTimes(2));
     expect(mocks.complete).toHaveBeenCalledOnce();
     expect(mocks.prepare).toHaveBeenCalledOnce();
     expect(mocks.imagePayload).toHaveBeenCalledWith(file);
   });
-  it('retains product success after image-wallet rejection and resumes only the attachment', async () => {
+  it('keeps the created product after image-wallet rejection and opens it', async () => {
     await setup();
     fireEvent.click(screen.getByRole('button', { name: /Product presentation/ }));
     fireEvent.change(screen.getByLabelText('Product image'), {
@@ -205,10 +203,8 @@ describe('multi-ingredient production', () => {
     mocks.uploadImage.mockRejectedValueOnce(new Error('Wallet request rejected'));
     fireEvent.click(screen.getByRole('button', { name: /Review and create/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Create product batch' }));
-    await screen.findByText('Product already created. Wallet request rejected');
-    expect(screen.getByRole('heading', { name: 'Product batch created' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Resume photo attachment' }));
-    await waitFor(() => expect(mocks.uploadImage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.view).toHaveBeenCalledWith('product'));
+    expect(mocks.uploadImage).toHaveBeenCalledOnce();
     expect(mocks.complete).toHaveBeenCalledOnce();
   });
   it('previews independent remaining balances and submits multiple exact quantities in registered units', async () => {
@@ -246,24 +242,8 @@ describe('multi-ingredient production', () => {
         }),
       ),
     );
-    await screen.findByText('Remaining ingredient stock');
-    expect(screen.getAllByRole('heading', { name: 'Product batch created' })).toHaveLength(1);
-    expect(screen.getByText('Product summary')).toBeTruthy();
-    expect(screen.getAllByText('CHOC-1').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Factory').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('50 each').length).toBeGreaterThan(0);
-    expect(screen.queryByText(/Production occurred:/)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Transfer product' })).toBeNull();
-    expect(screen.getByText('Technical details').closest('details')?.open).toBe(false);
-    expect(screen.getByRole('button', { name: 'View product' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Back to products' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Create another batch' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'View product' }));
-    expect(mocks.view).toHaveBeenCalledWith('product');
+    await waitFor(() => expect(mocks.view).toHaveBeenCalledWith('product'));
     expect(mocks.back).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Back to products' }));
-    expect(mocks.back).toHaveBeenCalledOnce();
-    expect(mocks.view).toHaveBeenCalledTimes(1);
   });
 
   it('registers the product credential automatically and verifies completion', async () => {
@@ -297,14 +277,11 @@ describe('multi-ingredient production', () => {
       ),
     );
     await waitFor(() => expect(mocks.submitTx).toHaveBeenCalledWith(vcTx, actorWallet));
-    expect(
-      await screen.findByText('Product batch created. Your product credential is registered.'),
-    ).toBeTruthy();
-    expect(screen.getByText('Credential registered')).toBeTruthy();
-    expect(screen.queryByText(/\bVC\b|confirmed on-chain/i)).toBeNull();
+    await waitFor(() => expect(mocks.view).toHaveBeenCalledWith('product'));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('shows pending credential recovery without false success and never shows estimated stock on refresh failure', async () => {
+  it('opens the product page even when the credential signature is rejected', async () => {
     const actorWallet = '0x1000000000000000000000000000000000000001';
     const vcTx = {
       chainId: 11155111,
@@ -313,45 +290,18 @@ describe('multi-ingredient production', () => {
       value: '0x0',
     };
     mocks.prepare.mockResolvedValueOnce({ batchId: 'product', state: 'COMPLETE', actorWallet });
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ state: 'REGISTRATION_REQUIRED', transaction: vcTx }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ state: 'REGISTRATION_REQUIRED', transaction: vcTx }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ state: 'COMPLETE' }),
-      });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ state: 'REGISTRATION_REQUIRED', transaction: vcTx }),
+    });
     vi.stubGlobal('fetch', fetchMock);
-    mocks.submitTx
-      .mockRejectedValueOnce(Object.assign(new Error('Rejected'), { code: 'REJECTED' }))
-      .mockResolvedValueOnce({ hash: '0xdef' });
+    mocks.submitTx.mockRejectedValue(Object.assign(new Error('Rejected'), { code: 'REJECTED' }));
     await setup();
-    mocks.ingredients.mockRejectedValueOnce(new Error('Stock RPC unavailable'));
     fireEvent.click(screen.getByRole('button', { name: /Review and create/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Create product batch' }));
-    expect(
-      await screen.findByText(
-        'Product batch created. Complete product credential registration below.',
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText('Credential pending')).toBeTruthy();
-    expect(
-      screen.queryByText('Product batch created. Your product credential is registered.'),
-    ).toBeNull();
-    expect(screen.getByText('Remaining stock unavailable')).toBeTruthy();
-    expect(screen.queryByText(/Remaining: 3750/)).toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Retry product credential' }));
-    expect(
-      await screen.findByText('Product batch created. Your product credential is registered.'),
-    ).toBeTruthy();
-    expect(screen.getByText('Credential registered')).toBeTruthy();
+    // The product page offers the credential retry.
+    await waitFor(() => expect(mocks.view).toHaveBeenCalledWith('product'));
+    expect(mocks.complete).toHaveBeenCalledOnce();
   });
   it('reopens and focuses an invalid earlier field on final validation without signing', async () => {
     await setup();
@@ -406,8 +356,7 @@ describe('multi-ingredient production', () => {
         }),
       ),
     );
-    expect(await screen.findByText('Remaining: 0 g')).toBeTruthy();
-    expect(screen.getByText('Cocoa', { selector: '.product-success__stock dt' })).toBeTruthy();
+    await waitFor(() => expect(mocks.view).toHaveBeenCalledWith('product'));
   });
   it('keeps a confirmed product pending refresh and never offers duplicate creation', async () => {
     await setup();
@@ -436,9 +385,8 @@ describe('multi-ingredient production', () => {
     expect(screen.queryByRole('button', { name: 'Create product batch' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Refresh records' })).toBeTruthy();
 
-    mocks.ingredients.mockResolvedValueOnce({ batches: [] });
     fireEvent.click(screen.getByRole('button', { name: 'Refresh records' }));
-    expect(await screen.findByText('Remaining: 0 g')).toBeTruthy();
+    await waitFor(() => expect(mocks.view).toHaveBeenCalledWith('product'));
     expect(mocks.complete).toHaveBeenCalledOnce();
     expect(mocks.prepare).toHaveBeenCalledOnce();
   });

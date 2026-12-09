@@ -1,5 +1,4 @@
 import type { SupplierStock } from './orders.api';
-import { WorkflowHelp } from '../workspaces/shared/ui';
 import './supplier-stock.css';
 
 /** Whole-number on-chain amounts with thousands separators; anything else is shown as recorded. */
@@ -42,16 +41,6 @@ export function SupplierStockSummary({ stock }: { stock: SupplierStock }) {
           requests before approving.
         </p>
       )}
-      <WorkflowHelp title="How stock is estimated">
-        <p>
-          Estimated remaining is current stock minus pending and approved, undispatched requests.
-          Requests do not reserve stock; the estimate is not guaranteed.
-        </p>
-        <p>
-          Collected deliveries are already deducted from current stock. Older direct receipts deduct
-          stock when receipt is confirmed.
-        </p>
-      </WorkflowHelp>
     </section>
   );
 }

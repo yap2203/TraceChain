@@ -190,3 +190,28 @@ it('reports an IPFS or issuer-key outage from the actual application manifest so
     resolve.mockRestore();
   }
 });
+
+it('reuses a recent AUTHORIZED result for display names but always re-reads other statuses', async () => {
+  let status: OnChainAuthorizationSummary['status'] = 'AUTHORIZED';
+  const resolve = vi.fn(async () => ({
+    checkedAt: new Date(),
+    credentialId: `0x${'11'.repeat(32)}`,
+    role: CompanyRole.DISTRIBUTOR,
+    status,
+  }));
+  const directory = new VerifiedStakeholderDirectory(
+    { resolve },
+    applications([record(WALLETS[0], 'North Logistics')]),
+  );
+  await directory.resolveMany([WALLETS[0]]);
+  await directory.resolveMany([WALLETS[0]]);
+  expect(resolve).toHaveBeenCalledTimes(1);
+  // A single-wallet resolve (used for authorization decisions) is never served from this cache.
+  await directory.resolve(WALLETS[0]);
+  expect(resolve).toHaveBeenCalledTimes(2);
+  status = 'SUSPENDED';
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.now() + 11_000);
+  await expect(directory.resolveMany([WALLETS[0]])).resolves.toEqual([]);
+  vi.useRealTimers();
+});

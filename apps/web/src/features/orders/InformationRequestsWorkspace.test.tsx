@@ -523,6 +523,8 @@ it('lists an ingredient credential request under Ingredient evidence, not Compan
     </MemoryRouter>,
   );
   await screen.findByRole('button', { name: /^Ingredient evidence/ });
+  expect(await screen.findByText('Verify ingredient provenance')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /^Company identity/ }));
   expect(screen.queryByText('Verify ingredient provenance')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /^Ingredient evidence/ }));
   expect(await screen.findByText('Verify ingredient provenance')).toBeTruthy();

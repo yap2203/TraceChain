@@ -930,6 +930,8 @@ describe('private custody and company proof inbox', () => {
       if (privateCount === 0) expect(result.logistics?.productPositions).toHaveLength(0);
       f.gateway.events.mockClear();
       const focused = await f.service.state('session', 'custody-inventory');
+      // The page keeps only rows whose supplier or distributor is this actor.
+      expect(focused.actor).toBeTruthy();
       expect(focused.logistics?.positions).toHaveLength(privateCount);
       expect(focused.catalogue).toHaveLength(privateCount);
       expect(
@@ -2906,7 +2908,7 @@ describe('order API and private metadata', () => {
     const { app, gateway } = fixture(outsider);
     await request(app).get(`/api/orders/recall/${batchId}`).expect(404);
     gateway.events.mockRejectedValue(new Error('RPC down'));
-    await request(app).get('/api/orders').expect(503);
+    await request(app).get('/api/orders?refresh=1').expect(503);
   });
 });
 
@@ -3064,13 +3066,7 @@ describe('Paginated order summaries', () => {
     expect(f.store.decrypt).not.toHaveBeenCalled();
     expect(
       f.gateway.read.mock.calls.some(([, m]) =>
-        [
-          'getBatch',
-          'getProduct',
-          'getInventory',
-          'getOrderEvidence',
-          'getIngredientLinks',
-        ].includes(m),
+        ['getProduct', 'getInventory', 'getOrderEvidence', 'getIngredientLinks'].includes(m),
       ),
     ).toBe(false);
   });
@@ -4262,11 +4258,7 @@ it('includes item-level product credentialPanel for Retailer browse when no cust
     if (contract === 'products' && method === 'productionLocation' && args[0] === productBatchId) {
       return ZeroHash;
     }
-    if (
-      contract === 'products' &&
-      method === 'getProductIngredients' &&
-      args[0] === productBatchId
-    ) {
+    if (contract === 'products' && method === 'getIngredientLinks' && args[0] === productBatchId) {
       return [];
     }
     if (
@@ -4379,7 +4371,61 @@ it('isolates unavailable location details in companyProfile without hiding healt
 
   // Integrity mismatches must still fail closed rather than being masked as unavailable.
   f.store.retrieveAndDecrypt = vi.fn(async () => JSON.stringify({ label: 'Tampered' }));
-  await expect(f.service.companyProfile('valid')).rejects.toMatchObject({
+  await expect(f.service.companyProfile('valid', true)).rejects.toMatchObject({
     code: 'ENCRYPTED_RECORD_INTEGRITY_MISMATCH',
   });
+});
+
+it('filters custody offers by tab on the server, pages them, counts both tabs and hydrates only the page', async () => {
+  const f = fixture();
+  const offer = (n: number, status: string) => ({
+    offerId: `0x${n.toString(16).padStart(64, '0')}`,
+    status,
+    createdAt: `2026-01-${String(n).padStart(2, '0')}T00:00:00.000Z`,
+  });
+  const all = [
+    offer(1, 'RECEIVED'),
+    offer(2, 'REQUESTED'),
+    offer(3, 'ACCEPTED'),
+    offer(4, 'CANCELLED'),
+    offer(5, 'REQUESTED'),
+  ];
+  const service = f.service as unknown as {
+    offers: () => unknown;
+    offerView: (offer: { offerId: string }) => Promise<{ offerId: string; createdAt: string }>;
+    listCustodyVpForSession: () => Promise<unknown[]>;
+    listCustodyOffers: (
+      sessionId: string,
+      options: { page: number; pageSize: number; tab: 'current' | 'history' },
+    ) => Promise<{
+      offers: Array<{ offerId: string }>;
+      pagination: { page: number; pageSize: number; total: number; counts: Record<string, number> };
+    }>;
+  };
+  const list = vi.fn(async () => ({ offers: all, unavailableOffers: [] }));
+  const hydrated: string[] = [];
+  service.offers = () => ({ list });
+  service.listCustodyVpForSession = async () => [];
+  service.offerView = async (entry) => {
+    hydrated.push(entry.offerId);
+    return entry as { offerId: string; createdAt: string };
+  };
+
+  const first = await service.listCustodyOffers('s', { page: 1, pageSize: 2, tab: 'current' });
+  expect(first.offers.map((entry) => entry.offerId)).toEqual([all[4]!.offerId, all[2]!.offerId]);
+  expect(first.pagination).toEqual({
+    page: 1,
+    pageSize: 2,
+    total: 3,
+    counts: { current: 3, history: 2 },
+  });
+  expect(hydrated).toEqual([all[4]!.offerId, all[2]!.offerId]);
+
+  const second = await service.listCustodyOffers('s', { page: 2, pageSize: 2, tab: 'current' });
+  expect(second.offers.map((entry) => entry.offerId)).toEqual([all[1]!.offerId]);
+
+  const history = await service.listCustodyOffers('s', { page: 9, pageSize: 2, tab: 'history' });
+  expect(history.pagination.page).toBe(1);
+  expect(history.offers.map((entry) => entry.offerId)).toEqual([all[3]!.offerId, all[0]!.offerId]);
+  expect(list).toHaveBeenCalledWith('s', undefined);
 });

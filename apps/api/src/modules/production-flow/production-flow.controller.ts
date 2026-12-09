@@ -1,3 +1,4 @@
+import { withDisplayReadScope } from '../blockchain/display-read-cache.js';
 import type { NextFunction, Request, Response } from 'express';
 import { ZodError, z } from 'zod';
 
@@ -171,7 +172,17 @@ export class ProductionFlowController {
   private action(operation: (request: Request) => Promise<unknown>) {
     return async (request: Request, response: Response, next: NextFunction) => {
       try {
-        response.json(await operation(request));
+        // `?refresh=1` (live) or `sync` (event index caught up, unchanged records cached) follows the
+        // client's own write; without it the display cache serves.
+        const refresh = request.query.refresh;
+        response.json(
+          request.method === 'GET' && (refresh === '1' || refresh === 'sync')
+            ? await withDisplayReadScope(
+                () => operation(request),
+                refresh === 'sync' ? 'sync' : true,
+              )
+            : await operation(request),
+        );
       } catch (error) {
         if (error instanceof ZodError) {
           response.status(400).json({

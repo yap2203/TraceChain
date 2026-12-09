@@ -177,7 +177,6 @@ describe('workspace navigation and guidance', () => {
     ['manufacturer', 'transfers', 'Custody'],
     ['distributor', 'product-shipments', 'Deliveries'],
     ['distributor', 'product-inventory', 'Warehouse stock'],
-    ['retailer', 'history', 'Deliveries'],
     ['supplier', 'sent-requests', 'Evidence Exchange'],
     ['manufacturer', 'sent-requests', 'Evidence Exchange'],
     ['distributor', 'sent-requests', 'Evidence Exchange'],
@@ -224,7 +223,7 @@ describe('workspace navigation and guidance', () => {
         .getAttribute('href'),
     ).toBe('/supplier/orders');
   });
-  it.each(['manufacturer', 'distributor', 'retailer'] as const)(
+  it.each(['manufacturer', 'distributor'] as const)(
     'places an opted-in %s shipment heading before unchanged navigation tabs',
     (role) => {
       render(

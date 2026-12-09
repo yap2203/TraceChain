@@ -25,14 +25,11 @@ import {
 } from './manufacturer';
 import { IngredientEvidence } from './manufacturer/evidence/IngredientEvidencePage';
 import { CompanyProfilePage } from '../orders/CompanyProfilePage';
-import { TraceabilityWorkspace } from '../product-traceability/TraceabilityWorkspace';
 import { DistributorOverview, DistributorCredential } from './distributor';
 import {
   RetailerOverview,
   ReceiveProductList,
   ReceiveProduct,
-  QRVerification,
-  ProductHistory,
   RetailerEvidenceRequests,
   RetailerCredential,
 } from './retailer';
@@ -69,7 +66,6 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
   if (tab === 'intake' && role === 'distributor')
     return <CustodyOffersWorkspace role={role} receiver />;
   if (tab === 'profile' && role !== 'admin') return <CompanyProfilePage role={role} />;
-  if (tab === 'traceability' && role !== 'admin') return <TraceabilityWorkspace role={role} />;
   if (
     ['inventory', 'product-inventory'].includes(tab) &&
     ['supplier', 'distributor', 'manufacturer'].includes(role)
@@ -113,11 +109,7 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
             initialBatchId={params.get('batchId') ?? undefined}
           />
         ) : role === 'retailer' ? (
-          <RetailerEvidenceRequests
-            embedded
-            initialProductBatchId={params.get('productBatchId') ?? undefined}
-            initialIngredientBatchId={params.get('batchId') ?? undefined}
-          />
+          <RetailerEvidenceRequests embedded />
         ) : undefined}
       </InformationRequestsWorkspace>
     );
@@ -270,17 +262,7 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
     if (tab === 'overview') return <RetailerOverview onNav={nav} />;
     if (tab === 'receive') {
       if (subView === 'receive-detail')
-        return (
-          <ReceiveProduct
-            shipmentId={activeId}
-            onBack={backToList}
-            onViewHistory={(batch) =>
-              navigate(
-                `${workspacePath('retailer', 'history')}?view=history-detail&id=${encodeURIComponent(batch)}`,
-              )
-            }
-          />
-        );
+        return <ReceiveProduct shipmentId={activeId} onBack={backToList} />;
       if (subView === 'scan-receipt')
         return <ScanReceiptFlow role="retailer" onDone={() => setSearchParams({})} />;
       if (subView === 'qr-gate')
@@ -296,21 +278,6 @@ export function WorkspaceScreen({ role, page: tab }: { role: WorkspaceRole; page
           onSelect={(id) => goTo('receive-detail', id)}
           onAccept={(_id, transferRef) => goTo('qr-gate', transferRef)}
           onScanReceipt={() => goTo('scan-receipt')}
-        />
-      );
-    }
-    if (tab === 'history') {
-      if (subView === 'history-detail')
-        return <QRVerification initialBatch={activeId} onBack={backToList} />;
-      return (
-        <ProductHistory
-          onView={(batch) =>
-            navigate(
-              workspacePath(role, 'traceability') +
-                '?' +
-                new URLSearchParams({ kind: 'product', batchId: batch }),
-            )
-          }
         />
       );
     }

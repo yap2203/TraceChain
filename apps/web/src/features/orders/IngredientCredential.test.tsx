@@ -93,7 +93,6 @@ const approve = async () => {
   const button = await screen.findByRole('button', { name: 'Approve' });
   await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
   fireEvent.click(button);
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm approval' }));
 };
 beforeEach(() => {
   vi.clearAllMocks();
@@ -124,7 +123,7 @@ describe('Ingredient Credential on the order detail', () => {
     expect(submit).toHaveBeenCalledTimes(1);
     expect(api.prepareLogistics).not.toHaveBeenCalled();
     expect(posts).toEqual([]);
-    expect(await screen.findByRole('region', { name: 'Ingredient credential' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Ingredient credential' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Register|Revoke|Replace/ })).toBeNull();
   });
 
