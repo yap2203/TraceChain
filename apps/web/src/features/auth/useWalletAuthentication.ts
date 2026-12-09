@@ -217,6 +217,7 @@ export function useWalletAuthentication(
 
   useEffect(() => {
     if (!walletProvider?.on) return;
+    let active = true;
 
     const handleAccountsChanged = (...args: unknown[]) => {
       const accounts = Array.isArray(args[0]) ? (args[0] as string[]) : [];
@@ -232,7 +233,10 @@ export function useWalletAuthentication(
     };
 
     const handleChainChanged = (...args: unknown[]) => {
-      const chainId = typeof args[0] === 'string' ? chainIdOf(args[0]) : null;
+      const chainId =
+        typeof args[0] === 'string' || typeof args[0] === 'number'
+          ? chainIdOf(String(args[0]))
+          : null;
       if (chainId !== targetChainId && authenticatedAddress.current) {
         void clearSession(
           `Wallet network changed. Return to ${chainConfig.name} and sign in again.`,
@@ -240,8 +244,30 @@ export function useWalletAuthentication(
       }
     };
     const handleDisconnect = () => {
-      if (authenticatedAddress.current)
-        void clearSession('Wallet disconnected. Sign in again to continue.');
+      const activeAddress = authenticatedAddress.current;
+      if (!activeAddress) return;
+
+      // EIP-1193 `disconnect` can fire on transient RPC/extension hiccups while the wallet stays connected.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const accountsCheck = walletProvider
+        .request({ method: 'eth_accounts' })
+        .then((result) => (Array.isArray(result) ? (result as string[]) : []))
+        .catch(() => [] as string[]);
+      const timeoutCheck = new Promise<string[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), 1_500);
+      });
+
+      void Promise.race([accountsCheck, timeoutCheck])
+        .finally(() => {
+          if (timer !== undefined) clearTimeout(timer);
+        })
+        .then((accounts) => {
+          if (!active || authenticatedAddress.current !== activeAddress) return;
+          const nextAddress =
+            accounts[0] && isAddress(accounts[0]) ? getAddress(accounts[0]) : null;
+          if (nextAddress && nextAddress.toLowerCase() === activeAddress.toLowerCase()) return;
+          void clearSession('Wallet disconnected. Sign in again to continue.');
+        });
     };
 
     walletProvider.on('accountsChanged', handleAccountsChanged);
@@ -249,6 +275,7 @@ export function useWalletAuthentication(
     walletProvider.on('disconnect', handleDisconnect);
 
     return () => {
+      active = false;
       walletProvider.removeListener?.('accountsChanged', handleAccountsChanged);
       walletProvider.removeListener?.('chainChanged', handleChainChanged);
       walletProvider.removeListener?.('disconnect', handleDisconnect);

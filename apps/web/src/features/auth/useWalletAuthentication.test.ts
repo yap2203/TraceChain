@@ -427,6 +427,57 @@ describe('wallet authentication with MetaMask Connect', () => {
     expect(result.current.state.message).toContain('Wallet disconnected');
   });
 
+  it('keeps the authenticated session on transient provider disconnect when the same account remains connected', async () => {
+    const { adapter, provider } = setupAdapter();
+    provider.request.mockImplementation(({ method }: { method: string }) => {
+      if (method === 'personal_sign') return Promise.resolve('0xsigned');
+      if (method === 'eth_accounts') return Promise.resolve([ACCOUNT]);
+      return Promise.resolve(null);
+    });
+    const { result } = renderHook(() => useWalletAuthentication(adapter));
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+    await act(() => result.current.connect());
+
+    await act(async () => {
+      provider.emit('disconnect');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.state.phase).toBe('authenticated');
+    expect(authMocks.deleteAuthSession).not.toHaveBeenCalled();
+  });
+
+  it('clears the authenticated session on provider disconnect when eth_accounts rejects', async () => {
+    const { adapter, provider } = setupAdapter();
+    provider.request.mockImplementation(({ method }: { method: string }) => {
+      if (method === 'personal_sign') return Promise.resolve('0xsigned');
+      if (method === 'eth_accounts') return Promise.reject(new Error('Provider unavailable'));
+      return Promise.resolve(null);
+    });
+    const { result } = renderHook(() => useWalletAuthentication(adapter));
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+    await act(() => result.current.connect());
+
+    act(() => provider.emit('disconnect'));
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+
+    expect(authMocks.deleteAuthSession).toHaveBeenCalledOnce();
+    expect(result.current.state.message).toContain('Wallet disconnected');
+  });
+
+  it('ignores numeric chainChanged events for the target network', async () => {
+    const { adapter, provider } = setupAdapter();
+    const { result } = renderHook(() => useWalletAuthentication(adapter));
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+    await act(() => result.current.connect());
+
+    act(() => provider.emit('chainChanged', Number(TARGET_CHAIN_HEX)));
+
+    expect(result.current.state.phase).toBe('authenticated');
+    expect(authMocks.deleteAuthSession).not.toHaveBeenCalled();
+  });
+
   it('does not duplicate provider listeners when mounted in React StrictMode', async () => {
     const { adapter, provider } = setupAdapter();
     const wrapper = ({ children }: { children: ReactNode }) =>
