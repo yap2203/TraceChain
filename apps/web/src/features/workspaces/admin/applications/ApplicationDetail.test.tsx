@@ -185,6 +185,55 @@ it('closes the rejection dialog once the rejection is confirmed', async () => {
   expect(changed).toHaveBeenCalledTimes(1);
 });
 
+it('keeps the rejection dialog open and shows an error when the rejection transaction reverts', async () => {
+  const changed = vi.fn(async () => undefined);
+  Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
+  mocks.send.mockResolvedValue({ wait: async () => ({ status: 0 }) });
+  const app = {
+    id: '0x123',
+    applicant: '0x1000000000000000000000000000000000000001',
+    requestedRole: 'Supplier',
+    status: 'pending',
+    submittedAt: 1,
+    updatedAt: 1,
+    profileHash: 'hash',
+    encryptedProfileCid: 'cid',
+    previousApplicationId: '0x0',
+  } satisfies ChainApplication;
+  render(<AppDetail app={app} onBack={() => undefined} onChanged={changed} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Reject on-chain' }));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Missing documents' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm rejection' }));
+  const dialog = await screen.findByRole('dialog');
+  await waitFor(() => expect(dialog.textContent).toMatch(/reverted on-chain/i));
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it('closes the rejection dialog and confirms on-chain success when post-confirmation refresh fails', async () => {
+  const changed = vi.fn(async () => {
+    throw new Error('Refresh unavailable');
+  });
+  Object.defineProperty(window, 'ethereum', { configurable: true, value: { request: vi.fn() } });
+  mocks.send.mockResolvedValue({ wait: async () => ({ status: 1 }) });
+  const app = {
+    id: '0x123',
+    applicant: '0x1000000000000000000000000000000000000001',
+    requestedRole: 'Supplier',
+    status: 'pending',
+    submittedAt: 1,
+    updatedAt: 1,
+    profileHash: 'hash',
+    encryptedProfileCid: 'cid',
+    previousApplicationId: '0x0',
+  } satisfies ChainApplication;
+  render(<AppDetail app={app} onBack={() => undefined} onChanged={changed} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Reject on-chain' }));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Missing documents' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm rejection' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(mocks.notify).toHaveBeenCalledWith('Application rejection confirmed.', 'success');
+});
+
 it.each([
   ['BUSINESS_ADDRESS_REQUIRED', /must submit a new application/],
   ['ECOSYSTEM_NOT_CONFIGURED', /ecosystem is configured on the server/],

@@ -578,8 +578,13 @@ export function RegisterCompanyPage() {
       setTransaction({ ...broadcastTransaction, status: 'pending' });
       setSubmissionStage('Waiting for blockchain confirmation...');
       const receipt = await pending.wait();
-      if (!receipt || receipt.status !== 1)
-        throw new Error('The application transaction was not confirmed successfully.');
+      if (!receipt || receipt.status !== 1) {
+        broadcastTransaction = undefined;
+        setTransaction(undefined);
+        throw new Error(
+          'The application transaction reverted on-chain. Review your details before retrying.',
+        );
+      }
       setTransaction({ applicationId, hash: receipt.hash, status: 'confirmed' });
       bindBrowserWallet(data.wallet);
       notify(
@@ -588,10 +593,22 @@ export function RegisterCompanyPage() {
       );
       navigate('/login', { replace: true });
     } catch (cause) {
+      const { code, cancelled } = (cause ?? {}) as { code?: string; cancelled?: boolean };
+      const definitiveRevert =
+        code === 'CALL_EXCEPTION' || (code === 'TRANSACTION_REPLACED' && cancelled);
+      if (definitiveRevert) {
+        broadcastTransaction = undefined;
+        setTransaction(undefined);
+      }
       setError(
         broadcastTransaction
           ? 'The transaction was submitted, but TraceChain could not confirm the registry readback. Do not submit it again. Sign in with this wallet to check the application status.'
-          : readableError(cause, 'The application could not be submitted. Please try again.'),
+          : readableError(
+              cause,
+              definitiveRevert
+                ? 'The application transaction reverted on-chain. Review your details before retrying.'
+                : 'The application could not be submitted. Please try again.',
+            ),
       );
     } finally {
       progress?.finish();

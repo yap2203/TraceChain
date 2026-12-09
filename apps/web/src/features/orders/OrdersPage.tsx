@@ -14,7 +14,7 @@ import {
 } from '@tracechain/shared';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { formatLocationLabel } from './location-format';
-import { reportError } from '../../components/ui/feedback';
+import { notify, reportError } from '../../components/ui/feedback';
 import { IssuerCard } from './EvidenceIdentity';
 import { CompanyAlwaysVisible } from './EvidenceParts';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -373,6 +373,7 @@ export function OrdersPage({
         trackRequest(pending);
         setRequestPhase('Confirm request in MetaMask…');
         let receiptBlockNumber: number | undefined;
+        let orderConfirmed = false;
         try {
           const receipt = await submitProductionTransaction(prepared.transaction, binding.wallet, {
             onSubmitted: (hash) => {
@@ -383,22 +384,13 @@ export function OrdersPage({
             },
           });
           receiptBlockNumber = receipt?.blockNumber;
+          orderConfirmed = receipt?.status === 1;
           pending = {
             ...pending,
-            stage: receipt?.status === 1 ? 'confirmed' : 'submitted',
+            stage: orderConfirmed ? 'confirmed' : 'submitted',
             transactionHash: receipt?.hash ?? pending.transactionHash,
           };
           trackRequest(pending);
-          if (attachCredentialId && receipt?.status === 1) {
-            if (ownerScope === authRequestScope())
-              setRequestPhase('Confirm Company Role VC attachment in MetaMask…');
-            await attachCompanyCredential({
-              target: 0,
-              resourceId: prepared.resultId,
-              credentialId: attachCredentialId,
-              actor: binding.wallet,
-            });
-          }
         } catch (cause) {
           const failure = cause as { code?: string; phase?: string };
           if (
@@ -412,6 +404,24 @@ export function OrdersPage({
           }
           // A transport failure after submission is not proof of transaction failure.
           trackRequest({ ...pending, stage: 'submitted' });
+        }
+        // Keep a confirmed order tracked even if the optional Company Role VC attachment fails.
+        if (attachCredentialId && orderConfirmed) {
+          if (ownerScope === authRequestScope())
+            setRequestPhase('Confirm Company Role VC attachment in MetaMask…');
+          try {
+            await attachCompanyCredential({
+              target: 0,
+              resourceId: prepared.resultId,
+              credentialId: attachCredentialId,
+              actor: binding.wallet,
+            });
+          } catch {
+            notify(
+              'Order confirmed, but your Company Role VC was not attached. Open the order to attach it without creating a new order.',
+              'info',
+            );
+          }
         }
         if (ownerScope !== authRequestScope()) return;
         invalidateOrderCaches();

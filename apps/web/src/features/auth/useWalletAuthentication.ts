@@ -5,7 +5,9 @@ import type { CompanyRole } from '@tracechain/shared';
 import { BrowserProvider, getAddress, isAddress } from 'ethers';
 
 import { chainConfig, targetChainId } from '../../config/network';
+import { resetAuthRequestScope } from './auth-request-scope';
 import { bindBrowserWallet, browserWalletConflict } from './browser-wallet-binding';
+import { clearOperationalDataCache } from '../blockchain/useOperationalData';
 import {
   deleteAuthSession,
   getAuthSession,
@@ -172,22 +174,44 @@ export function useWalletAuthentication(
   }, []);
 
   const clearSession = useCallback(
-    async (message = 'Wallet session ended') => {
+    async (
+      message = 'Wallet session ended',
+      options: { throwOnDeleteFailure?: boolean } = {},
+    ) => {
       const attempt = ++connectionAttempt.current;
+      const previousAddress = authenticatedAddress.current;
       connectionInFlight.current = true;
       authenticatedAddress.current = undefined;
       pendingConnection.current = undefined;
-      setWalletProvider(undefined);
-      setCredentialState({ message: '', phase: 'idle', reasons: [] });
-      setState({ ...emptyAuthorization, message, phase: 'idle' });
+      resetAuthRequestScope();
+      clearOperationalDataCache();
 
-      await Promise.allSettled([deleteAuthSession(), walletConnection.disconnect()]);
+      const [deleteResult] = await Promise.allSettled([
+        deleteAuthSession(),
+        walletConnection.disconnect(),
+      ]);
+      if (options.throwOnDeleteFailure && deleteResult.status === 'rejected') {
+        if (attempt === connectionAttempt.current) {
+          authenticatedAddress.current = previousAddress;
+          connectionInFlight.current = false;
+        }
+        throw deleteResult.reason;
+      }
+
       if (attempt === connectionAttempt.current) {
+        setWalletProvider(undefined);
+        setCredentialState({ message: '', phase: 'idle', reasons: [] });
+        setState({ ...emptyAuthorization, message, phase: 'idle' });
         connectionInFlight.current = false;
         signatureBlocked.current = false;
       }
     },
     [walletConnection],
+  );
+
+  const logout = useCallback(
+    (message?: string) => clearSession(message, { throwOnDeleteFailure: true }),
+    [clearSession],
   );
 
   useEffect(() => {
@@ -538,7 +562,7 @@ export function useWalletAuthentication(
     connect,
     connectMobile: () => connect('mobile'),
     credentialState,
-    logout: clearSession,
+    logout,
     presentCredential,
     refreshSession,
     state,

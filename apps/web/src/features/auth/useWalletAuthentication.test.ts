@@ -5,13 +5,8 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { getAddress } from 'ethers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  TARGET_CHAIN_HEX,
-  WalletConnectionError,
-  type TraceChainWalletProvider,
-  type WalletConnectionAdapter,
-  type WalletConnectionResult,
-} from './metamask-connection';
+import { TARGET_CHAIN_HEX, WalletConnectionError, type TraceChainWalletProvider, type WalletConnectionAdapter, type WalletConnectionResult } from './metamask-connection';
+import { authRequestScope } from './auth-request-scope';
 import { useWalletAuthentication } from './useWalletAuthentication';
 
 const ACCOUNT = '0x1000000000000000000000000000000000000001';
@@ -503,5 +498,41 @@ describe('wallet authentication with MetaMask Connect', () => {
     expect(provider.listenerCount('accountsChanged')).toBe(0);
     expect(provider.listenerCount('chainChanged')).toBe(0);
     expect(provider.listenerCount('disconnect')).toBe(0);
+  });
+
+  it('waits for deleteAuthSession before setting phase to idle and invalidates request scope', async () => {
+    let resolveDelete: (() => void) | undefined;
+    authMocks.deleteAuthSession.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+    const { adapter, provider } = setupAdapter();
+    const { result } = renderHook(() => useWalletAuthentication(adapter));
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+    await act(() => result.current.connect());
+    const scopeBefore = authRequestScope();
+
+    act(() => provider.emit('accountsChanged', [OTHER_ACCOUNT]));
+
+    expect(authRequestScope()).not.toBe(scopeBefore);
+    expect(result.current.state.phase).toBe('authenticated');
+
+    await act(async () => {
+      resolveDelete?.();
+    });
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+  });
+
+  it('rejects explicit logout when deleteAuthSession fails without transitioning to idle', async () => {
+    authMocks.deleteAuthSession.mockRejectedValueOnce(new Error('Logout failed'));
+    const { adapter } = setupAdapter();
+    const { result } = renderHook(() => useWalletAuthentication(adapter));
+    await waitFor(() => expect(result.current.state.phase).toBe('idle'));
+    await act(() => result.current.connect());
+
+    await expect(act(() => result.current.logout())).rejects.toThrow('Logout failed');
+    expect(result.current.state.phase).toBe('authenticated');
   });
 });
