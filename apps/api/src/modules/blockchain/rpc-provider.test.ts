@@ -892,6 +892,33 @@ describe('Multi-RPC routing', () => {
     }
     expect(primaryProbes - afterFirst).toBeLessThanOrEqual(3);
   });
+  it('keeps backing off a primary whose probes pass but whose live reads are still rate limited', async () => {
+    let primaryLiveReads = 0;
+    vi.spyOn(JsonRpcProvider.prototype, '_send').mockImplementation(async function (input) {
+      const label = (this as ApiRpcProvider).endpointLabel;
+      const entries = Array.isArray(input) ? input : [input];
+      return entries.map((entry) => {
+        if (entry.method === 'eth_chainId')
+          return { jsonrpc: '2.0', id: entry.id, result: '0xaa36a7' };
+        if (entry.method === 'eth_blockNumber')
+          return { jsonrpc: '2.0', id: entry.id, result: '0x64' };
+        if (label === 'primary') {
+          primaryLiveReads += 1;
+          return { jsonrpc: '2.0', id: entry.id, error: { code: 429, message: 'rate limit' } };
+        }
+        return { jsonrpc: '2.0', id: entry.id, result: '0x2' };
+      }) as any;
+    });
+    const provider = pool();
+    for (let second = 0; second < 8; second += 1) {
+      const reply = provider._send(call(second + 1));
+      await vi.runAllTimersAsync();
+      expect((await reply)[0].result).toBe('0x2');
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    // Cooldown 1 s, 2 s, 4 s: a cheap passing probe must not reset the backoff to one live retry per second.
+    expect(primaryLiveReads).toBeLessThanOrEqual(4);
+  });
   it('does not fail over a valid Solidity revert', async () => {
     const labels: string[] = [];
     vi.spyOn(JsonRpcProvider.prototype, '_send').mockImplementation(async function (input) {

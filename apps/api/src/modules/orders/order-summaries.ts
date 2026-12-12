@@ -12,7 +12,8 @@ export interface OrderListQuery {
   search: string;
   status: string;
   sort: 'newest' | 'oldest' | 'deadline' | 'updated';
-  refresh?: boolean;
+  /** `true` re-reads everything; `'sync'` catches the event index up and re-reads only what new events touched. */
+  refresh?: boolean | 'sync';
 }
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
@@ -65,7 +66,7 @@ export class OrderSummaryReader {
   invalidate() {
     this.snapshots.invalidate();
   }
-  async actions(actor: string, role: string, refresh = false) {
+  async actions(actor: string, role: string, refresh: boolean | 'sync' = false) {
     const key = `${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${actor.toLowerCase()}:${role}`;
     return this.snapshots.get(
       key,
@@ -73,7 +74,7 @@ export class OrderSummaryReader {
         this.gateway.display
           ? this.gateway.display(() => this.read(actor, role, undefined, false), refresh)
           : this.read(actor, role, undefined, false),
-      refresh,
+      refresh !== false,
     );
   }
   private async optional(contract: string, method: string, args: unknown[] = []) {
@@ -99,7 +100,7 @@ export class OrderSummaryReader {
         this.gateway.display
           ? this.gateway.display(() => this.read(actor, role, undefined, false), query.refresh)
           : this.read(actor, role, undefined, false),
-      query.refresh,
+      query.refresh !== undefined && query.refresh !== false,
     );
     let rows = snapshot.value
       .filter((row) =>

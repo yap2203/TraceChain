@@ -4,6 +4,8 @@ import { deduplicatedRead, clearReadCache } from '../workspaces/shared/read-cach
 import {
   gatedFetch,
   hasProvisionalRecords,
+  indexCaughtUpEpoch,
+  subscribeIndexCaughtUp,
   isIndexLagging,
   pendingMinBlock,
   recordConfirmedBlock,
@@ -157,18 +159,55 @@ describe('gatedFetch', () => {
     await vi.advanceTimersByTimeAsync(61_000);
     expect((await result).status).toBe(200);
     expect(fetch.mock.calls.length).toBeLessThanOrEqual(22);
-    expect(headerOf(fetch, fetch.mock.calls.length - 1)).toBeNull();
+    // The watcher's probes carry the header on purpose; the read's own last call is the plain one.
+    const readerCalls = fetch.mock.calls.flatMap((call, index) =>
+      /index-block/.test(call[0]) ? [] : [index],
+    );
+    expect(headerOf(fetch, readerCalls[readerCalls.length - 1]!)).toBeNull();
     expect(pendingMinBlock()).toBe(9);
     expect(isIndexLagging()).toBe(true);
     // Later reads try once and never wait again, and still return data rather than an error.
     const before = fetch.mock.calls.length;
     expect((await gatedFetch('/b')).status).toBe(200);
-    expect(fetch.mock.calls.length - before).toBe(2);
+    expect(
+      fetch.mock.calls.slice(before).filter((call) => !/index-block/.test(call[0])).length,
+    ).toBe(2);
     // The index catches up: the first proven read clears the flag.
     fetch.mockImplementation(async () => ok('9'));
     await gatedFetch('/c');
     expect(pendingMinBlock()).toBeUndefined();
     expect(isIndexLagging()).toBe(false);
+  });
+
+  it('keeps watching after the budget and signals the page once the index proves the block', async () => {
+    vi.useFakeTimers();
+    let proven = false;
+    fetch.mockImplementation(async (_url, init) =>
+      new Headers(init?.headers).get('X-Min-Block') ? (proven ? ok('9') : updating()) : ok(null),
+    );
+    const caughtUp = vi.fn();
+    const stop = subscribeIndexCaughtUp(caughtUp);
+    const epoch = indexCaughtUpEpoch();
+    recordConfirmedBlock(9);
+    const result = gatedFetch('/a');
+    await vi.advanceTimersByTimeAsync(61_000);
+    await result;
+    expect(isIndexLagging()).toBe(true);
+    // Still behind: one watcher keeps asking, never a second one, and the page is not signalled yet.
+    await gatedFetch('/b');
+    const watchCalls = () =>
+      fetch.mock.calls.filter((call) => /index-block/.test(call[0])).length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(watchCalls()).toBeGreaterThan(0);
+    expect(watchCalls()).toBeLessThanOrEqual(8);
+    expect(caughtUp).not.toHaveBeenCalled();
+    proven = true;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(indexCaughtUpEpoch()).toBe(epoch + 1);
+    expect(caughtUp).toHaveBeenCalledTimes(1);
+    expect(pendingMinBlock()).toBeUndefined();
+    expect(isIndexLagging()).toBe(false);
+    stop();
   });
 
   it('stops waiting when the caller aborts', async () => {

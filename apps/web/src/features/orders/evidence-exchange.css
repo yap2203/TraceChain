@@ -656,6 +656,20 @@
   justify-content: flex-end;
 }
 
+/* Shared document in a field row: name, then its actions, aligned to the value column. Unlayered to beat .action-row. */
+.evidence-field-pairs .my-3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0;
+}
+.evidence-field-pairs .my-3 .action-row {
+  width: auto;
+  margin: 0;
+  justify-content: flex-start;
+}
+
 /* Evidence detail cards: summary + outcome, titled cards, field pairs, identifiers, request summary. */
 @layer components {
   .evidence-card {

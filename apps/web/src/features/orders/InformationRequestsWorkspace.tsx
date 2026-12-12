@@ -28,6 +28,7 @@ import {
 } from '../workspaces/shared/ui/ListPage';
 import { ClaimRow } from '../workspaces/shared/ui/ClaimRow';
 import { ReadModelStatus } from './ReadModelStatus';
+import { IngredientClaimValue } from '../production-flow/IngredientClaimValue';
 import { createWalletPresentation } from '../production-flow/wallet-presentation';
 import { beginWorkflowProgress } from '../blockchain/transaction-progress';
 import {
@@ -35,6 +36,7 @@ import {
   getOrders,
   getCustodyOffer,
   getCustodyCredentialVpMaterial,
+  getCustodyCredentialVpDocument,
   listCustodyCredentialVpRequests,
   rejectCustodyCredentialVp,
   respondCustodyCredentialVp,
@@ -1766,7 +1768,20 @@ function CustodyVpDetailCard({
     .filter(([key]) => !technicalClaim(key))
     .map(([key, value]) => ({
       label: vpClaimLabel(req.credentialKind, key),
-      value: formatStructuredClaimValue(key, value) ?? 'Undisclosed',
+      value:
+        isRequester &&
+        req.credentialKind === 'INGREDIENT_BATCH' &&
+        /^(certification|quality)Documents_/.test(key) ? (
+          <IngredientClaimValue
+            name={key}
+            value={value}
+            label={false}
+            notes={false}
+            loadDocument={(documentId) => getCustodyCredentialVpDocument(req.requestId, documentId)}
+          />
+        ) : (
+          (formatStructuredClaimValue(key, value) ?? 'Undisclosed')
+        ),
     }));
   const technicalDisclosed = disclosedEntries
     .filter(([key]) => technicalClaim(key))

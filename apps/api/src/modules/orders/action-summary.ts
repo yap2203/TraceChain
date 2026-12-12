@@ -26,7 +26,7 @@ export async function readActionSummary(input: {
   gateway: OrdersGateway;
   actor: string;
   role: string;
-  refresh?: boolean;
+  refresh?: boolean | 'sync';
   reader: OrderSummaryReader;
   offers: () => Promise<{ offers: ChainRecord[] }>;
   company: () => Promise<Array<{ requestId: string; reference: any }>>;

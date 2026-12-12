@@ -10,6 +10,7 @@ import {
   deduplicatedRead,
   invalidateReadCache,
   noteWrite,
+  forcedRefresh,
   refreshAfterWrite,
 } from '../workspaces/shared/read-cache';
 import type {
@@ -89,9 +90,12 @@ async function request<T>(
   }
   const execute = async () => {
     if (method === 'GET') beginNavigationData(path, countScope);
+    // Only reads that accept `refresh`: the VP claim-availability checks and every POST validate strictly.
     const live =
-      /^\/(custody-offers|information-requests|credential-vp)(\/|\?|$)/.test(path) ||
-      /^\/(profile|branding\/me)(\?|$)/.test(path);
+      method === 'GET' &&
+      (/^\/(custody-offers|information-requests)(\/|\?|$)/.test(path) ||
+        /^\/credential-vp(\?|$)/.test(path) ||
+        /^\/(profile|branding\/me)(\?|$)/.test(path));
     const response = await gatedFetch(
       base + '/api/orders' + (live ? refreshAfterWrite(countScope, path) : path),
       {
@@ -188,9 +192,13 @@ export const getOrders = (
   const view = `${scopeKey}:${scope ?? ''}:${options.orderId ?? ''}`;
   const writes = confirmedWrites();
   const outdated = (freshViews.get(view) ?? 0) < writes;
-  // Order lists page on the server and take only `1`; every other view can poll with `sync`.
+  // A forced read right after a confirmed write uses `sync`: the confirmed events already invalidate what they
+  // touch, so only a manual refresh (nothing newer to see) pays for rebuilding every record.
   if (options.refresh || outdated)
-    query.set('refresh', scope === 'order-list' || options.refresh === true ? '1' : 'sync');
+    query.set(
+      'refresh',
+      options.refresh === true && !outdated ? '1' : 'sync',
+    );
   const path = query.size ? `?${query}` : '';
   // A request started before the latest transaction is never reused.
   const key = `${scopeKey}:${writes}:${pendingMinBlock(scopeKey) ?? ''}:${locationsAtStart}:${path}`;
@@ -325,7 +333,7 @@ export const getCustodyOffers = (options?: {
   if (options?.tab) params.set('tab', options.tab);
   if (options?.page !== undefined) params.set('page', String(options.page));
   if (options?.pageSize !== undefined) params.set('pageSize', String(options.pageSize));
-  if (options?.refresh) params.set('refresh', '1');
+  if (options?.refresh) params.set('refresh', forcedRefresh(authRequestScope()));
   const query = params.toString();
   return request<{
     offers: CustodyOffer[];
@@ -405,7 +413,11 @@ export const getInformationRequests = (options?: { refresh?: boolean }) =>
     actor?: string;
     unavailableCount?: number;
     retryableCount?: number;
-  }>(options?.refresh ? '/information-requests?refresh=1' : '/information-requests');
+  }>(
+    options?.refresh
+      ? `/information-requests?refresh=${forcedRefresh(authRequestScope())}`
+      : '/information-requests',
+  );
 export const prepareOrder = (input: Record<string, unknown>) =>
   request<{
     resultId: string;
@@ -737,6 +749,11 @@ export async function requestCustodyCredentialVp(
 
 export const getCustodyCredentialVpMaterial = (requestId: string) =>
   request<CustodyVpMaterial>(`/credential-vp/${encodeURIComponent(requestId)}/material`);
+
+export const getCustodyCredentialVpDocument = (requestId: string, documentId: string) =>
+  request<{ fileName: string; mimeType: string; data: string }>(
+    `/credential-vp/${encodeURIComponent(requestId)}/documents/${encodeURIComponent(documentId)}`,
+  );
 
 export async function respondCustodyCredentialVp(
   requestId: string,

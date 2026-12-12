@@ -25,6 +25,12 @@ export function refreshAfterWrite(scope: string, path: string) {
   return path + (path.includes('?') ? '&' : '?') + 'refresh=sync';
 }
 
+/** `1` (rebuild everything) for a manual refresh; `sync` when the session wrote in the last minute, as events already invalidate what the write touched. */
+export function forcedRefresh(scope: string): '1' | 'sync' {
+  const at = lastWriteAt.get(scope);
+  return at !== undefined && Date.now() - at < 60_000 ? 'sync' : '1';
+}
+
 export function clearReadCache() {
   inFlight.clear();
   cached.clear();

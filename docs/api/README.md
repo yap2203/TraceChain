@@ -287,9 +287,11 @@ the orders, production-flow, custody-transfers and ingredient-batches routers.
 
 - If the confirmed event index has reached that block, the request is served as usual and the response carries
   `X-Index-Block: <indexed block>` as proof. The client stops sending the header only when it sees this proof.
-- If the index is behind, the server starts a bounded index catch-up and answers at once with
-  `409 { "code": "INDEX_UPDATING", "message", "indexedBlock", "minimumBlock" }` and `Retry-After: 3`. It never holds the
-  request. The client waits and retries for up to 30 s, then reads without the header.
+- If the index is behind, the server starts a bounded index catch-up and holds the request for up to 6 s
+  (`INDEX_HOLD_MS`), asking the index to catch up again every second meanwhile (throttled and shared with other callers), and serving it with the proof header as soon as the index reaches the block. The response carries `Server-Timing: index-hold;dur=<ms>` next to the route's RPC transport, queue and failover entries. If it does not, it answers
+  `409 { "code": "INDEX_UPDATING", "message", "indexedBlock", "minimumBlock" }` and `Retry-After: 1`. The index lags
+  by `CHAIN_EVENT_CONFIRMATIONS`, so the hold is short of a client's 10 s abort and never waits it out. The client
+  retries for up to 30 s, reads without the header, and keeps checking in the background until the index proves the block.
 - A non-numeric header is rejected with `400 INVALID_REQUEST`. Requests without a session cookie ignore the header so
   the route can answer 401. A cold index (none verified yet) is served without the proof header.
 - **Tip reads.** For single-record GETs only (custody offer, order detail, confirmed order, credential-presentation request, custody transfer, evidence request, company location), a behind index is not waited on: the record is read at the receipt block (`X-Min-Block`) and answered `200` with `X-Read-Source: tip` and `X-Read-Block`. Tip reads bypass every display cache and snapshot, never fill one, and never carry `X-Index-Block`. A block more than 64 ahead of the index is refused (409). Lists and anything assembled from event history keep the 409 wait.

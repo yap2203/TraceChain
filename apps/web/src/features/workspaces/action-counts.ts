@@ -2,6 +2,7 @@ import { ingredientEvidenceActionGroup, companyEvidenceNeedsAction } from '@trac
 import { useEffect, useSyncExternalStore } from 'react';
 import { authRequestScope, subscribeAuthRequestScope } from '../auth/auth-request-scope';
 import { RECONCILE_DELAYS } from '../blockchain/reconcile-record';
+import { forcedRefresh } from './shared/read-cache';
 import { requestDisplayStatus, sameWallet, shipmentNeedsAction } from '../orders/delivery-state';
 import type { OrderRecord } from '../orders/orders.api';
 import { chainConfig } from '../../config/network';
@@ -412,7 +413,7 @@ export function refreshWorkspaceActions(scope = authRequestScope(), force = fals
         if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
         if (!active()) return;
         const query = new URLSearchParams({
-          ...(force ? { refresh: '1' } : {}),
+          ...(force ? { refresh: forcedRefresh(scope) } : {}),
           ...(entry.minimumBlock ? { minimumBlock: String(entry.minimumBlock) } : {}),
         });
         const response = await fetch(base + '/api/orders/action-counts?' + query, {

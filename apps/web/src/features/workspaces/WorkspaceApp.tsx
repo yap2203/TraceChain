@@ -1,6 +1,7 @@
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
+import { indexCaughtUpEpoch, subscribeIndexCaughtUp } from '../blockchain/min-block';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { notify, reportError } from '../../components/ui/feedback';
 
@@ -31,6 +32,8 @@ export default function WorkspaceApp({ role }: { role: WorkspaceRole }) {
   const navigate = useNavigate();
   const [signingOut, setSigningOut] = useState(false);
   const brandingState = useCompanyBrandingState();
+  // A page that gave up waiting on the index re-reads once the index proves the user's last write.
+  const indexEpoch = useSyncExternalStore(subscribeIndexCaughtUp, indexCaughtUpEpoch);
   const { '*': route = '' } = useParams();
   const [search] = useSearchParams();
   const state = authentication.state;
@@ -69,7 +72,7 @@ export default function WorkspaceApp({ role }: { role: WorkspaceRole }) {
           : 'Blockchain authorization is required.'}
       </legend>
       <Suspense fallback={<LoadingIndicator page label="Loading page…" />}>
-        <WorkspaceScreen role={role} page={page} />
+        <WorkspaceScreen key={indexEpoch} role={role} page={page} />
       </Suspense>
     </fieldset>
   );

@@ -36,12 +36,15 @@ export function IngredientClaimValue({
   value,
   loadDocument,
   notes = true,
+  label = true,
 }: {
   name: string;
   value: unknown;
   loadDocument?: (id: string) => Promise<PrivateEvidenceFile>;
   /** False when the page states the verification and full-file notes once instead. */
   notes?: boolean;
+  /** False when the caller already shows the field label. */
+  label?: boolean;
 }) {
   const [preview, setPreview] = useState<{ url: string; file: PrivateEvidenceFile }>(),
     [error, setError] = useState(''),
@@ -87,7 +90,7 @@ export function IngredientClaimValue({
       : undefined;
   return (
     <div className="min-w-0 break-words">
-      <strong>{ingredientClaimLabel(name)}</strong>
+      {label && <strong>{ingredientClaimLabel(name)}</strong>}
       {Array.isArray(value) && value.some((item) => item && typeof item === 'object') ? (
         <div>
           {value.map((item, index) => (

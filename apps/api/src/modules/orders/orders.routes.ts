@@ -18,7 +18,7 @@ import {
   createCustodyVpRequestSchema,
   respondCustodyVpSchema,
 } from './custody-credential-vp.js';
-import { minBlockGate } from '../blockchain/min-block-gate.js';
+import { INDEX_HOLD_MS, minBlockGate } from '../blockchain/min-block-gate.js';
 import { isTipReadRequest } from '../blockchain/tip-read-routes.js';
 import { timeOrderRead } from '../blockchain/read-timing.js';
 import { BlockchainTimeWaitError, COMPANY_EVIDENCE_CLAIM_IDS } from '@tracechain/shared';
@@ -65,7 +65,13 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     } else response.setHeader('Cache-Control', 'no-store');
     next();
   });
-  router.use(minBlockGate(() => resolve().indexSource(), { tip: isTipReadRequest }));
+  router.use(
+    minBlockGate(() => resolve().indexSource(), { tip: isTipReadRequest, holdMs: INDEX_HOLD_MS }),
+  );
+  // Costs no chain reads: the client's catch-up watcher probes this behind the gate (X-Index-Block says how far).
+  router.get('/index-block', (_request, response) => {
+    response.json({ indexedBlock: resolve().indexSource().indexedBlock() ?? null });
+  });
   router.use((request, response, next) => {
     if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS')
       response.on('finish', () => {
@@ -92,7 +98,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
           request.method === 'GET',
           `${request.method} ${request.route?.path ?? request.path}`,
         );
-        response.setHeader('Server-Timing', timed.header);
+        response.append('Server-Timing', timed.header);
         response.json(timed.result);
       } catch (error) {
         if (
@@ -175,9 +181,9 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
               .default('all'),
             sort: z.enum(['newest', 'oldest', 'deadline', 'updated']).default('newest'),
             refresh: z
-              .enum(['1'])
+              .enum(['1', 'sync'])
               .optional()
-              .transform((value) => value === '1'),
+              .transform((value) => (value === 'sync' ? ('sync' as const) : value === '1')),
           })
           .parse(request.query);
         return service.listOrders(session, query);
@@ -207,7 +213,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     action((service, session, request) =>
       service.actionCounts(
         session,
-        z.enum(['1']).optional().parse(request.query.refresh) === '1',
+        refreshMode(z.enum(['1', 'sync']).optional().parse(request.query.refresh)),
         z.coerce.number().int().positive().optional().parse(request.query.minimumBlock),
       ),
     ),
@@ -466,7 +472,7 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
           false,
         );
         const result = timed.result;
-        response.setHeader('Server-Timing', timed.header);
+        response.append('Server-Timing', timed.header);
         // Browser storage is private and must revalidate through current authorization.
         // Only the encrypted gateway envelope is reused without a network request.
         response.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
@@ -576,6 +582,16 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     '/credential-vp/:requestId/material',
     action((service, session, request) =>
       service.getCustodyCredentialVpMaterial(session, hash.parse(request.params.requestId)),
+    ),
+  );
+  router.get(
+    '/credential-vp/:requestId/documents/:documentId',
+    action((service, session, request) =>
+      service.getCustodyCredentialVpDocument(
+        session,
+        hash.parse(request.params.requestId),
+        z.string().uuid().parse(request.params.documentId),
+      ),
     ),
   );
   router.post(

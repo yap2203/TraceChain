@@ -1097,7 +1097,7 @@ export class MultiRpcProvider extends JsonRpcProvider {
         throw new Error('RPC endpoint health probe failed.');
       endpoint.unhealthyUntil = 0;
       endpoint.consecutiveFailures = 0;
-      endpoint.openStreak = 0;
+      // openStreak stays: a cheap probe can pass while live reads are still rate limited. The first live success resets it.
       endpoint.lastObservedBlock = latest;
       const observed = endpointMetrics(endpoint.label);
       observed.health = 'healthy';

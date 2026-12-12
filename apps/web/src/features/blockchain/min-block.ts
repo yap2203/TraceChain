@@ -50,6 +50,72 @@ export const isIndexLagging = (scope = authRequestScope()) => {
   return block !== undefined && lagging.has(laggingKey(scope, block));
 };
 
+/** Bumped when a lagging block is finally proven; the workspace remounts its page so lists re-read. */
+let caughtUpEpoch = 0;
+const caughtUpListeners = new Set<() => void>();
+export const indexCaughtUpEpoch = () => caughtUpEpoch;
+export function subscribeIndexCaughtUp(listener: () => void) {
+  caughtUpListeners.add(listener);
+  return () => caughtUpListeners.delete(listener);
+}
+const WATCH_BUDGET_MS = 10 * 60_000;
+const watching = new Set<string>();
+/**
+ * After a read gave up waiting, one background watcher per block keeps checking, backing off to the server's
+ * Retry-After, until the index proves the block. Then cached reads are dropped and the page re-reads.
+ * `/api/orders/index-block` makes no chain reads (action-counts costs ~20) and sits behind the same gate.
+ */
+function watchUntilProven(scope: string, block: number, url: string) {
+  const key = laggingKey(scope, block);
+  if (watching.has(key)) return;
+  watching.add(key);
+  const probe = new URL(
+    '/api/orders/index-block',
+    new URL(url, globalThis.location?.href ?? 'http://localhost'),
+  ).href;
+  void (async () => {
+    const startedAt = Date.now();
+    let delay = DEFAULT_RETRY_S * 1000;
+    try {
+      while (Date.now() - startedAt < WATCH_BUDGET_MS) {
+        await wait(delay);
+        if (authRequestScope() !== scope) return;
+        let proof = Number.NaN;
+        // Another read may already have proven the block (and cleared the flag); the page still needs one re-read.
+        if (lagging.has(key)) {
+          const response = await timedFetch(probe, {
+            credentials: 'include',
+            headers: { 'X-Min-Block': String(block) },
+          }).catch(() => undefined);
+          if (response && !response.ok && response.status < 500 && response.status !== 409) return;
+          if (response?.ok) proof = Number(response.headers.get('X-Index-Block'));
+          if (!(proof >= block) && lagging.has(key)) {
+            const seconds = Number(response?.headers.get('Retry-After'));
+            delay = Math.min(
+              Math.max(delay * 1.5, Number.isFinite(seconds) ? seconds * 1000 : 0),
+              MAX_RETRY_S * 1000,
+            );
+            continue;
+          }
+        }
+        if ((pending.get(scope) ?? 0) <= block) pending.delete(scope);
+        lagging.delete(key);
+        if (proof >= block) clearProvenTips(scope, proof);
+        invalidateReadCache(scope);
+        caughtUpEpoch += 1;
+        caughtUpListeners.forEach((listener) => listener());
+        return;
+      }
+      notify(
+        'Your change is confirmed on the blockchain, but some lists are still showing earlier data. Refresh the page to check again.',
+        'info',
+      );
+    } finally {
+      watching.delete(key);
+    }
+  })();
+}
+
 /** Called from the receipt funnels. Reads cached or started before this block may be pre-write. */
 export function recordConfirmedBlock(block: number | undefined, scope = authRequestScope()) {
   if (!Number.isSafeInteger(block) || block! <= 0) return;
@@ -145,6 +211,7 @@ export async function gatedFetch(
           'Your transaction is confirmed, but some lists may not show it yet. They update automatically.',
           'info',
         );
+        watchUntilProven(scope, block, url);
       }
       return timedFetch(url, init);
     }

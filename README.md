@@ -356,16 +356,17 @@ data have not been changed. The broader storage, process authorization and legac
 
 Participating companies can optionally attach their registered Company Role VC (`bytes32 credentialId` from `CredentialRegistry`, or `bytes32(0)` when skipped) to Orders, Road Shipments, Custody Positions, and Custody Transfers without duplicating VCs or CIDs. Attachment is independent per participating company and separate from holder-approved VP disclosure.
 
-| Method and path                                              | Caller                | Purpose                                                                         |
-| ------------------------------------------------------------ | --------------------- | ------------------------------------------------------------------------------- |
-| `POST /api/orders/prepare` (`attach-company-credential`)     | Participating company | Prepare `SupplyChainOrders.attachCompanyCredential` for Order, Shipment, or Pos |
-| `POST /api/custody-transfers/transactions/attach-credential` | Transfer participant  | Prepare `CustodyTransfer.attachTransferCredential` for Sender or Recipient      |
-| `GET /api/orders/credential-vp`                              | Participant           | List Custody/Order VP requests (Company Role, Ingredient & Product Batch)       |
-| `POST /api/orders/credential-vp/request`                     | Authorized requester  | Prepare `CompanyProofRegistry.request` for Company, Ingredient, or Product VP   |
-| `GET /api/orders/credential-vp/:requestId/material`          | Credential holder     | Fetch SD-JWT presentation material for selective disclosure                     |
-| `POST /api/orders/credential-vp/:requestId/respond`          | Credential holder     | Verify holder `TRACECHAIN_EIP712_VP_V1` + SD-JWT and prepare `respond` tx       |
-| `POST /api/orders/credential-vp/:requestId/verify`           | Requester             | Verify submitted VP against `CredentialRegistry` & prepare `review` acceptance  |
-| `POST /api/orders/credential-vp/:requestId/reject`           | Credential holder     | Prepare `CompanyProofRegistry.review(requestId, true)` decline tx               |
+| Method and path                                                  | Caller                | Purpose                                                                          |
+| ---------------------------------------------------------------- | --------------------- | -------------------------------------------------------------------------------- |
+| `POST /api/orders/prepare` (`attach-company-credential`)         | Participating company | Prepare `SupplyChainOrders.attachCompanyCredential` for Order, Shipment, or Pos  |
+| `POST /api/custody-transfers/transactions/attach-credential`     | Transfer participant  | Prepare `CustodyTransfer.attachTransferCredential` for Sender or Recipient       |
+| `GET /api/orders/credential-vp`                                  | Participant           | List Custody/Order VP requests (Company Role, Ingredient & Product Batch)        |
+| `POST /api/orders/credential-vp/request`                         | Authorized requester  | Prepare `CompanyProofRegistry.request` for Company, Ingredient, or Product VP    |
+| `GET /api/orders/credential-vp/:requestId/material`              | Credential holder     | Fetch SD-JWT presentation material for selective disclosure                      |
+| `GET /api/orders/credential-vp/:requestId/documents/:documentId` | Requester             | Preview or download a certification document shared in the verified presentation |
+| `POST /api/orders/credential-vp/:requestId/respond`              | Credential holder     | Verify holder `TRACECHAIN_EIP712_VP_V1` + SD-JWT and prepare `respond` tx        |
+| `POST /api/orders/credential-vp/:requestId/verify`               | Requester             | Verify submitted VP against `CredentialRegistry` & prepare `review` acceptance   |
+| `POST /api/orders/credential-vp/:requestId/reject`               | Credential holder     | Prepare `CompanyProofRegistry.review(requestId, true)` decline tx                |
 
 ## Smart contracts
 

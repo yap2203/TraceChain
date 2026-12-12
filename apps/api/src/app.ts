@@ -108,7 +108,7 @@ import {
   CustodyCredentialVpService,
   resolveProductCredential,
 } from './modules/orders/custody-credential-vp.js';
-import { minBlockGate } from './modules/blockchain/min-block-gate.js';
+import { INDEX_HOLD_MS, minBlockGate } from './modules/blockchain/min-block-gate.js';
 import { isTipReadRequest } from './modules/blockchain/tip-read-routes.js';
 import { createOrdersRouter } from './modules/orders/orders.routes.js';
 import { ProductTraceabilityController } from './modules/product-traceability/product-traceability.controller.js';
@@ -661,6 +661,7 @@ export function createApp({
   // All gateways share one provider, so its event-index watermark covers production-flow and custody reads too.
   const sharedMinBlockGate = minBlockGate(() => resolveOrders().indexSource(), {
     tip: isTipReadRequest,
+    holdMs: INDEX_HOLD_MS,
   });
   const ssiController = new SsiController(
     new CompanyRoleSsiService({

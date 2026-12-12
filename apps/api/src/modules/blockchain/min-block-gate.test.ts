@@ -111,4 +111,55 @@ describe('minBlockGate', () => {
       (await request(f.app).get('/read').set('Cookie', 's=1').set('X-Min-Block', '105')).status,
     ).toBe(409);
   });
+
+  describe('with a hold', () => {
+    const held = (indexed: () => number | undefined, holdMs: number) => {
+      const handler = vi.fn((_request: express.Request, response: express.Response) => {
+        response.json({ ok: true });
+      });
+      const sync = vi.fn(async () => undefined);
+      const app = express();
+      app.use(minBlockGate(() => ({ indexedBlock: indexed, sync }), { holdMs }));
+      app.get('/read', handler);
+      return { app, handler };
+    };
+    const read = (app: express.Express) =>
+      request(app).get('/read').set('Cookie', 's=1').set('X-Min-Block', '105');
+
+    it('serves the read, with proof, when the index catches up inside the hold', async () => {
+      const started = Date.now();
+      const f = held(() => (Date.now() - started > 400 ? 105 : 100), 3_000);
+      const response = await read(f.app);
+      expect(response.status).toBe(200);
+      expect(response.headers['x-index-block']).toBe('105');
+      expect(Date.now() - started).toBeGreaterThanOrEqual(350);
+      expect(Date.now() - started).toBeLessThan(2_500);
+    });
+
+    it('asks the index to catch up again while it holds, so the index can advance inside the hold', async () => {
+      // The index only moves when a sync runs: the gate's own kick, then one more while holding.
+      let syncs = 0;
+      const sync = vi.fn(async () => {
+        syncs += 1;
+      });
+      const app = express();
+      app.use(minBlockGate(() => ({ indexedBlock: () => (syncs >= 2 ? 105 : 100), sync }), { holdMs: 4_000 }));
+      app.get('/read', (_request, response) => response.json({ ok: true }));
+      const response = await read(app);
+      expect(response.status).toBe(200);
+      expect(response.headers['x-index-block']).toBe('105');
+      expect(response.headers['server-timing']).toMatch(/index-hold;dur=\d+/);
+      expect(sync.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('answers 409 after the hold when the index never catches up, asking for a quick retry', async () => {
+      const started = Date.now();
+      const f = held(() => 100, 600);
+      const response = await read(f.app);
+      expect(response.status).toBe(409);
+      expect(response.headers['retry-after']).toBe('1');
+      expect(Date.now() - started).toBeGreaterThanOrEqual(550);
+      expect(f.handler).not.toHaveBeenCalled();
+    });
+  });
 });

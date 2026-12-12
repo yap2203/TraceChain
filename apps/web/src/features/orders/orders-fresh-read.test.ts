@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { resetAuthRequestScope, synchronizeAuthRequestScope } from '../auth/auth-request-scope';
+import {
+  authRequestScope,
+  resetAuthRequestScope,
+  synchronizeAuthRequestScope,
+} from '../auth/auth-request-scope';
+import { noteWrite } from '../workspaces/shared/read-cache';
 import {
   getOrders,
   getCustodyOffers,
@@ -8,6 +13,8 @@ import {
   invalidateLocationCaches,
   invalidateOrderCaches,
   getConfirmedOrder,
+  getUnavailableVpClaims,
+  listCustodyCredentialVpRequests,
 } from './orders.api';
 import { beginTransaction, dismissTransactionResult } from '../blockchain/transaction-progress';
 
@@ -113,13 +120,44 @@ it('reads each view fresh once after a confirmed transaction', async () => {
   await getOrders('catalogue');
   await getOrders('order-list', { page: 1 });
   await getOrders('order-list', { page: 2 });
-  // Views poll with "sync" (event index caught up, unchanged records served); order lists take "1".
+  // Every view, order lists included, reads with "sync" (event index caught up, unchanged records served).
   expect(urls().map((url) => new URL(url).searchParams.get('refresh'))).toEqual([
     null,
     'sync',
     null,
     'sync',
-    '1',
+    'sync',
     null,
   ]);
+});
+
+it('rebuilds everything only for a manual refresh, not for a reload right after a confirmed write', async () => {
+  const fetch = vi.fn(async (_input: unknown) => Response.json({ orders: [] }));
+  vi.stubGlobal('fetch', fetch);
+  const refreshOf = () =>
+    new URL(String(fetch.mock.calls[fetch.mock.calls.length - 1]![0])).searchParams.get('refresh');
+  await getOrders(); // reads the view once, so it has seen every earlier write
+  await getOrders(undefined, { refresh: true });
+  expect(refreshOf()).toBe('1'); // nothing newer to see: a manual refresh
+  beginTransaction().succeed();
+  await getOrders(undefined, { refresh: true });
+  expect(refreshOf()).toBe('sync'); // the view has not seen the write yet
+  await getOrders(undefined, { refresh: true });
+  expect(refreshOf()).toBe('1'); // seen: a later manual refresh rebuilds
+});
+
+it('never adds refresh to strict endpoints such as the VP claim check or a POST', async () => {
+  const fetch = vi.fn(async (_input: unknown) => Response.json({ unavailable: [], requests: [] }));
+  vi.stubGlobal('fetch', fetch);
+  const urls = () => fetch.mock.calls.map(([input]) => String(input));
+  noteWrite(authRequestScope()); // within the 10 minutes after a write, lists ask for fresh data
+  await getUnavailableVpClaims({
+    resourceType: 'CUSTODY_OFFER',
+    resourceId: '0x' + 'a'.repeat(64),
+    holderWallet: '0x' + 'b'.repeat(40),
+    credentialKind: 'COMPANY_ROLE',
+  });
+  await listCustodyCredentialVpRequests();
+  expect(urls()[0]).not.toContain('refresh');
+  expect(urls()[1]).toContain('refresh=sync');
 });

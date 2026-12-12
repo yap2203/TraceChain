@@ -3352,3 +3352,43 @@ Measured first (live, Sepolia ~450 ms per RPC transport): most warm GETs cost 1.
 - A rate-limited RPC endpoint is re-probed at doubling intervals (30 s up to 5 min, `RPC_ENDPOINT_COOLDOWN_MAX_MS`); a mocked 7 s rate-limit test sends at most 3 probes instead of 7. A failed event-index catch-up backs off 2-30 s so repeated gate retries add no provider load.
 - The 30 s wait budget no longer drops the pending block silently: the read is served, the user is told lists may not show the transaction yet, and the block stays pending until the index proves it.
 - Validation: API 1004 and web 1053 tests pass. Not measured live: receiptToVisibleMs with tip reads, because it needs a Sepolia write. Production-flow and product-batch workflows were not individually exercised.
+
+## Index catch-up watcher and probe backoff (2026-12-12)
+
+- `CHAIN_EVENT_CONFIRMATIONS` is unchanged (2): persistent indexing and pinned reads keep their depth, and the index still re-verifies its checkpoint hash to rebuild after a reorg.
+- Web: when a read gives up waiting for the index (30 s), `min-block.ts` now starts one background watcher per block. It re-checks `/api/orders/action-counts` with backoff up to the server's Retry-After for 10 minutes. When the index proves the block it clears the pending flag and provisional tips, drops cached reads and remounts the workspace page so its lists re-read. If 10 minutes pass it tells the user to refresh. Every write path uses `recordConfirmedBlock`, so this applies to all transaction workflows. Per-record reads still show the confirmed record from the chain tip first.
+- API: a passing RPC health probe no longer resets the endpoint's backoff streak; only a successful live read does. A primary whose cheap probes pass but whose live reads are still rate limited now backs off 1 s, 2 s, 4 s instead of receiving live traffic every cooldown (test: 8 live reads before, at most 4 after).
+- Not measured: receiptToVisibleMs and RPC transport counts need a signed Sepolia transaction. The 429 failover only helps when a secondary or emergency endpoint is configured (a single primary retries in place).
+
+## Post-write reads: sync instead of full rebuild, short gate hold (2026-12-12)
+
+- Web: `getOrders` forced with `refresh: true` right after a confirmed write now sends `refresh=sync` (re-reads only what the confirmed events touched); a manual refresh once the view has seen the write still sends `refresh=1`. Order lists are unchanged (they take only `1`). Reason: a live Sepolia log showed one `refresh=1` read making 99 sequential RPC calls over about 26 s after the index wait.
+- API: `minBlockGate` holds a read behind the index for up to 6 s (`INDEX_HOLD_MS`) before answering 409 with `Retry-After: 1`, polling the in-memory watermark every 250 ms and stopping if the client disconnects. This cuts the client's 3 s poll rounds (about 8 409s per write observed) to a few. The 24 s confirmation wait is unchanged.
+- Validation: API 608 tests (blockchain and orders) and the web feature suite pass (one full run had 2 unidentified failures that passed on rerun); both type-checks pass. Not measured live: the new receiptToVisibleMs, 409 count and RPC count need a signed Sepolia write.
+
+## VP claim check no longer rejected after a write (2026-12-12)
+
+- Bug: for 10 minutes after any write, `refreshAfterWrite` added `refresh=sync` to `GET /credential-vp/available-claims`, whose schema is strict, so the server answered 400. The form swallowed the error, offered every field, and the request then failed with 409 `REQUESTED_CLAIMS_UNAVAILABLE`.
+- Fix: `orders.api.ts` adds `refresh` only to GET list/detail reads (custody offers, information requests, the VP list, profile, branding), never to the claim checks or POSTs. Test in `orders-fresh-read.test.ts`.
+- Not changed: the form still ignores a failed claim check silently (`CredentialPanelWithModal.tsx`).
+
+## Gate re-kicks the index catch-up; per-request timing (2026-12-12)
+
+- API: a read held by `minBlockGate` now asks the index to catch up once a second while it waits (the source deduplicates and throttles it, so no extra RPC pressure). Before, the single kick before the hold was the only one, so the index could advance only if another request started a scan. The gate is shared by orders, production-flow and custody-transfers reads. Test: the index advances only after a second sync; it fails (409) without the re-kick.
+- API: gated reads add `Server-Timing: index-hold;dur=<ms>` and the orders route now appends its own Server-Timing (RPC transports, queue, failover) instead of replacing it, so one response header shows where a read spent its time.
+- Finding, not changed: the order-state build is already parallel per stage (`Promise.all`); the roughly 260 ms steps in the log are dependency depth (order, attachment, credential, status, stakeholder), so no shared parallel read layer was added. Still open: order lists rebuild fully after a write (the server accepts only `refresh=1` for them), and `credentialPanelFor` does a full forced `state()` on every VP request (not switched to `sync`: it is a fail-closed attachment check).
+- Not measured live.
+
+## Order list and forced list reads use sync after a write (2026-12-12)
+
+- API: `GET /api/orders?scope=order-list` now accepts `refresh=sync` (the reader serves the read model and re-reads only what new events invalidated); `1` still rebuilds everything. Test: `sync` does no extra chain reads, `true` does.
+- Web: `getOrders` uses `sync` for every view, order lists included, when a write is not yet seen; a manual refresh still sends `1`. `getCustodyOffers` and `getInformationRequests` with `refresh` send `sync` within 60 s of the session's own write (`forcedRefresh`), otherwise `1`.
+- Unchanged on purpose: `credentialPanelFor` (VP request) still does a forced full read, because `sync` could return a stale "not attached" and wrongly refuse a valid request; a safe fix is a targeted attachment read, not built. Per-record polls (`getCustodyOffer`) keep `refresh=1`: they are tip reads of one record.
+- Reorg handling is already covered by tests: `contract-events.test.ts` (checkpoint change rebuilds the index) and `min-block.test.ts` (confirmed read replaces a differing tip).
+- Not measured live.
+
+## Cheap catch-up probe; action-counts accepts sync (2026-12-12)
+
+- Live run showed `GET /action-counts` costing 15-25 RPC transports (3-4 s) five times in one action. The catch-up watcher probed it. It now probes new `GET /api/orders/index-block` (behind the same gate, no chain reads).
+- `action-counts` now accepts `refresh=sync`; the navigation badges send `sync` right after the session's own write (`forcedRefresh`), `1` otherwise.
+- Not measured live.

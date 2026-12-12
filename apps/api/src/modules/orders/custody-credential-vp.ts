@@ -38,6 +38,7 @@ import {
   type CompanyRoleCredential,
 } from '@tracechain/ssi';
 import { assertAuthorizationAvailable, type AuthService } from '../auth/auth.service.js';
+import { decodeCertificationFile } from '../ingredient-batches/certification-documents.js';
 import type { IngredientBatchWorkflowRepository } from '../ingredient-batches/ingredient-batch.repository.js';
 import type {
   CompanyProofReference,
@@ -1336,6 +1337,63 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
       disclosedClaims: verification.disclosedClaims ?? {},
       transaction: this.references().prepare('review', [requestId, false]),
     };
+  }
+
+  /** Requester-only: serves a document only if this exact verified presentation disclosed it. */
+  async getSharedDocument(sessionId: string | undefined, requestId: string, documentId: string) {
+    const { request, reference } = await this.loadRequest(sessionId, requestId, 'requester');
+    const now = this.now();
+    if (
+      !reference.responseCid ||
+      reference.status === 0 ||
+      reference.status === 1 ||
+      (reference.expiresAt <= now && reference.status !== 3)
+    ) {
+      throw new CustodyCredentialVpError(
+        'PRESENTATION_NOT_AVAILABLE',
+        'There is no active shared presentation for this request.',
+        409,
+      );
+    }
+    const verification = await this.verifyPresentationPayload(
+      request,
+      await this.retrieve(reference.responseCid, reference.responseHash),
+      now,
+    );
+    if (!verification.valid || verification.revoked) {
+      throw new CustodyCredentialVpError(
+        'PRESENTATION_NOT_VALID',
+        'The shared presentation is not valid, so its documents cannot be opened.',
+        409,
+      );
+    }
+    const allowed = Object.entries(verification.disclosedClaims ?? {})
+      .filter(([key]) => /^(certification|quality)Documents_/.test(key))
+      .flatMap(([, value]) => (value as { documents?: unknown[] } | null)?.documents ?? [])
+      .find((file) => (file as { id?: unknown })?.id === documentId) as
+      { sha256?: string; cid?: string } | undefined;
+    if (!allowed?.cid || !allowed.sha256) {
+      throw new CustodyCredentialVpError(
+        'DOCUMENT_ACCESS_DENIED',
+        'This document was not shared in this presentation.',
+        403,
+      );
+    }
+    const value = JSON.parse(await this.retrieveRaw(allowed.cid));
+    let actualHash: string;
+    try {
+      actualHash = decodeCertificationFile(value).sha256;
+    } catch {
+      actualHash = 'invalid';
+    }
+    if (actualHash !== allowed.sha256) {
+      throw new CustodyCredentialVpError(
+        'DOCUMENT_HASH_MISMATCH',
+        'Document integrity verification failed.',
+        409,
+      );
+    }
+    return { fileName: value.fileName, mimeType: value.mimeType, data: value.data };
   }
 
   async reject(sessionId: string | undefined, requestId: string, reason?: string) {

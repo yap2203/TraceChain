@@ -104,6 +104,14 @@ it('reduces repeat summary builds from 12 contract reads to 6 with the existing 
   expect(cached.read).toHaveBeenCalledTimes(13);
 });
 
+it('re-reads from the read model, not the chain, on refresh=sync', async () => {
+  const f = fixture(true);
+  await f.reader.list(actor, 'SUPPLIER', query);
+  const reads = f.read.mock.calls.length;
+  await f.reader.list(actor, 'SUPPLIER', { ...query, refresh: 'sync' });
+  expect(f.read.mock.calls.length).toBe(reads);
+});
+
 it('does not turn event-sync failure into cache success or hide live RPC failures', async () => {
   const f = fixture(true);
   await f.reader.list(actor, 'SUPPLIER', query);

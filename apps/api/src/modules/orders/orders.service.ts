@@ -132,7 +132,11 @@ export class OrdersService {
       sync: () => this.gateway.syncEvents?.() ?? Promise.resolve(),
     };
   }
-  async actionCounts(sessionId: string | undefined, refresh = false, minimumBlock?: number) {
+  async actionCounts(
+    sessionId: string | undefined,
+    refresh: boolean | 'sync' = false,
+    minimumBlock?: number,
+  ) {
     const session = await this.session(sessionId);
     const role = String(session.role).toLowerCase();
     const key =
@@ -158,7 +162,7 @@ export class OrdersService {
               ? this.flow.companyActionReferences(sessionId)
               : Promise.reject(new Error('Company counts unavailable')),
         }),
-      refresh,
+      refresh !== false,
     );
     const updating =
       minimumBlock !== undefined && (this.gateway.actionIndexBlock?.() ?? 0) < minimumBlock;
@@ -1689,6 +1693,13 @@ export class OrdersService {
   }
   async getCustodyCredentialVpMaterial(sessionId: string | undefined, requestId: string) {
     return this.requireCustodyCredentialVp().getMaterial(sessionId, requestId);
+  }
+  async getCustodyCredentialVpDocument(
+    sessionId: string | undefined,
+    requestId: string,
+    documentId: string,
+  ) {
+    return this.requireCustodyCredentialVp().getSharedDocument(sessionId, requestId, documentId);
   }
   async respondCustodyCredentialVp(
     sessionId: string | undefined,
