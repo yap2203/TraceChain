@@ -46,6 +46,12 @@ const mocks = vi.hoisted(() => ({
   offers: vi.fn(),
   media: vi.fn(),
   confirmed: vi.fn(),
+  attach: vi.fn(),
+  identity: vi.fn(),
+}));
+vi.mock('../auth/auth.api', async (original) => ({
+  ...(await original<typeof import('../auth/auth.api')>()),
+  getMyCompanyIdentity: () => mocks.identity() ?? Promise.reject(new Error('none')),
 }));
 vi.mock('../custody-transfers/qr-reader', () => ({
   ZxingTransferQrReader: class {
@@ -72,6 +78,7 @@ vi.mock('./orders.api', () => ({
   prepareOrder: mocks.prepare,
   invalidateLocationCaches: vi.fn(),
   getConfirmedCompanyLocation: mocks.confirmed,
+  attachCompanyCredential: mocks.attach,
 }));
 
 vi.mock('../production-flow/production-flow.transaction', () => ({
@@ -1048,6 +1055,50 @@ describe('unified warehouse shipments', () => {
     ).toBeTruthy();
     expect(mocks.prepare).not.toHaveBeenCalled();
     expect(mocks.sign).not.toHaveBeenCalled();
+  });
+  it('re-reads only this order after its delivery panel attaches a credential', async () => {
+    const next = structuredClone(state);
+    next.actor = supplier;
+    next.role = 'MANUFACTURER';
+    next.catalogue[0].kind = 2;
+    const order = (attached: boolean) => ({
+      orderId: hash('a'),
+      itemId: hash('5'),
+      seller: supplier,
+      buyer: ordersAddress,
+      requested: '2',
+      requestedBatch: batchId,
+      productDelivery: { stage: 3, mode: 2, distributor: carrier },
+      companyCredentials: [{ roleLabel: 'Manufacturer', wallet: supplier, attached }],
+    });
+    next.orders = [order(false)];
+    mocks.identity.mockResolvedValue({
+      identity: {
+        lifecycleStatus: 'ACTIVE',
+        registryCredentialId: '0x1',
+        associatedWallet: supplier,
+      },
+    });
+    mocks.attach.mockResolvedValue({});
+    mocks.get.mockResolvedValue(next);
+    render(
+      <ShipmentsWorkspace role="manufacturer" initialKind="product" initialOrderId={hash('a')} />,
+    );
+    const attach = await screen.findByRole('switch', { name: /Attach my company credential/ });
+    mocks.get.mockClear();
+    mocks.get.mockImplementation((scope?: string) =>
+      scope === 'order-detail'
+        ? Promise.resolve({ ...next, orders: [order(true)] })
+        : new Promise(() => undefined),
+    );
+    fireEvent.click(attach);
+    await waitFor(() =>
+      expect(screen.queryByRole('switch', { name: /Attach my company credential/ })).toBeNull(),
+    );
+    expect(mocks.get.mock.calls[0]).toEqual([
+      'order-detail',
+      { orderId: hash('a'), refresh: 'sync' },
+    ]);
   });
   it('keeps custody inventory outside shipment navigation', async () => {
     render(<ShipmentsWorkspace role="distributor" />);

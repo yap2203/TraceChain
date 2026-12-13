@@ -278,82 +278,114 @@ export class BlockchainController {
       const applications = await this.gateway.listApplications();
       response.json({
         applications: await Promise.all(
-          applications.map(async (application) => {
-            let metadata: Awaited<ReturnType<ApplicationMetadataRepository['find']>>;
-            let contentStatus: 'available' | 'legacy-local' | 'unavailable' = 'unavailable';
-            let hasPendingLogo = false;
-            let contentError: string | undefined;
-            let manifestDetails: Record<string, string | undefined> = {};
-            if (
-              this.applicationManifests &&
-              !application.encryptedProfileCid.startsWith('local://')
-            ) {
-              try {
-                const { manifest } = await this.applicationManifests.resolve(application);
-                metadata = {
-                  applicationId: application.id,
-                  applicantWallet: manifest.applicantWallet,
-                  companyName: manifest.company.companyName,
-                  companyRegistrationNumber: manifest.company.companyRegistrationNumber,
-                  registrationCountry: manifest.company.registrationCountry,
-                  profileHash: application.profileHash,
-                  initialLocationName: manifest.initialLocation?.name,
-                };
-                manifestDetails = {
-                  businessAddress: manifest.company.businessAddress,
-                  companyDid: manifest.company.companyDid,
-                  companyEmail: manifest.contact.companyEmail,
-                  contactNumber: manifest.contact.contactNumber,
-                  initialLocationAddress: manifest.initialLocation?.address,
-                  representativeName: manifest.representative.name,
-                  representativePosition: manifest.representative.position,
-                };
-                contentStatus = 'available';
-                hasPendingLogo = Boolean(manifest.logo);
-              } catch (error) {
-                contentStatus = 'unavailable';
-                contentError =
-                  error instanceof ApplicationManifestError
-                    ? error.message
-                    : 'Encrypted application content is unavailable.';
-              }
-            } else {
-              metadata = await this.applicationMetadata.find(application.id);
-              contentStatus = metadata ? 'legacy-local' : 'unavailable';
-              if (!metadata)
-                contentError =
-                  'This legacy application can only be resolved by its original backend storage.';
-            }
-            if (
-              contentStatus === 'legacy-local' &&
-              application.encryptedProfileCid.startsWith('local://') &&
-              metadata?.applicantWallet &&
-              application.applicant.toLowerCase() === metadata.applicantWallet.toLowerCase()
-            ) {
-              hasPendingLogo = Boolean(
-                await this.applicationBranding?.hasPendingCompanyLogo(
-                  application.id,
-                  application.applicant,
-                ),
-              );
-            }
-            return {
-              ...application,
-              ...metadata,
-              ...manifestDetails,
-              contentStatus,
-              contentError,
-              pendingLogoPath: hasPendingLogo
-                ? `/api/blockchain/applications/${application.id}/logo`
-                : undefined,
-            };
-          }),
+          applications.map((application) => this.applicationRow(application)),
         ),
       });
     } catch (error) {
       this.handleError(error, response, next);
     }
   };
+
+  /** One row of `listApplications`, read live by ID after an approval or rejection. */
+  getApplicationRecord = async (request: Request, response: Response, next: NextFunction) => {
+    try {
+      await this.requireAdministrator(request);
+      const applicationId = z
+        .string()
+        .regex(/^0x[0-9a-fA-F]{64}$/, 'The application ID is not valid. Refresh the list.')
+        .parse(request.params.applicationId)
+        .toLowerCase();
+      let application;
+      try {
+        application = await this.gateway.getApplication!(applicationId);
+      } catch (error) {
+        if (isUnknownRecord(error))
+          throw new BlockchainApiError(
+            'APPLICATION_NOT_FOUND',
+            'This application was not found. Refresh the application list.',
+            404,
+          );
+        throw new BlockchainApiError(
+          'APPLICATION_UNAVAILABLE',
+          'The application could not be read. Retry shortly.',
+          503,
+        );
+      }
+      response.json({ application: await this.applicationRow(application) });
+    } catch (error) {
+      this.handleError(error, response, next);
+    }
+  };
+
+  private async applicationRow(
+    application: Awaited<ReturnType<BlockchainGateway['listApplications']>>[number],
+  ) {
+    let metadata: Awaited<ReturnType<ApplicationMetadataRepository['find']>>;
+    let contentStatus: 'available' | 'legacy-local' | 'unavailable' = 'unavailable';
+    let hasPendingLogo = false;
+    let contentError: string | undefined;
+    let manifestDetails: Record<string, string | undefined> = {};
+    if (this.applicationManifests && !application.encryptedProfileCid.startsWith('local://')) {
+      try {
+        const { manifest } = await this.applicationManifests.resolve(application);
+        metadata = {
+          applicationId: application.id,
+          applicantWallet: manifest.applicantWallet,
+          companyName: manifest.company.companyName,
+          companyRegistrationNumber: manifest.company.companyRegistrationNumber,
+          registrationCountry: manifest.company.registrationCountry,
+          profileHash: application.profileHash,
+          initialLocationName: manifest.initialLocation?.name,
+        };
+        manifestDetails = {
+          businessAddress: manifest.company.businessAddress,
+          companyDid: manifest.company.companyDid,
+          companyEmail: manifest.contact.companyEmail,
+          contactNumber: manifest.contact.contactNumber,
+          initialLocationAddress: manifest.initialLocation?.address,
+          representativeName: manifest.representative.name,
+          representativePosition: manifest.representative.position,
+        };
+        contentStatus = 'available';
+        hasPendingLogo = Boolean(manifest.logo);
+      } catch (error) {
+        contentStatus = 'unavailable';
+        contentError =
+          error instanceof ApplicationManifestError
+            ? error.message
+            : 'Encrypted application content is unavailable.';
+      }
+    } else {
+      metadata = await this.applicationMetadata.find(application.id);
+      contentStatus = metadata ? 'legacy-local' : 'unavailable';
+      if (!metadata)
+        contentError =
+          'This legacy application can only be resolved by its original backend storage.';
+    }
+    if (
+      contentStatus === 'legacy-local' &&
+      application.encryptedProfileCid.startsWith('local://') &&
+      metadata?.applicantWallet &&
+      application.applicant.toLowerCase() === metadata.applicantWallet.toLowerCase()
+    ) {
+      hasPendingLogo = Boolean(
+        await this.applicationBranding?.hasPendingCompanyLogo(
+          application.id,
+          application.applicant,
+        ),
+      );
+    }
+    return {
+      ...application,
+      ...metadata,
+      ...manifestDetails,
+      contentStatus,
+      contentError,
+      pendingLogoPath: hasPendingLogo
+        ? `/api/blockchain/applications/${application.id}/logo`
+        : undefined,
+    };
+  }
 
   listCredentials = async (request: Request, response: Response, next: NextFunction) => {
     try {

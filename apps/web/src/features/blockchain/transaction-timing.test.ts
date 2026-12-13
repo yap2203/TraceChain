@@ -33,6 +33,7 @@ import {
   submitProductionTransaction,
 } from '../production-flow/production-flow.transaction';
 import {
+  beginTransactionTrace,
   isTransactionTimingEnabled,
   resetTransactionTimingForTests,
   type TransactionTimingSummary,
@@ -265,5 +266,23 @@ describe('transaction timing diagnostics', () => {
     expect(summary.receiptBlock).toBe(12282500);
     expect(summary.indexedReadBlock).toBe(12282500);
     expect(typeof summary.receiptToVisibleMs).toBe('number');
+  });
+
+  it('outputs the page reloads made after the change', () => {
+    localStorage.setItem('tracechain:tx-timing', '1');
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const trace = beginTransactionTrace('refresh-output')!;
+    trace.getRefreshBucket().push({
+      method: 'GET',
+      path: '/api/orders',
+      status: 200,
+      durationMs: 12,
+      serverTiming: '',
+      readBlock: 5,
+      readSource: 'tip',
+    });
+    expect(trace.finish('complete')!.refreshRequests).toEqual([
+      expect.objectContaining({ path: '/api/orders', readSource: 'tip', durationMs: 12 }),
+    ]);
   });
 });

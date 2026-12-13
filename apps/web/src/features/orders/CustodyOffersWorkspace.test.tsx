@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
@@ -15,6 +15,11 @@ const api = vi.hoisted(() => ({
   requestVp: vi.fn(),
   verifyVp: vi.fn(),
   companyIdentity: vi.fn(),
+  pendingBlock: vi.fn(),
+}));
+vi.mock('../blockchain/min-block', async (original) => ({
+  ...(await original<typeof import('../blockchain/min-block')>()),
+  pendingMinBlock: api.pendingBlock,
 }));
 vi.mock('./orders.api', () => ({
   getCustodyOffers: api.list,
@@ -484,6 +489,28 @@ it('signs prepared custody-offer transactions and lets the sender cancel active 
   expect(api.orders).toHaveBeenCalledTimes(1);
   // Reconciliation reads only the affected offer, not the whole list.
   expect(api.get).toHaveBeenCalledWith(offer.offerId, { refresh: true });
+});
+
+it('follows a confirmed cancel with a background list that cannot put the old offer back', async () => {
+  const tx = { to: sender, data: '0xabcd', chainId: 31337, value: '0x0' };
+  let answer!: (value: unknown) => void;
+  api.list.mockResolvedValueOnce({ offers: [offer] }).mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+  api.get.mockResolvedValue({ offer: { ...offer, status: 'CANCELLED' } });
+  api.orders.mockResolvedValue(supplierState);
+  api.act.mockResolvedValueOnce({ offer, transaction: tx });
+  show(false);
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel offer' }));
+  // The action finishes while the list is still loading.
+  expect(await screen.findByText('Custody offer cancelled. No stock moved.')).toBeTruthy();
+  await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+  // The index has not proven the receipt block, so this answer predates the cancel.
+  api.pendingBlock.mockReturnValue(7);
+  await act(async () => answer({ offers: [offer] }));
+  expect(screen.queryByRole('button', { name: 'Cancel offer' })).toBeNull();
 });
 
 it('pre-selects the batch from ?batchId= when navigating from My ingredients', async () => {

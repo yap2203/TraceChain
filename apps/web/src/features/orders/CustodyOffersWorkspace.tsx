@@ -66,6 +66,7 @@ import { TransactionSyncBanner } from './TransactionSyncBanner';
 import { submitProductionTransaction } from '../production-flow/production-flow.transaction';
 import { reconcileRecord } from '../blockchain/reconcile-record';
 import { authRequestScope } from '../auth/auth-request-scope';
+import { pendingMinBlock } from '../blockchain/min-block';
 import type { PreparedTransaction } from '../blockchain/blockchain.api';
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const local = (offset = 0) => {
@@ -696,6 +697,31 @@ export function CustodyOffersWorkspace({
   }>();
   const syncController = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => syncController.current?.abort(), []);
+  const linkedId = params.get('offerId') ?? '';
+  const loadGeneration = useRef(0);
+  // Offers read one at a time after a write; a list read started earlier cannot put the old one back.
+  const rowVersion = useRef(0);
+  const confirmedOffers = useRef(new Map<string, { at: number; offer: CustodyOffer }>());
+  const withConfirmed = (rows: CustodyOffer[], since: number) => {
+    const newer = new Map([...confirmedOffers.current].filter(([, entry]) => entry.at > since));
+    const merged = rows.map((row) => newer.get(row.offerId.toLowerCase())?.offer ?? row);
+    const listed = new Set(rows.map((row) => row.offerId.toLowerCase()));
+    return [
+      ...[...newer].filter(([key]) => !listed.has(key)).map(([, entry]) => entry.offer),
+      ...merged,
+    ];
+  };
+  const showOffer = (offer: CustodyOffer) => {
+    const at = ++rowVersion.current;
+    confirmedOffers.current.set(offer.offerId.toLowerCase(), { at, offer });
+    setOffers((current) =>
+      current.some((entry) => same(entry.offerId, offer.offerId))
+        ? current.map((entry) => (same(entry.offerId, offer.offerId) ? offer : entry))
+        : [offer, ...current],
+    );
+    // The open offer stays on screen even when the next list page no longer holds it.
+    if (same(offer.offerId, linkedId)) setLinkedOffer(offer);
+  };
   const confirmAndReconcile = async (
     offerId: string,
     transaction: PreparedTransaction | undefined,
@@ -733,13 +759,7 @@ export function CustodyOffersWorkspace({
         },
       );
       if (ownerScope === authRequestScope()) {
-        setOffers((current) =>
-          current.some((entry) => same(entry.offerId, updatedOffer.offerId))
-            ? current.map((entry) =>
-                same(entry.offerId, updatedOffer.offerId) ? updatedOffer : entry,
-              )
-            : [updatedOffer, ...current],
-        );
+        showOffer(updatedOffer);
         setSyncing(undefined);
       }
       return 'synced';
@@ -755,9 +775,7 @@ export function CustodyOffersWorkspace({
     const ownerScope = authRequestScope();
     const { offer } = await getCustodyOffer(offerId, { refresh: true });
     if (ownerScope !== authRequestScope()) return;
-    setOffers((current) =>
-      current.map((entry) => (same(entry.offerId, offer.offerId) ? offer : entry)),
-    );
+    showOffer(offer);
     setLinkedOffer((current) => (same(current?.offerId, offer.offerId) ? offer : current));
   };
   const requestedBatchId = params.get('batchId') ?? '';
@@ -776,24 +794,38 @@ export function CustodyOffersWorkspace({
     }
   }, [requestedBatchId, receiver, data]);
   const serverPaged = !receiver && !search.trim();
+  // `behind` follows a write without blocking it, and is applied only once a read has proven it.
   const load = useCallback(
-    async (refresh = false) => {
+    async (refresh = false, behind = false) => {
+      const ownerScope = authRequestScope();
+      const generation = behind ? loadGeneration.current : ++loadGeneration.current;
+      const since = rowVersion.current;
       const [result, state] = await Promise.all([
         getCustodyOffers({
           ...(serverPaged ? { tab, page: pageNo, pageSize } : {}),
           ...(refresh ? { refresh } : {}),
         }),
-        getOrders(receiver ? 'shipment-workspace' : 'browse'),
+        // Offer actions write only CustodyOfferRegistry, which moves and reserves no stock.
+        behind ? undefined : getOrders(receiver ? 'shipment-workspace' : 'browse'),
       ]);
+      if (
+        ownerScope !== authRequestScope() ||
+        generation !== loadGeneration.current ||
+        (behind && pendingMinBlock() !== undefined)
+      )
+        return;
       setServerPage(serverPaged ? result.pagination : undefined);
       if (serverPaged && result.pagination && result.pagination.page !== pageNo)
         setPageNo(result.pagination.page);
-      setOffers(result.offers);
+      setOffers(withConfirmed(result.offers, since));
       setUnavailableOffers(result.unavailableOffers ?? []);
-      setData(state);
+      if (state) setData(state);
     },
     [receiver, serverPaged, tab, pageNo, pageSize],
   );
+  // The page or tab may change while an action is signing, so it reloads what is shown now.
+  const loadLatest = useRef(load);
+  loadLatest.current = load;
   useEffect(() => {
     let active = true;
     void load()
@@ -815,14 +847,15 @@ export function CustodyOffersWorkspace({
     setNotice('');
     try {
       const outcome = await action();
-      if (outcome !== 'skip-reload') await load(true);
+      // A confirmed offer is already on screen, so the lists follow without blocking the action.
+      if (outcome === 'skip-reload') void loadLatest.current(true, true).catch(() => undefined);
+      else await loadLatest.current(true);
     } catch (cause) {
       setError(reportError(cause, 'The custody offer could not be updated.'));
     } finally {
       setBusy('');
     }
   };
-  const linkedId = params.get('offerId') ?? '';
   const inList = offers.find((offer) => same(offer.offerId, linkedId));
   // A link to an offer outside the loaded page is fetched on its own.
   useEffect(() => {

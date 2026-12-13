@@ -10,6 +10,8 @@ const TIP_PATHS = [
   /^\/api\/orders\/profile\/locations\/[^/]+$/,
   /^\/api\/orders\/(supplier-inventory|product-batches)\/[^/]+$/,
   /^\/api\/orders\/organisation$/,
+  /^\/api\/orders\/credential-panel\/custody-position\/0x[0-9a-f]{64}$/,
+  /^\/api\/orders\/catalogue\/products\/0x[0-9a-f]{64}$/,
   // A record id only, so `workflows` and any other literal sub-route stays a list.
   /^\/api\/ingredient-batches\/0x[0-9a-f]{64}$/,
   /^\/api\/custody-transfers\/(?!discrepancies$)[^/]+$/,

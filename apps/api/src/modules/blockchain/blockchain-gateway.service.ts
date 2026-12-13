@@ -134,6 +134,7 @@ export interface BlockchainGateway {
   getEffectiveRole(account: string): Promise<number>;
   getRolePermission(role: number, permission: string): Promise<boolean>;
   listApplications(): Promise<ChainApplicationRecord[]>;
+  getApplication?(applicationId: string): Promise<ChainApplicationRecord>;
   listApplicationsForApplicant?(applicant: string): Promise<ChainApplicationRecord[]>;
   prepareApplication(input: {
     applicationId: string;
@@ -543,6 +544,12 @@ export class BlockchainGatewayService implements BlockchainGateway {
     const count = Number(await this.registry.applicationCount());
     const ids = (await this.registry.getApplicationIds(0, count)) as string[];
     return (await this.applicationRecords(ids)).reverse();
+  }
+
+  async getApplication(applicationId: string) {
+    await this.requireDeployment();
+    const [application] = await this.applicationRecords([applicationId]);
+    return application!;
   }
 
   async listApplicationsForApplicant(applicant: string) {

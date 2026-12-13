@@ -348,6 +348,10 @@ export function createApp({
       if (!resolvedGateway) resolvedGateway = createDefaultBlockchainGateway();
       return resolvedGateway.listApplications();
     },
+    getApplication: async (applicationId) => {
+      if (!resolvedGateway) resolvedGateway = createDefaultBlockchainGateway();
+      return resolvedGateway.getApplication!(applicationId);
+    },
     prepareApplication: (input) => {
       if (!resolvedGateway) resolvedGateway = createDefaultBlockchainGateway();
       return resolvedGateway.prepareApplication(input);

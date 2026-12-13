@@ -17,7 +17,9 @@ import {
 } from './OptionalCompanyVcSection';
 import {
   attachCompanyCredential,
+  getCustodyPositionCredentialPanel,
   attachTransferCompanyCredential,
+  getCustodyCredentialVpRequest,
   getUnavailableVpClaims,
   rejectCustodyCredentialVp,
   requestCustodyCredentialVp,
@@ -31,6 +33,7 @@ import {
 } from './orders.api';
 import { authRequestScope } from '../auth/auth-request-scope';
 import { readChangedVpRequest } from './vp-record';
+import { reconcileRecord } from '../blockchain/reconcile-record';
 
 const MAX_VP_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -275,7 +278,7 @@ export function CredentialVpRequestModal({
     setBusy(true);
     setError('');
     try {
-      await requestCustodyCredentialVp(
+      const requested = await requestCustodyCredentialVp(
         {
           resourceType,
           resourceId,
@@ -289,7 +292,9 @@ export function CredentialVpRequestModal({
         actor,
       );
       onClose();
-      await onRequested?.();
+      if (requested) showRequested(resourceType, resourceId, item, requested.requestId);
+      // The new status is already on screen, so the surrounding page follows without blocking.
+      void Promise.resolve(onRequested?.()).catch(() => undefined);
     } catch (cause) {
       setError(reportError(cause, 'Could not request verifiable presentation.'));
     } finally {
@@ -347,11 +352,58 @@ type VpChange = { status: CredentialVpStatus; disclosedClaims?: Record<string, u
 const confirmedVp = new Map<string, VpChange & { from: CredentialVpStatus }>();
 const vpKey = (requestId: string) => `${authRequestScope()}:${requestId}`;
 
+/**
+ * A request this session just sent. A panel read before it still shows the previous request (or none),
+ * so it is replaced only while that holds; any other request ID is newer data and wins.
+ */
+const requestedVp = new Map<
+  string,
+  { previous?: string; requestId: string; status: CredentialVpStatus }
+>();
+const requestedKey = (resourceType: string, resourceId: string, itemId: string) =>
+  `${authRequestScope()}:${resourceType}:${resourceId}:${itemId}`;
+const requestListeners = new Set<() => void>();
+function showRequested(
+  resourceType: string,
+  resourceId: string,
+  item: CredentialPanelItem,
+  requestId: string,
+) {
+  const key = requestedKey(resourceType, resourceId, item.id);
+  const apply = (status: CredentialVpStatus) => {
+    requestedVp.set(key, { previous: item.vpRequestId, requestId, status });
+    requestListeners.forEach((listener) => listener());
+  };
+  apply('REQUESTED');
+  void reconcileRecord(
+    `credential-vp:${requestId}:new`,
+    (signal) =>
+      getCustodyCredentialVpRequest(requestId, signal).catch((cause) => {
+        if ((cause as { status?: number }).status !== 404) throw cause;
+        throw Object.assign(new Error('Request still updating'), {
+          status: 409,
+          code: 'CREDENTIAL_VP_PENDING',
+        });
+      }),
+    new AbortController().signal,
+    { pendingCode: 'CREDENTIAL_VP_PENDING', message: 'The request is still updating.' },
+  )
+    .then((next) => {
+      if (key === requestedKey(resourceType, resourceId, item.id)) apply(next.status);
+    })
+    // The request is already confirmed, so the status shown stays.
+    .catch(() => undefined);
+}
+
 function withConfirmed(item: CredentialPanelItem): CredentialPanelItem {
   const confirmed = item.vpRequestId ? confirmedVp.get(vpKey(item.vpRequestId)) : undefined;
   return confirmed && item.vpStatus === confirmed.from
     ? { ...item, vpStatus: confirmed.status, disclosedClaims: confirmed.disclosedClaims }
     : item;
+}
+
+function holdsCredential(item: CredentialPanelItem) {
+  return item.attached && !['REVOKED', 'EXPIRED'].includes(item.attachmentStatus ?? '');
 }
 
 export function CredentialPanelWithModal({
@@ -387,9 +439,20 @@ export function CredentialPanelWithModal({
   const [attachingId, setAttachingId] = useState<string | null>(null);
   // Confirmed on-chain by the receipt, so shown at once while the slower order reload catches up.
   const [justAttached, setJustAttached] = useState<ReadonlySet<string>>(new Set());
+  // The stock record read after an attach, used while the page's copy still lacks the attachment.
+  const [readBack, setReadBack] = useState<{
+    resourceId: string;
+    itemId: string;
+    items: CredentialPanelItem[];
+  }>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [, setConfirmedRevision] = useState(0);
+  useEffect(() => {
+    const listener = () => setConfirmedRevision((revision) => revision + 1);
+    requestListeners.add(listener);
+    return () => void requestListeners.delete(listener);
+  }, []);
 
   if (!panel) {
     if (resourceType === 'CUSTODY_OFFER') return null;
@@ -404,7 +467,20 @@ export function CredentialPanelWithModal({
     );
   }
 
-  const panelItems = panel.items.map(withConfirmed);
+  const fresher =
+    readBack?.resourceId === resourceId &&
+    panel.items.some((entry) => entry.id === readBack.itemId && !holdsCredential(entry))
+      ? readBack.items
+      : [];
+  const panelItems = panel.items.map((listed) => {
+    const item = fresher.find((entry) => entry.id === listed.id) ?? listed;
+    const sent = requestedVp.get(requestedKey(resourceType, resourceId, item.id));
+    return withConfirmed(
+      sent && item.vpRequestId === sent.previous
+        ? { ...item, vpRequestId: sent.requestId, vpStatus: sent.status }
+        : item,
+    );
+  });
   const panelById = new Map(panelItems.map((entry) => [entry.id, entry]));
   const resolvedActorRole = (
     actorRole ??
@@ -502,7 +578,8 @@ export function CredentialPanelWithModal({
           setError(message);
         }
       }
-      await onChanged?.();
+      // The status shown is already confirmed; the lists reload in the background.
+      void Promise.resolve(onChanged?.()).catch(() => undefined);
     } catch (cause) {
       const message = reportError(cause, 'Could not verify presentation.');
       if (isTemporaryVerificationError(message)) {
@@ -531,7 +608,8 @@ export function CredentialPanelWithModal({
       setRejectItem(null);
       setRejectReason('');
       setNotice('Submission rejected on-chain. Updating records…');
-      await onChanged?.();
+      // The status shown is already confirmed; the lists reload in the background.
+      void Promise.resolve(onChanged?.()).catch(() => undefined);
     } catch (cause) {
       setError(reportError(cause, 'Could not reject submission.'));
     } finally {
@@ -545,6 +623,7 @@ export function CredentialPanelWithModal({
     setAttachingId(item.id);
     setError('');
     setNotice('');
+    const ownerScope = authRequestScope();
     try {
       const { identity } = await getMyCompanyIdentity();
       if (
@@ -569,6 +648,16 @@ export function CredentialPanelWithModal({
       }
       setJustAttached((current) => new Set(current).add(item.id));
       setNotice('Company credential attached.');
+      // Read this one stock record; the button never waits for it.
+      if (resourceType === 'CUSTODY_POSITION' && /^0x[\da-f]{64}$/i.test(resourceId))
+        void getCustodyPositionCredentialPanel(resourceId)
+          .then(({ credentialPanel }) => {
+            const attached = credentialPanel.items.find((entry) => entry.id === item.id);
+            if (ownerScope === authRequestScope() && attached && holdsCredential(attached))
+              setReadBack({ resourceId, itemId: item.id, items: credentialPanel.items });
+          })
+          // The receipt already confirmed the attachment, which stays shown.
+          .catch(() => undefined);
       // Refresh in the background; the attached state above is already confirmed.
       void Promise.resolve(onChanged?.()).catch(() => undefined);
     } catch (cause) {

@@ -6,6 +6,7 @@ import { ReadModelStatus } from '../../../orders/ReadModelStatus';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { ClipboardList } from 'lucide-react';
 import { credentialStatusBadge } from '../../shared/credential-status';
+import { invalidateReadCache } from '../../shared/read-cache';
 import {
   Alert,
   Badge,
@@ -24,7 +25,7 @@ import { useChainApplications } from './useChainApplications';
 import { CompanyAvatar } from '../../../orders/CatalogueMedia';
 
 export function Applications() {
-  const { applications, error, loading, reload } = useChainApplications();
+  const { applications, error, loading, reload, decide } = useChainApplications();
   const [selectedId, setSelectedId] = useRecordId('applicationId');
   const selected = applications.find((application) => application.id === selectedId);
   const setSelected = (application: ChainApplication | null) =>
@@ -54,8 +55,12 @@ export function Applications() {
         key={selected.id}
         app={selected}
         onBack={() => setSelected(null)}
-        onChanged={async () => {
-          await reload();
+        onChanged={(status) => {
+          if (status) decide(selected, status);
+          else {
+            invalidateReadCache('blockchain');
+            void reload();
+          }
           setSelected(null);
         }}
       />
@@ -121,7 +126,7 @@ export function Applications() {
       )}
       {loading && !applications.length ? (
         <LoadingIndicator page layout="table" label="Loading applications…" />
-      ) : error ? null : (
+      ) : error && !applications.length ? null : (
         <Card padding="0">
           <PaginatedRecords records={filtered} resetKey={filter}>
             {(page) => (

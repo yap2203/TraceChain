@@ -13,7 +13,13 @@ function formatTimestamp(timestamp: number) {
   }).format(new Date(timestamp * 1_000));
 }
 
-export function ResolvedTransferCard({ transfer }: { transfer: ResolvedCustodyTransfer }) {
+export function ResolvedTransferCard({
+  transfer,
+  onAttached,
+}: {
+  transfer: ResolvedCustodyTransfer;
+  onAttached?: () => Promise<unknown> | void;
+}) {
   const received = transfer.status === 2;
   const label = statusLabel(transfer.status);
   const fields = [
@@ -85,6 +91,7 @@ export function ResolvedTransferCard({ transfer }: { transfer: ResolvedCustodyTr
           resourceId={transfer.transferId}
           actor={transfer.recipient}
           credentials={transfer.companyCredentials}
+          onAttached={onAttached}
         />
       )}
       {statusDescription(transfer.status) && (

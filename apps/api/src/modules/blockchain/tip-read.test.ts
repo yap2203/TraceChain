@@ -124,6 +124,12 @@ describe('isTipReadRequest', () => {
     expect(get('/api/orders/product-batches/0x1')).toBe(true);
     expect(get('/api/orders/organisation')).toBe(true);
     expect(get('/api/orders/organisation/logo')).toBe(false);
+    const product = `/api/orders/catalogue/products/0x${'Ab'.repeat(32)}`;
+    expect(get(product)).toBe(true);
+    expect(get(`/api/orders/Credential-Panel/custody-position/0x${'ab'.repeat(32)}`)).toBe(true);
+    expect(get(`${product}/image`)).toBe(false);
+    expect(get(`/api/orders/profile/locations/0x${'ab'.repeat(32)}`)).toBe(true);
+    expect(get(`/api/blockchain/applications/0x${'ab'.repeat(32)}`)).toBe(false);
     const batch = `/api/ingredient-batches/0x${'aB'.repeat(32)}`;
     expect(get(batch)).toBe(true);
     expect(get(`${batch}/documents/1`)).toBe(false);

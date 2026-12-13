@@ -15,6 +15,8 @@ export function createBlockchainRouter(controller: BlockchainController) {
     controller.getApplicationManifestConfiguration,
   );
   router.post('/applications/manifest', controller.prepareApplicationManifest);
+  // After the literal routes, which `:applicationId` would otherwise capture.
+  router.get('/applications/:applicationId', controller.getApplicationRecord);
   router.get('/applications/:applicationId/logo', controller.getApplicationLogo);
   router.get('/credentials', controller.listCredentials);
   router.get('/credentials/me', controller.getMyCredential);

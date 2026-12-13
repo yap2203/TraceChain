@@ -380,3 +380,91 @@ it('refreshes a mined location edit without requesting a second wallet transacti
   await screen.findByText('Location records refreshed.');
   expect(api.rename).toHaveBeenCalledTimes(1);
 });
+
+it('shows a saved location edit at once and keeps it over a profile answer that predates it', async () => {
+  const stale = await api.get();
+  api.get.mockReset().mockResolvedValueOnce(stale);
+  let answer!: (value: unknown) => void;
+  api.get.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  api.rename.mockResolvedValue({ label: 'Updated name', address: '10 Original Road' });
+  render(<CompanyProfilePage role="supplier" />);
+  await screen.findByText('Actual warehouse');
+  fireEvent.click(screen.getByRole('button', { name: 'Edit location' }));
+  fireEvent.change(await screen.findByLabelText(/^Display name/), {
+    target: { value: 'Updated name' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save location with MetaMask' }));
+
+  // The profile reload is still running: the row and the page are already usable.
+  await screen.findByRole('heading', { name: 'Updated name' });
+  const edit = () => screen.getByRole('button', { name: 'Edit location' }) as HTMLButtonElement;
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect((screen.getByRole('button', { name: 'Add location' }) as HTMLButtonElement).disabled).toBe(
+    false,
+  );
+
+  await act(async () => answer(stale));
+  expect(screen.getByRole('heading', { name: 'Updated name' })).toBeTruthy();
+  expect(edit().disabled).toBe(true);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await act(async () =>
+    answer({
+      ...stale,
+      locations: [
+        { ...stale.locations[0], label: 'Updated name', contentHash: '0x' + '22'.repeat(32) },
+      ],
+    }),
+  );
+  expect(edit().disabled).toBe(false);
+});
+
+it('takes the new content hash from the one edited location, so the next save uses it', async () => {
+  const stale = await api.get();
+  api.get.mockReset().mockResolvedValueOnce(stale);
+  let answer!: (value: unknown) => void;
+  api.get.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  const next = '0x' + '22'.repeat(32);
+  api.rename.mockResolvedValue({ label: 'Updated name', address: '10 Original Road' });
+  api.confirmed.mockResolvedValue({
+    wallet: 'actual-wallet',
+    location: { ...stale.locations[0], label: 'Updated name', contentHash: next },
+  });
+  render(<CompanyProfilePage role="supplier" />);
+  await screen.findByText('Actual warehouse');
+  const edit = () => screen.getByRole('button', { name: 'Edit location' }) as HTMLButtonElement;
+  const save = async () => {
+    fireEvent.click(edit());
+    fireEvent.click(await screen.findByRole('button', { name: 'Save location with MetaMask' }));
+  };
+  fireEvent.click(edit());
+  fireEvent.change(await screen.findByLabelText(/^Display name/), {
+    target: { value: 'Updated name' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save location with MetaMask' }));
+
+  // The profile reload has not answered; the single read is enough to edit again.
+  await screen.findByRole('heading', { name: 'Updated name' });
+  await waitFor(() => expect(edit().disabled).toBe(false));
+  expect(api.confirmed).toHaveBeenCalledWith(
+    'actual-location',
+    undefined,
+    undefined,
+    expect.any(AbortSignal),
+  );
+  await act(async () => answer(stale));
+  expect(screen.getByRole('heading', { name: 'Updated name' })).toBeTruthy();
+  await save();
+  await waitFor(() => expect(api.rename).toHaveBeenCalledTimes(2));
+  expect(api.rename.mock.calls[1]![1]).toBe(next);
+});

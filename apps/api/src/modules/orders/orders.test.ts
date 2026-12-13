@@ -98,6 +98,13 @@ it('persists owner-only product presentation separately and preserves it across 
     currency: input.currency,
   });
   expect(content.data).toBe(png);
+  // The single read returns the mined values, and the hash the next edit sends as `expectedHash`.
+  const reread = await request(f.app).get(`/api/orders/catalogue/products/${batchId}`).expect(200);
+  expect(reread.body).toMatchObject({
+    ...content.presentation,
+    presentationHash: media.contentHash,
+    imagePath: `/catalogue/products/${batchId}/image`,
+  });
   const identical = await request(f.app)
     .post(`/api/orders/catalogue/products/${batchId}/presentation`)
     .send(input)
@@ -3698,6 +3705,7 @@ it('carries attached custody-offer company VCs forward to RoadShipment and Posit
       };
     }
     if (method === 'getPosition') {
+      if (args[0] !== positionId) return { position: { batchId: ZeroHash } };
       return {
         position: {
           batchId,
@@ -3752,6 +3760,44 @@ it('carries attached custody-offer company VCs forward to RoadShipment and Posit
     (f.service as any).credentialPanelFor('session', { resourceType, resourceId });
   expect((await panelFor('SHIPMENT', shipmentId))?.items.length).toBeGreaterThan(0);
   expect(await panelFor('SHIPMENT', id('unknown-shipment'))).toBeUndefined();
+
+  const panelUrl = (value: string) => `/api/orders/credential-panel/custody-position/${value}`;
+  const one = await request(f.app).get(panelUrl(positionId)).expect(200);
+  expect(one.body).toEqual({
+    positionId,
+    credentialPanel: result.logistics!.positions.find((p: any) => p.positionId === positionId)
+      .credentialPanel,
+  });
+  // Only this position and the road shipments it arrived on are read, never the workspace.
+  f.gateway.events.mockClear();
+  f.gateway.read.mockClear();
+  await request(f.app).get(panelUrl(positionId)).expect(200);
+  const scanned = () => f.gateway.events.mock.calls.map((call: unknown[]) => call[1]);
+  const methods = () => f.gateway.read.mock.calls.map((call: unknown[]) => call[1]);
+  expect(scanned()).toEqual(['RoadShipmentDispatched']);
+  expect(methods()).toContain('getPosition');
+  expect(methods()).not.toContain('getItem');
+  expect(methods()).not.toContain('getOrder');
+  const viewer = await f.auth.getSession();
+  const refused = async (value: string) => {
+    f.gateway.events.mockClear();
+    f.gateway.read.mockClear();
+    const response = await request(f.app).get(panelUrl(value)).expect(404);
+    expect(scanned()).toEqual([]);
+    expect(methods()).toEqual(['custodyPolicy', 'getPosition']);
+    return response.body;
+  };
+  const missing = await refused(id('unknown-position'));
+  f.auth.getSession.mockResolvedValue({
+    ...viewer,
+    address: '0x4000000000000000000000000000000000000004',
+    role: CompanyRole.SUPPLIER,
+  });
+  expect(await refused(positionId)).toEqual(missing);
+  // Retailers have no supply positions; their product batch ids end here too.
+  f.auth.getSession.mockResolvedValue({ ...viewer, role: CompanyRole.RETAILER });
+  expect(await refused(positionId)).toEqual(missing);
+  f.auth.getSession.mockResolvedValue(viewer);
 
   const position = result.logistics?.positions.find((p: any) => p.positionId === positionId);
   expect(position).toBeDefined();
@@ -3899,6 +3945,10 @@ it('enriches Manufacturer catalogue custodyPositions with credentialPanel showin
   const result = await f.service.state('session');
   const pos = result.catalogue[0]?.custodyPositions?.[0];
   expect(pos).toBeDefined();
+  const one = await request(f.app)
+    .get(`/api/orders/credential-panel/custody-position/${positionId}`)
+    .expect(200);
+  expect(one.body).toEqual({ positionId, credentialPanel: pos.credentialPanel });
   expect(pos).not.toHaveProperty('quantity');
   expect(pos).not.toHaveProperty('reserved');
   expect(pos.credentialPanel.counts.attached).toBe(2);
@@ -4614,5 +4664,64 @@ describe('re-reading one batch after a confirmed write', () => {
     });
     const foreign = await product(outsider).expect(404);
     expect(foreign.body).not.toHaveProperty('productBatch');
+  });
+});
+
+describe('re-reading one company record after a confirmed write', () => {
+  const location = id('private-location');
+
+  it('returns the current label of a location to its owner only, without a transaction', async () => {
+    const f = fixture(buyer, true, CompanyRole.MANUFACTURER);
+    f.gateway.events.mockResolvedValue([]);
+    remoteUploads(f);
+    const read = f.gateway.read.getMockImplementation()!;
+    let owner = buyer;
+    let saved = { hash: ZeroHash, cid: '' };
+    f.gateway.read.mockImplementation(async (contract, method) => {
+      if (method === 'locationOwner') return owner;
+      if (method === 'locationDetailsHash') return saved.hash;
+      if (method === 'locationDetailsCid') return saved.cid;
+      return read(contract, method);
+    });
+    const url = `/api/orders/profile/locations/${location}`;
+    await request(f.app)
+      .patch(url)
+      .send({ expectedHash: ZeroHash, label: 'Loading bay' })
+      .expect(200);
+    const args = f.gateway.prepare.mock.calls.at(-1)![3] as string[];
+    saved = { hash: args[2], cid: args[3] };
+    const { body } = await request(f.app).get(url).expect(200);
+    expect(body.location).toMatchObject({
+      location,
+      label: 'Loading bay',
+      contentHash: saved.hash,
+      warehouse: false,
+    });
+    expect(body.location).not.toHaveProperty('detailsUnavailable');
+    // A hash with no content reference is the one case that yields a stand-in label.
+    saved = { hash: id('unstored'), cid: '' };
+    const unread = await request(f.app).get(url).expect(200);
+    expect(unread.body.location.detailsUnavailable).toBe(true);
+    owner = outsider;
+    const foreign = await request(f.app).get(url).expect(404);
+    owner = ZeroAddress;
+    const missing = await request(f.app).get(url).expect(404);
+    expect(foreign.body).toEqual(missing.body);
+  });
+
+  it('returns a product presentation to its Manufacturer only', async () => {
+    const product = (actor: string) => {
+      const f = fixture(actor, true, CompanyRole.MANUFACTURER);
+      const read = f.gateway.read.getMockImplementation()!;
+      f.gateway.read.mockImplementation(async (contract, method) => {
+        if (method === 'getProduct') return { manufacturer: seller } as any;
+        return read(contract, method);
+      });
+      return request(f.app).get(`/api/orders/catalogue/products/${batchId}`);
+    };
+    const { body } = await product(seller).expect(200);
+    expect(body).toMatchObject({ batchId, presentationHash: ZeroHash });
+    const foreign = await product(outsider).expect(404);
+    expect(foreign.body).not.toHaveProperty('presentationHash');
   });
 });

@@ -74,6 +74,10 @@ import { IngredientCredentialPanel, ProductCredentialPanel } from './ProductCred
 import { OptionalCompanyVcSection, OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import { attachCompanyCredential } from './orders.api';
+import {
+  EVIDENCE_PENDING_MESSAGE,
+  readChangedEvidence,
+} from '../workspaces/manufacturer/evidence/changed-evidence';
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { ManufacturerIngredientOrderDetail } from './ManufacturerIngredientOrderDetail';
 import { nextAction, requestStatus, RequestsLoading, RequestsOverview } from './RequestsOverview';
@@ -405,15 +409,24 @@ export function OrdersPage({
       }
     }
   };
-  const sign = async (transaction: PreparedTransaction) => {
+  /**
+   * `read` shows the one record the transaction changed, so the action does not wait for the list;
+   * the list then follows in the background. Without it the action waits for the reload.
+   */
+  const sign = async (transaction: PreparedTransaction, read?: () => Promise<void>) => {
     if (!getConnectedWalletProvider()) throw new Error('Connect MetaMask to sign this action.');
     if (BigInt(transaction.chainId) !== targetChainId)
       throw new Error('The prepared transaction targets a different chain.');
     if (!data?.actor) throw new Error('Refresh the authenticated company before signing.');
+    const ownerScope = authRequestScope();
     await submitProductionTransaction(transaction, data.actor);
+    if (ownerScope !== authRequestScope()) return;
     setNotice('Transaction confirmed on-chain.');
     try {
-      await load();
+      if (read) {
+        await read();
+        void loadLatest.current().catch(() => undefined);
+      } else await load();
     } catch {
       throw new Error(
         'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
@@ -839,9 +852,28 @@ export function OrdersPage({
               });
               if (!prepared.transaction || !prepared.requestId)
                 throw new Error('Information request could not be prepared.');
-              await sign(prepared.transaction);
+              let visible = false;
+              await sign(prepared.transaction, async () => {
+                visible = await readChangedEvidence({
+                  accepted: false,
+                  dueAt: Math.floor(Date.parse(input.deadline) / 1000),
+                  ingredientBatchId: input.batchId,
+                  ...(Number(selectedItem.kind) === 2
+                    ? { productBatchId: selectedItem.batches[0] }
+                    : {}),
+                  presentationExpiresAt: 0,
+                  requestId: prepared.requestId!,
+                  requester: data.actor,
+                  status: 0,
+                  supplier: selectedItem.seller,
+                  supplierName: selectedItem.sellerName,
+                  updatedAt: Math.floor(Date.now() / 1000),
+                });
+              });
               setNotice(
-                'Information requested. Open Information requests to review the Supplier response.',
+                visible
+                  ? 'Information requested. Open Information requests to review the Supplier response.'
+                  : EVIDENCE_PENDING_MESSAGE,
               );
             })
           }

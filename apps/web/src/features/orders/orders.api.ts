@@ -94,7 +94,7 @@ async function request<T>(
     // Only reads that accept `refresh`: the VP claim-availability checks and every POST validate strictly.
     const live =
       method === 'GET' &&
-      (/^\/(custody-offers|information-requests)(\/|\?|$)/.test(path) ||
+      (/^\/(custody-offers|information-requests|credential-panel)(\/|\?|$)/.test(path) ||
         /^\/credential-vp(\?|$)/.test(path) ||
         /^\/(profile|branding\/me)(\?|$)/.test(path));
     const response = await gatedFetch(
@@ -278,6 +278,31 @@ export const getConfirmedCompanyLocation = (
     signal,
   );
 };
+/** One stock record's credential panel; `refresh` is added after a write, past the saved view. */
+export const getCustodyPositionCredentialPanel = (positionId: string) =>
+  request<{ positionId: string; credentialPanel: CredentialPanelData }>(
+    `/credential-panel/custody-position/${encodeURIComponent(positionId)}`,
+    undefined,
+    'GET',
+    AbortSignal.timeout(60_000),
+  );
+export interface ProductPresentationRecord {
+  batchId: string;
+  description?: string;
+  category?: string;
+  price?: string;
+  currency?: string;
+  presentationHash: string;
+  imagePath?: string;
+}
+/** One product's presentation and image, read from the chain now. */
+export const getProductPresentation = (batchId: string) =>
+  request<ProductPresentationRecord>(
+    `/catalogue/products/${encodeURIComponent(batchId)}`,
+    undefined,
+    'GET',
+    AbortSignal.timeout(30_000),
+  );
 export const updateLocationLabel = async (
   location: string,
   expectedHash: string,
@@ -472,6 +497,8 @@ export const uploadProductCatalogueImage = async (batchId: string, image: Catalo
       image,
     );
   let result = await upload();
+  // An identical image needs no transaction and leaves the record's hash as it was.
+  const transacted = Boolean(result.transaction);
   if (result.transaction) {
     await submitProductionTransaction(result.transaction, result.actorWallet);
     result = await upload();
@@ -479,7 +506,7 @@ export const uploadProductCatalogueImage = async (batchId: string, image: Catalo
   if (result.state && result.state !== 'COMPLETE')
     throw new Error('The product image transaction was not confirmed.');
   markMediaReplaced(result.image.path);
-  return result;
+  return { ...result, transacted };
 };
 export const saveProductPresentation = async (
   batchId: string,
@@ -494,12 +521,14 @@ export const saveProductPresentation = async (
   const update = () =>
     request<MediaUpdateResult>(`/catalogue/products/${batchId}/presentation`, input);
   let result = await update();
+  const transacted = Boolean(result.transaction);
   if (result.transaction) {
     await submitProductionTransaction(result.transaction, result.actorWallet);
     result = await update();
   }
   if (result.state !== 'COMPLETE')
     throw new Error('The product presentation confirmation is pending. Refresh before retrying.');
+  return { transacted };
 };
 export const uploadCompanyLogo = async (wallet: string, image: CatalogueImageUpload) => {
   const upload = () =>

@@ -1,6 +1,6 @@
 import { useListState } from '../../../../components/ui/ListNavigation';
 import { PaginatedRecords } from '../../../../components/ui/PaginatedTable';
-import { reportError } from '../../../../components/ui/feedback';
+import { notify, reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { BadgeCheck, RefreshCw, Search } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -10,12 +10,15 @@ import { BrowserProvider } from 'ethers';
 import {
   getCompanyCredential,
   getCompanyCredentials,
+  getMyCompanyCredential,
   type ChainCredential,
 } from '../../../blockchain/blockchain.api';
 import { invalidateReadCache } from '../../shared/read-cache';
 import { sendPreparedTransaction } from '../../../blockchain/blockchain.api';
 import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
 import { prepareAdministratorCredentialOnChain } from '../../../auth/auth.api';
+import { authRequestScope } from '../../../auth/auth-request-scope';
+import { reconcileRecord } from '../../../blockchain/reconcile-record';
 import { credentialStatusBadge } from '../../shared/credential-status';
 import {
   Badge,
@@ -57,21 +60,41 @@ export function CompanyCredentials() {
   // Single-record reads that a list answer may still trail.
   const singles = useRef(new Map<string, ChainCredential>());
   const [connectingAdmin, setConnectingAdmin] = useState(false);
+  // The wallet session with a linked Admin credential; the registry list does not carry it.
+  const [connectedScope, setConnectedScope] = useState<string>();
+  const loaded = useRef(false);
+  const reads = useRef(0);
   const load = useCallback(async () => {
+    const version = ++reads.current,
+      ownerScope = authRequestScope();
+    const current = () => version === reads.current && ownerScope === authRequestScope();
     setLoading(true);
     setError('');
     try {
       const records = (await getCompanyCredentials()).credentials;
-      setCredentials(records.map((record) => newest(record, singles.current)));
+      if (current()) setCredentials(records.map((record) => newest(record, singles.current)));
     } catch (cause) {
-      setError(reportError(cause, 'Credential registry read failed.'));
+      if (current()) setError(reportError(cause, 'Credential registry read failed.'));
     } finally {
-      setLoading(false);
+      loaded.current = true;
+      if (version === reads.current) setLoading(false);
     }
+  }, []);
+  const readAdminCredential = useCallback(async () => {
+    const ownerScope = authRequestScope();
+    try {
+      await getMyCompanyCredential();
+    } catch {
+      // Not linked or unreadable: the connect button stays, and connecting again is safe.
+      return false;
+    }
+    if (ownerScope === authRequestScope()) setConnectedScope(ownerScope);
+    return true;
   }, []);
   useEffect(() => {
     void load();
-  }, [load]);
+    void readAdminCredential();
+  }, [load, readAdminCredential]);
   const connectAdministratorCredential = async () => {
     if (!window.ethereum) {
       setError('MetaMask is required.');
@@ -80,6 +103,7 @@ export function CompanyCredentials() {
     setConnectingAdmin(true);
     setError('');
     let progress: ReturnType<typeof beginWorkflowProgress> | undefined;
+    const ownerScope = authRequestScope();
     try {
       let prepared = await prepareAdministratorCredentialOnChain();
       if (prepared.credentialRegistrationTransaction)
@@ -101,7 +125,24 @@ export function CompanyCredentials() {
         );
         await transaction.wait();
       }
-      await load();
+      if (ownerScope !== authRequestScope()) return;
+      invalidateReadCache('blockchain');
+      // A node behind the receipt still answers "not linked", so read until it shows the credential.
+      const linked = await reconcileRecord(
+        'admin-credential',
+        async () => {
+          if (await readAdminCredential()) return true;
+          throw Object.assign(new Error('Not linked yet.'), { status: 409, code: 'STALE' });
+        },
+        new AbortController().signal,
+        { pendingCode: 'STALE', message: 'Not linked yet.', delays: [0, 1500, 3000, 5000] },
+      ).catch(() => false);
+      if (ownerScope !== authRequestScope()) return;
+      notify(
+        linked ? 'Admin credential connected.' : 'Transactions confirmed. Refresh to check it.',
+        linked ? 'success' : 'info',
+      );
+      void load();
     } catch (cause) {
       setError(reportError(cause, 'Admin credential connection failed.'));
     } finally {
@@ -109,7 +150,7 @@ export function CompanyCredentials() {
       setConnectingAdmin(false);
     }
   };
-  if (loading && credentials.length === 0)
+  if (loading && credentials.length === 0 && !loaded.current)
     return <LoadingIndicator page layout="table" label="Loading records…" />;
   if (selected)
     return (
@@ -168,7 +209,9 @@ export function CompanyCredentials() {
         value?.toLowerCase().includes(search.trim().toLowerCase()),
       ),
   );
-  const administratorConnected = credentials.some((item) => item.role === 'SYSTEM_ADMIN');
+  const administratorConnected =
+    connectedScope === authRequestScope() ||
+    credentials.some((item) => item.role === 'SYSTEM_ADMIN');
   return (
     <div className="admin-company-list">
       <SectionTitle
@@ -191,7 +234,10 @@ export function CompanyCredentials() {
               variant="outline"
               icon={<RefreshCw size={15} />}
               disabled={loading || connectingAdmin}
-              onClick={() => void load()}
+              onClick={() => {
+                void load();
+                void readAdminCredential();
+              }}
             >
               {loading ? 'Refreshing…' : 'Refresh companies'}
             </Btn>

@@ -2,6 +2,7 @@ import { Camera, CheckCircle2, FileImage, RotateCcw, ScanLine, X } from 'lucide-
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { notify } from '../../components/ui/feedback';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { authRequestScope } from '../auth/auth-request-scope';
 
 import {
   getCustodyTransfer,
@@ -261,6 +262,20 @@ export function TransferQrScanner({
     }
   };
 
+  // An attached credential changes only this transfer, so only it is read again.
+  const refreshAttached = async (transferId: string) => {
+    const scope = authRequestScope();
+    const refreshed = await refreshTransfer(transferId);
+    if (!mountedRef.current || scope !== authRequestScope()) return;
+    // Never onto another transfer, and never back to awaiting receipt.
+    setResolved((current) =>
+      current?.transferId === refreshed.transferId &&
+      (current.status === 1 || refreshed.status !== 1)
+        ? refreshed
+        : current,
+    );
+  };
+
   const reset = () => {
     resolvedRef.current = false;
     setResolved(null);
@@ -408,7 +423,10 @@ export function TransferQrScanner({
         </>
       ) : (
         <div className="transfer-scanner-result">
-          <ResolvedTransferCard transfer={resolved} />
+          <ResolvedTransferCard
+            transfer={resolved}
+            onAttached={() => refreshAttached(resolved.transferId)}
+          />
           {resolved.status === 1 ? (
             receiptMined ? (
               <div className="transfer-confirmation-panel">

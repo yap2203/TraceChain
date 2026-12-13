@@ -38,6 +38,8 @@ export interface TransactionTimingSummary {
   receiptBlock: number | UnavailableMetric;
   indexedReadBlock: number | UnavailableMetric;
   reconcileAttempts: ReconcileAttemptTiming[];
+  /** Page reloads started after the change; one still running is added to this list when it answers. */
+  refreshRequests: HttpTimingEntry[];
 }
 
 const TX_TIMING_STORAGE_KEY = 'tracechain:tx-timing';
@@ -252,6 +254,7 @@ export class TransactionTrace {
       receiptBlock: this.receiptBlock,
       indexedReadBlock: this.latestIndexedReadBlock(),
       reconcileAttempts: this.reconcileAttempts,
+      refreshRequests: this.refreshRequests,
     };
     const globalObj = globalThis as { __TRACECHAIN_TX_TIMING_LOGS__?: TransactionTimingSummary[] };
     const logs = (globalObj.__TRACECHAIN_TX_TIMING_LOGS__ ??= []);

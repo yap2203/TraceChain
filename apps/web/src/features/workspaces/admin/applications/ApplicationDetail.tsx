@@ -6,6 +6,7 @@ import { BrowserProvider, id } from 'ethers';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { targetChainId } from '../../../../config/chain';
+import { authRequestScope } from '../../../auth/auth-request-scope';
 import {
   getApplicationCredentialStatus,
   issueCompanyRoleCredential,
@@ -41,7 +42,8 @@ export function AppDetail({
 }: {
   app: ChainApplication;
   onBack: () => void;
-  onChanged: () => Promise<void>;
+  /** `status` is the confirmed new application status, when this change set one. */
+  onChanged: (status?: 'approved' | 'rejected') => Promise<void> | void;
 }) {
   const [rejecting, setRejecting] = useState(false);
   const [approving, setApproving] = useState(false);
@@ -109,6 +111,7 @@ export function AppDetail({
     workflowPending.current = true;
     setBusy(true);
     setError('');
+    const ownerScope = authRequestScope();
     try {
       const connected = getConnectedWalletProvider();
       if (!connected)
@@ -127,10 +130,11 @@ export function AppDetail({
         throw new Error(
           'The rejection transaction reverted on-chain. Refresh and check the application status before retrying.',
         );
+      if (ownerScope !== authRequestScope()) return;
       setRejecting(false);
       notify('Application rejection confirmed.', 'success');
       try {
-        await onChanged();
+        await onChanged('rejected');
       } catch (refreshError) {
         reportError(
           refreshError,
@@ -167,6 +171,7 @@ export function AppDetail({
       0,
       'Saving credential',
     );
+    const ownerScope = authRequestScope();
     try {
       const connected = getConnectedWalletProvider();
       if (!connected)
@@ -176,9 +181,10 @@ export function AppDetail({
       const current = await refreshStatus();
       if (!current)
         throw new Error('Credential status unavailable. Retry the check before activation.');
+      if (ownerScope !== authRequestScope()) return;
       if (current.state === 'ACTIVE') {
         setApproving(false);
-        await onChanged();
+        await onChanged('approved');
         return;
       }
       if (current.state === 'INACTIVE')
@@ -216,13 +222,14 @@ export function AppDetail({
       progress.finish();
       setApproving(false);
       const finalStatus = await refreshStatus();
+      if (ownerScope !== authRequestScope()) return;
       notify(
         finalStatus?.state === 'ACTIVE'
           ? 'Company credential active. Available from Company identity.'
           : 'Transactions confirmed. Refresh to check credential activation.',
         'success',
       );
-      await onChanged();
+      await onChanged('approved');
     } catch (cause) {
       await refreshStatus();
       const message = reportError(cause, 'Credential issuance failed.');

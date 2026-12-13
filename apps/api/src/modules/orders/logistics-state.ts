@@ -3,7 +3,7 @@ import { encodeShipmentQr } from '@tracechain/shared';
 import type { OrdersGateway, ChainRecord } from './orders.gateway.js';
 import { readProductInventorySnapshot } from './product-inventory.js';
 
-const LOGISTICS_READ_CONCURRENCY = 8;
+export const LOGISTICS_READ_CONCURRENCY = 8;
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const unit = (value: string) => {
   try {
@@ -13,7 +13,7 @@ const unit = (value: string) => {
   }
 };
 
-async function mapBounded<T, R>(
+export async function mapBounded<T, R>(
   values: readonly T[],
   limit: number,
   mapper: (value: T, index: number) => Promise<R>,

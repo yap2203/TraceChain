@@ -1599,9 +1599,7 @@ export function ShipmentsWorkspace({
               data={data}
               order={productDeliveryOrder}
               item={data.catalogue.find((item) => same(item.itemId, productDeliveryOrder.itemId))}
-              onChanged={async () => {
-                await load(true);
-              }}
+              onChanged={() => refreshOrder(productDeliveryOrder.orderId)}
               reconcile={async (ready, signal) => {
                 const ownerScope = authRequestScope();
                 const confirmed = await reconcileRecord(

@@ -159,6 +159,7 @@ it('marks approval as done when only the credential registration is left', async
   fireEvent.click(await screen.findByRole('button', { name: 'Issue credential & approve' }));
   fireEvent.click(screen.getByRole('button', { name: 'Issue and approve' }));
   await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+  expect(changed).toHaveBeenCalledWith('approved');
   expect(completed).toBe(1);
 });
 
@@ -182,7 +183,7 @@ it('closes the rejection dialog once the rejection is confirmed', async () => {
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Missing documents' } });
   fireEvent.click(screen.getByRole('button', { name: 'Confirm rejection' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  expect(changed).toHaveBeenCalledTimes(1);
+  expect(changed).toHaveBeenCalledExactlyOnceWith('rejected');
 });
 
 it('keeps the rejection dialog open and shows an error when the rejection transaction reverts', async () => {

@@ -1,3 +1,4 @@
+import { id } from 'ethers';
 import express from 'express';
 import request from 'supertest';
 import { expect, it, vi } from 'vitest';
@@ -12,6 +13,7 @@ import type { CompanyRoleIssuanceRepository } from '../ssi/issuance.repository.j
 const wallet = '0x1000000000000000000000000000000000000001';
 const credentialId = `0x${'2'.repeat(64)}`;
 const unknownId = `0x${'3'.repeat(64)}`;
+const applicationId = `0x${'5'.repeat(64)}`;
 
 function fixture(role: CompanyRole) {
   const gateway = {
@@ -36,9 +38,20 @@ function fixture(role: CompanyRole) {
       updatedAt: 3,
     })),
     getCredentialState: vi.fn(async () => ({ credentialId, status: 2 })),
+    getApplication: vi.fn(async (requested: string) => {
+      if (requested !== applicationId)
+        throw Object.assign(new Error('unknown'), { data: `0xaaaaaaaa${requested.slice(2)}` });
+      return {
+        id: applicationId,
+        applicant: wallet,
+        status: 'rejected',
+        updatedAt: 9,
+        encryptedProfileCid: 'local://profile',
+      };
+    }),
     listApplications: vi.fn(async () => [
       {
-        id: `0x${'5'.repeat(64)}`,
+        id: applicationId,
         applicant: wallet,
         requestedRole: 2,
         status: 'approved',
@@ -84,4 +97,27 @@ it('re-reads one credential with the same row as the administrator list', async 
   await request(f.app).get(`/credentials/${credentialId}`).expect(503);
   await request(f.app).get('/credentials/not-an-id').expect(400);
   await request(fixture(CompanyRole.SUPPLIER).app).get(`/credentials/${credentialId}`).expect(403);
+});
+
+it('re-reads one application with the same row as the administrator list', async () => {
+  const f = fixture(CompanyRole.SYSTEM_ADMIN);
+  const one = await request(f.app).get(`/applications/${applicationId}`).expect(200);
+  expect(one.body.application).toMatchObject({
+    id: applicationId,
+    status: 'rejected',
+    updatedAt: 9,
+    contentStatus: 'unavailable',
+  });
+  f.gateway.getApplication.mockRejectedValueOnce(
+    Object.assign(new Error('unknown'), {
+      data: id('ApplicationNotFound(bytes32)').slice(0, 10) + unknownId.slice(2),
+    }),
+  );
+  await request(f.app).get(`/applications/${unknownId}`).expect(404);
+  f.gateway.getApplication.mockRejectedValueOnce(new Error('RPC unavailable'));
+  await request(f.app).get(`/applications/${applicationId}`).expect(503);
+  await request(f.app).get('/applications/not-an-id').expect(400);
+  await request(fixture(CompanyRole.SUPPLIER).app)
+    .get(`/applications/${applicationId}`)
+    .expect(403);
 });

@@ -545,7 +545,9 @@ export function OptionalCompanyVcSection({
   const [notice, setNotice] = useState('');
 
   const actorEntry = credentials.find((entry) => same(entry.wallet, actor));
-  const canAttach = !!actorEntry && !actorEntry.attached;
+  // Confirmed by receipt: the switch stays hidden even if the re-read fails, so nothing is signed twice.
+  const [attachedTo, setAttachedTo] = useState('');
+  const canAttach = !!actorEntry && !actorEntry.attached && attachedTo !== `${resourceId}:${actor}`;
 
   useEffect(() => {
     if (!canAttach) return;
@@ -588,8 +590,10 @@ export function OptionalCompanyVcSection({
           actor,
         });
       }
+      setAttachedTo(`${resourceId}:${actor}`);
       setNotice('Company credential attached.');
-      await onAttached?.();
+      // The attachment is final, so a failed re-read is not reported as a failed attachment.
+      await Promise.resolve(onAttached?.()).catch(() => undefined);
     } catch (cause) {
       setError(reportError(cause, 'Could not attach your company credential.'));
     } finally {

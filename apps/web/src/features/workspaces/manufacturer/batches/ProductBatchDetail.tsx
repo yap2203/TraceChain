@@ -6,6 +6,8 @@ import { beginWorkflowProgress } from '../../../blockchain/transaction-progress'
 import {
   getOrders,
   getProductBatch,
+  getProductPresentation,
+  type ProductPresentationRecord,
   saveProductPresentation,
   imageFilePayload,
   uploadProductCatalogueImage,
@@ -50,6 +52,9 @@ import {
   recordStatuses,
   shortChainId,
 } from '../../shared/operational-format';
+
+const ZERO_HASH = `0x${'00'.repeat(32)}`;
+type PresentationValues = Record<'description' | 'category' | 'price' | 'currency', string>;
 
 export function ProductBatchDetail({
   batchId,
@@ -124,6 +129,14 @@ export function ProductBatchDetail({
   const [signedOpen, setSignedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState('');
+  // A confirmed media change that a listing may still trail, named by the hashes it replaced.
+  const [saved, setSaved] = useState<{
+    batchId: string;
+    values: Partial<ProductPresentationRecord>;
+    replaced: string[];
+  }>();
+  const [uploaded, setUploaded] = useState<{ batchId: string; path: string }>();
+  const listingFor = useRef<string | undefined>(undefined);
   const [photo, setPhoto] = useState<File>();
   const [photoError, setPhotoError] = useState('');
   const [photoBusy, setPhotoBusy] = useState(false);
@@ -132,11 +145,14 @@ export function ProductBatchDetail({
 
   useEffect(() => {
     let active = true;
-    setListingLoading(true);
+    const ownerScope = authRequestScope();
+    // A reload after a save keeps the page in place; only a first read has nothing to show yet.
+    if (listingFor.current !== batchId) setListingLoading(true);
     setListingError('');
     void getOrders()
       .then((result) => {
-        if (active) {
+        if (active && ownerScope === authRequestScope()) {
+          listingFor.current = batchId;
           setIngredients(result.catalogue);
           setLocations(result.locations ?? []);
           setStorage(
@@ -190,7 +206,18 @@ export function ProductBatchDetail({
 
   const productName = traceability?.product.name ?? 'Registered product';
   const batchReference = traceability?.product.reference ?? 'Batch reference unavailable';
-  const catalogueItem = ingredients.find((entry) => entry.batches?.includes(p.batchId));
+  const listedItem = ingredients.find((entry) => entry.batches?.includes(p.batchId));
+  const listingStale =
+    saved?.batchId === p.batchId &&
+    saved.replaced.includes(listedItem?.presentationHash ?? ZERO_HASH);
+  const catalogueItem: OrderRecord | undefined = listingStale
+    ? { ...listedItem, ...saved.values }
+    : listedItem;
+  const mediaHash: string = catalogueItem?.presentationHash ?? ZERO_HASH;
+  // Neither the listing nor the single read has shown the new hash yet.
+  const awaitingRecord = saved?.batchId === p.batchId && saved.replaced.includes(mediaHash);
+  const imagePath: string | undefined =
+    catalogueItem?.imagePath ?? (uploaded?.batchId === p.batchId ? uploaded.path : undefined);
   const catalogueBatch = catalogueItem?.batchDetails?.find(
     (entry: OrderRecord) => String(entry.batchId).toLowerCase() === p.batchId.toLowerCase(),
   );
@@ -208,6 +235,45 @@ export function ProductBatchDetail({
   const credentialActive = p.status === 1;
   const authoritativeStorage = storage.filter((entry) => entry.available !== undefined);
 
+  // The image and the presentation share one record, so either change replaces its hash.
+  const markReplaced = (hash: string, values?: PresentationValues) =>
+    setSaved((current) => {
+      const kept = current?.batchId === batchId ? current : undefined;
+      // The hash read for an earlier change is now replaced too.
+      const { presentationHash: _replaced, ...earlier } = kept?.values ?? {};
+      return {
+        batchId,
+        values: { ...earlier, ...values },
+        replaced: [...(kept?.replaced ?? []), hash],
+      };
+    });
+
+  /** Reads this one product for the new hash and image, ahead of the listing. */
+  const readPresentation = async () => {
+    const ownerScope = authRequestScope();
+    try {
+      const record = await getProductPresentation(batchId);
+      if (ownerScope !== authRequestScope()) return;
+      setSaved((current) =>
+        current?.batchId !== batchId || current.replaced.includes(record.presentationHash)
+          ? current
+          : {
+              ...current,
+              values: {
+                presentationHash: record.presentationHash,
+                description: record.description ?? '',
+                category: record.category ?? '',
+                price: record.price ?? '',
+                currency: record.currency,
+                imagePath: record.imagePath,
+              },
+            },
+      );
+    } catch {
+      // The change is confirmed; editing stays held until a later read carries the new hash.
+    }
+  };
+
   const handleUploadPhoto = async () => {
     if (!photo || photoLock.current) return;
     photoLock.current = true;
@@ -218,11 +284,18 @@ export function ProductBatchDetail({
       1,
       'Preparing image',
     );
+    const ownerScope = authRequestScope();
     try {
-      await uploadProductCatalogueImage(batchId, await imageFilePayload(photo));
+      const result = await uploadProductCatalogueImage(batchId, await imageFilePayload(photo));
+      if (ownerScope !== authRequestScope()) return;
       setPhoto(undefined);
-      // A replaced image keeps its path and reloads itself; only a first upload changes the listing.
-      if (!catalogueItem?.imagePath) setListingRevision((value) => value + 1);
+      // A replaced image keeps its path and reloads itself.
+      if (!imagePath) setUploaded({ batchId, path: result.image.path });
+      if (result.transacted) {
+        markReplaced(mediaHash);
+        void readPresentation();
+        setListingRevision((value) => value + 1);
+      }
     } catch (cause) {
       setPhotoError(
         'Product already created. ' +
@@ -292,7 +365,7 @@ export function ProductBatchDetail({
         <div className="ingredient-detail__hero">
           <CatalogueImage
             key={listingRevision}
-            path={catalogueItem?.imagePath}
+            path={imagePath}
             category={catalogueItem?.category ?? 'Product'}
             alt={`${productName} product image`}
             large
@@ -435,7 +508,7 @@ export function ProductBatchDetail({
                 disabled={photoBusy || !photo}
                 onClick={() => void handleUploadPhoto()}
               >
-                {catalogueItem?.imagePath ? 'Change image' : 'Upload image'}
+                {imagePath ? 'Change image' : 'Upload image'}
               </Btn>
             </div>
           </section>
@@ -447,9 +520,10 @@ export function ProductBatchDetail({
             <Btn
               variant="outline"
               icon={<Pencil size={14} />}
+              disabled={awaitingRecord}
               onClick={() =>
                 setEditing({
-                  expectedHash: catalogueItem?.presentationHash ?? `0x${'00'.repeat(32)}`,
+                  expectedHash: mediaHash,
                   description: catalogueItem?.description ?? '',
                   category: catalogueItem?.category ?? '',
                   price: String(catalogueItem?.price ?? ''),
@@ -459,6 +533,20 @@ export function ProductBatchDetail({
             >
               Edit presentation
             </Btn>
+            {awaitingRecord && (
+              <>
+                <span role="status">Saved. Editing opens once the record updates.</span>
+                <Btn
+                  variant="ghost"
+                  onClick={() => {
+                    void readPresentation();
+                    setListingRevision((value) => value + 1);
+                  }}
+                >
+                  Refresh
+                </Btn>
+              </>
+            )}
           </div>
         )}
 
@@ -609,9 +697,18 @@ export function ProductBatchDetail({
                   return;
                 }
                 setSaving(true);
+                const ownerScope = authRequestScope();
+                const { expectedHash, ...values } = editing;
                 void saveProductPresentation(batchId, editing)
-                  .then(() => {
+                  .then(({ transacted }) => {
+                    if (ownerScope !== authRequestScope()) return;
                     setEditing(undefined);
+                    setEditError('');
+                    // An unchanged save needs no transaction and keeps its hash.
+                    if (transacted) {
+                      markReplaced(expectedHash, values);
+                      void readPresentation();
+                    }
                     setListingRevision((value) => value + 1);
                   })
                   .catch((cause) =>

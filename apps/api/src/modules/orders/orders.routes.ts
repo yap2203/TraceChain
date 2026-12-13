@@ -245,6 +245,15 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     ),
   );
   router.get(
+    '/credential-panel/custody-position/:positionId',
+    action((service, session, request) =>
+      service.custodyPositionCredentialPanel(
+        session,
+        hash.parse(request.params.positionId).toLowerCase(),
+      ),
+    ),
+  );
+  router.get(
     '/confirmed/:orderId',
     action((service, session, request) =>
       service.confirmedOrder(
@@ -535,6 +544,12 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
   );
   router.get('/catalogue/ingredients/:batchId/image', media('ingredient'));
   router.get('/catalogue/products/:batchId/image', media('product'));
+  router.get(
+    '/catalogue/products/:batchId',
+    action((service, session, request) =>
+      service.productPresentation(session, hash.parse(request.params.batchId)),
+    ),
+  );
   router.post(
     '/prepare',
     action((service, session, request) =>

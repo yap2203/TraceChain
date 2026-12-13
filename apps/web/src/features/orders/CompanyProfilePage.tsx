@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import {
   getCompanyProfile,
+  getConfirmedCompanyLocation,
   prepareOrder,
   prepareLogistics,
   updateLocationLabel,
@@ -70,6 +71,8 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
     [editName, setEditName] = useState('');
   const lock = useRef(false);
   const scope = useSyncExternalStore(subscribeAuthRequestScope, authRequestScope, authRequestScope);
+  // Saved edits that a profile answer may still trail, named by the content hashes they replaced.
+  const savedEdits = useRef(new Map<string, SavedEdit>());
   const generation = useRef(0),
     reads = useRef(0),
     reconciliation = useRef<AbortController | undefined>(undefined);
@@ -85,8 +88,12 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
       ownerScope = authRequestScope();
     setError('');
     try {
-      const result = await getCompanyProfile();
+      const answer = await getCompanyProfile();
       if (version !== reads.current || ownerScope !== authRequestScope()) return;
+      const result = {
+        ...answer,
+        locations: answer.locations.map((row) => keepSaved(row, savedEdits.current)),
+      };
       setData((current) =>
         (reconciliation.current || readPendingLocation()) &&
         current?.wallet.toLowerCase() === result.wallet.toLowerCase()
@@ -117,6 +124,37 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
         setError(reportError(cause, 'Company profile is unavailable.'));
     }
   }, []);
+  const showSavedEdits = () =>
+    setData(
+      (current) =>
+        current && {
+          ...current,
+          locations: current.locations.map((row) => keepSaved(row, savedEdits.current)),
+        },
+    );
+  /** Reads the one edited location for its new content hash, which the next edit needs. */
+  const confirmEdit = async (location: string) => {
+    const epoch = generation.current,
+      ownerScope = authRequestScope();
+    try {
+      const answer = await getConfirmedCompanyLocation(
+        location,
+        undefined,
+        undefined,
+        AbortSignal.timeout(30_000),
+      );
+      if (epoch !== generation.current || ownerScope !== authRequestScope()) return;
+      const row = answer.location,
+        edit = savedEdits.current.get(location);
+      if (!edit || row.location !== location || edit.replaced.includes(row.contentHash)) return;
+      edit.contentHash = row.contentHash;
+      // A stand-in label must not replace the one just saved.
+      if (!row.detailsUnavailable) Object.assign(edit, { label: row.label, address: row.address });
+      showSavedEdits();
+    } catch {
+      // The save is confirmed; editing stays held until a later read carries the new hash.
+    }
+  };
   const retainPending = (value: PendingLocation) => {
     setPendingLocation(value);
     rememberPendingLocation(value);
@@ -186,6 +224,7 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
     if (previousScope.current !== undefined && previousScope.current !== scope)
       rememberPendingLocation();
     previousScope.current = scope;
+    savedEdits.current.clear();
     setData(undefined);
     setPendingLocation(readPendingLocation());
     setDelayed(false);
@@ -230,7 +269,7 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
     )
       void resume(pending);
   };
-  const run = async (action: () => Promise<void>) => {
+  const run = async (action: () => Promise<void>, reloadInBackground = false) => {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -239,7 +278,9 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
     const epoch = generation.current;
     try {
       await action();
-      if (epoch === generation.current) await load();
+      if (epoch !== generation.current) return;
+      if (reloadInBackground) void load();
+      else await load();
     } catch (cause) {
       if (epoch === generation.current)
         setError(reportError(cause, 'The change could not be completed.'));
@@ -534,6 +575,10 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
             {data.locations.map((location) => {
               const capabilities = locationCapabilities(role, location.warehouse);
               const incomplete = locationIncomplete(role, location);
+              // Editing again needs the new content hash, which only a newer profile answer carries.
+              const awaitingRecord = savedEdits.current
+                .get(location.location)
+                ?.replaced.includes(location.contentHash);
               return (
                 <Card key={location.location} className="workspace-location-card">
                   <div className="workspace-location-heading">
@@ -578,7 +623,7 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
                     <Btn
                       variant="outline"
                       size="sm"
-                      disabled={busy}
+                      disabled={busy || awaitingRecord}
                       icon={<Pencil size={14} />}
                       onClick={() => {
                         setEditing(location.location);
@@ -590,6 +635,21 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
                     >
                       Edit location
                     </Btn>
+                    {awaitingRecord && (
+                      <>
+                        <span role="status">Saved. Editing opens once the record updates.</span>
+                        <Btn
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            void confirmEdit(location.location);
+                            void load();
+                          }}
+                        >
+                          Refresh
+                        </Btn>
+                      </>
+                    )}
                     {role === 'distributor' && !location.warehouse && (
                       <Btn
                         size="sm"
@@ -718,8 +778,10 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
                 disabled={editPending || busy || !editName.trim() || !editAddress.trim()}
                 onClick={() =>
                   void run(async () => {
+                    const ownerScope = authRequestScope();
+                    let result;
                     try {
-                      await updateLocationLabel(
+                      result = await updateLocationLabel(
                         editing,
                         editHash,
                         editName.trim(),
@@ -730,9 +792,23 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
                         setEditPending(true);
                       throw cause;
                     }
+                    if (ownerScope !== authRequestScope()) return;
+                    const { label, address } = result;
+                    const before = data?.locations.find((row) => row.location === editing);
+                    // An unchanged save keeps its content hash, so there is nothing to wait for.
+                    if (before && (before.label !== label || before.address !== address)) {
+                      savedEdits.current.set(editing, {
+                        label,
+                        address,
+                        replaced: [...(savedEdits.current.get(editing)?.replaced ?? []), editHash],
+                      });
+                      showSavedEdits();
+                      // Started before the list reload; neither holds the button.
+                      void confirmEdit(editing);
+                    }
                     setEditing(undefined);
                     setNotice('Location details updated.');
-                  })
+                  }, true)
                 }
               >
                 Save location with MetaMask
@@ -743,6 +819,28 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
       )}
     </div>
   );
+}
+
+interface SavedEdit {
+  label: string;
+  address?: string;
+  /** The new content hash, once the single read has seen it. */
+  contentHash?: string;
+  replaced: string[];
+}
+function keepSaved<T extends { location: string; contentHash: string }>(
+  row: T,
+  edits: Map<string, SavedEdit>,
+): T {
+  const edit = edits.get(row.location);
+  return edit?.replaced.includes(row.contentHash)
+    ? {
+        ...row,
+        label: edit.label,
+        address: edit.address,
+        contentHash: edit.contentHash ?? row.contentHash,
+      }
+    : row;
 }
 
 function locationCapabilities(role: WorkspaceRole, warehouse: boolean) {

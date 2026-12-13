@@ -70,6 +70,14 @@ export function getApplications<T>() {
   return blockchainRequest<{ applications: T[] }>('/applications');
 }
 
+/** One application row read from the chain now, never from a saved answer. */
+export function getApplication<T>(applicationId: string) {
+  return blockchainRequest<{ application: T }>(
+    `/applications/${encodeURIComponent(applicationId)}`,
+    { cache: 'no-store' },
+  );
+}
+
 export interface ChainCredential {
   applicationId: string;
   companyName: string;
