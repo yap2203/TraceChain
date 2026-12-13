@@ -934,7 +934,10 @@ function CatalogueDetail({
           <dl>
             <Fact
               label="Credential lifecycle"
-              value={Number(item.credentialStatus) === 1 ? 'Active' : 'Not currently valid'}
+              value={
+                item.credentialLabel ??
+                (Number(item.credentialStatus) === 1 ? 'Active' : 'Not currently valid')
+              }
             />
           </dl>
           {filteredCredentialPanel && (

@@ -232,15 +232,16 @@ export function DistributorIngredientDeliveryReview({
           <h3 id="delivery-action-title">
             <PackageCheck size={20} aria-hidden="true" /> Next action
           </h3>
-          <div className="workspace-custody-detail__next-copy workspace-custody-detail__next-copy--card">
-            <span aria-hidden="true">
-              {released ? <PackageCheck size={20} /> : <Clock3 size={20} />}
-            </span>
-            <p>
-              {!released &&
-                `${supplierName} must release this approved order before you can record dispatch.`}
-            </p>
-          </div>
+          {!released && (
+            <div className="workspace-custody-detail__next-copy workspace-custody-detail__next-copy--card">
+              <span aria-hidden="true">
+                <Clock3 size={20} />
+              </span>
+              <p>
+                {`${supplierName} must release this approved order before you can record dispatch.`}
+              </p>
+            </div>
+          )}
           {canAttachOwn && released && (
             <OptionalCompanyVcSelector
               attach={vc.attach}

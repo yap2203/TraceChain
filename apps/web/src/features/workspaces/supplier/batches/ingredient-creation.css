@@ -10,13 +10,8 @@
     display: grid;
     gap: 4px;
   }
-  .ingredient-create-header h2,
-  .ingredient-create-header p {
+  .ingredient-create-header h2 {
     margin: 0;
-  }
-  .ingredient-create-header p {
-    color: var(--c-text2);
-    font-size: var(--text-body);
   }
   .ingredient-create h3 {
     @apply text-base font-semibold text-ws-navy;

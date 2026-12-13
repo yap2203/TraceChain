@@ -412,7 +412,6 @@ export function AppDetail({
               value={savedExpiry?.slice(0, 10) ?? expirationDate}
               onChange={setExpirationDate}
               readOnly={Boolean(savedExpiry)}
-
               type="date"
               required
             />

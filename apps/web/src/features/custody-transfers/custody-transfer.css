@@ -88,10 +88,6 @@
     color: var(--c-navy, #a8c8e8);
     @apply text-[length:20px];
   }
-  .transfer-scanner-header p {
-    color: var(--c-text2, #5a7a96);
-    @apply text-[length:12px];
-  }
   .transfer-scanner-close {
     @apply w-[38px] h-[38px];
     flex: 0 0 auto;

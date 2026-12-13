@@ -271,14 +271,12 @@ export function ShipmentWorkflowDetail({
               </dd>
             </div>
           </dl>
-          <Alert
-            type="info"
-            message={
-              workflowVariant === 'ingredient-delivery'
-                ? 'Waiting for the Manufacturer to confirm receipt.'
-                : 'Verify the shipment QR and physical goods before confirming receipt.'
-            }
-          />
+          {workflowVariant !== 'ingredient-delivery' && (
+            <Alert
+              type="info"
+              message="Verify the shipment QR and physical goods before confirming receipt."
+            />
+          )}
         </section>
 
         <section className="workspace-arrival-panel" aria-labelledby="arrival-receipt-title">

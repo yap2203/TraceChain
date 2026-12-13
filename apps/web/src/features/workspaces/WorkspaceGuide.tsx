@@ -3,34 +3,30 @@ import { Link, useLocation } from 'react-router-dom';
 import type { WorkspaceRole } from './workspace-navigation';
 import { workspacePath } from './workspace-paths';
 
-const startingPoints: Record<WorkspaceRole, readonly (readonly [string, string, string])[]> = {
+const startingPoints: Record<WorkspaceRole, readonly (readonly [string, string])[]> = {
   admin: [
-    ['applications', 'Review applications', 'Approve or reject company registrations.'],
-    [
-      'credentials',
-      'Manage companies',
-      'Review company access, credentials and individual permissions.',
-    ],
-    ['roles', 'Role permissions', 'Set default permissions for each role.'],
+    ['applications', 'Review applications'],
+    ['credentials', 'Manage companies'],
+    ['roles', 'Role permissions'],
   ],
   supplier: [
-    ['batches', 'Manage ingredients', 'Register batches and check your remaining stock.'],
-    ['orders', 'Review orders', 'Approve requests and arrange delivery.'],
-    ['shipments', 'Track shipments', 'Follow custody intake and order-assigned delivery.'],
+    ['batches', 'Manage ingredients'],
+    ['orders', 'Review orders'],
+    ['shipments', 'Track shipments'],
   ],
   manufacturer: [
-    ['products', 'Manage products', 'Create products from received ingredients.'],
-    ['orders', 'Manage ingredient orders', 'Track ingredient requests sent to Suppliers.'],
-    ['shipments', 'Receive ingredients', 'Scan the shipment QR when goods arrive.'],
+    ['products', 'Manage products'],
+    ['orders', 'Manage ingredient orders'],
+    ['shipments', 'Receive ingredients'],
   ],
   distributor: [
-    ['intake', 'Review custody offers', 'Accept stock and arrange the pickup time.'],
-    ['inventory', 'Check custody stock', 'See stock held by your company.'],
-    ['shipments', 'Manage deliveries', 'Deliver assigned ingredients to Manufacturers.'],
+    ['intake', 'Review custody offers'],
+    ['inventory', 'Check custody stock'],
+    ['shipments', 'Manage deliveries'],
   ],
   retailer: [
-    ['browse', 'Find products', 'View product details and request quantities.'],
-    ['shipments', 'Receive products', 'Track delivery and scan goods on arrival.'],
+    ['browse', 'Find products'],
+    ['shipments', 'Receive products'],
   ],
 };
 

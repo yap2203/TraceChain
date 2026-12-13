@@ -58,7 +58,6 @@ const steps = [
   'Supporting documents',
   'Review & submit',
 ] as const;
-
 const acceptedFiles = '.pdf,.jpg,.jpeg,.png';
 const documentLabels: Record<string, string> = {
   registrationProof: 'Company registration proof',
@@ -874,7 +873,6 @@ export function RegisterCompanyPage() {
                                     : 'Connect MetaMask'}
                               </Button>
                             </div>
-
                             {walletFeedback && (
                               <small role="status" aria-live="polite">
                                 {walletFeedback}

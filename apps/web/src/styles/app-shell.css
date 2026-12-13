@@ -629,11 +629,6 @@
   .registration-heading h1 {
     @apply m-[1rem_0_0] text-[length:clamp(2.35rem,_6vw,_4rem)] tracking-[-0.055em];
   }
-  .registration-heading p {
-    @apply m-[0.8rem_0_0];
-    color: var(--color-text-muted);
-    @apply text-[length:0.86rem];
-  }
   .registration-progress {
     @apply grid grid-cols-[repeat(5,_1fr)] m-[2.6rem_0_1.25rem];
   }

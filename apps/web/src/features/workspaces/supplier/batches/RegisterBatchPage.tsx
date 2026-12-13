@@ -996,7 +996,7 @@ export function RegisterBatch({
                             </Btn>
                           )}
                           <small id="ingredient-image-rules" className="ingredient-help">
-                            PNG, JPEG or WebP · Up to 2 MB · Supplier-provided listing photo.
+                            PNG, JPEG or WebP · Up to 2 MB
                           </small>
                           <span
                             id="ingredient-image-error"

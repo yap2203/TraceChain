@@ -414,7 +414,6 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
     <div className="workspace-flow-page">
       <SectionTitle
         title="Profile & locations"
-
         action={
           data ? (
             <Btn
@@ -697,7 +696,6 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
               required
               maxLength={1000}
             />
-
             <div className="action-row">
               {editPending && (
                 <Btn

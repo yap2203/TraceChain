@@ -1200,7 +1200,6 @@
   .catalogue-dialog-section p,
   .catalogue-dialog-price span,
   .catalogue-dialog-price strong,
-  .catalogue-dialog-price small,
   .catalogue-section-note {
     @apply m-0;
   }
@@ -1222,7 +1221,6 @@
     @apply text-[15px];
     color: var(--c-text);
   }
-  .catalogue-dialog-price small,
   .catalogue-section-note,
   .catalogue-dialog-section__heading p {
     @apply text-[12px] leading-[1.5];
@@ -2474,15 +2472,13 @@
   .workspace-profile-section-heading {
     @apply flex items-end justify-between gap-[16px] mt-[4px] mb-0;
   }
-  .workspace-profile-section-heading h3,
-  .workspace-profile-section-heading p {
+  .workspace-profile-section-heading h3 {
     @apply m-0;
   }
   .workspace-profile-section-heading h3 {
     @apply text-[17px];
     color: var(--c-navy);
   }
-  .workspace-profile-section-heading p,
   .workspace-profile-section-heading > span {
     @apply text-[12px];
     color: var(--c-text2);
@@ -4699,10 +4695,6 @@
   .workspace-arrival-detail__header h2 {
     @apply m-0 text-[24px] leading-tight;
     color: var(--c-navy);
-  }
-  .workspace-arrival-detail__header p {
-    @apply m-0 mt-[3px] text-[13px];
-    color: var(--c-text2);
   }
   .workspace-arrival-summary__heading {
     @apply flex items-center justify-between gap-[12px] mb-[14px] min-w-0;

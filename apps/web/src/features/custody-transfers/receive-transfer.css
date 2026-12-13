@@ -34,7 +34,6 @@
   line-height: 1.08;
   color: var(--c-text, #f6fbff);
 }
-.receive-transfer-intro p,
 .receive-transfer-login p,
 .receive-transfer-state p {
   color: var(--c-text2, #7792aa);

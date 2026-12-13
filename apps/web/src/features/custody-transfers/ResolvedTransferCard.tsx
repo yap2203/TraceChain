@@ -87,7 +87,9 @@ export function ResolvedTransferCard({ transfer }: { transfer: ResolvedCustodyTr
           credentials={transfer.companyCredentials}
         />
       )}
-      <p className="resolved-transfer-readonly">{statusDescription(transfer.status)}</p>
+      {statusDescription(transfer.status) && (
+        <p className="resolved-transfer-readonly">{statusDescription(transfer.status)}</p>
+      )}
     </section>
   );
 }
@@ -120,5 +122,5 @@ function statusDescription(status: number) {
   if (status === 4) return 'This transfer was cancelled and is no longer open for receipt.';
   if (status === 5)
     return 'Administrator review is required before the recipient can complete confirmation.';
-  return 'Waiting for the recipient to confirm receipt.';
+  return '';
 }
