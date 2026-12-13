@@ -133,7 +133,6 @@ it('shows profile documents as a collapsed disclosure with the loaded count', as
   const summary = await screen.findByText('Registration documents (1)');
   const disclosure = summary.closest('details') as HTMLDetailsElement;
   expect(disclosure.open).toBe(false);
-  expect(screen.getByText(/Private files available only/)).toBeTruthy();
   fireEvent.click(summary.closest('summary')!);
   expect(disclosure.open).toBe(true);
   expect(await screen.findByText(/registration.pdf/)).toBeTruthy();

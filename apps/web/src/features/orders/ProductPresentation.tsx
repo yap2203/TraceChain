@@ -42,7 +42,7 @@ const CHECKS: Record<string, string> = {
   disclosureMatchesRequest: 'The shared fields match what was requested',
 };
 const ALWAYS_SHARED =
-  'Order ID, product batch ID, Manufacturer wallet and holder wallet are always shared. Public blockchain data can be linked from them, so withholding a field does not hide what is already public on-chain.';
+  'Order ID, product batch ID, Manufacturer wallet and holder wallet are always shared.';
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const when = (seconds: number) => new Date(seconds * 1000).toLocaleString();
@@ -121,7 +121,8 @@ export function ProductPresentationDetail({
   }, [load, revision]);
   const changed = async () => {
     await load();
-    await onChanged();
+    // This request is re-read above; the page's list catches up behind it.
+    void Promise.resolve(onChanged()).catch(() => undefined);
   };
   if (failure) return <LoadFailed message={failure} onRetry={() => void load()} />;
   if (!request) return <LoadingIndicator page layout="detail" label="Loading request…" />;
@@ -387,12 +388,6 @@ function HolderShare({ request, actor, company, onChanged }: SideProps) {
             keys={selected}
             batch={credential.model === 'batch-v1'}
           />
-          {credential.model === 'batch-v1' && (
-            <p>
-              You are authorizing access through your order, not taking custody of the issuer&apos;s
-              credential. Batch quantity is not your purchased quantity.
-            </p>
-          )}
           <p>{ALWAYS_SHARED}</p>
           <p>
             The requester's access ends at {when(request.expiresAt)}. MetaMask asks twice: once to

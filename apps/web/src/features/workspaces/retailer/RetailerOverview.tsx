@@ -58,7 +58,6 @@ export function RetailerOverview({ onNav }: { onNav: (tab: string) => void }) {
         operational.refreshing || myOrders.refreshing || identity.refreshing || catalogue.refreshing
       }
       title="Retailer overview"
-      description="Products arriving, your open orders and evidence shared with you."
       errors={[myOrders.error, identity.error, operational.error]}
       onRefresh={() => {
         myOrders.reload();

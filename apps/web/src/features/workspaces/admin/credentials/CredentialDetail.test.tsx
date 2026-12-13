@@ -6,6 +6,7 @@ import { readableError } from '../../../../components/ui/feedback';
 
 const mocks = vi.hoisted(() => ({
   getCompanyCredentials: vi.fn(),
+  getCompanyCredential: vi.fn(),
   getAuthSession: vi.fn(),
   getAddress: vi.fn(),
   getPersonalPermissions: vi.fn(),
@@ -113,6 +114,7 @@ beforeEach(() => {
   });
   mocks.getPersonalPermissions.mockResolvedValue({ permissions: [permission] });
   mocks.getCompanyCredentials.mockResolvedValue({ credentials: [company] });
+  mocks.getCompanyCredential.mockResolvedValue({ credential: company });
   mocks.prepareCredentialLifecycle.mockResolvedValue({ chainId: 31337 });
   mocks.prepareStakeholderLifecycle.mockResolvedValue({ chainId: 31337 });
   mocks.preparePersonalPermission.mockResolvedValue({ chainId: 31337 });
@@ -216,10 +218,14 @@ describe('Admin company identity', () => {
 
 describe('confirmed lifecycle transactions', () => {
   it('updates the actual company badge through the normal Manage companies entry point', async () => {
-    mocks.getCompanyCredentials
-      .mockResolvedValueOnce({ credentials: [company] })
-      .mockResolvedValueOnce({ credentials: [company] })
-      .mockResolvedValue({ credentials: [{ ...company, stakeholderStatus: 'suspended' }] });
+    // The list keeps answering with the state before the change.
+    mocks.getCompanyCredential.mockResolvedValueOnce({ credential: company }).mockResolvedValue({
+      credential: {
+        ...company,
+        stakeholderStatus: 'suspended',
+        stakeholderUpdatedAt: company.stakeholderUpdatedAt + 1,
+      },
+    });
     page();
     fireEvent.click(await screen.findByText('Manage'));
     fireEvent.click(screen.getByRole('button', { name: 'Suspend company access' }));
@@ -230,6 +236,12 @@ describe('confirmed lifecycle transactions', () => {
     expect(screen.getByText('Credential: Active')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Reactivate company access' })).toBeTruthy();
     expect(screen.getByText('Transaction confirmed on-chain.')).toBeTruthy();
+    expect(mocks.getCompanyCredentials).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('Back to companies'));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh companies' }));
+    await waitFor(() => expect(mocks.getCompanyCredentials).toHaveBeenCalledTimes(2));
+    fireEvent.click(await screen.findByText('Manage'));
+    expect(screen.getByText('Access: Suspended')).toBeTruthy();
   });
   it('stops a second account switch after preparation but before submission', async () => {
     window.ethereum!.request = vi.fn().mockResolvedValue([company.subject]);
@@ -253,9 +265,6 @@ describe('confirmed lifecycle transactions', () => {
       within(card as HTMLElement).getByRole('region', { name: 'Issued credential' }),
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Suspend credential' })).toBeTruthy();
-    expect(
-      screen.getByText('Manage this specific credential separately from company access.'),
-    ).toBeTruthy();
     expect(mocks.prepareCredentialLifecycle).not.toHaveBeenCalled();
     expect(mocks.sendPreparedTransaction).not.toHaveBeenCalled();
     await screen.findByText('Denied');
@@ -268,8 +277,8 @@ describe('confirmed lifecycle transactions', () => {
         mocks.getAuthSession.mockResolvedValue({ authenticated: false });
       if (condition === 'wallet changed') mocks.getAddress.mockResolvedValue(company.subject);
       if (condition === 'stale record')
-        mocks.getCompanyCredentials.mockResolvedValue({
-          credentials: [{ ...company, stakeholderStatus: 'suspended' }],
+        mocks.getCompanyCredential.mockResolvedValue({
+          credential: { ...company, stakeholderStatus: 'suspended' },
         });
       fireEvent.click(screen.getByRole('button', { name: 'Suspend company access' }));
       fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Review' } });
@@ -297,7 +306,7 @@ describe('confirmed lifecycle transactions', () => {
     reading.resolve({ ...company, stakeholderStatus: 'suspended' });
     await screen.findByText('Transaction confirmed on-chain.');
   });
-  it('does not claim success when the reread is stale and allows a safe reread retry', async () => {
+  it('rereads until the status changes, without claiming success early or resending', async () => {
     const changed = vi
       .fn()
       .mockResolvedValueOnce(company)
@@ -306,15 +315,15 @@ describe('confirmed lifecycle transactions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Suspend company access' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Review' } });
     fireEvent.click(screen.getByText('Confirm suspend'));
-    await screen.findByText(/record could not be refreshed/);
+    await screen.findByText('Transaction mined. Reading the resulting chain state...');
     expect(screen.queryByText('Transaction confirmed on-chain.')).toBeNull();
-    fireEvent.click(screen.getByText('Refresh record'));
-    await screen.findByText('Transaction confirmed on-chain.');
+    await screen.findByText('Transaction confirmed on-chain.', {}, { timeout: 3000 });
+    expect(changed).toHaveBeenCalledTimes(2);
     expect(mocks.sendPreparedTransaction).toHaveBeenCalledTimes(1);
   });
   it('reactivates company access with a still-active credential', async () => {
-    mocks.getCompanyCredentials.mockResolvedValue({
-      credentials: [{ ...company, stakeholderStatus: 'suspended' }],
+    mocks.getCompanyCredential.mockResolvedValue({
+      credential: { ...company, stakeholderStatus: 'suspended' },
     });
     detail({ stakeholderStatus: 'suspended' }, vi.fn().mockResolvedValue(company));
     fireEvent.click(screen.getByText('Reactivate company access'));
@@ -394,7 +403,7 @@ describe('confirmed lifecycle transactions', () => {
     },
   );
   it('does not resubmit a mined transaction when refreshing fails', async () => {
-    detail({}, vi.fn().mockRejectedValue(new Error('offline')));
+    detail({}, vi.fn().mockRejectedValue(Object.assign(new Error('offline'), { status: 403 })));
     fireEvent.click(screen.getByText('Suspend credential'));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Review' } });
     fireEvent.click(screen.getByText('Confirm suspend'));
@@ -528,7 +537,7 @@ describe('persisted permissions and company navigation', () => {
     await screen.findByRole('heading', { name: company.companyName });
     expect(screen.getByLabelText('Current URL').textContent).toContain(company.credentialId);
     fireEvent.click(screen.getByText('Refresh record'));
-    await waitFor(() => expect(mocks.getCompanyCredentials).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.getCompanyCredential).toHaveBeenCalledTimes(1));
     expect(screen.getByRole('heading', { name: company.companyName })).toBeTruthy();
     fireEvent.click(screen.getByText('Back to companies'));
     await screen.findByText('Manage');

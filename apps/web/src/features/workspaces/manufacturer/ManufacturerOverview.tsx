@@ -57,7 +57,6 @@ export function ManufacturerOverview({ onNav }: { onNav: (tab: string) => void }
         catalogue.refreshing
       }
       title="Manufacturer overview"
-      description="Product orders to approve, supplier evidence to review and your product batches."
       errors={[
         productOrders.error,
         myOrders.error,

@@ -1,14 +1,17 @@
 import { reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { CircleCheck, CircleX, FileDown, RefreshCw, Scale } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   getCustodyDiscrepancies,
+  getCustodyTransfer,
   prepareDiscrepancyResolution,
 } from '../../../custody-transfers/custody-transfer.api';
 import type { AdminCustodyDiscrepancy } from '../../../custody-transfers/custody-transfer.types';
 import { submitProductionTransaction } from '../../../production-flow/production-flow.transaction';
+import { authRequestScope } from '../../../auth/auth-request-scope';
+import { reconcileRecord } from '../../../blockchain/reconcile-record';
 import {
   Alert,
   Badge,
@@ -30,20 +33,31 @@ export default function DiscrepancyManagementPage() {
   const [error, setError] = useState('');
   const [reasons, setReasons] = useState<Record<string, string>>({});
 
+  /** Decisions mined on-chain; their form stays hidden so they cannot be sent twice. */
+  const [decided, setDecided] = useState<string[]>([]);
+  // Bumped by every load and record update, so an older list answer is dropped.
+  const version = useRef(0);
+  const readback = useRef(new AbortController());
+
   const load = useCallback(async () => {
+    const request = ++version.current;
     setLoading(true);
     setError('');
     try {
-      setItems(await getCustodyDiscrepancies());
+      const next = await getCustodyDiscrepancies();
+      if (request === version.current) setItems(next);
     } catch (cause) {
-      setError(reportError(cause, 'Discrepancies could not be loaded.'));
+      if (request === version.current)
+        setError(reportError(cause, 'Discrepancies could not be loaded.'));
     } finally {
-      setLoading(false);
+      if (request === version.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    readback.current = new AbortController();
     void load();
+    return () => readback.current.abort();
   }, [load]);
 
   const resolve = async (item: AdminCustodyDiscrepancy, acceptActual: boolean) => {
@@ -55,18 +69,55 @@ export default function DiscrepancyManagementPage() {
     if (!reason || busyId) return;
     setBusyId(item.transferId);
     setError('');
+    const owner = authRequestScope();
+    const { signal } = readback.current;
+    const stale = () => signal.aborted || owner !== authRequestScope();
+    const release = () => setBusyId((current) => (current === item.transferId ? '' : current));
+    let mined = false;
     try {
       const prepared = await prepareDiscrepancyResolution({
         acceptActual,
         reason,
         transferId: item.transferId,
       });
+      if (stale()) return;
       await submitProductionTransaction(prepared.transaction, prepared.actorWallet);
-      await load();
+      if (stale()) return;
+      mined = true;
+      setDecided((current) => [...current, item.transferId]);
+      release();
+      // Only this transfer is read; the list is not reloaded.
+      const transfer = await reconcileRecord(
+        `discrepancy:${item.transferId}`,
+        async () => {
+          const found = await getCustodyTransfer(item.transferId);
+          if (found.status === item.status)
+            throw Object.assign(new Error('Transfer still updating'), {
+              status: 409,
+              code: 'DISCREPANCY_READ_PENDING',
+            });
+          return found;
+        },
+        signal,
+        { pendingCode: 'DISCREPANCY_READ_PENDING', message: 'The record is still updating.' },
+      );
+      if (stale()) return;
+      version.current += 1;
+      setItems((current) =>
+        current.map((entry) =>
+          entry.transferId === item.transferId ? { ...entry, ...transfer, resolved: true } : entry,
+        ),
+      );
+      setLoading(false);
     } catch (cause) {
-      setError(reportError(cause, 'The discrepancy decision failed.'));
+      if (stale()) return;
+      setError(
+        mined
+          ? 'The decision is confirmed, but the record has not updated yet. Choose Refresh; do not submit it again.'
+          : reportError(cause, 'The discrepancy decision failed.'),
+      );
     } finally {
-      setBusyId('');
+      release();
     }
   };
 
@@ -74,7 +125,6 @@ export default function DiscrepancyManagementPage() {
     <div style={{ display: 'grid', gap: 18 }}>
       <SectionTitle
         title="Receipt discrepancies"
-        sub="Review recipient-reported shortages and excess quantities before deciding the on-chain outcome."
         action={
           <Btn icon={<RefreshCw size={14} />} onClick={() => void load()} variant="outline">
             Refresh
@@ -205,7 +255,13 @@ export default function DiscrepancyManagementPage() {
                 </div>
               )}
 
-              {!item.resolved && (
+              {!item.resolved && decided.includes(item.transferId) && (
+                <p role="status" style={{ marginTop: 16, color: T.text2 }}>
+                  Decision confirmed. Waiting for the record to update.
+                </p>
+              )}
+
+              {!item.resolved && !decided.includes(item.transferId) && (
                 <div style={{ display: 'grid', gap: 10, marginTop: 16 }}>
                   <Textarea
                     label="Decision reason"

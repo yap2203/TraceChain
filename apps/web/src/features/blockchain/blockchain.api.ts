@@ -40,7 +40,8 @@ async function blockchainRequest<T>(path: string, init?: RequestInit): Promise<T
     invalidateReadCache('blockchain');
     return (await response.json()) as T;
   }
-  return deduplicatedRead('blockchain', `${countScope}:${path}`, async () => {
+  const options = init?.cache === 'no-store' ? { ttlMs: 0 } : undefined;
+  const read = async () => {
     beginNavigationData(path, countScope);
     const response = await timedFetch(`${API_BASE_URL}/api/blockchain${path}`, {
       ...init,
@@ -61,7 +62,8 @@ async function blockchainRequest<T>(path: string, init?: RequestInit): Promise<T
     });
     observeNavigationData(path, result, countScope);
     return result as T;
-  });
+  };
+  return deduplicatedRead('blockchain', `${countScope}:${path}`, read, options) as Promise<T>;
 }
 
 export function getApplications<T>() {
@@ -89,6 +91,14 @@ export interface ChainCredential {
 
 export function getCompanyCredentials() {
   return blockchainRequest<{ credentials: ChainCredential[] }>('/credentials');
+}
+
+/** One list row read from the chain now, never from a saved answer. */
+export function getCompanyCredential(credentialId: string) {
+  return blockchainRequest<{ credential: ChainCredential }>(
+    `/credentials/${encodeURIComponent(credentialId)}`,
+    { cache: 'no-store' },
+  );
 }
 
 export interface MyChainCredential {

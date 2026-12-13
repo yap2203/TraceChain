@@ -142,11 +142,7 @@ export function OrganisationProfilePage() {
   };
   return (
     <section>
-      <ListPageHeader
-        title="Organisation profile"
-        subtitle="Manage your organisation name and logo."
-        icon={<Building2 />}
-      />
+      <ListPageHeader title="Organisation profile" icon={<Building2 />} />
       {loading && <LoadingIndicator label="Loading organisation profile…" />}
       {!loading && (!profile || refreshPending) ? (
         <LoadFailed
@@ -224,10 +220,6 @@ export function OrganisationProfilePage() {
                 {busy ? 'Saving…' : validating ? 'Checking image…' : 'Save with MetaMask'}
               </Btn>
             </div>
-            <p>
-              Presentation only. Signed credentials, authority identity and permissions stay
-              unchanged.
-            </p>
           </form>
         </Card>
       )}

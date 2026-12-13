@@ -495,7 +495,6 @@ export function RegisterBatch({
       </BackNavigation>
       <header className="ingredient-create-header">
         <h2>Register ingredient batch</h2>
-        <p>Register a new batch. You confirm it in MetaMask at the last step.</p>
       </header>
       {error && <Alert type="error" message={error} />}
       {mode === 'choose' ? (
@@ -529,10 +528,7 @@ export function RegisterBatch({
           {mode === 'document' && !extraction ? (
             <Card>
               <h3>Upload supply document</h3>
-              <p>
-                PDF, DOCX, PNG or JPEG; maximum 10 MB. Extraction does not store the file as
-                certification evidence.
-              </p>
+              <p>PDF, DOCX, PNG or JPEG; maximum 10 MB.</p>
               <label className="ingredient-document-dropzone">
                 <Upload />
                 <span role={extracting ? 'status' : undefined}>
@@ -563,16 +559,12 @@ export function RegisterBatch({
               {extraction && (
                 <Alert
                   type="info"
-                  message={`Pre-filled from ${extraction.document.filename}. Review and edit all values. Extraction is not certification or attachment storage.`}
+                  message={`Pre-filled from ${extraction.document.filename}. Review and edit all values.`}
                 />
               )}
               {extraction && (
                 <details>
                   <summary>Review extracted information</summary>
-                  <p>
-                    Extracted values are Supplier-provided, not independently certified. Edit them
-                    in the steps below.
-                  </p>
                   <dl>
                     {Object.entries(extraction.fields).map(([name, field]) => (
                       <div key={name}>
@@ -654,10 +646,6 @@ export function RegisterBatch({
                     <legend className="sr-only" tabIndex={-1}>
                       Origin and certifications
                     </legend>
-                    <p className="ingredient-help">
-                      Origin describes where the ingredient was sourced. Current storage and
-                      dispatch locations are managed through locations and shipments.
-                    </p>
                     <div className="workspace-form-grid">
                       <div data-error={Boolean(errors.country)} className="ingredient-country">
                         <label>
@@ -898,9 +886,6 @@ export function RegisterBatch({
                           <h3 id="listing-heading" tabIndex={-1}>
                             <Tag size={20} aria-hidden="true" /> Optional listing details
                           </h3>
-                          <p className="ingredient-help">
-                            Add a price or photo, or skip this section.
-                          </p>
                         </div>
                         <span className="ingredient-optional-badge">Optional</span>
                       </header>
@@ -1089,9 +1074,8 @@ export function RegisterBatch({
                       </li>
                       <li>
                         Register the credential, then the batch. Continue opens each transaction.
-                        Adding a photo is a separate transaction. Private documents stay encrypted.
+                        Adding a photo is a separate transaction.
                       </li>
-                      <li>Certifications stay marked as supplier-provided, not verified.</li>
                     </ul>
                   </section>
                 )}

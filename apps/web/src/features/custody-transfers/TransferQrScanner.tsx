@@ -279,7 +279,6 @@ export function TransferQrScanner({
         <div>
           <span>Read-only verification</span>
           <h2 id="transfer-scanner-title">Scan shipment QR</h2>
-          <p>The QR is sent to TraceChain before any shipment details are shown.</p>
         </div>
         {onClose && (
           <button
@@ -338,7 +337,6 @@ export function TransferQrScanner({
                           <strong>
                             {cameraState === 'starting' ? 'Starting camera…' : 'Camera is off'}
                           </strong>
-                          <span>Permission is requested only after you select Start camera.</span>
                         </div>
                       )}
                     </div>

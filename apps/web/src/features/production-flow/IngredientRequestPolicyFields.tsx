@@ -30,11 +30,6 @@ export function IngredientRequestPolicyFields({
             label: entry.label,
           }))}
       />
-      <p className="text-sm">
-        Always included: ingredient name, TraceChain batch ID, available Supplier batch reference,
-        Supplier identity/wallet, issuer, credential and holder binding. Ingredient expiry is
-        separate from credential expiry.
-      </p>
       <details open={policy.template === 'certification'}>
         <summary>Certification type and scope constraints (optional)</summary>
         <div className="workspace-form-grid">

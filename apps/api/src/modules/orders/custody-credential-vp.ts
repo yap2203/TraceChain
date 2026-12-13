@@ -50,6 +50,7 @@ import type { CredentialContentStore } from '../ssi/encrypted-credential.store.j
 import type { CompanyRoleIssuanceRepository } from '../ssi/issuance.repository.js';
 import type { TraceChainAgentProvider } from '../ssi/ssi.service.js';
 import type { OrdersGateway } from './orders.gateway.js';
+import { tipReadBlock } from '../blockchain/read-timing.js';
 
 export const CUSTODY_CREDENTIAL_VP_KIND = 'custody-credential-vp' as const;
 
@@ -963,7 +964,12 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
       now,
       Math.min(now, request.expiresAt - 1),
     );
-    if (epoch === displayEpoch && (result.valid || result.revoked === true)) {
+    // A tip read pins checks to a block the event index has not scanned, so it must not be reused.
+    if (
+      tipReadBlock() === undefined &&
+      epoch === displayEpoch &&
+      (result.valid || result.revoked === true)
+    ) {
       displayVerifications.set(key, { result, until: Date.now() + DISPLAY_VERIFICATION_TTL_MS });
       while (displayVerifications.size > 500)
         displayVerifications.delete(displayVerifications.keys().next().value!);
@@ -982,80 +988,119 @@ export class CustodyCredentialVpService implements CredentialPanelProvider<
         try {
           const reference = await references.get(requestId);
           if (!reference) return undefined;
-          const serialized = await this.retrieve(reference.requestCid, reference.requestHash);
-          const parsed = JSON.parse(serialized);
-          if (parsed?.kind !== CUSTODY_CREDENTIAL_VP_KIND) return undefined;
-          const request = this.parseRequest(parsed, requestId, reference, references.domain);
-
-          let status = mapRegistryStatus(reference, now);
-          let disclosedClaims: Record<string, unknown> | undefined;
-          let presentedIssuer: string | undefined;
-
-          if ((status === 'VERIFIED' || status === 'SUBMITTED') && reference.responseCid) {
-            try {
-              const verified = await this.verifyForDisplay(request, reference, now, fresh);
-              if (verified.revoked) {
-                status = 'REVOKED';
-              } else if (!verified.valid) {
-                status = 'VERIFICATION_FAILED';
-              } else {
-                disclosedClaims = verified.disclosedClaims;
-                presentedIssuer =
-                  'presentedIssuer' in verified ? verified.presentedIssuer : undefined;
-              }
-            } catch {
-              status = 'VERIFICATION_FAILED';
-            }
-          }
-
-          let issuer: IssuerView | undefined;
-          if (request.credentialKind === 'COMPANY_ROLE') {
-            const issDid =
-              typeof disclosedClaims?.iss === 'string' ? disclosedClaims.iss : authorityDid;
-            if (issDid) {
-              issuer = await this.describeIssuer(issDid, authorityDid);
-              if (typeof disclosedClaims?.issuerName === 'string') {
-                issuer = { ...issuer, name: disclosedClaims.issuerName };
-              }
-            }
-          } else if (presentedIssuer ?? disclosedClaims?.iss) {
-            issuer = await this.describeIssuer(
-              String(presentedIssuer ?? disclosedClaims?.iss),
-              authorityDid,
-              request.holderWallet,
-            );
-          }
-
-          const reason =
-            status === 'REJECTED' ? this.rejectionReasons.get(requestId.toLowerCase()) : undefined;
-
-          return {
-            requestId: request.requestId,
-            status,
-            resourceType: request.resourceType,
-            resourceId: request.resourceId,
-            credentialKind: request.credentialKind,
-            ...(request.batchId ? { batchId: request.batchId } : {}),
-            requester: request.requester,
-            requesterRole: request.requesterRole,
-            holderWallet: request.holderWallet,
-            holderRole: request.holderRole,
-            purpose: request.purpose,
-            requestedClaims: request.requestedClaims,
-            expiresAt: request.expiresAt,
-            ...(request.createdAt ? { createdAt: request.createdAt } : {}),
-            ...(issuer ? { issuer } : {}),
-            ...(reason ? { reason } : {}),
-            ...((status === 'VERIFIED' || status === 'SUBMITTED') && disclosedClaims
-              ? { disclosedClaims }
-              : {}),
-          };
+          return await this.summarize(requestId, reference, now, authorityDid, fresh);
         } catch {
           return undefined;
         }
       }),
     );
     return summaries.filter((item): item is CustodyVpRequestSummary => item !== undefined);
+  }
+
+  /** One request for its requester or holder, verified as the list verifies it. */
+  async getRequest(
+    sessionId: string | undefined,
+    requestId: string,
+    fresh = false,
+  ): Promise<CustodyVpRequestSummary> {
+    const session = await this.requireActorSession(sessionId);
+    const actor = getAddress(session.address);
+    const reference = await this.references().get(requestId);
+    // One answer for "missing" and "not yours", so an outsider learns nothing.
+    const summary =
+      reference && (same(actor, reference.presenter) || same(actor, reference.verifier))
+        ? await this.summarize(
+            requestId,
+            reference,
+            this.now(),
+            await this.trustedAuthorityDid().catch(() => undefined),
+            fresh,
+          )
+        : undefined;
+    if (!summary)
+      throw new CustodyCredentialVpError(
+        'VP_REQUEST_NOT_FOUND',
+        'This credential request is not available to your company. Refresh your requests.',
+        404,
+      );
+    return summary;
+  }
+
+  /** `undefined` when the reference belongs to another kind of presentation. Throws when unreadable. */
+  private async summarize(
+    requestId: string,
+    reference: CompanyProofReference,
+    now: number,
+    authorityDid: string | undefined,
+    fresh: boolean,
+  ): Promise<CustodyVpRequestSummary | undefined> {
+    const references = this.references();
+    const serialized = await this.retrieve(reference.requestCid, reference.requestHash);
+    const parsed = JSON.parse(serialized);
+    if (parsed?.kind !== CUSTODY_CREDENTIAL_VP_KIND) return undefined;
+    const request = this.parseRequest(parsed, requestId, reference, references.domain);
+
+    let status = mapRegistryStatus(reference, now);
+    let disclosedClaims: Record<string, unknown> | undefined;
+    let presentedIssuer: string | undefined;
+
+    if ((status === 'VERIFIED' || status === 'SUBMITTED') && reference.responseCid) {
+      try {
+        const verified = await this.verifyForDisplay(request, reference, now, fresh);
+        if (verified.revoked) {
+          status = 'REVOKED';
+        } else if (!verified.valid) {
+          status = 'VERIFICATION_FAILED';
+        } else {
+          disclosedClaims = verified.disclosedClaims;
+          presentedIssuer = 'presentedIssuer' in verified ? verified.presentedIssuer : undefined;
+        }
+      } catch {
+        status = 'VERIFICATION_FAILED';
+      }
+    }
+
+    let issuer: IssuerView | undefined;
+    if (request.credentialKind === 'COMPANY_ROLE') {
+      const issDid = typeof disclosedClaims?.iss === 'string' ? disclosedClaims.iss : authorityDid;
+      if (issDid) {
+        issuer = await this.describeIssuer(issDid, authorityDid);
+        if (typeof disclosedClaims?.issuerName === 'string') {
+          issuer = { ...issuer, name: disclosedClaims.issuerName };
+        }
+      }
+    } else if (presentedIssuer ?? disclosedClaims?.iss) {
+      issuer = await this.describeIssuer(
+        String(presentedIssuer ?? disclosedClaims?.iss),
+        authorityDid,
+        request.holderWallet,
+      );
+    }
+
+    const reason =
+      status === 'REJECTED' ? this.rejectionReasons.get(requestId.toLowerCase()) : undefined;
+
+    return {
+      requestId: request.requestId,
+      status,
+      resourceType: request.resourceType,
+      resourceId: request.resourceId,
+      credentialKind: request.credentialKind,
+      ...(request.batchId ? { batchId: request.batchId } : {}),
+      requester: request.requester,
+      requesterRole: request.requesterRole,
+      holderWallet: request.holderWallet,
+      holderRole: request.holderRole,
+      purpose: request.purpose,
+      requestedClaims: request.requestedClaims,
+      expiresAt: request.expiresAt,
+      ...(request.createdAt ? { createdAt: request.createdAt } : {}),
+      ...(issuer ? { issuer } : {}),
+      ...(reason ? { reason } : {}),
+      ...((status === 'VERIFIED' || status === 'SUBMITTED') && disclosedClaims
+        ? { disclosedClaims }
+        : {}),
+    };
   }
 
   async getMaterial(sessionId: string | undefined, requestId: string) {

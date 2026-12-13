@@ -95,9 +95,6 @@ export function ReceiptReconciliationForm({
       <div>
         <span>Recipient reconciliation</span>
         <h3 id="receipt-reconciliation-title">Record received quantities</h3>
-        <p>
-          Usable quantity is calculated automatically. MetaMask signs the final blockchain write.
-        </p>
       </div>
       <div className="receipt-quantity-grid">
         <Input

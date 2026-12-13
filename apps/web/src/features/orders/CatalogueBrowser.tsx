@@ -307,10 +307,6 @@ export function CatalogueBrowser({
         <div className="catalogue-heading">
           <div>
             <h3 id="catalogue-title">Registered ingredients & products</h3>
-            <p>
-              Browse verified company listings and send requests. Prices are indicative; requests
-              are not purchases and do not reserve stock.
-            </p>
           </div>
         </div>
       )}
@@ -762,7 +758,6 @@ function CatalogueDetail({
               <div className="catalogue-dialog-price">
                 <span>Indicative price</span>
                 <strong>{price(item)}</strong>
-                <small>Indicative only. Requests do not take payment.</small>
               </div>
             )}
           </div>
@@ -833,11 +828,12 @@ function CatalogueDetail({
                   onChange={setQuantity}
                   required
                 />
-                <p className="catalogue-section-note">
-                  {sources.length
-                    ? 'This uses the selected Distributor custody stock under the existing reservation rules. No payment or goods movement happens now.'
-                    : 'No Distributor warehouse holds stock of this item yet, so it cannot be requested.'}
-                </p>
+                {!sources.length && (
+                  <p className="catalogue-section-note">
+                    No Distributor warehouse holds stock of this item yet, so it cannot be
+                    requested.
+                  </p>
+                )}
               </div>
               {requiresLocation && (
                 <>
@@ -938,16 +934,9 @@ function CatalogueDetail({
           <dl>
             <Fact
               label="Credential lifecycle"
-              value={
-                item.evidenceAvailability ||
-                (Number(item.credentialStatus) === 1 ? 'Active credential' : 'Status unavailable')
-              }
+              value={Number(item.credentialStatus) === 1 ? 'Active' : 'Not currently valid'}
             />
           </dl>
-          <p className="catalogue-section-note">
-            Supplier-provided details are separate from credential verification. Verification does
-            not independently prove physical quality.
-          </p>
           {filteredCredentialPanel && (
             <CredentialPanelWithModal
               resourceType="CUSTODY_POSITION"
@@ -1069,17 +1058,12 @@ function CatalogueDetail({
             }
           >
             <div style={{ display: 'grid', gap: '0.85rem' }}>
-              <Alert
-                type="info"
-                message="Wallet confirmation is required to send this request. Attaching a credential does not automatically share private fields."
-              />
               <Input
                 label="Purpose"
                 value={evidenceReason}
                 onChange={setEvidenceReason}
                 maxLength={500}
                 required
-                hint="Explains to the credential holder why these claims are requested."
               />
               <Input
                 label="Request expiry"

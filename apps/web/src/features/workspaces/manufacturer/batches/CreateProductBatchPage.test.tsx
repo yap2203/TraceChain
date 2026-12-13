@@ -194,6 +194,13 @@ describe('multi-ingredient production', () => {
     expect(mocks.prepare).toHaveBeenCalledOnce();
     expect(mocks.imagePayload).toHaveBeenCalledWith(file);
   });
+  it('opens the new product without waiting for a stock list reload', async () => {
+    await setup();
+    mocks.ingredients.mockReturnValue(new Promise(() => undefined));
+    fireEvent.click(screen.getByRole('button', { name: /Review and create/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create product batch' }));
+    await waitFor(() => expect(mocks.view).toHaveBeenCalledWith('product'));
+  });
   it('keeps the created product after image-wallet rejection and opens it', async () => {
     await setup();
     fireEvent.click(screen.getByRole('button', { name: /Product presentation/ }));

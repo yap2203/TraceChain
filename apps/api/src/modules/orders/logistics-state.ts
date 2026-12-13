@@ -55,6 +55,10 @@ export async function readLogistics(
   view: 'workspace' | 'inventory' | 'shipments' | 'browse' = 'workspace',
   inventoryKind?: 'ingredient' | 'product',
   productSeller = false,
+  /** Reads one shipment only; the visibility rules below are unchanged. */
+  onlyShipmentId?: string,
+  /** Lower-case batch ids; other batches' custody positions are not read at all. */
+  onlyBatchIds?: ReadonlySet<string>,
 ) {
   const [warehouseEvents, positionEvents, shipmentEvents, productEvents, inventoryEvents] =
     await Promise.all([
@@ -88,7 +92,9 @@ export async function readLogistics(
     warehouses.map((w) => String(w.distributor ?? '').toLowerCase()).filter(Boolean),
   );
 
-  const uniquePositions = uniqueByKey(positionEvents, (e) => String(e.positionId ?? ''));
+  const uniquePositions = uniqueByKey(positionEvents, (e) => String(e.positionId ?? '')).filter(
+    (e) => !onlyBatchIds || onlyBatchIds.has(String(e.batchId).toLowerCase()),
+  );
   const rawPositions = await mapBounded(
     uniquePositions,
     LOGISTICS_READ_CONCURRENCY,
@@ -174,7 +180,9 @@ export async function readLogistics(
     }
   };
 
-  const uniqueShipments = uniqueByKey(shipmentEvents, (e) => String(e.shipmentId ?? ''));
+  const uniqueShipments = uniqueByKey(shipmentEvents, (e) => String(e.shipmentId ?? '')).filter(
+    (e) => !onlyShipmentId || same(String(e.shipmentId), onlyShipmentId),
+  );
   const rawShipments = await mapBounded(
     uniqueShipments,
     LOGISTICS_READ_CONCURRENCY,
@@ -221,6 +229,7 @@ export async function readLogistics(
   // Deduplicate transfers and pre-filter in browse view when event.recipient is present and not a warehouse.
   const uniqueTransfers = uniqueByKey(productEvents, (e) => String(e.transferId ?? '')).filter(
     (event) => {
+      if (onlyShipmentId && !same(String(event.transferId), onlyShipmentId)) return false;
       if (view !== 'browse') return true;
       if (typeof event.recipient !== 'string' || !event.recipient) return true;
       return warehouseDistributors.has(event.recipient.toLowerCase());

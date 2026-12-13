@@ -3,18 +3,19 @@ import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { PersonalPermissions } from '../access-control/PersonalPermissions';
 import { notify, reportError } from '../../../../components/ui/feedback';
 import { BrowserProvider, id } from 'ethers';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Copy, Download, Pause, Play, RefreshCw, ShieldOff } from 'lucide-react';
 import { CompanyAvatar } from '../../../orders/CatalogueMedia';
 import { targetChainId } from '../../../../config/chain';
 import { getAuthSession } from '../../../auth/auth.api';
 import {
   prepareCredentialLifecycle,
-  getCompanyCredentials,
+  getCompanyCredential,
   prepareStakeholderLifecycle,
   sendPreparedTransaction,
   type ChainCredential,
 } from '../../../blockchain/blockchain.api';
+import { reconcileRecord } from '../../../blockchain/reconcile-record';
 import { credentialStatusBadge } from '../../shared/credential-status';
 import { Alert, Badge, Btn, Card, Modal, Textarea } from '../../shared/ui';
 
@@ -41,6 +42,11 @@ export function CredDetail({
   const [error, setError] = useState('');
   const [refreshNeeded, setRefreshNeeded] = useState(false);
   const lock = useRef(false);
+  const readback = useRef(new AbortController());
+  useEffect(() => {
+    readback.current = new AbortController();
+    return () => readback.current.abort();
+  }, []);
   const expectedState = useRef<{
     target: typeof actionTarget;
     status: ChainCredential['status'];
@@ -84,8 +90,11 @@ export function CredDetail({
         (expected.target === 'credential' ? record.status : record.stakeholderStatus) !==
           expected.status
       )
-        throw new Error(
-          'The refreshed chain state does not yet show this change. Refresh the record; do not resend the transaction.',
+        throw Object.assign(
+          new Error(
+            'The refreshed chain state does not yet show this change. Refresh the record; do not resend the transaction.',
+          ),
+          { status: 409, code: 'CREDENTIAL_READ_PENDING' },
         );
       expectedState.current = null;
       setPhase('confirmed');
@@ -129,11 +138,8 @@ export function CredDetail({
         throw new Error(
           'The connected wallet changed. Reconnect the signed-in Admin wallet and review this action again.',
         );
-      const current = (await getCompanyCredentials()).credentials.find(
-        (record) => record.credentialId === cred.credentialId,
-      );
+      const current = (await getCompanyCredential(cred.credentialId)).credential;
       if (
-        !current ||
         ['status', 'stakeholderStatus', 'credentialHash', 'updatedAt', 'stakeholderUpdatedAt'].some(
           (field) =>
             current[field as keyof ChainCredential] !== cred[field as keyof ChainCredential],
@@ -173,7 +179,15 @@ export function CredDetail({
       setAction(null);
       setReason('');
       setConfirmed(false);
-      await readResult();
+      await reconcileRecord(
+        `credential:${cred.credentialId}:${transaction.hash}`,
+        readResult,
+        readback.current.signal,
+        {
+          pendingCode: 'CREDENTIAL_READ_PENDING',
+          message: 'The record is taking longer to update.',
+        },
+      );
     } catch (cause) {
       if (!mined) setPhase('failed');
       else setPhase('submitted');
@@ -303,8 +317,7 @@ export function CredDetail({
           </div>
         </dl>
         <p className="admin-company-note">
-          Cryptographic verification: not performed on this page. Company access and credential
-          lifecycle status are separate on-chain records.
+          Cryptographic verification: not performed on this page.
         </p>
         <details className="admin-company-technical">
           <summary>Technical details</summary>
@@ -326,10 +339,6 @@ export function CredDetail({
           <div className="admin-company-section-heading">
             <div>
               <h3>Company access</h3>
-              <p>
-                Current on-chain stakeholder record. Protected actions also require a valid current
-                credential and permission.
-              </p>
             </div>
             <Badge {...prefixedStatus('Access', cred.stakeholderStatus)} />
           </div>
@@ -337,8 +346,7 @@ export function CredDetail({
             cred.status !== 'active' &&
             cred.role !== 'SYSTEM_ADMIN' && (
               <p className="admin-company-note">
-                This company record is Active, but this credential is {cred.status}. An Active
-                company record alone does not authorize protected actions.
+                This company record is Active, but this credential is {cred.status}.
               </p>
             )}
           {cred.role?.toUpperCase().replaceAll(' ', '_') !== 'SYSTEM_ADMIN' &&
@@ -397,7 +405,6 @@ export function CredDetail({
           <div className="admin-company-section-heading">
             <div>
               <h3>Issued credential</h3>
-              <p>Manage this specific credential separately from company access.</p>
             </div>
             <Badge {...prefixedStatus('Credential', cred.status)} />
           </div>

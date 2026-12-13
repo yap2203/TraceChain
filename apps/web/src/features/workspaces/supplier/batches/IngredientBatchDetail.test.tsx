@@ -2,12 +2,12 @@
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ batches: vi.fn(), orders: vi.fn() }));
+const mocks = vi.hoisted(() => ({ batch: vi.fn(), orders: vi.fn() }));
 vi.mock('./ingredient-batch.api', () => ({
-  getIngredientBatches: mocks.batches,
+  getIngredientBatch: mocks.batch,
   getCertificationDocument: vi.fn(),
 }));
-vi.mock('../../../orders/orders.api', () => ({ getOrders: mocks.orders }));
+vi.mock('../../../orders/orders.api', () => ({ getSupplierInventoryBatch: mocks.orders }));
 import { IngredientBatchDetail } from './IngredientBatchDetail';
 
 const batchId = '0x' + 'ab'.repeat(32);
@@ -18,50 +18,48 @@ afterEach(() => {
 });
 
 it('shows signed facts with readable labels and the editable listing separately', async () => {
-  mocks.batches.mockResolvedValue({
-    batches: [
-      {
-        batchId,
-        batchReference: 'COCOA-001',
-        ingredientName: 'Cocoa powder',
-        category: 'cocoa',
-        quantity: '1234000',
-        availableQuantity: '1000000',
-        unit: 'g',
-        producedAt: 1_790_000_000,
-        expiresAt: 1_800_000_000,
-        status: 1,
-        supplier: wallet,
-        credentialId: '0x' + '01'.repeat(32),
-        metadataHash: '0x' + '02'.repeat(32),
-        encryptedCid: 'cid',
-        origin: 'Åland Islands',
-        originDetails: { countryCode: 'AX', countryName: 'Åland Islands' },
-        allergen: { kind: 'unknown' },
-        allergenInformation: 'Unknown',
-        certifications: [],
-        certificationEntries: [
-          {
-            id: 'c1',
-            name: 'Organic',
-            issuer: 'Cert Body',
-            reference: 'ORG-1',
-            noExpiry: true,
-            scope: 'This batch',
-            documents: [
-              {
-                id: 'd1',
-                fileName: 'certificate.png',
-                mimeType: 'image/png',
-                size: 2048,
-                sha256: '0x',
-                cid: 'x',
-              },
-            ],
-          },
-        ],
-      },
-    ],
+  mocks.batch.mockResolvedValue({
+    batch: {
+      batchId,
+      batchReference: 'COCOA-001',
+      ingredientName: 'Cocoa powder',
+      category: 'cocoa',
+      quantity: '1234000',
+      availableQuantity: '1000000',
+      unit: 'g',
+      producedAt: 1_790_000_000,
+      expiresAt: 1_800_000_000,
+      status: 1,
+      supplier: wallet,
+      credentialId: '0x' + '01'.repeat(32),
+      metadataHash: '0x' + '02'.repeat(32),
+      encryptedCid: 'cid',
+      origin: 'Åland Islands',
+      originDetails: { countryCode: 'AX', countryName: 'Åland Islands' },
+      allergen: { kind: 'unknown' },
+      allergenInformation: 'Unknown',
+      certifications: [],
+      certificationEntries: [
+        {
+          id: 'c1',
+          name: 'Organic',
+          issuer: 'Cert Body',
+          reference: 'ORG-1',
+          noExpiry: true,
+          scope: 'This batch',
+          documents: [
+            {
+              id: 'd1',
+              fileName: 'certificate.png',
+              mimeType: 'image/png',
+              size: 2048,
+              sha256: '0x',
+              cid: 'x',
+            },
+          ],
+        },
+      ],
+    },
   });
   mocks.orders.mockResolvedValue({
     actor: wallet,
@@ -90,23 +88,21 @@ it('shows signed facts with readable labels and the editable listing separately'
 it.each([false, true])(
   'hides empty listing fields but preserves retrieval errors (failure: %s)',
   async (failure) => {
-    mocks.batches.mockResolvedValue({
-      batches: [
-        {
-          batchId,
-          batchReference: 'COCOA-EMPTY',
-          ingredientName: 'Cocoa',
-          quantity: '100',
-          availableQuantity: '80',
-          unit: 'g',
-          status: 1,
-          supplier: wallet,
-          producedAt: 1790000000,
-          expiresAt: 2000000000,
-          certifications: [],
-          certificationEntries: [],
-        },
-      ],
+    mocks.batch.mockResolvedValue({
+      batch: {
+        batchId,
+        batchReference: 'COCOA-EMPTY',
+        ingredientName: 'Cocoa',
+        quantity: '100',
+        availableQuantity: '80',
+        unit: 'g',
+        status: 1,
+        supplier: wallet,
+        producedAt: 1790000000,
+        expiresAt: 2000000000,
+        certifications: [],
+        certificationEntries: [],
+      },
     });
     if (failure) mocks.orders.mockRejectedValue(new Error('RPC unavailable'));
     else mocks.orders.mockResolvedValue({ actor: wallet, catalogue: [] });
@@ -119,3 +115,12 @@ it.each([false, true])(
     else expect(screen.queryByText(/current listing summary is unavailable/)).toBeNull();
   },
 );
+
+it('reads only this batch and shows not found for one the server does not have', async () => {
+  mocks.batch.mockRejectedValue(Object.assign(new Error('no'), { code: 'BATCH_NOT_FOUND' }));
+  mocks.orders.mockRejectedValue(new Error('no'));
+  render(<IngredientBatchDetail batchId={batchId} onBack={vi.fn()} />);
+  expect(await screen.findByText('Batch not found')).toBeTruthy();
+  expect(mocks.batch).toHaveBeenCalledWith(batchId);
+  expect(mocks.orders).toHaveBeenCalledWith(batchId, expect.any(AbortSignal));
+});

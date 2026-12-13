@@ -1,7 +1,7 @@
 import { Contract, Interface, getAddress } from 'ethers';
 import type { PreparedTransaction } from '../blockchain/blockchain-gateway.service.js';
 import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rpc-provider.js';
-import { queryContractEvents } from '../blockchain/contract-events.js';
+import { queryTipContractEvents } from '../blockchain/contract-events.js';
 
 const abi = [
   'function stakeholders() view returns(address)',
@@ -140,8 +140,8 @@ export class EthersCompanyProofReferences implements CompanyProofReferences {
   async list(wallet: string) {
     await this.assertDeployment();
     const [sent, received] = await Promise.all([
-      queryContractEvents(this.contract, this.contract.filters.Requested(null, wallet)),
-      queryContractEvents(this.contract, this.contract.filters.Requested(null, null, wallet)),
+      queryTipContractEvents(this.contract, this.contract.filters.Requested(null, wallet)),
+      queryTipContractEvents(this.contract, this.contract.filters.Requested(null, null, wallet)),
     ]);
     return [
       ...new Set([...sent, ...received].map((event) => String((event as any).args.requestId))),

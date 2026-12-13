@@ -993,6 +993,13 @@ describe('CustodyCredentialVpService', () => {
     expect(listedVerified.requests[0]!.status).toBe('VERIFIED');
     expect(listedVerified.requests[0]!.disclosedClaims?.countryOfOrigin).toBe('Finland');
     expect(listedVerified.requests[0]!.disclosedClaims?.internalQualityRemarks).toBeUndefined();
+
+    // A single read reuses the list's verification unless a refresh is asked for.
+    const verify = vi.spyOn(f.service as any, 'verifyPresentationPayload');
+    await f.service.getRequest('distributor', created.requestId);
+    expect(verify).not.toHaveBeenCalled();
+    await f.service.getRequest('distributor', created.requestId, true);
+    expect(verify).toHaveBeenCalledTimes(1);
   });
 
   it('completes COMPANY_ROLE flow with wallet attestation binding and verifies revocation', async () => {
@@ -1227,6 +1234,8 @@ describe('CustodyCredentialVpService', () => {
         f.service.createRequest(s, input),
       getCustodyCredentialVpMaterial: (s: string | undefined, id: string) =>
         f.service.getMaterial(s, id),
+      getCustodyCredentialVp: (s: string | undefined, id: string, refresh: unknown) =>
+        f.service.getRequest(s, id, refresh !== false),
       respondCustodyCredentialVp: (s: string | undefined, id: string, p: string) =>
         f.service.respond(s, id, p),
       verifyCustodyCredentialVp: (s: string | undefined, id: string) => f.service.verify(s, id),
@@ -1265,6 +1274,16 @@ describe('CustodyCredentialVpService', () => {
     expect(listRes.body.requests).toHaveLength(1);
     expect(listRes.body.requests[0].kind).toBeUndefined();
     expect(CUSTODY_CREDENTIAL_VP_KIND).toBe('custody-credential-vp');
+
+    const one = (session: string, requestId: string) =>
+      request(app).get(`/api/orders/credential-vp/${requestId}`).set('x-session', session);
+    for (const session of ['distributor', 'supplier']) {
+      const single = await one(session, reqRes.body.requestId).expect(200);
+      expect(single.body).toEqual(listRes.body.requests[0]);
+    }
+    const outsider = await one('outsider', reqRes.body.requestId).expect(404);
+    const missing = await one('distributor', id('no-such-request')).expect(404);
+    expect(outsider.body).toEqual(missing.body);
 
     const rejectRes = await request(app)
       .post(`/api/orders/credential-vp/${reqRes.body.requestId}/reject`)

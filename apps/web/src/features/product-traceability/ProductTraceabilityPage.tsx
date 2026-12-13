@@ -1,6 +1,6 @@
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { reportError } from '../../components/ui/feedback';
-import { Camera, FileImage, RotateCcw, Search, ShieldCheck } from 'lucide-react';
+import { Camera, FileImage, RotateCcw, Search } from 'lucide-react';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -214,9 +214,6 @@ export function ProductTraceabilityPage({
                 Stop camera
               </Btn>
             </div>
-            <small className="product-trace-muted">
-              Scanning is read-only. It cannot confirm receipt or change custody.
-            </small>
           </section>
         )}
 
@@ -380,13 +377,6 @@ function TraceabilityRecord({ result }: { result: ProductTraceabilityResponse })
           </dl>
         </details>
       )}
-      <div
-        className="product-trace-card"
-        style={{ display: 'flex', gap: 10, alignItems: 'center' }}
-      >
-        <ShieldCheck color="#52edbd" />
-        <span>Data was resolved read-only from the configured TraceChain contracts.</span>
-      </div>
     </div>
   );
 }

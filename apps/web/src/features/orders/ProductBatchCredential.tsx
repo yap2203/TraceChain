@@ -228,9 +228,6 @@ export function ProductBatchCredential({ batchId }: { batchId: string }) {
         <li>Product creation — {detail ? 'Complete' : 'Checking'}</li>
         <li>Product credential — {detail?.status === 'REGISTERED' ? 'Complete' : 'Pending'}</li>
       </ol>
-      <p className="m-0 text-sm text-[var(--c-text2)]">
-        Registered once for this batch and reused across orders without dispatching stock.
-      </p>
       {!detail && !error && (
         <LoadingIndicator embedded layout="detail" label="Loading product credential" />
       )}

@@ -119,7 +119,8 @@ export function DeliveryIdentityPanel({
     try {
       await operation();
       await refresh();
-      await onChanged();
+      // This panel already shows the new status; the page's list catches up behind it.
+      void Promise.resolve(onChanged()).catch(() => undefined);
     } catch (cause) {
       setError(reportError(cause, 'Company proof could not be processed.'));
       if (key === 'verify' || key === 'accept')

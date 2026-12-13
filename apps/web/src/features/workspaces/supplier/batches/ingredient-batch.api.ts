@@ -122,6 +122,13 @@ export interface IngredientBatchPagination {
   total: number;
 }
 
+/** One batch, served as soon as it is confirmed. */
+export function getIngredientBatch(batchId: string) {
+  return ingredientBatchRequest<{ batch: RegisteredIngredientBatch }>(
+    `/${encodeURIComponent(batchId)}`,
+  );
+}
+
 let batchList:
   | {
       scope: string;

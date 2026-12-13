@@ -165,10 +165,7 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
       <header className="admin-company-section-heading">
         <div>
           <h2>Operational permissions</h2>
-          <p>
-            Deny blocks this company. Inherit follows the role default. Allow enables a
-            role-compatible operation. Company overrides take precedence over role defaults.
-          </p>
+          <p>Deny blocks this company. Inherit follows the role default. Allow enables it.</p>
         </div>
         {account && (
           <Btn
@@ -186,16 +183,13 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
       </header>
       {!eligible && (
         <p className="admin-company-note">
-          Individual overrides apply to active or suspended company wallets. Admin authority and
-          revoked records cannot be changed here.
+          Admin authority and revoked records cannot be changed here.
         </p>
       )}
       {eligible && (
         <p className="admin-company-note">
           Each override requires its own MetaMask transaction.{' '}
-          {authorizationBlocked
-            ? 'Current company or credential status blocks authorization; an Allow override cannot bypass suspension, revocation or expiry.'
-            : 'Allow does not bypass contract role requirements or credential validity checks.'}
+          {authorizationBlocked && 'Current company or credential status blocks authorization.'}
         </p>
       )}
       {error && !pending && <Alert type="error" message={error} />}
@@ -223,8 +217,7 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
         >
           <table className="admin-company-permission-table">
             <caption className="sr-only">
-              Persisted on-chain permissions for {company.companyName || 'this company'}. Each
-              override requires a separate transaction.
+              Persisted on-chain permissions for {company.companyName || 'this company'}.
             </caption>
             <colgroup>
               <col className="permission-name-column" />
@@ -357,10 +350,6 @@ export function PersonalPermissions({ company }: { company: ChainCredential }) {
                 <dd>{settings[pending.setting]} (not saved)</dd>
               </div>
             </dl>
-            <p className="admin-company-note">
-              Only this company wallet changes. The saved override and effective access stay
-              unchanged until the transaction confirms and the record is refreshed.
-            </p>
             {progress && <p role="status">{progress}</p>}
             {error && <Alert type="error" message={error} />}
             <div className="action-row">

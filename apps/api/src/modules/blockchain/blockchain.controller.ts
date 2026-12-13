@@ -39,6 +39,7 @@ import {
   personalPermissionTransactionSchema,
   stakeholderLifecycleTransactionSchema,
 } from './blockchain.schema.js';
+import { isUnknownRecord } from './unknown-record.js';
 
 const PERMISSION_NAMES = OPERATIONAL_PERMISSIONS.map((operation) => operation.name);
 
@@ -359,40 +360,7 @@ export class BlockchainController {
       await this.requireAdministrator(request);
       const records = this.applicationManifests ? [] : await this.issuanceRepository.list();
       const credentialResults = await Promise.all(
-        records.map(async (issuance) => {
-          let chain;
-          try {
-            chain = await this.gateway.getCredential(issuance.credentialId);
-          } catch {
-            return null;
-          }
-          const stakeholder = await this.gateway.getStakeholder(chain.subject);
-          const expired = chain.expiresAt * 1_000 <= Date.now();
-          const status =
-            expired && chain.status === CredentialStatusCode.ACTIVE
-              ? 'expired'
-              : (credentialStatusLabels[chain.status] ?? 'unknown');
-          return {
-            applicationId: issuance.applicationId,
-            companyName: issuance.companyName,
-            companyRegistrationNumber: issuance.companyRegistrationNumber,
-            registrationCountry: issuance.registrationCountry,
-            credentialHash: chain.credentialHash,
-            credentialId: issuance.credentialId,
-            encryptedCredentialCid: chain.encryptedCid,
-            expiresAt: chain.expiresAt,
-            issuedAt: chain.issuedAt,
-            issuer: chain.issuer,
-            role: issuance.role,
-            status,
-            stakeholderStatus:
-              ({ 1: 'active', 2: 'suspended', 3: 'revoked' } as const)[stakeholder.status] ??
-              'unknown',
-            subject: chain.subject,
-            stakeholderUpdatedAt: stakeholder.updatedAt,
-            updatedAt: chain.updatedAt,
-          };
-        }),
+        records.map((issuance) => this.issuanceCredentialRow(issuance)),
       );
       const credentials = credentialResults.filter((credential) => credential !== null);
       const knownCredentialIds = new Set(
@@ -402,62 +370,13 @@ export class BlockchainController {
       for (const application of applications) {
         if (application.status !== 'approved') continue;
         try {
-          const stakeholder = await this.gateway.getStakeholder(application.applicant);
-          if (/^0x0{64}$/i.test(stakeholder.credentialHash)) continue;
-          const state = await this.gateway.getCredentialState(stakeholder.credentialHash);
-          if (
-            /^0x0{64}$/i.test(state.credentialId) ||
-            knownCredentialIds.has(state.credentialId.toLowerCase())
-          )
-            continue;
-          const chain = await this.gateway.getCredential(state.credentialId);
-          if (
-            chain.credentialType !== CredentialTypeCode.COMPANY_ROLE ||
-            chain.subject.toLowerCase() !== application.applicant.toLowerCase()
-          )
-            continue;
-          let companyName: string | undefined;
-          let companyRegistrationNumber: string | undefined;
-          let registrationCountry: string | undefined;
-          if (
-            this.applicationManifests &&
-            !application.encryptedProfileCid.startsWith('local://')
-          ) {
-            const { manifest } = await this.applicationManifests.resolve(application);
-            companyName = manifest.company.companyName;
-            companyRegistrationNumber = manifest.company.companyRegistrationNumber;
-            registrationCountry = manifest.company.registrationCountry;
-          } else {
-            const metadata = await this.applicationMetadata.find(application.id);
-            companyName = metadata?.companyName;
-            companyRegistrationNumber = metadata?.companyRegistrationNumber;
-            registrationCountry = metadata?.registrationCountry;
-          }
-          const expired = chain.expiresAt * 1_000 <= Date.now();
-          credentials.push({
-            applicationId: application.id,
-            companyName: companyName ?? 'Company name unavailable',
-            companyRegistrationNumber: companyRegistrationNumber ?? 'Unavailable',
-            registrationCountry,
-            credentialHash: chain.credentialHash,
-            credentialId: state.credentialId,
-            encryptedCredentialCid: chain.encryptedCid,
-            expiresAt: chain.expiresAt,
-            issuedAt: chain.issuedAt,
-            issuer: chain.issuer,
-            role: roleFromApplication(application.requestedRole),
-            status:
-              expired && chain.status === CredentialStatusCode.ACTIVE
-                ? 'expired'
-                : (credentialStatusLabels[chain.status] ?? 'unknown'),
-            stakeholderStatus:
-              ({ 1: 'active', 2: 'suspended', 3: 'revoked' } as const)[stakeholder.status] ??
-              'unknown',
-            subject: chain.subject,
-            stakeholderUpdatedAt: stakeholder.updatedAt,
-            updatedAt: chain.updatedAt,
-          });
-          knownCredentialIds.add(state.credentialId.toLowerCase());
+          const row = await this.applicationCredentialRow(
+            application,
+            (credentialId) => !knownCredentialIds.has(credentialId.toLowerCase()),
+          );
+          if (!row) continue;
+          credentials.push(row);
+          knownCredentialIds.add(row.credentialId.toLowerCase());
         } catch {
           // One unavailable legacy/private record must not hide other confirmed credentials.
         }
@@ -467,6 +386,166 @@ export class BlockchainController {
       this.handleError(error, response, next);
     }
   };
+
+  /** One row of `listCredentials`, read live after an administrator's lifecycle action. */
+  getCredentialRecord = async (request: Request, response: Response, next: NextFunction) => {
+    try {
+      await this.requireAdministrator(request);
+      const credentialId = z
+        .string()
+        .regex(
+          /^0x[0-9a-fA-F]{64}$/,
+          'The credential ID is not valid. Refresh the credential list.',
+        )
+        .parse(request.params.credentialId)
+        .toLowerCase();
+      const credential = await this.findCredentialRow(credentialId).catch((error: unknown) => {
+        if (error instanceof BlockchainApiError) throw error;
+        throw new BlockchainApiError(
+          'CREDENTIAL_UNAVAILABLE',
+          'The credential could not be read. Retry shortly.',
+          503,
+        );
+      });
+      if (!credential)
+        throw new BlockchainApiError(
+          'CREDENTIAL_NOT_FOUND',
+          'This credential was not found. Refresh the credential list.',
+          404,
+        );
+      response.json({ credential });
+    } catch (error) {
+      this.handleError(error, response, next);
+    }
+  };
+
+  private async findCredentialRow(credentialId: string) {
+    let subject: string;
+    try {
+      ({ subject } = await this.gateway.getCredential(credentialId));
+    } catch (error) {
+      // The registry reverts for an unknown ID; any other failure is not "missing".
+      if (isUnknownRecord(error)) return undefined;
+      throw error;
+    }
+    const issuance = (this.applicationManifests ? [] : await this.issuanceRepository.list()).find(
+      (record) => record.credentialId.toLowerCase() === credentialId,
+    );
+    if (issuance) {
+      const row = await this.issuanceCredentialRow(issuance);
+      // The record exists (read above), so a failed second read is an outage, not a 404.
+      if (!row) throw new Error('Credential read failed.');
+      return row;
+    }
+    // The subject's applications were submitted long before any change made here, so their events
+    // are indexed; reading only theirs avoids scanning every company.
+    const applications = this.gateway.listApplicationsForApplicant
+      ? await this.gateway.listApplicationsForApplicant(subject)
+      : await this.gateway.listApplications();
+    for (const application of applications) {
+      if (
+        application.status !== 'approved' ||
+        application.applicant.toLowerCase() !== subject.toLowerCase()
+      )
+        continue;
+      const row = await this.applicationCredentialRow(
+        application,
+        (id) => id.toLowerCase() === credentialId,
+      );
+      if (row) return row;
+    }
+    return undefined;
+  }
+
+  private async issuanceCredentialRow(
+    issuance: Awaited<ReturnType<CompanyRoleIssuanceRepository['list']>>[number],
+  ) {
+    let chain;
+    try {
+      chain = await this.gateway.getCredential(issuance.credentialId);
+    } catch {
+      return null;
+    }
+    const stakeholder = await this.gateway.getStakeholder(chain.subject);
+    const expired = chain.expiresAt * 1_000 <= Date.now();
+    const status =
+      expired && chain.status === CredentialStatusCode.ACTIVE
+        ? 'expired'
+        : (credentialStatusLabels[chain.status] ?? 'unknown');
+    return {
+      applicationId: issuance.applicationId,
+      companyName: issuance.companyName,
+      companyRegistrationNumber: issuance.companyRegistrationNumber,
+      registrationCountry: issuance.registrationCountry,
+      credentialHash: chain.credentialHash,
+      credentialId: issuance.credentialId,
+      encryptedCredentialCid: chain.encryptedCid,
+      expiresAt: chain.expiresAt,
+      issuedAt: chain.issuedAt,
+      issuer: chain.issuer,
+      role: issuance.role,
+      status,
+      stakeholderStatus:
+        ({ 1: 'active', 2: 'suspended', 3: 'revoked' } as const)[stakeholder.status] ?? 'unknown',
+      subject: chain.subject,
+      stakeholderUpdatedAt: stakeholder.updatedAt,
+      updatedAt: chain.updatedAt,
+    };
+  }
+
+  /** The application's current linked Company Role credential, if `wanted` accepts its ID. */
+  private async applicationCredentialRow(
+    application: Awaited<ReturnType<BlockchainGateway['listApplications']>>[number],
+    wanted: (credentialId: string) => boolean,
+  ) {
+    const stakeholder = await this.gateway.getStakeholder(application.applicant);
+    if (/^0x0{64}$/i.test(stakeholder.credentialHash)) return undefined;
+    const state = await this.gateway.getCredentialState(stakeholder.credentialHash);
+    if (/^0x0{64}$/i.test(state.credentialId) || !wanted(state.credentialId)) return undefined;
+    const chain = await this.gateway.getCredential(state.credentialId);
+    if (
+      chain.credentialType !== CredentialTypeCode.COMPANY_ROLE ||
+      chain.subject.toLowerCase() !== application.applicant.toLowerCase()
+    )
+      return undefined;
+    let companyName: string | undefined;
+    let companyRegistrationNumber: string | undefined;
+    let registrationCountry: string | undefined;
+    if (this.applicationManifests && !application.encryptedProfileCid.startsWith('local://')) {
+      const { manifest } = await this.applicationManifests.resolve(application);
+      companyName = manifest.company.companyName;
+      companyRegistrationNumber = manifest.company.companyRegistrationNumber;
+      registrationCountry = manifest.company.registrationCountry;
+    } else {
+      const metadata = await this.applicationMetadata.find(application.id);
+      companyName = metadata?.companyName;
+      companyRegistrationNumber = metadata?.companyRegistrationNumber;
+      registrationCountry = metadata?.registrationCountry;
+    }
+    const expired = chain.expiresAt * 1_000 <= Date.now();
+    return {
+      applicationId: application.id,
+      companyName: companyName ?? 'Company name unavailable',
+      companyRegistrationNumber: companyRegistrationNumber ?? 'Unavailable',
+      registrationCountry,
+      credentialHash: chain.credentialHash,
+      credentialId: state.credentialId,
+      encryptedCredentialCid: chain.encryptedCid,
+      expiresAt: chain.expiresAt,
+      issuedAt: chain.issuedAt,
+      issuer: chain.issuer,
+      role: roleFromApplication(application.requestedRole),
+      status:
+        expired && chain.status === CredentialStatusCode.ACTIVE
+          ? 'expired'
+          : (credentialStatusLabels[chain.status] ?? 'unknown'),
+      stakeholderStatus:
+        ({ 1: 'active', 2: 'suspended', 3: 'revoked' } as const)[stakeholder.status] ?? 'unknown',
+      subject: chain.subject,
+      stakeholderUpdatedAt: stakeholder.updatedAt,
+      updatedAt: chain.updatedAt,
+    };
+  }
 
   getMyCredential = async (request: Request, response: Response, next: NextFunction) => {
     try {

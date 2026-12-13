@@ -19,7 +19,6 @@ import {
   LoadFailed,
   SectionTitle,
   StatusTabs,
-  T,
   TechnicalDetails,
 } from '../../shared/ui';
 
@@ -141,21 +140,6 @@ export default function AdminAuditReport() {
           </div>
         }
       />
-      <div
-        style={{
-          background: T.tealLight,
-          border: `1px solid ${T.border}`,
-          padding: 14,
-          borderRadius: 10,
-          marginBottom: 14,
-          fontSize: 12,
-          color: T.text2,
-        }}
-      >
-        This report is a current registry snapshot, not a claim that every historical event was
-        indexed. IDs, hashes, wallet subjects, lifecycle states, and timestamps come from the
-        configured contracts; company labels come from persisted issuance metadata.
-      </div>
       {error && <LoadFailed message={error} onRetry={() => void load()} />}
       <div className="admin-audit-summary" aria-label="Registry audit summary">
         <InventorySummaryCard

@@ -62,7 +62,6 @@ export function SupplierOverview({ onNav }: { onNav: (tab: string) => void }) {
         identity.refreshing
       }
       title="Supplier overview"
-      description="Orders to approve, evidence to answer and the ingredient stock you can sell."
       errors={[batches.error, orders.error, offers.error, identity.error, operational.error]}
       onRefresh={() => {
         batches.reload();

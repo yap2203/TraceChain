@@ -44,7 +44,6 @@ export interface OverviewSnapshot {
 
 export function StakeholderOverviewLayout({
   title,
-  description,
   metrics,
   tasks,
   tasksLoading = false,
@@ -54,7 +53,6 @@ export function StakeholderOverviewLayout({
   refreshing = false,
 }: {
   title: string;
-  description: string;
   metrics: OverviewMetric[];
   tasks: OverviewTask[];
   tasksLoading?: boolean;
@@ -69,7 +67,6 @@ export function StakeholderOverviewLayout({
     <div className="stakeholder-overview">
       <SectionTitle
         title={title}
-        sub={description}
         action={
           onRefresh && (
             <Btn
@@ -120,8 +117,7 @@ export function StakeholderOverviewLayout({
             />
           ) : !ordered.length ? (
             <p className="overview-panel__empty is-done">
-              <CheckCircle2 size={18} aria-hidden="true" /> You&apos;re all caught up. New requests
-              and orders that need you will appear here.
+              <CheckCircle2 size={18} aria-hidden="true" /> You&apos;re all caught up.
             </p>
           ) : (
             <PaginatedTable paginate={false}>

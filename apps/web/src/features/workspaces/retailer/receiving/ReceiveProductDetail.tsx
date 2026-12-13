@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { shipmentStatusVariant } from '../../shared/shipment-status';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
-import { Box, MapPin, PackageCheck, Truck, Warehouse } from 'lucide-react';
+import { Box, MapPin, PackageCheck, ScanLine, Truck, Warehouse } from 'lucide-react';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { useOperationalData } from '../../../blockchain/useOperationalData';
 import { CredentialPanelWithModal } from '../../../orders/CredentialPanelWithModal';
 import { getOrders, type OrdersState } from '../../../orders/orders.api';
+import { authRequestScope } from '../../../auth/auth-request-scope';
 import { Alert, Badge, Card, EmptyState, StatusTimeline, TechnicalDetails } from '../../shared/ui';
 import { chainDate, shortChainId, transferStatuses } from '../../shared/operational-format';
 
@@ -18,25 +19,23 @@ export function ReceiveProduct({
 }) {
   const { data, error, loading } = useOperationalData();
   const [ordersData, setOrdersData] = useState<OrdersState | null>(null);
-  const loadOrders = useCallback(async (refresh = false) => {
-    try {
-      const next = await getOrders('shipment-workspace', refresh ? { refresh: true } : {});
-      setOrdersData(next);
-    } catch {
-      // Gracefully skip if unavailable (e.g. minimal test mocks).
-    }
-  }, []);
+  // The credential panel comes with the shipment; the screen works without it if this read fails.
+  const loadOrders = useCallback(
+    async (refresh?: 'sync') => {
+      if (!shipmentId) return;
+      const scope = authRequestScope();
+      try {
+        const next = await getOrders('shipment-detail', { shipmentId, refresh });
+        if (scope === authRequestScope()) setOrdersData(next);
+      } catch {
+        // The panel stays as it was.
+      }
+    },
+    [shipmentId],
+  );
   useEffect(() => {
-    let cancelled = false;
-    void getOrders('shipment-workspace')
-      .then((next) => {
-        if (!cancelled) setOrdersData(next);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [shipmentId]);
+    void loadOrders();
+  }, [loadOrders]);
   const transfer = data.transfers.find((entry) => entry.transferId === shipmentId);
   if (error) return <Alert type="error" message={error} />;
   if (loading) return <LoadingIndicator page layout="detail" label="Loading transfer…" />;
@@ -50,7 +49,7 @@ export function ReceiveProduct({
     );
 
   const received = transfer.status === 2;
-  const shipment = ordersData?.shipments?.find(
+  const shipment = ordersData?.logistics?.shipments.find(
     (entry) => entry.shipmentId.toLowerCase() === transfer.transferId.toLowerCase(),
   );
   return (
@@ -62,7 +61,6 @@ export function ReceiveProduct({
         </span>
         <div>
           <h2>Shipment receipt</h2>
-          <p>Review the transfer and continue to verified receipt confirmation.</p>
         </div>
       </header>
 
@@ -139,11 +137,15 @@ export function ReceiveProduct({
           </dl>
         </section>
         <section className="workspace-arrival-panel">
-          <h3>Next action</h3>
-          <Alert
-            type="info"
-            message="Scan the shipment QR code to confirm physical receipt. Wallet confirmation is required when you submit receipt."
-          />
+          <h3>
+            <PackageCheck size={20} aria-hidden="true" /> Next action
+          </h3>
+          <div className="workspace-custody-detail__next-copy workspace-custody-detail__next-copy--card">
+            <span aria-hidden="true">
+              <ScanLine size={20} />
+            </span>
+            <p>Scan the shipment QR code to confirm physical receipt.</p>
+          </div>
         </section>
       </div>
 
@@ -156,7 +158,7 @@ export function ReceiveProduct({
           actorRole={ordersData.role?.toUpperCase() || 'RETAILER'}
           panel={shipment.credentialPanel}
           fallbackCredentials={shipment.companyCredentials}
-          onChanged={() => loadOrders(true)}
+          onChanged={() => loadOrders('sync')}
         />
       )}
 

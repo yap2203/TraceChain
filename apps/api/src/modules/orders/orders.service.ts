@@ -15,6 +15,8 @@ import {
   type IngredientCredentialView,
   type ProductCredentialView,
 } from './custody-credential-vp.js';
+import { readsCurrentState } from '../blockchain/read-timing.js';
+import { isUnknownRecord } from '../blockchain/unknown-record.js';
 import { createHash } from 'node:crypto';
 import { productRequestStatus } from '../product-credentials/product-presentation.request.js';
 import {
@@ -1601,6 +1603,14 @@ export class OrdersService {
       this.requireCustodyCredentialVp().listRequests(sessionId, filter),
     );
   }
+  async getCustodyCredentialVp(
+    sessionId: string | undefined,
+    requestId: string,
+    refresh: boolean | 'sync' = false,
+  ) {
+    // `fresh` re-verifies this request only; the shared cache is not cleared for an unchecked id.
+    return this.requireCustodyCredentialVp().getRequest(sessionId, requestId, refresh !== false);
+  }
   async availableCustodyVpClaims(sessionId: string | undefined, input: unknown) {
     return this.requireCustodyCredentialVp().availableRequestClaims(sessionId, input);
   }
@@ -1777,6 +1787,62 @@ export class OrdersService {
   private async locationAddress(location: string, owner: string) {
     return (await this.locationDetails(location, owner)).address;
   }
+  /**
+   * The record itself decides ownership, so a batch can be re-read before the event index has it.
+   * Missing and foreign batches answer alike.
+   */
+  private async ownedBatch(kind: 1 | 2, sessionId: string | undefined, batchId: string) {
+    const session = await this.session(sessionId);
+    const role = kind === 1 ? CompanyRole.SUPPLIER : CompanyRole.MANUFACTURER;
+    let batch: ChainRecord | undefined;
+    try {
+      if (session.role === role) batch = await this.catalogueBatch(kind, batchId);
+    } catch (cause) {
+      if (!isUnknownRecord(cause)) throw cause;
+    }
+    if (!batch || !same(kind === 1 ? batch.supplier : batch.manufacturer, session.address))
+      throw new OrdersError(
+        'BATCH_NOT_FOUND',
+        'This batch is not available to your company. Refresh your batches.',
+        404,
+      );
+    return { session, batch };
+  }
+
+  /** The `supplier-inventory` scope narrowed to one batch: same shape, never cached. */
+  async supplierInventoryBatch(sessionId: string | undefined, batchId: string) {
+    const { session } = await this.ownedBatch(1, sessionId, batchId);
+    return this.buildState(session, 'supplier-inventory', undefined, undefined, batchId);
+  }
+
+  /** One `productBatches` entry of the operational data, for its Manufacturer. */
+  async productBatch(sessionId: string | undefined, batchId: string) {
+    const { session, batch } = await this.ownedBatch(2, sessionId, batchId);
+    const [links, identities] = await Promise.all([
+      this.gateway.read('products', 'getIngredientLinks', [batchId]),
+      this.directory?.resolveMany([batch.manufacturer]),
+    ]);
+    return {
+      actorWallet: session.address,
+      productBatch: {
+        batchId,
+        manufacturer: batch.manufacturer,
+        manufacturerName: identities?.[0]?.companyName,
+        metadataHash: batch.metadataHash,
+        publicCid: batch.publicCid,
+        totalQuantity: batch.totalQuantity,
+        unit: batch.unit,
+        producedAt: Number(batch.producedAt),
+        expiresAt: Number(batch.expiresAt),
+        status: Number(batch.status),
+        ingredients: (links as ChainRecord[]).map((link) => ({
+          batchId: link.batchId,
+          quantity: link.quantity,
+        })),
+      },
+    };
+  }
+
   async confirmedOrder(sessionId: string | undefined, orderId: string, transactionHash?: string) {
     const session = await this.session(sessionId);
     const reader = new OrderSummaryReader(this.gateway, this.directory);
@@ -2865,7 +2931,11 @@ export class OrdersService {
     const session = await this.authorizedSession(sessionId);
     if (
       session.role !== CompanyRole.SYSTEM_ADMIN ||
-      !same(await this.gateway.read('stakeholders', 'administrator'), session.address)
+      // A permission check: never pinned to a tip read's unconfirmed block.
+      !same(
+        await readsCurrentState(() => this.gateway.read('stakeholders', 'administrator')),
+        session.address,
+      )
     )
       throw new OrdersError(
         'ADMIN_BRANDING_OWNER_REQUIRED',
@@ -3127,13 +3197,14 @@ export class OrdersService {
       'supplier-inventory' | 'shipment-workspace' | 'custody-inventory' | 'catalogue' | 'browse',
     detailOrderId?: string,
     refresh: boolean | 'sync' = false,
+    detailShipmentId?: string,
   ) {
     const session = await this.session(sessionId);
     // Page display only; actions re-read the live chain outside this wrapper.
     const display = <T>(build: () => Promise<T>) =>
       this.gateway.display ? this.gateway.display(build, refresh) : build();
     // Every page state is a snapshot: fresh for 5 s, served while it refreshes, forced by `refresh`.
-    const key = `${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${session.address.toLowerCase()}:${session.role}:${scope ?? 'all'}${detailOrderId ? `:${detailOrderId.toLowerCase()}` : ''}`;
+    const key = `${this.gateway.chainId}:${this.gateway.address.toLowerCase()}:${session.address.toLowerCase()}:${session.role}:${scope ?? 'all'}${detailOrderId ? `:${detailOrderId.toLowerCase()}` : ''}${detailShipmentId ? `:shipment:${detailShipmentId.toLowerCase()}` : ''}`;
     const snapshot = await this.displaySnapshots.get(
       key,
       async () =>
@@ -3144,7 +3215,7 @@ export class OrdersService {
           >(() =>
             scope === 'custody-inventory'
               ? this.custodyInventory(session)
-              : this.buildState(session, scope, detailOrderId),
+              : this.buildState(session, scope, detailOrderId, detailShipmentId),
           ),
         ),
       refresh !== false,
@@ -3270,6 +3341,9 @@ export class OrdersService {
     session: Awaited<ReturnType<OrdersService['session']>>,
     scope?: 'supplier-inventory' | 'shipment-workspace' | 'catalogue' | 'browse',
     detailOrderId?: string,
+    detailShipmentId?: string,
+    /** `supplier-inventory` only: build one batch the caller has already been shown to own. */
+    inventoryBatchId?: string,
   ) {
     const shipmentOnly = scope === 'shipment-workspace';
     // Catalogue/browse display only: skip order, shipment, transfer and unrelated location reads.
@@ -3310,6 +3384,17 @@ export class OrdersService {
         'Only Suppliers can view their ingredient inventory.',
         403,
       );
+    // One shipment needs only the order it belongs to, not every order of the company.
+    let shipmentOrderId: string | undefined;
+    if (detailShipmentId) {
+      const [linked, road] = await Promise.all([
+        this.optionalRead('custody', 'transferOrder', [detailShipmentId]),
+        this.optionalRead('delivery', 'getRoadShipment', [detailShipmentId]),
+      ]);
+      shipmentOrderId = [linked, (road as ChainRecord | undefined)?.orderId].find(
+        (value): value is string => typeof value === 'string' && !same(value, ZeroHash),
+      );
+    }
     const [
       listings,
       orderEvents,
@@ -3318,17 +3403,26 @@ export class OrdersService {
       transferEvents,
       inventoryInitializationEvents,
     ] = await Promise.all([
-      this.gateway
-        .events('orders', 'ItemListed')
-        .then((events) =>
-          detailOrder ? events.filter((e) => same(e.itemId, detailOrder.itemId)) : events,
-        ),
+      this.gateway.events('orders', 'ItemListed').then((events) => {
+        if (inventoryBatchId) {
+          // Every listing of an item that holds this batch, so multi-batch items stay recognisable.
+          const items = new Set(
+            events.filter((e) => same(e.batchId, inventoryBatchId)).map((e) => e.itemId),
+          );
+          return events.filter((e) => items.has(e.itemId));
+        }
+        return detailOrder ? events.filter((e) => same(e.itemId, detailOrder.itemId)) : events;
+      }),
       skipOrdersAndShipments
         ? []
         : this.gateway
             .events('orders', 'OrderRequested')
             .then((events) =>
-              detailOrderId ? events.filter((e) => same(e.orderId, detailOrderId)) : events,
+              detailOrderId || detailShipmentId
+                ? events.filter((e) =>
+                    same(e.orderId, detailOrderId ?? shipmentOrderId ?? ZeroHash),
+                  )
+                : events,
             ),
       inventoryOnly || catalogueOnly
         ? []
@@ -3342,7 +3436,11 @@ export class OrdersService {
         : this.gateway
             .events('orders', 'ShipmentDispatched')
             .then((events) =>
-              detailOrderId ? events.filter((e) => same(e.orderId, detailOrderId)) : events,
+              events.filter(
+                (e) =>
+                  (!detailOrderId || same(e.orderId, detailOrderId)) &&
+                  (!detailShipmentId || same(e.shipmentId, detailShipmentId)),
+              ),
             ),
       inventoryOnly || skipOrdersAndShipments
         ? []
@@ -3379,6 +3477,15 @@ export class OrdersService {
             browseOnly ? 'browse' : shipmentOnly ? 'shipments' : 'workspace',
             undefined,
             session.role === CompanyRole.MANUFACTURER,
+            detailShipmentId,
+            // One batch plus its listing siblings, whose positions decide which orders reserve stock.
+            inventoryBatchId
+              ? new Set(
+                  [inventoryBatchId, ...listings.map((entry) => entry.batchId)].map((value) =>
+                    String(value).toLowerCase(),
+                  ),
+                )
+              : undefined,
           )
         : undefined;
     const focusedOrders = new Map<
@@ -3500,29 +3607,8 @@ export class OrdersService {
                   this.gateway.read('products', 'productionRecordedAt', [batchId]),
                   this.gateway.read('products', 'productionLocation', [batchId]),
                   // Browse shows each product's ingredients so a Retailer can ask for their evidence.
-                  !shipmentOnly && (!skipOrdersAndShipments || browseOnly)
-                    ? this.gateway
-                        .read('products', 'getIngredientLinks', [batchId])
-                        .then((links: ChainRecord[]) =>
-                          Promise.all(
-                            links.map(async (link) => {
-                              const source = await this.catalogueBatch(1, link.batchId);
-                              const summary = await this.discoverBatch(
-                                1,
-                                link.batchId,
-                                source,
-                              ).catch(() => undefined);
-                              return {
-                                batchId: link.batchId,
-                                quantity: link.quantity,
-                                supplier: source.supplier,
-                                name: summary?.name,
-                                batchReference: summary?.batchReference,
-                                unit: summary?.unit ?? this.batchUnit(source.unit),
-                              };
-                            }),
-                          ),
-                        )
+                  !shipmentOnly && !catalogueOnly
+                    ? this.catalogueIngredientLinks(batchId)
                     : Promise.resolve(undefined),
                 ])
               : [undefined, undefined, undefined, undefined];
@@ -3549,10 +3635,17 @@ export class OrdersService {
     );
     const catalogue = listedCatalogue.filter((item) => item !== null);
     for (const kind of inventoryOnly ? [1] : [1, 2]) {
-      const events = await this.gateway.events(
-        kind === 1 ? 'ingredients' : 'products',
-        kind === 1 ? 'IngredientBatchRegistered' : 'ProductCreated',
-      );
+      const eventContract = kind === 1 ? 'ingredients' : 'products';
+      const eventName = kind === 1 ? 'IngredientBatchRegistered' : 'ProductCreated';
+      // One batch is already proven to exist, so the index only supplies its registration block.
+      const events = inventoryBatchId
+        ? [
+            (await this.gateway.events(eventContract, eventName, [inventoryBatchId]))[0] ?? {
+              batchId: inventoryBatchId,
+              supplier: session.address,
+            },
+          ]
+        : await this.gateway.events(eventContract, eventName);
       // Reads run concurrently; the catalogue is then assembled in event order.
       const reads = await Promise.all(
         events.map(async (event) => {
@@ -3601,8 +3694,8 @@ export class OrdersService {
               productReads
                 ? this.gateway.read('products', 'productionLocation', [batchId])
                 : undefined,
-              productReads && !shipmentOnly && !skipOrdersAndShipments
-                ? this.gateway.read('products', 'getIngredientLinks', [batchId])
+              productReads && !shipmentOnly && !catalogueOnly
+                ? this.catalogueIngredientLinks(batchId)
                 : undefined,
             ]);
           return {
@@ -3702,52 +3795,61 @@ export class OrdersService {
     );
     if (inventoryOnly) {
       const actor = session.address;
+      // Only a listing can receive requests, so an unlisted batch needs no order reads.
       const stockOrders = (
         await Promise.all(
-          orderEvents.map(async (event): Promise<ChainRecord | undefined> => {
-            if (!same(event.seller, actor)) return undefined;
-            const order = await this.gateway.read('orders', 'getOrder', [event.orderId]);
-            if (!same(order.seller, actor)) return undefined;
-            const [
-              custody,
-              isRequestOnly,
-              requestedBatch,
-              approvedReceivedQuantity,
-              decision,
-              delivery,
-            ] = await Promise.all([
-              warehouseSupported
-                ? this.gateway.read('delivery', 'custodyOrders', [event.orderId])
-                : undefined,
-              this.optionalRead('orders', 'requestOnly', [event.orderId]),
-              this.gateway.read('orders', 'requestedBatch', [event.orderId]),
-              this.gateway.read('orders', 'approvedReceivedQuantity', [event.orderId]),
-              this.optionalRead('orders', 'requestDecision', [event.orderId]),
-              ingredientDeliverySupported
-                ? this.gateway.read('delivery', 'get', [event.orderId])
-                : undefined,
-            ]);
-            return {
-              ...order,
-              orderId: event.orderId,
-              isRequestOnly,
-              requestedBatch,
-              approvedReceivedQuantity,
-              decision,
-              delivery,
-              custodyOrder:
-                custody &&
-                logistics?.positions.some((position) =>
-                  same(position.positionId, custody.positionId),
-                )
-                  ? true
+          (inventoryBatchId && !listings.length ? [] : orderEvents).map(
+            async (event): Promise<ChainRecord | undefined> => {
+              if (!same(event.seller, actor)) return undefined;
+              const order = await this.gateway.read('orders', 'getOrder', [event.orderId]);
+              if (!same(order.seller, actor)) return undefined;
+              if (inventoryBatchId && !listings.some((entry) => same(entry.itemId, order.itemId)))
+                return undefined;
+              const [
+                custody,
+                isRequestOnly,
+                requestedBatch,
+                approvedReceivedQuantity,
+                decision,
+                delivery,
+              ] = await Promise.all([
+                warehouseSupported
+                  ? this.gateway.read('delivery', 'custodyOrders', [event.orderId])
                   : undefined,
-            };
-          }),
+                this.optionalRead('orders', 'requestOnly', [event.orderId]),
+                this.gateway.read('orders', 'requestedBatch', [event.orderId]),
+                this.gateway.read('orders', 'approvedReceivedQuantity', [event.orderId]),
+                this.optionalRead('orders', 'requestDecision', [event.orderId]),
+                ingredientDeliverySupported
+                  ? this.gateway.read('delivery', 'get', [event.orderId])
+                  : undefined,
+              ]);
+              return {
+                ...order,
+                orderId: event.orderId,
+                isRequestOnly,
+                requestedBatch,
+                approvedReceivedQuantity,
+                decision,
+                delivery,
+                custodyOrder:
+                  custody &&
+                  logistics?.positions.some((position) =>
+                    same(position.positionId, custody.positionId),
+                  )
+                    ? true
+                    : undefined,
+              };
+            },
+          ),
         )
       ).filter((order): order is ChainRecord => order !== undefined);
       const positions =
-        logistics?.positions.filter((position) => same(position.supplier, actor)) ?? [];
+        logistics?.positions.filter(
+          (position) =>
+            same(position.supplier, actor) &&
+            (!inventoryBatchId || same(position.batchId, inventoryBatchId)),
+        ) ?? [];
       const identities =
         (await this.directory?.resolveMany([
           ...new Set([actor, ...positions.map((position) => position.distributor)]),
@@ -3770,7 +3872,12 @@ export class OrdersService {
               supplierName: companyName(actor),
             })),
         })),
-        supplierStock: supplierStock(actor, catalogue, stockOrders, Math.floor(Date.now() / 1000)),
+        supplierStock: supplierStock(
+          actor,
+          catalogue,
+          stockOrders,
+          Math.floor(Date.now() / 1000),
+        ).filter((entry) => !inventoryBatchId || same(entry.batchId, inventoryBatchId)),
         orders: [],
         shipments: [],
         locations: [],
@@ -4369,7 +4476,7 @@ export class OrdersService {
               }),
             ),
             productPositions: await Promise.all(
-              logistics.productPositions
+              (detailShipmentId ? [] : logistics.productPositions)
                 .filter(
                   (position) =>
                     session.role === CompanyRole.SYSTEM_ADMIN ||
@@ -4428,41 +4535,43 @@ export class OrdersService {
                 }),
             ),
             positions: await Promise.all(
-              logistics.positions.filter(ownsInventory).map(async (position) => {
-                const attachTo = {
-                  resourceType: 'CUSTODY_POSITION' as const,
-                  resourceId: position.positionId,
-                };
-                const [companyCredentials, ingredientCredential] = await Promise.all([
-                  this.attachedCompanyCredentials(
-                    position.positionId,
-                    [
-                      { wallet: position.supplier, roleLabel: 'Supplier', attachTo },
-                      { wallet: position.distributor, roleLabel: 'Distributor', attachTo },
-                    ],
-                    companyCredentialResolver,
-                    await positionFallbackCredentials(position, 'ingredient'),
-                  ),
-                  resolveBatchIngredientCredential(position.batchId),
-                ]);
-                return {
-                  ...position,
-                  distributorName: name(position.distributor),
-                  supplierName: name(position.supplier),
-                  companyCredentials,
-                  ...(ingredientCredential ? { ingredientCredential } : {}),
-                  credentialPanel: buildCredentialPanel({
-                    resourceType: 'CUSTODY_POSITION',
+              (detailShipmentId ? [] : logistics.positions.filter(ownsInventory)).map(
+                async (position) => {
+                  const attachTo = {
+                    resourceType: 'CUSTODY_POSITION' as const,
                     resourceId: position.positionId,
-                    batchId: position.batchId,
-                    supplierWallet: position.supplier,
-                    actorRole: session.role,
-                    ingredientCredential,
+                  };
+                  const [companyCredentials, ingredientCredential] = await Promise.all([
+                    this.attachedCompanyCredentials(
+                      position.positionId,
+                      [
+                        { wallet: position.supplier, roleLabel: 'Supplier', attachTo },
+                        { wallet: position.distributor, roleLabel: 'Distributor', attachTo },
+                      ],
+                      companyCredentialResolver,
+                      await positionFallbackCredentials(position, 'ingredient'),
+                    ),
+                    resolveBatchIngredientCredential(position.batchId),
+                  ]);
+                  return {
+                    ...position,
+                    distributorName: name(position.distributor),
+                    supplierName: name(position.supplier),
                     companyCredentials,
-                    vpRequests,
-                  }),
-                };
-              }),
+                    ...(ingredientCredential ? { ingredientCredential } : {}),
+                    credentialPanel: buildCredentialPanel({
+                      resourceType: 'CUSTODY_POSITION',
+                      resourceId: position.positionId,
+                      batchId: position.batchId,
+                      supplierWallet: position.supplier,
+                      actorRole: session.role,
+                      ingredientCredential,
+                      companyCredentials,
+                      vpRequests,
+                    }),
+                  };
+                },
+              ),
             ),
             shipments: await Promise.all(
               logistics.shipments.map(async (shipment) => {
@@ -5001,6 +5110,15 @@ export class OrdersService {
             order.productDelivery && !positionId && distributor
               ? await inboundTransferFor(positionRef)
               : undefined;
+          // References attached on the delivery to the buyer are held on the transfer, not the order.
+          const onwardId = order.productDelivery?.transferId;
+          const onward =
+            typeof onwardId === 'string' && !same(onwardId, ZeroHash)
+              ? ((await this.optionalRead('custody', 'getTransfer', [onwardId])) as
+                  { senderCredentialId?: string; recipientCredentialId?: string } | undefined)
+              : undefined;
+          const attachedOnward = (value?: string) =>
+            value && !same(value, ZeroHash) ? value : undefined;
           const [companyCredentials, ingredientCredential, productCredential] = await Promise.all([
             this.attachedCompanyCredentials(
               order.orderId,
@@ -5014,6 +5132,7 @@ export class OrdersService {
                   wallet: order.buyer,
                   roleLabel: itemKind === 2 ? 'Retailer' : 'Manufacturer',
                   attachTo: ownOrder,
+                  ownCredentialId: attachedOnward(onward?.recipientCredentialId),
                 },
                 ...(distributor
                   ? [
@@ -5037,6 +5156,9 @@ export class OrdersService {
                                 ownCredentialId: inbound.credentialId,
                               }
                             : {}),
+                        ...(attachedOnward(onward?.senderCredentialId)
+                          ? { ownCredentialId: onward?.senderCredentialId }
+                          : {}),
                       },
                     ]
                   : []),
@@ -5123,6 +5245,25 @@ export class OrdersService {
       ),
       locations: safeLocations,
     };
+  }
+  private async catalogueIngredientLinks(batchId: string) {
+    const links: ChainRecord[] = await this.gateway.read('products', 'getIngredientLinks', [
+      batchId,
+    ]);
+    return Promise.all(
+      links.map(async (link) => {
+        const source = await this.catalogueBatch(1, link.batchId);
+        const summary = await this.discoverBatch(1, link.batchId, source).catch(() => undefined);
+        return {
+          batchId: link.batchId,
+          quantity: link.quantity,
+          supplier: source.supplier,
+          name: summary?.name,
+          batchReference: summary?.batchReference,
+          unit: summary?.unit ?? this.batchUnit(source.unit),
+        };
+      }),
+    );
   }
   private async attachedCompanyCredentials(
     resourceId: string,

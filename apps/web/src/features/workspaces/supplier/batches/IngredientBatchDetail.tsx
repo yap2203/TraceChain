@@ -1,13 +1,16 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Download, Eye, FileText } from 'lucide-react';
 import type { CertificationDocument, IngredientCertification } from '@tracechain/shared';
-import { getCertificationDocument } from './ingredient-batch.api';
 import { BackNavigation } from '../../../../components/ui/BackNavigation';
 import { readableError, reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { Alert, Badge, Btn, Card, EmptyState, Modal, TechnicalDetails } from '../../shared/ui';
-import { getIngredientBatches, type RegisteredIngredientBatch } from './ingredient-batch.api';
-import { getOrders, type OrderRecord } from '../../../orders/orders.api';
+import {
+  getCertificationDocument,
+  getIngredientBatch,
+  type RegisteredIngredientBatch,
+} from './ingredient-batch.api';
+import { getSupplierInventoryBatch, type OrderRecord } from '../../../orders/orders.api';
 import './batch-detail.css';
 import { hasPresentationValue } from '../../shared/operational-format';
 
@@ -31,7 +34,7 @@ export function IngredientBatchDetail({
 
   useEffect(() => {
     let active = true;
-    void getOrders('supplier-inventory')
+    void getSupplierInventoryBatch(batchId, AbortSignal.timeout(60_000))
       .then((data) => {
         const entry = data.catalogue.find(
           (item) =>
@@ -46,12 +49,14 @@ export function IngredientBatchDetail({
             'The current listing summary is unavailable. The signed batch details are shown below.',
           );
       });
-    getIngredientBatches()
-      .then(({ batches }) => {
-        if (active) setBatch(batches.find((candidate) => candidate.batchId === batchId) ?? null);
+    getIngredientBatch(batchId)
+      .then((result) => {
+        if (active) setBatch(result.batch);
       })
-      .catch((caught: unknown) => {
-        if (active) setError(reportError(caught, 'The batch could not be loaded.'));
+      .catch((caught: { code?: string }) => {
+        if (!active) return;
+        if (caught.code === 'BATCH_NOT_FOUND') setBatch(null);
+        else setError(reportError(caught, 'The batch could not be loaded.'));
       });
     return () => {
       active = false;
@@ -109,10 +114,7 @@ export function IngredientBatchDetail({
 
       <div className="batch-detail__layout">
         <div className="batch-detail__main">
-          <Section
-            title="Batch details"
-            note="Signed when the batch was registered; never changes."
-          >
+          <Section title="Batch details">
             <Facts
               rows={[
                 ['Ingredient', batch.ingredientName],
@@ -163,7 +165,6 @@ export function IngredientBatchDetail({
 
           <Section
             title={`Certifications (${certifications.length || batch.certifications.length})`}
-            note="Supplier-provided. The stated authority has not independently verified these through TraceChain."
           >
             {certifications.length ? (
               <div className="batch-detail__certs">

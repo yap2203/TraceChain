@@ -58,11 +58,7 @@ const steps = [
   'Supporting documents',
   'Review & submit',
 ] as const;
-const stepDescriptions = [
-  'Enter your legal company details and requested role.',
-  'Add company contact details and your authorised representative.',
-  'Connect the wallet that will represent your company.',
-] as const;
+
 const acceptedFiles = '.pdf,.jpg,.jpeg,.png';
 const documentLabels: Record<string, string> = {
   registrationProof: 'Company registration proof',
@@ -630,9 +626,6 @@ export function RegisterCompanyPage() {
         <section className="registration-heading">
           <StatusBadge tone="info">Company onboarding</StatusBadge>
           <h1>Register your company</h1>
-          <p>
-            Apply to join the TraceChain network and receive a verified Company Role Credential.
-          </p>
         </section>
         <nav aria-label="Registration progress" className="registration-progress">
           {steps.map((label, index) => (
@@ -665,7 +658,6 @@ export function RegisterCompanyPage() {
                   <h2 ref={stepHeading} tabIndex={-1}>
                     {steps[step]}
                   </h2>
-                  <p>{stepDescriptions[step as 0 | 1 | 2]}</p>
                 </header>
                 <div className="registration-categories">
                   {step === 0 && (
@@ -722,11 +714,7 @@ export function RegisterCompanyPage() {
                               checked={data.useAsFirstLocation}
                               onChange={(e) => update('useAsFirstLocation', e.target.checked)}
                             />
-                            <span>
-                              Use this address for pickups and deliveries. It will be filled in when
-                              you add your first location. You can add or change locations later in
-                              Profile.
-                            </span>
+                            <span>Use this address for pickups and deliveries.</span>
                           </label>
                           <div className="registration-logo-field">
                             <span className="field__label">Company logo (optional)</span>
@@ -765,10 +753,6 @@ export function RegisterCompanyPage() {
                                 </div>
                               </div>
                             </div>
-                            <small>
-                              Presentation only. It remains private until this application is
-                              approved.
-                            </small>
                           </div>
                         </div>
                       </fieldset>
@@ -890,7 +874,7 @@ export function RegisterCompanyPage() {
                                     : 'Connect MetaMask'}
                               </Button>
                             </div>
-                            <small>The wallet will own and sign this company application.</small>
+
                             {walletFeedback && (
                               <small role="status" aria-live="polite">
                                 {walletFeedback}
@@ -918,10 +902,6 @@ export function RegisterCompanyPage() {
                   <h2 ref={stepHeading} tabIndex={-1}>
                     Supporting documents
                   </h2>
-                  <p>
-                    Documents are prepared for encrypted off-chain storage; only integrity
-                    references belong on-chain.
-                  </p>
                 </header>
                 <p className="document-progress" aria-live="polite">
                   <strong>{requiredDocumentCount} of 3 required documents selected</strong>
@@ -963,10 +943,6 @@ export function RegisterCompanyPage() {
                   <FileCheck2 />
                   <p>
                     <strong>Your documents remain private.</strong>
-                    <span>
-                      They must be encrypted before IPFS upload and are reviewed only by the Product
-                      Traceability Authority.
-                    </span>
                   </p>
                 </aside>
               </section>
@@ -977,10 +953,6 @@ export function RegisterCompanyPage() {
                   <h2 ref={stepHeading} tabIndex={-1}>
                     Review your application
                   </h2>
-                  <p>
-                    Confirm that the organisation, requested role, wallet, and documents are
-                    correct.
-                  </p>
                 </header>
                 <dl className="registration-review">
                   <div>
@@ -1036,10 +1008,7 @@ export function RegisterCompanyPage() {
                   aria-label="Supporting document review"
                 >
                   <h3>Supporting documents</h3>
-                  <p>
-                    Preview your selected files before submitting. Nothing is uploaded until you
-                    select Submit application.
-                  </p>
+                  <p>Preview your selected files before submitting.</p>
                   {Object.entries(documents).map(([kind, file]) => (
                     <div key={kind} className="registration-review-document">
                       <FileCheck2 size={20} aria-hidden="true" />

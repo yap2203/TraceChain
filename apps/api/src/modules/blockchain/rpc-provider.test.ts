@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JsonRpcProvider, type JsonRpcPayload } from 'ethers';
-import { timeOrderRead } from './read-timing.js';
+import { readsCurrentState, runTipRead, timeOrderRead } from './read-timing.js';
 import {
   ApiRpcProvider,
   MultiRpcProvider,
@@ -794,30 +794,55 @@ describe('Multi-RPC routing', () => {
         return {
           jsonrpc: '2.0',
           id: entry.id,
-          result: entry.method === 'eth_blockNumber' ? '0x64' : '0x1',
+          result: entry.method === 'eth_blockNumber' ? '0x64' : '0x01',
         };
       });
     });
     const provider = pool();
-    const eth = (): JsonRpcPayload => ({
-      jsonrpc: '2.0',
-      id: 7,
-      method: 'eth_call',
-      params: [{ to: '0x0000000000000000000000000000000000000001', data: '0x' }, 'latest'],
-    });
+    const eth = () => [{ to: '0x0000000000000000000000000000000000000001', data: '0x' }, 'latest'];
     // Workflow read (no request context): must see the real latest state.
-    const outside = provider._send(eth());
+    const outside = provider.send('eth_call', eth());
     await vi.runAllTimersAsync();
     await outside;
     // Orders read: pinned to head (100) minus 2 confirmations.
-    const inside = timeOrderRead(() => provider._send(eth()));
+    const inside = timeOrderRead(() => provider.send('eth_call', eth()));
     await vi.runAllTimersAsync();
     await inside;
     // Action request (POST): checks the newest state, so it is not pinned.
-    const action = timeOrderRead(() => provider._send(eth()), false);
+    const action = timeOrderRead(() => provider.send('eth_call', eth()), false);
     await vi.runAllTimersAsync();
     await action;
     expect(tags).toEqual(['latest', '0x62', 'latest']);
+  });
+  it('decides pinning per caller, not for whoever shares its queue or cache', async () => {
+    vi.stubEnv('CHAIN_EVENT_CONFIRMATIONS', '2');
+    const tags: unknown[] = [];
+    vi.spyOn(JsonRpcProvider.prototype, '_send').mockImplementation(async function (input) {
+      const entries = (Array.isArray(input) ? input : [input]) as JsonRpcPayload[];
+      return entries.map((entry) => {
+        const [call, tag] = entry.params as [{ data?: string }, unknown];
+        if (entry.method === 'eth_call') tags.push(`${call.data}@${tag}`);
+        return {
+          jsonrpc: '2.0',
+          id: entry.id,
+          result: entry.method === 'eth_blockNumber' ? '0x64' : '0x01',
+        };
+      });
+    });
+    const provider = pool();
+    const call = (data: string) =>
+      provider.call({ to: '0x0000000000000000000000000000000000000001', data });
+    // Same tick: a page load and a role check inside the same request.
+    const page = timeOrderRead(() =>
+      Promise.all([call('0x01'), readsCurrentState(() => call('0x02'))]),
+    );
+    await vi.runAllTimersAsync();
+    await page;
+    // A role check inside a tip read, then the very call the page load made a moment ago.
+    const tip = runTipRead(98, () => timeOrderRead(() => readsCurrentState(() => call('0x01'))));
+    await vi.runAllTimersAsync();
+    await tip;
+    expect(tags.sort()).toEqual(['0x01@0x62', '0x01@latest', '0x02@latest']);
   });
   it('fails over immediately from a primary rate limit to the secondary', async () => {
     const labels: string[] = [];
@@ -1109,9 +1134,9 @@ describe('Multi-RPC routing', () => {
       }
       return [{ jsonrpc: '2.0', id: entry.id, result: '0xabc' }];
     });
-    const result = timeOrderRead(() => pool()._send(call(1, 'eth_call')), true);
+    const result = timeOrderRead(() => pool().send('eth_call', call(1, 'eth_call').params!), true);
     await vi.runAllTimersAsync();
-    expect((await result).result).toEqual([{ jsonrpc: '2.0', id: 1, result: '0xabc' }]);
+    expect((await result).result).toBe('0xabc');
     expect(blockTags).toEqual(['0x64', '0x64', 'latest']);
     expect(blockNumberIds.length).toBeGreaterThan(0);
     expect(

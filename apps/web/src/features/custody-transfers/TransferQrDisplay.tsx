@@ -129,10 +129,6 @@ export function TransferQrDisplay({
           Print label
         </Btn>
       </div>
-      <p>
-        Only the intended recipient can sign in and confirm receipt. This is separate from the
-        Product Traceability QR.
-      </p>
     </section>
   );
 }

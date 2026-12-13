@@ -120,5 +120,5 @@ function statusDescription(status: number) {
   if (status === 4) return 'This transfer was cancelled and is no longer open for receipt.';
   if (status === 5)
     return 'Administrator review is required before the recipient can complete confirmation.';
-  return 'QR verification was read-only. Confirmation requires a separate MetaMask transaction.';
+  return 'Waiting for the recipient to confirm receipt.';
 }

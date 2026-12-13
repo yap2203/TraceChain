@@ -1,3 +1,4 @@
+import { markMediaReplaced } from './catalogue-media-version';
 import { confirmedWrites, trackPageRefresh } from '../blockchain/transaction-progress';
 import {
   beginNavigationData,
@@ -23,7 +24,7 @@ import type {
   CredentialVpStatus,
   WalletProofContext,
 } from '@tracechain/shared';
-import type { PreparedTransaction } from '../blockchain/blockchain.api';
+import type { OperationalProductBatch, PreparedTransaction } from '../blockchain/blockchain.api';
 import {
   submitProductionTransaction,
   completePreparedWorkflow,
@@ -133,6 +134,7 @@ async function request<T>(
 const ordersRequests = new Map<string, Promise<OrdersState>>();
 export interface OrderListOptions {
   orderId?: string;
+  shipmentId?: string;
   page?: number;
   pageSize?: number;
   direction?: 'all' | 'sent' | 'received';
@@ -176,6 +178,7 @@ export const getOrders = (
     | 'supplier-inventory'
     | 'order-list'
     | 'order-detail'
+    | 'shipment-detail'
     | 'shipment-workspace'
     | 'custody-inventory'
     | 'catalogue'
@@ -189,16 +192,13 @@ export const getOrders = (
   const locationsAtStart = locationRevision;
   // Saved server records lag a confirmed transaction, so each view reads fresh once after one.
   // Paging, search and filters share a view: the server rebuilds all of them together.
-  const view = `${scopeKey}:${scope ?? ''}:${options.orderId ?? ''}`;
+  const view = `${scopeKey}:${scope ?? ''}:${options.orderId ?? options.shipmentId ?? ''}`;
   const writes = confirmedWrites();
   const outdated = (freshViews.get(view) ?? 0) < writes;
   // A forced read right after a confirmed write uses `sync`: the confirmed events already invalidate what they
   // touch, so only a manual refresh (nothing newer to see) pays for rebuilding every record.
   if (options.refresh || outdated)
-    query.set(
-      'refresh',
-      options.refresh === true && !outdated ? '1' : 'sync',
-    );
+    query.set('refresh', options.refresh === true && !outdated ? '1' : 'sync');
   const path = query.size ? `?${query}` : '';
   // A request started before the latest transaction is never reused.
   const key = `${scopeKey}:${writes}:${pendingMinBlock(scopeKey) ?? ''}:${locationsAtStart}:${path}`;
@@ -222,6 +222,21 @@ export const getOrders = (
   void pending.then(clear, clear);
   return pending;
 };
+/** The `supplier-inventory` scope narrowed to one batch. A signal skips the short read cache. */
+export const getSupplierInventoryBatch = (batchId: string, signal: AbortSignal) =>
+  request<OrdersState>(
+    `/supplier-inventory/${encodeURIComponent(batchId)}`,
+    undefined,
+    'GET',
+    signal,
+  );
+export const getProductBatch = (batchId: string, signal: AbortSignal) =>
+  request<{ actorWallet: string; productBatch: OperationalProductBatch }>(
+    `/product-batches/${encodeURIComponent(batchId)}`,
+    undefined,
+    'GET',
+    signal,
+  );
 export interface CompanyLocation {
   location: string;
   contentHash: string;
@@ -447,7 +462,7 @@ export const uploadIngredientCatalogueImage = async (
   }
   if (result.state && result.state !== 'COMPLETE')
     throw new Error('The ingredient image transaction was not confirmed.');
-  mediaRequests.delete(result.image.path);
+  markMediaReplaced(result.image.path);
   return result;
 };
 export const uploadProductCatalogueImage = async (batchId: string, image: CatalogueImageUpload) => {
@@ -463,7 +478,7 @@ export const uploadProductCatalogueImage = async (batchId: string, image: Catalo
   }
   if (result.state && result.state !== 'COMPLETE')
     throw new Error('The product image transaction was not confirmed.');
-  mediaRequests.delete(result.image.path);
+  markMediaReplaced(result.image.path);
   return result;
 };
 export const saveProductPresentation = async (
@@ -499,7 +514,6 @@ export const uploadCompanyLogo = async (wallet: string, image: CatalogueImageUpl
   }
   if (result.state && result.state !== 'COMPLETE')
     throw new Error('The company logo transaction was not confirmed.');
-  mediaRequests.delete(result.branding.logoPath);
   return result;
 };
 
@@ -704,6 +718,14 @@ export async function listCustodyCredentialVpRequests(filter?: {
   );
   return res.requests ?? [];
 }
+
+export const getCustodyCredentialVpRequest = (requestId: string, signal: AbortSignal) =>
+  request<CustodyVpRequest>(
+    `/credential-vp/${encodeURIComponent(requestId)}`,
+    undefined,
+    'GET',
+    signal,
+  );
 
 /** Request fields the holder's credential has no value for; the request form must not offer them. */
 export async function getUnavailableVpClaims(input: {

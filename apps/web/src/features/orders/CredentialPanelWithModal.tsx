@@ -29,6 +29,8 @@ import {
   type CredentialVpResourceType,
   type CredentialVpStatus,
 } from './orders.api';
+import { authRequestScope } from '../auth/auth-request-scope';
+import { readChangedVpRequest } from './vp-record';
 
 const MAX_VP_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -317,17 +319,7 @@ export function CredentialVpRequestModal({
     >
       <div style={{ display: 'grid', gap: '0.85rem' }}>
         {error && <Alert type="error" message={error} />}
-        <Alert
-          type="info"
-          message="Wallet confirmation is required to send this request. Attaching a credential does not automatically share private fields."
-        />
-        <Input
-          label="Purpose"
-          value={purpose}
-          onChange={setPurpose}
-          required
-          hint="Explains to the credential holder why these claims are requested."
-        />
+        <Input label="Purpose" value={purpose} onChange={setPurpose} required />
         <Input
           label="Request expiry"
           type="datetime-local"
@@ -347,6 +339,21 @@ export function CredentialVpRequestModal({
   );
 }
 
+type VpChange = { status: CredentialVpStatus; disclosedClaims?: Record<string, unknown> };
+/**
+ * Confirmed by receipt. Module level, so reopening a dialog fed by older data keeps it. Applied only
+ * while the panel passed in still has the earlier status, so newer data wins.
+ */
+const confirmedVp = new Map<string, VpChange & { from: CredentialVpStatus }>();
+const vpKey = (requestId: string) => `${authRequestScope()}:${requestId}`;
+
+function withConfirmed(item: CredentialPanelItem): CredentialPanelItem {
+  const confirmed = item.vpRequestId ? confirmedVp.get(vpKey(item.vpRequestId)) : undefined;
+  return confirmed && item.vpStatus === confirmed.from
+    ? { ...item, vpStatus: confirmed.status, disclosedClaims: confirmed.disclosedClaims }
+    : item;
+}
+
 export function CredentialPanelWithModal({
   resourceType,
   resourceId,
@@ -357,7 +364,6 @@ export function CredentialPanelWithModal({
   fallbackCredentials,
   onChanged,
   title,
-  description,
   statusOnly = false,
 }: {
   resourceType: CredentialVpResourceType;
@@ -369,7 +375,6 @@ export function CredentialPanelWithModal({
   fallbackCredentials?: AttachedCompanyCredentialView[];
   onChanged?: () => Promise<unknown> | void;
   title?: string;
-  description?: string;
   /** Show attachment status only; attaching happens elsewhere (e.g. in the Approve dialog). */
   statusOnly?: boolean;
 }) {
@@ -384,6 +389,7 @@ export function CredentialPanelWithModal({
   const [justAttached, setJustAttached] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [, setConfirmedRevision] = useState(0);
 
   if (!panel) {
     if (resourceType === 'CUSTODY_OFFER') return null;
@@ -398,7 +404,8 @@ export function CredentialPanelWithModal({
     );
   }
 
-  const panelById = new Map(panel.items.map((entry) => [entry.id, entry]));
+  const panelItems = panel.items.map(withConfirmed);
+  const panelById = new Map(panelItems.map((entry) => [entry.id, entry]));
   const resolvedActorRole = (
     actorRole ??
     panel.items.find((entry) => entry.holderWallet.toLowerCase() === actor.toLowerCase())
@@ -414,7 +421,7 @@ export function CredentialPanelWithModal({
           'supplier' | 'distributor' | 'manufacturer' | 'retailer')
       : undefined;
 
-  const items: CredentialAttachmentItem[] = panel.items.map((item) => ({
+  const items: CredentialAttachmentItem[] = panelItems.map((item) => ({
     id: item.id,
     credentialType: item.credentialKind,
     required: item.mandatory,
@@ -455,6 +462,23 @@ export function CredentialPanelWithModal({
         : undefined,
   }));
 
+  /** Shows the confirmed status at once, then lets the server's copy of this record replace it. */
+  const confirmVp = (requestId: string, from: CredentialVpStatus, change: VpChange) => {
+    const key = vpKey(requestId);
+    const apply = (next: VpChange) => {
+      confirmedVp.set(key, { from, status: next.status, disclosedClaims: next.disclosedClaims });
+      setConfirmedRevision((revision) => revision + 1);
+    };
+    apply(change);
+    void readChangedVpRequest(requestId, from, new AbortController().signal)
+      .then((next) => {
+        if (key === vpKey(requestId))
+          apply({ ...next, disclosedClaims: next.disclosedClaims ?? change.disclosedClaims });
+      })
+      // The action is already confirmed, so the status shown stays.
+      .catch(() => undefined);
+  };
+
   const handleVerifyVp = async (item: CredentialAttachmentItem) => {
     const raw = panelById.get(item.id);
     if (!raw?.vpRequestId || verifyingId !== null) return;
@@ -465,6 +489,10 @@ export function CredentialPanelWithModal({
     try {
       const result = await verifyCustodyCredentialVp(raw.vpRequestId, actor);
       if (result.status === 'VERIFIED') {
+        confirmVp(raw.vpRequestId, raw.vpStatus, {
+          status: result.status,
+          disclosedClaims: result.disclosedClaims,
+        });
         setNotice('Details verified on-chain. Updating records…');
       } else {
         const message = result.reason ?? `Verification ended with status: ${result.status}`;
@@ -498,6 +526,8 @@ export function CredentialPanelWithModal({
         actor,
         rejectReason.trim() || undefined,
       );
+      const from = panelById.get(rejectItem.id)?.vpStatus;
+      if (from) confirmVp(rejectItem.vpRequestId, from, { status: 'REJECTED' });
       setRejectItem(null);
       setRejectReason('');
       setNotice('Submission rejected on-chain. Updating records…');
@@ -573,7 +603,6 @@ export function CredentialPanelWithModal({
       )}
       <CredentialAttachmentPanel
         title={title}
-        description={description}
         actor={actor}
         items={items}
         attachingItemId={attachingId}

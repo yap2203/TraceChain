@@ -316,10 +316,7 @@ export function DistributorIngredientDeliveries({
       {shown.length ? (
         <div className="distributor-deliveries__list">
           {page.some((record) => record.kind === 'waiting') && (
-            <DeliveryGroup
-              title="Waiting for Supplier"
-              description="Approved orders awaiting confirmed delivery readback. Refresh to check their assignment."
-            >
+            <DeliveryGroup title="Waiting for Supplier">
               {page
                 .filter((record) => record.kind === 'waiting')
                 .map((record) => (
@@ -335,10 +332,7 @@ export function DistributorIngredientDeliveries({
             </DeliveryGroup>
           )}
           {page.some((record) => record.kind === 'job') && (
-            <DeliveryGroup
-              title="Delivery jobs"
-              description="Reserved stock awaiting Distributor action"
-            >
+            <DeliveryGroup title="Delivery jobs">
               {page
                 .filter((record) => record.kind === 'job')
                 .map((record) => (
@@ -354,10 +348,7 @@ export function DistributorIngredientDeliveries({
             </DeliveryGroup>
           )}
           {page.some((record) => record.kind === 'shipment') && (
-            <DeliveryGroup
-              title="Shipment history"
-              description="On-chain deliveries and receipt status"
-            >
+            <DeliveryGroup title="Shipment history">
               {page
                 .filter((record) => record.kind === 'shipment')
                 .map((record) => (
@@ -398,20 +389,11 @@ export function DistributorIngredientDeliveries({
   );
 }
 
-function DeliveryGroup({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: ReactNode;
-}) {
+function DeliveryGroup({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="distributor-deliveries__group" aria-label={title}>
       <header>
         <h3>{title}</h3>
-        <p>{description}</p>
       </header>
       <div>{children}</div>
     </section>

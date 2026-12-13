@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Interface } from 'ethers';
 import { EthersOrdersGateway } from './orders.gateway.js';
+import { runTipRead } from '../blockchain/read-timing.js';
 
 const orders = '0x0000000000000000000000000000000000000010';
 const addresses = {
@@ -144,6 +145,43 @@ function fixture() {
   });
   return { gateway, provider };
 }
+
+it('shows a not yet indexed OrderRequested only inside a tip read', async () => {
+  vi.stubEnv('CHAIN_EVENT_START_BLOCK', '100');
+  vi.stubEnv('CHAIN_EVENT_CONFIRMATIONS', '2');
+  const iface = new Interface(['event OrderRequested(bytes32 indexed orderId)']);
+  const orderId = '0x' + '11'.repeat(32);
+  const log = {
+    ...iface.encodeEventLog('OrderRequested', [orderId]),
+    address: orders,
+    blockNumber: 104,
+    blockHash: '0x' + '22'.repeat(32),
+    transactionHash: '0x' + '33'.repeat(32),
+    transactionIndex: 0,
+    index: 0,
+  };
+  const provider = {
+    getBlockNumber: async () => 105,
+    getNetwork: async () => ({ chainId: 11155111n }),
+    getBlock: async (block: number) => ({ hash: `hash-${block}` }),
+    getCode: async () => '0x1234',
+    getLogs: async ({ fromBlock, toBlock }: { fromBlock: number; toBlock: number }) =>
+      fromBlock <= 104 && toBlock >= 104 ? [log] : [],
+  };
+  const { gateway } = fixture();
+  (gateway as any).contracts.set('orders', {
+    target: orders,
+    runner: { provider },
+    interface: iface,
+    getAddress: async () => orders,
+    getEvent: () => () => ({ topics: [iface.getEvent('OrderRequested')!.topicHash] }),
+  });
+  const seen = () => gateway.events('orders', 'OrderRequested');
+  expect(await seen()).toEqual([]);
+  expect(await runTipRead(105, seen)).toMatchObject([{ orderId }]);
+  expect(await seen()).toEqual([]);
+  vi.unstubAllEnvs();
+});
 
 describe('Orders deployment verification cache', () => {
   it('shares one successful verification promise across concurrent requests', async () => {

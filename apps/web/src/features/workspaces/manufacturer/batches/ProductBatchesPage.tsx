@@ -207,7 +207,6 @@ function OwnedProducts({
     <section className="ingredient-inventory manufacturer-product-inventory" aria-label="Products">
       <ListPageHeader
         title="My products"
-        subtitle="Manage products made by your company."
         icon={<Package size={30} />}
         status={
           <ReadModelStatus

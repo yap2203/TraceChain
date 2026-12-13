@@ -30,6 +30,7 @@ import type { SupplierStock } from '../../../orders/orders.api';
 import { CatalogueImage } from '../../../orders/CatalogueMedia';
 import {
   getOrders,
+  getSupplierInventoryBatch,
   imageFilePayload,
   prepareOrder,
   uploadIngredientCatalogueImage,
@@ -37,6 +38,7 @@ import {
   type OrdersState,
 } from '../../../orders/orders.api';
 import { submitProductionTransaction } from '../../../production-flow/production-flow.transaction';
+import { authRequestScope } from '../../../auth/auth-request-scope';
 import {
   Alert,
   Badge,
@@ -58,6 +60,9 @@ type BatchStatus = 'active' | 'suspended' | 'recalled' | 'expired' | 'archived';
 type IngredientView = 'list' | 'grid';
 
 const INGREDIENT_VIEW_STORAGE_KEY = 'tracechain:supplier-ingredient-view';
+
+/** Confirmed single-batch reads that a list answer may still trail. */
+type NewerBatches = Map<string, { earlier: Set<string>; single: OrdersState }>;
 
 type InventoryItem = OrderRecord & {
   active: boolean;
@@ -82,6 +87,9 @@ export function IngredientBatches({
     readIngredientView,
   );
   const [data, setData] = useState<OrdersState>();
+  // Until the list answers, `data` may hold only the batch being opened.
+  const [listLoaded, setListLoaded] = useState(false);
+  const [lookedUp, setLookedUp] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -109,13 +117,17 @@ export function IngredientBatches({
   });
 
   const loadGeneration = useRef(0);
+  const newerBatches = useRef<NewerBatches>(new Map());
   const load = useCallback(async (withLoading = false) => {
     const generation = ++loadGeneration.current;
     if (withLoading) setLoading(true);
     setError('');
     try {
       const result = await getOrders('supplier-inventory');
-      if (generation === loadGeneration.current) setData(result);
+      if (generation === loadGeneration.current) {
+        setData(keepNewerBatches(result, newerBatches.current));
+        setListLoaded(true);
+      }
     } catch (cause) {
       if (generation !== loadGeneration.current) return;
       setError(message(cause, 'The ingredient batch service is unavailable.'));
@@ -159,6 +171,35 @@ export function IngredientBatches({
         ),
     [data],
   );
+
+  // A batch the list does not have yet, e.g. just registered, is read on its own.
+  const wantedId = (openBatchId || selectedId || '').toLowerCase();
+  const wantedListed = items.some((item) => item.batchId.toLowerCase() === wantedId);
+  useEffect(() => {
+    if (!wantedId || wantedListed) return;
+    let active = true;
+    const ownerScope = authRequestScope();
+    void getSupplierInventoryBatch(wantedId, AbortSignal.timeout(60_000))
+      .then((single) => {
+        const found = single.catalogue.flatMap((item) => item.batches as string[]);
+        const batchId = found.find((id) => id.toLowerCase() === wantedId);
+        if (!active || !batchId || ownerScope !== authRequestScope()) return;
+        newerBatches.current.set(batchId, { earlier: new Set([rowMarker()]), single });
+        setData((current) => (current ? keepNewerBatches(current, newerBatches.current) : single));
+      })
+      .catch((cause: { code?: string }) => {
+        // An unknown batch ends at the not-found state; a failed read just leaves it to the list.
+        if (!active || cause.code !== 'BATCH_NOT_FOUND' || !openBatchId) return;
+        setSelectedId(openBatchId);
+        onOpened?.();
+      })
+      .finally(() => {
+        if (active) setLookedUp(wantedId);
+      });
+    return () => {
+      active = false;
+    };
+  }, [wantedId, wantedListed]);
 
   useEffect(() => {
     if (!openBatchId) return;
@@ -243,6 +284,28 @@ export function IngredientBatches({
     /^[A-Z]{3}$/.test(form.currency) &&
     (!form.price || /^(0|[1-9]\d{0,11})(\.\d{1,2})?$/.test(form.price));
 
+  /** After a confirmed change: shows this batch from its own read and refreshes the list behind. */
+  const refreshBatch = async (batchId: string, shows: (row: OrderRecord) => boolean) => {
+    const ownerScope = authRequestScope();
+    const single = await getSupplierInventoryBatch(batchId, AbortSignal.timeout(60_000)).catch(
+      () => undefined,
+    );
+    if (ownerScope !== authRequestScope()) return;
+    const row =
+      data && single?.actor === data.actor
+        ? batchRow(mergeBatch(data, single, batchId), batchId)
+        : undefined;
+    // Without proof of the change in the single read, wait for the whole list instead.
+    if (!data || !single || !row || !shows(row)) return load();
+    const earlier = new Set(newerBatches.current.get(batchId)?.earlier);
+    earlier.add(rowMarker(batchRow(data, batchId)));
+    earlier.delete(rowMarker(row));
+    newerBatches.current.set(batchId, { earlier, single });
+    setData((current) => current && mergeBatch(current, single, batchId));
+    // Also supersedes any list request still in flight.
+    void load();
+  };
+
   const save = async (action: string, values: Record<string, unknown>) => {
     if (!data) return;
     setBusy(true);
@@ -262,7 +325,13 @@ export function IngredientBatches({
             ? 'Ingredient archived successfully. Traceability history is preserved.'
             : 'Ingredient restored successfully.',
       );
-      await load();
+      await refreshBatch(String(values.batchId), (row) =>
+        action === 'ingredient-update'
+          ? ['name', 'category', 'description', 'price', 'priceBasis'].every(
+              (field) => (row[field] ?? '') === (values[field] ?? ''),
+            )
+          : Boolean(row.archived) === values.archived,
+      );
     } catch (cause) {
       setError(
         confirmed
@@ -286,7 +355,8 @@ export function IngredientBatches({
         'Supplier-provided ingredient image updated. Credential claims and batch history are unchanged.',
       );
       setEditing(undefined);
-      await load();
+      // A replaced image keeps its path and reloads itself; only a first upload changes the data.
+      if (!item.imagePath) await refreshBatch(item.batchId, (row) => Boolean(row.imagePath));
     } catch (cause) {
       setImageError(
         message(
@@ -304,7 +374,7 @@ export function IngredientBatches({
       <section>
         <BackNavigation onClick={() => setSelected(undefined)}>Back to ingredients</BackNavigation>
         <h2>Ingredient details</h2>
-        {loading ? (
+        {loading || lookedUp !== selectedId.toLowerCase() ? (
           <LoadingIndicator embedded layout="detail" label="Loading ingredient" />
         ) : (
           <Alert
@@ -319,7 +389,6 @@ export function IngredientBatches({
       {!selected && (
         <ListPageHeader
           title="My ingredients"
-          subtitle="Manage your ingredient batches and stock."
           icon={<Boxes size={30} />}
           status={<ReadModelStatus state={data} refreshing={loading} failed={!!error} />}
           refreshDisabled={busy || loading}
@@ -335,7 +404,7 @@ export function IngredientBatches({
       {error && (
         <div className="ingredient-page-alert">
           <Alert type="error" message={serviceError(error)} />
-          {!data && (
+          {!listLoaded && (
             <Btn variant="outline" size="sm" onClick={() => void load(true)}>
               Try again
             </Btn>
@@ -348,7 +417,7 @@ export function IngredientBatches({
         </div>
       )}
 
-      {!selected && data && (
+      {!selected && listLoaded && data && (
         <>
           <div className="ingredient-summary-grid" aria-label="Ingredient inventory summary">
             <InventorySummaryCard
@@ -441,12 +510,12 @@ export function IngredientBatches({
         </>
       )}
 
-      {selected ? null : loading && !data ? (
+      {selected ? null : loading && !listLoaded ? (
         <>
           <ListToolbarLoading />
           <InventorySkeleton view={view} label="Loading ingredient batches" />
         </>
-      ) : !data ? null : !items.length ? (
+      ) : !listLoaded ? null : !items.length ? (
         <EmptyState
           icon={<Boxes size={44} />}
           title="No registered ingredients"
@@ -474,7 +543,9 @@ export function IngredientBatches({
         </>
       )}
 
-      {!selected && data && <PaginationBar pagination={pagination} label="Ingredient pages" />}
+      {!selected && listLoaded && (
+        <PaginationBar pagination={pagination} label="Ingredient pages" />
+      )}
       {selected && (
         <IngredientDetailPage
           item={selected}
@@ -514,10 +585,6 @@ export function IngredientBatches({
           width={720}
         >
           <div className="ingredient-edit-form">
-            <Alert
-              type="info"
-              message="Edit listing information only. Batch identity, quantities, origin, dates and credentials cannot change."
-            />
             <div className="workspace-form-grid">
               <Input
                 label="Listing name"
@@ -945,6 +1012,62 @@ function IngredientDetailPage({
       </div>
     </section>
   );
+}
+
+/** One batch's listing as the list shows it. */
+function batchRow(state: OrdersState, batchId: string): OrderRecord | undefined {
+  const item = state.catalogue.find((entry) => entry.batches.includes(batchId));
+  return item && { ...item, ...item.batchSummaries?.[batchId] };
+}
+
+/** What a listing change, archive, restore or first image alters. */
+function rowMarker(row?: OrderRecord) {
+  if (!row) return 'absent';
+  return JSON.stringify([row.listingHash, Boolean(row.archived), row.imagePath]);
+}
+
+/** Replaces one batch's data, leaving sibling batches of a shared listing as they are. */
+function mergeBatch(current: OrdersState, single: OrdersState, batchId: string): OrdersState {
+  const others = (rows: OrderRecord[] = []) => rows.filter((row) => row.batchId !== batchId);
+  const added = single.catalogue.find((entry) => entry.batches.includes(batchId));
+  let catalogue = current.catalogue;
+  if (added && !catalogue.some((item) => item.batches.includes(batchId)))
+    catalogue = catalogue.some((item) => item.itemId === added.itemId)
+      ? catalogue.map((item) =>
+          item.itemId === added.itemId ? { ...item, batches: [...item.batches, batchId] } : item,
+        )
+      : [...catalogue, { ...added, batches: [batchId] }];
+  return {
+    ...current,
+    catalogue: catalogue.map((item) => {
+      const next = single.catalogue.find((entry) => entry.itemId === item.itemId);
+      if (!next || !item.batches.includes(batchId)) return item;
+      if (item.batches.length === 1) return next;
+      return {
+        ...item,
+        batchSummaries: { ...item.batchSummaries, [batchId]: next.batchSummaries?.[batchId] },
+        batchDetails: [
+          ...others(item.batchDetails),
+          ...(next.batchDetails ?? []).filter((row: OrderRecord) => row.batchId === batchId),
+        ],
+        custodyPositions: [...others(item.custodyPositions), ...(next.custodyPositions ?? [])],
+      };
+    }),
+    supplierStock: [
+      ...(current.supplierStock ?? []).filter((stock) => stock.batchId !== batchId),
+      ...(single.supplierStock ?? []),
+    ],
+  };
+}
+
+/** Keeps a confirmed batch over a list answer that still shows an earlier state of it. */
+function keepNewerBatches(list: OrdersState, newer: NewerBatches) {
+  let state = list;
+  for (const [batchId, { earlier, single }] of newer) {
+    if (earlier.has(rowMarker(batchRow(list, batchId)))) state = mergeBatch(state, single, batchId);
+    else newer.delete(batchId);
+  }
+  return state;
 }
 
 function readIngredientView(): IngredientView {

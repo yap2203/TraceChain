@@ -10,6 +10,8 @@ export function createIngredientBatchRouter(controller: IngredientBatchControlle
   });
   router.get('/', controller.list);
   router.get('/workflows', controller.drafts);
+  // After the literal GET routes, which `:batchId` would otherwise capture.
+  router.get('/:batchId', controller.get);
   router.post('/attachments', json({ limit: '14mb' }), controller.uploadDocument);
   router.get('/:batchId/documents/:documentId', controller.document);
   router.use(json({ limit: '128kb' }));

@@ -249,10 +249,7 @@ export function CustodyPickupPanel({
             <span aria-hidden="true">
               <CalendarClock size={22} />
             </span>
-            <p>
-              At pickup, check the TraceChain label on the goods. {offer.senderName} then confirms
-              the handoff, and this shipment opens for warehouse receipt.
-            </p>
+            <p>At pickup, check the TraceChain label on the goods.</p>
           </div>
         ) : (
           <>

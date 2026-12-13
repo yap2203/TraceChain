@@ -315,7 +315,7 @@ function LoginPage() {
                 <h2 id="sign-in-title">{authPresentation.authenticationTitle}</h2>
                 <p className="sign-in-intro">
                   {authPresentation.authenticated
-                    ? 'Wallet ownership is verified. Access is resolved from the configured registries.'
+                    ? 'Wallet ownership is verified.'
                     : "Use your organisation's MetaMask wallet and sign the gas-free login message."}
                 </p>
 
@@ -374,7 +374,6 @@ function LoginPage() {
                   </span>
                   <span>
                     <strong>MetaMask</strong>
-                    <small>Your keys stay in your wallet</small>
                   </span>
                 </div>
 
@@ -429,10 +428,6 @@ function LoginPage() {
                           : 'Continue in MetaMask Mobile'}
                       </h3>
                       <p>{walletState.message}</p>
-                      <small>
-                        A wallet connection is not a TraceChain login until the SIWE signature is
-                        verified.
-                      </small>
                     </div>
                     <button onClick={() => void cancelConnection()} type="button">
                       Cancel connection

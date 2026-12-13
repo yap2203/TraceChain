@@ -193,7 +193,7 @@ export function EvidenceVerificationSummary({
       <Badge label={badge.label} variant={badge.variant} />
       <p>
         {state === 'PASSED'
-          ? 'Checks passed. Acceptance is separate.'
+          ? 'Checks passed.'
           : (verification?.message ?? 'Shared content is untrusted until verification passes.')}
       </p>
       {details && (

@@ -2,6 +2,7 @@ import { blockchainProvider, registerRpcMulticallTarget } from '../blockchain/rp
 import { logLogicalRead } from '../blockchain/rpc-transport-log.js';
 import {
   queryContractEvents,
+  queryTipContractEvents,
   syncContractEvents,
   confirmedEventIndexBlock,
 } from '../blockchain/contract-events.js';
@@ -11,6 +12,17 @@ import { waitForMinedBlockTime } from '@tracechain/shared';
 import type { PreparedTransaction } from '../blockchain/blockchain-gateway.service.js';
 
 export type ChainRecord = Record<string, any>;
+/**
+ * Events that only discover new records; a tip read may see them before they are confirmed-indexed. A route
+ * whose permission check relies on finding one of these events must not be added to TIP_PATHS.
+ */
+const TIP_EVENTS = new Set([
+  'OrderRequested',
+  'ShipmentDispatched',
+  'RoadShipmentDispatched',
+  'TransferCreated',
+  'OrderTransferLinked',
+]);
 export interface OrdersGateway {
   actionIndexBlock?(): number | undefined;
   /** Catches the confirmed event index up to the confirmed head. */
@@ -178,7 +190,8 @@ export class EthersOrdersGateway implements OrdersGateway {
   }
   async events(name: string, event: string, indexed: unknown[] = []) {
     const contract = await this.contract(name);
-    const logs = await queryContractEvents(contract, contract.getEvent(event)(...indexed));
+    const query = TIP_EVENTS.has(event) ? queryTipContractEvents : queryContractEvents;
+    const logs = await query(contract, contract.getEvent(event)(...indexed));
     return logs
       .filter((log) => 'args' in log)
       .map((log) => {

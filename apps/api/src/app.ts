@@ -52,6 +52,7 @@ import {
 } from './modules/blockchain/blockchain-gateway.service.js';
 import { createBlockchainRouter } from './modules/blockchain/blockchain.routes.js';
 import { GatewayLoginAuthorizationResolver } from './modules/blockchain/login-authorization.service.js';
+import { readsCurrentState } from './modules/blockchain/read-timing.js';
 import { CustodyTransferController } from './modules/custody-transfers/custody-transfer.controller.js';
 import {
   EthersCustodyTransferGateway,
@@ -191,7 +192,9 @@ export function createApp({
   const authorizationResolver = {
     resolve: async (address: string) => {
       resolvedGateway ??= createDefaultBlockchainGateway();
-      return new GatewayLoginAuthorizationResolver(resolvedGateway).resolve(address);
+      const resolver = new GatewayLoginAuthorizationResolver(resolvedGateway);
+      // A role is never judged on a page load's or tip read's older or newer pinned block.
+      return readsCurrentState(() => resolver.resolve(address));
     },
   };
   let issuanceRepository: CompanyRoleIssuanceRepository | undefined;

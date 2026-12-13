@@ -41,13 +41,12 @@ export function WorkspaceGuide() {
   if (!points) return null;
   return (
     <section className="workspace-start" aria-label="Quick actions">
-      {points.map(([id, label, description]) => (
+      {points.map(([id, label]) => (
         <Link key={id} to={workspacePath(role, id)}>
           <strong>
             {label}
             <ArrowRight size={16} aria-hidden="true" />
           </strong>
-          <span>{description}</span>
         </Link>
       ))}
     </section>

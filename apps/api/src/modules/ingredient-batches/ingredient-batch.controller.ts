@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 
 import { AuthError } from '../auth/auth.service.js';
 import { ingredientBatchRequestSchema } from './ingredient-batch.schema.js';
@@ -34,6 +34,18 @@ export class IngredientBatchController {
           ...(refresh ? { refresh: true } : {}),
         }),
       );
+    } catch (error) {
+      this.handle(error, response, next);
+    }
+  };
+  get = async (request: Request, response: Response, next: NextFunction) => {
+    try {
+      const batchId = z
+        .string()
+        .regex(/^0x[0-9a-fA-F]{64}$/, 'The batch ID is not valid. Open the batch from your list.')
+        .parse(request.params.batchId)
+        .toLowerCase();
+      response.json(await this.service.get(this.session(request), batchId));
     } catch (error) {
       this.handle(error, response, next);
     }

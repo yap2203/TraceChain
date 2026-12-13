@@ -362,6 +362,7 @@ Participating companies can optionally attach their registered Company Role VC (
 | `POST /api/custody-transfers/transactions/attach-credential`     | Transfer participant  | Prepare `CustodyTransfer.attachTransferCredential` for Sender or Recipient       |
 | `GET /api/orders/credential-vp`                                  | Participant           | List Custody/Order VP requests (Company Role, Ingredient & Product Batch)        |
 | `POST /api/orders/credential-vp/request`                         | Authorized requester  | Prepare `CompanyProofRegistry.request` for Company, Ingredient, or Product VP    |
+| `GET /api/orders/credential-vp/:requestId`                       | Requester or holder   | Read one VP request                                                              |
 | `GET /api/orders/credential-vp/:requestId/material`              | Credential holder     | Fetch SD-JWT presentation material for selective disclosure                      |
 | `GET /api/orders/credential-vp/:requestId/documents/:documentId` | Requester             | Preview or download a certification document shared in the verified presentation |
 | `POST /api/orders/credential-vp/:requestId/respond`              | Credential holder     | Verify holder `TRACECHAIN_EIP712_VP_V1` + SD-JWT and prepare `respond` tx        |

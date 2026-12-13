@@ -51,6 +51,7 @@ import { completePreparedWorkflow } from '../../../production-flow/production-fl
 import { Alert, Badge, Btn, ClaimRow, Input, Modal, TechnicalDetails } from '../../shared/ui';
 import { chainDate } from '../../shared/operational-format';
 import { textError } from '../../../validation/form-validation';
+import { readChangedEvidence } from '../../manufacturer/evidence/changed-evidence';
 
 export function SelectiveDisclosure({
   request,
@@ -106,6 +107,12 @@ export function SelectiveDisclosure({
       .then(setIdentityProof)
       .catch(() => undefined);
   }, [request.requestId]);
+  // Read the changed request before leaving, so the list shows it without waiting to reload.
+  const leaveUpdated = async () => {
+    // Leave even if the change is not visible yet: it is confirmed, so never offer it again here.
+    await readChangedEvidence(request);
+    onBack();
+  };
   const respond = async () => {
     // Close the review first so the loading dialog is the only one on screen.
     setReviewOpen(false);
@@ -125,7 +132,7 @@ export function SelectiveDisclosure({
             prepareEvidenceResponse(request.requestId, presentation),
           );
         } else await completePreparedWorkflow(() => prepareEvidenceResponse(request.requestId));
-        onBack();
+        await leaveUpdated();
         return;
       }
       const signing = await prepareEvidenceResponse(request.requestId);
@@ -149,7 +156,7 @@ export function SelectiveDisclosure({
       await completePreparedWorkflow(() =>
         prepareEvidenceResponse(request.requestId, presentation),
       );
-      onBack();
+      await leaveUpdated();
     } catch (cause) {
       setError(reportError(cause, 'The evidence response failed.'));
     } finally {
@@ -201,7 +208,7 @@ export function SelectiveDisclosure({
           status: 'DECLINED',
         }),
       );
-      onBack();
+      await leaveUpdated();
     } catch (cause) {
       setError(reportError(cause, 'The decline transaction failed.'));
     } finally {
@@ -362,10 +369,7 @@ export function SelectiveDisclosure({
                       {sharedRows.length} of {fieldRows.length} fields will be shared
                     </strong>
                   </header>
-                  <p className="evidence-fields__note">
-                    Certifications are Supplier-provided, not independently verified. Documents are
-                    shared in full.
-                  </p>
+                  <p className="evidence-fields__note">Documents are shared in full.</p>
                   <div className="evidence-fields__list">
                     {fieldRows.map((claim) => {
                       const required = details?.requiredClaims.includes(claim) ?? false;

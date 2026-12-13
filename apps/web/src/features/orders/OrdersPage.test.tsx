@@ -46,7 +46,11 @@ vi.mock('../production-flow/wallet-presentation', () => ({
 }));
 import * as authApi from '../auth/auth.api';
 import { OrdersPage } from './OrdersPage';
-import { pendingRequestFor, resetRequestTrackingForTests, trackRequest } from './request-reconciliation';
+import {
+  pendingRequestFor,
+  resetRequestTrackingForTests,
+  trackRequest,
+} from './request-reconciliation';
 const actor = '0x1000000000000000000000000000000000000001';
 const state = {
   actor,
@@ -60,11 +64,11 @@ const state = {
 };
 describe('browse and request-only UI', () => {
   it.each([
-    ['sent', 'Ingredient requests to Suppliers', 'Track requests to Suppliers.'],
-    ['received', 'Product requests from Retailers', 'Review requests from Retailers.'],
+    ['sent', 'Ingredient requests to Suppliers'],
+    ['received', 'Product requests from Retailers'],
   ] as const)(
     'keeps the %s content header stable through loading with a short contextual title',
-    async (fixedDirection, title, subtitle) => {
+    async (fixedDirection, title) => {
       let finish!: (value: typeof state) => void;
       api.getOrders.mockReturnValueOnce(
         new Promise((resolve) => {
@@ -78,7 +82,6 @@ describe('browse and request-only UI', () => {
       );
       const heading = screen.getByRole('heading', { name: title });
       expect(heading.closest('.workspace-page')).toBeTruthy();
-      expect(screen.getByText(subtitle)).toBeTruthy();
       expect(
         heading.closest('header')?.contains(screen.getByRole('button', { name: 'Refresh' })),
       ).toBe(true);
@@ -357,9 +360,6 @@ describe('browse and request-only UI', () => {
 
     await screen.findByText('Cocoa powder');
     expect(screen.getByRole('heading', { name: 'Supplier ingredients' })).toBeTruthy();
-    expect(
-      screen.getByText('Browse supplier ingredients, check stock, or request evidence.'),
-    ).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Registered ingredients & products' })).toBeNull();
     expect(screen.getByText('1 ingredient')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
@@ -417,7 +417,6 @@ describe('browse and request-only UI', () => {
     expect(container.querySelector('.catalogue-batch-section')).toBeTruthy();
     expect(container.querySelector('.catalogue-credential-section')).toBeTruthy();
     expect(container.querySelectorAll('.catalogue-dialog-alert')).toHaveLength(0);
-    expect(screen.getByText(/does not independently prove physical quality/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Request evidence or information' }));
     expect(screen.getByRole('button', { name: 'Send request' })).toBeTruthy();
     expect(screen.getByRole('switch', { name: 'Ingredient expiry date' })).toBeTruthy();
@@ -675,6 +674,87 @@ describe('browse and request-only UI', () => {
       expect(api.invalidateOrderCaches).toHaveBeenCalledTimes(1);
     },
   );
+  it('shows a confirmed request before the list catches up, and a stale list keeps it', async () => {
+    const requestId = `0x${'c'.repeat(64)}`;
+    const pagination = { page: 1, pageSize: 10, total: 0, counts: { all: 0 } };
+    const stale = { ...state, pagination };
+    // Every read after the first is still held for the index.
+    api.getOrders.mockResolvedValueOnce(stale).mockImplementation(() => new Promise(() => {}));
+    api.getConfirmedOrder.mockResolvedValue({
+      actor,
+      chainId: 31337,
+      ordersAddress: actor,
+      order: {
+        orderId: requestId,
+        itemId: 'item',
+        buyer: actor,
+        seller: 'supplier',
+        requested: '12',
+        status: '1',
+        expiresAt: '2000000000',
+        item: { itemId: 'item', name: 'Just requested cocoa', kind: 1, unit: 'kg' },
+      },
+    });
+    trackRequest({
+      wallet: actor,
+      chainId: 31337,
+      contractAddress: actor,
+      requestId,
+      itemId: `0x${'b'.repeat(64)}`,
+      stage: 'confirmed',
+    });
+    render(
+      <MemoryRouter>
+        <OrdersPage role="manufacturer" mode="manage" />
+      </MemoryRouter>,
+    );
+    await screen.findByText('Request available.');
+    expect(screen.getAllByText('Just requested cocoa').length).toBeGreaterThan(0);
+    expect(api.getOrders).toHaveBeenCalledTimes(2); // the list follows behind
+    expect(screen.queryByText(/\b\d+ results?\b/)).toBeNull();
+
+    // An older list answer without the row does not drop it.
+    cleanup();
+    api.getOrders.mockReset().mockResolvedValue(stale);
+    trackRequest({
+      wallet: actor,
+      chainId: 31337,
+      contractAddress: actor,
+      requestId,
+      itemId: `0x${'b'.repeat(64)}`,
+      stage: 'confirmed',
+    });
+    render(
+      <MemoryRouter>
+        <OrdersPage role="manufacturer" mode="manage" />
+      </MemoryRouter>,
+    );
+    await screen.findByText('Request available.');
+    await waitFor(() => expect(api.getOrders.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Refresh' }).hasAttribute('disabled')).toBe(false),
+    );
+    expect(screen.getAllByText('Just requested cocoa').length).toBeGreaterThan(0);
+
+    // A new page shows it while its own list read is still held for the index.
+    cleanup();
+    api.getOrders.mockImplementation(() => new Promise(() => {}));
+    trackRequest({
+      wallet: actor,
+      chainId: 31337,
+      contractAddress: actor,
+      requestId,
+      itemId: `0x${'b'.repeat(64)}`,
+      stage: 'confirmed',
+    });
+    render(
+      <MemoryRouter>
+        <OrdersPage role="manufacturer" mode="manage" />
+      </MemoryRouter>,
+    );
+    await screen.findByText('Updating your order list…');
+    expect(screen.getAllByText('Just requested cocoa').length).toBeGreaterThan(0);
+  });
   it('explains an indexed request outside the selected filters without inventing a row or count', async () => {
     const requestId = `0x${'a'.repeat(64)}`;
     trackRequest({
@@ -1451,7 +1531,9 @@ it('preserves confirmed order tracking and navigates to orders when optional Com
     fireEvent.click(screen.getByRole('button', { name: 'Submit request' }));
 
     await waitFor(() => expect(api.attachCompanyCredential).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Submit request' })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Submit request' })).toBeNull(),
+    );
     const tracked = pendingRequestFor({
       wallet: actor,
       chainId: 31337,

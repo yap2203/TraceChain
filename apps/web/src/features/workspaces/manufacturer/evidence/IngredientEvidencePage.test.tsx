@@ -148,8 +148,13 @@ describe('Manufacturer received evidence review', () => {
       return {};
     });
     mocks.prepareEvidenceAcceptance.mockResolvedValue({});
+    mocks.getEvidenceDetails.mockResolvedValue({ status: 3, dueAt: 1_900_000_000 });
+    // The background list read never answers: the row must update from the single read alone.
+    mocks.listEvidenceRequests.mockReturnValue(new Promise(() => undefined));
     fireEvent.click(screen.getByRole('button', { name: 'Accept evidence' }));
     await waitFor(() => expect(mocks.prepareEvidenceAcceptance).toHaveBeenCalledWith(requestId));
     expect(mocks.verifyEvidence).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('Accepted')).toBeTruthy();
+    expect(mocks.getEvidenceDetails).toHaveBeenCalledWith(requestId);
   });
 });

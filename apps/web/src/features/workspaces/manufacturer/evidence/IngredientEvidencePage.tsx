@@ -46,6 +46,11 @@ import { completePreparedWorkflow } from '../../../production-flow/production-fl
 import { Alert, Badge, Btn, EmptyState, Input } from '../../shared/ui';
 import { chainDate, shortChainId } from '../../shared/operational-format';
 import { textError, futureDateError } from '../../../validation/form-validation';
+import {
+  EVIDENCE_PENDING_MESSAGE,
+  readChangedEvidence,
+  withChangedEvidence,
+} from './changed-evidence';
 
 const selectableClaims = INGREDIENT_REQUEST_CLAIMS;
 
@@ -74,9 +79,12 @@ export function IngredientEvidence({
     () => cached()?.ingredients ?? [],
   );
   const [loading, setLoading] = useState(() => !cached());
-  const [requests, setRequests] = useState<ProductionEvidenceRequest[]>(
-    () => cached()?.requests ?? [],
-  );
+  const shownRows = (rows: ProductionEvidenceRequest[]) =>
+    withChangedEvidence(rows, true).filter((row) => !requestId || row.requestId === requestId);
+  const [requests, setRequests] = useState<ProductionEvidenceRequest[]>(() => {
+    const rows = cached()?.requests;
+    return rows ? shownRows(rows) : [];
+  });
   const [batchId, setBatchId] = useState(initialBatchId ?? '');
   const [reason, setReason] = useState('Product ingredient traceability verification');
   const [dueAt, setDueAt] = useState('');
@@ -135,13 +143,13 @@ export function IngredientEvidence({
   });
 
   const load = async () => {
+    const scope = authRequestScope();
     const [ingredientResult, requestResult] = await Promise.all([
       hideComposer ? Promise.resolve({ batches: [] }) : listProductionIngredients(),
       listEvidenceRequests(),
     ]);
-    const shown = requestId
-      ? requestResult.requests.filter((request) => request.requestId === requestId)
-      : requestResult.requests;
+    if (scope !== authRequestScope()) return;
+    const shown = shownRows(requestResult.requests);
     setIngredients(ingredientResult.batches);
     setRequests(shown);
     lastLoaded = {
@@ -155,6 +163,12 @@ export function IngredientEvidence({
       .catch((cause) => setError(reportError(cause, 'Could not load evidence records.')))
       .finally(() => setLoading(false));
   }, [hideComposer, requestId]);
+
+  /** Re-reads only the changed request; the rest of the list is already on screen. */
+  const showChanged = async (row: ProductionEvidenceRequest) => {
+    if (await readChangedEvidence(row)) setRequests(shownRows);
+    else setNotice(EVIDENCE_PENDING_MESSAGE);
+  };
 
   const requestEvidence = async () => {
     const validationError = !ingredients.some((item) => item.batchId === batchId && !item.accepted)
@@ -198,7 +212,19 @@ export function IngredientEvidence({
         setError(reportError(deliveryError, 'Encrypted DIDComm delivery is pending.'));
       }
       setBatchId('');
-      await load();
+      const ingredient = ingredients.find((item) => item.batchId === batchId)!;
+      await showChanged({
+        accepted: false,
+        dueAt: 0,
+        ingredientBatchId: batchId,
+        presentationExpiresAt: 0,
+        requestId: completed.requestId,
+        requester: completed.actorWallet,
+        status: 0,
+        supplier: ingredient.supplier,
+        supplierName: ingredient.supplierName,
+        updatedAt: 0,
+      });
     } catch (cause) {
       setError(reportError(cause, 'The request failed.'));
     } finally {
@@ -237,7 +263,10 @@ export function IngredientEvidence({
       setNotice('Evidence accepted.');
       setReview(undefined);
       setReviewId('');
-      await load();
+      const row = requests.find((entry) => entry.requestId === requestId);
+      if (row) await showChanged(row);
+      // Behind: acceptance also marks the ingredient batch. Rows stay as shown if it fails.
+      void load().catch(() => undefined);
     } catch (cause) {
       setError(reportError(cause, 'Evidence acceptance failed.'));
     } finally {
@@ -291,7 +320,8 @@ export function IngredientEvidence({
       setNotice('The received evidence was rejected on chain.');
       setReview(undefined);
       setReviewId('');
-      await load();
+      const row = requests.find((entry) => entry.requestId === review.requestId);
+      if (row) await showChanged(row);
     } catch (cause) {
       setError(reportError(cause, 'Evidence rejection failed.'));
     } finally {

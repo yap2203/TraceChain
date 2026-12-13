@@ -22,7 +22,6 @@ import {
   TD,
   TR,
   TechnicalDetails,
-  WorkflowHelp,
 } from '../shared/ui';
 
 interface AuditRow {
@@ -78,7 +77,7 @@ export default function AuditReport() {
     <div>
       <SectionTitle
         title="Activity log"
-        sub={`Current authorized-wallet snapshot generated ${generatedAt.toLocaleString()}`}
+        sub={`Generated ${generatedAt.toLocaleString()}`}
         action={
           <div className="action-row">
             <Btn size="sm" variant="outline" disabled={rows.length === 0} onClick={exportCsv}>
@@ -98,15 +97,6 @@ export default function AuditReport() {
           </div>
         }
       />
-      <div className="workspace-report-note">
-        <p>
-          Current records for your wallet. This snapshot is not a complete historical event index.
-        </p>
-        <WorkflowHelp title="About this report’s data">
-          Contract state and hashes are authoritative. Readable company names come from existing
-          issuance metadata. The report covers records available to your authenticated wallet.
-        </WorkflowHelp>
-      </div>
       {error && (
         <div style={{ marginBottom: 16 }}>
           <Alert type="error" message={`Blockchain audit data is unavailable: ${error}`} />

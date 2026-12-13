@@ -129,14 +129,7 @@ export default function AccessControl({ section }: { section?: Tab } = {}) {
   const active = section ?? tab;
   return (
     <div>
-      <SectionTitle
-        title={active === 'roles' ? 'Advanced settings' : 'Permission matrix'}
-        sub={
-          active === 'roles'
-            ? 'Role defaults affect an entire role. Company overrides take precedence.'
-            : 'Compare the permissions available to each role.'
-        }
-      />
+      <SectionTitle title={active === 'roles' ? 'Advanced settings' : 'Permission matrix'} />
       <p>
         <Link to="/admin/credentials">
           Manage companies: change one company's operational permissions
@@ -183,10 +176,6 @@ export default function AccessControl({ section }: { section?: Tab } = {}) {
           </p>
           <p>
             {OPERATIONAL_PERMISSIONS.find((item) => item.name === pending.permission.name)?.impact}
-          </p>
-          <p>
-            Existing company overrides may take precedence. Suspension and credential checks still
-            apply.
           </p>
           {progress && <p role="status">{progress}</p>}
           {error && <Alert type="error" message={error} />}
@@ -374,11 +363,6 @@ function RoleView({
                     >
                       {permissionLabels[permission.name] ?? permission.name}
                     </div>
-                    <div
-                      style={{ fontSize: 'var(--text-label, 13px)', color: T.text2, marginTop: 2 }}
-                    >
-                      Enforced by the deployed smart contracts
-                    </div>
                   </div>
                   <button
                     aria-label={`Change role default: ${permissionLabels[permission.name] ?? permission.name}`}
@@ -423,9 +407,6 @@ function MatrixView({ permissions }: { permissions: RolePermissionRecord[] }) {
       <div style={{ padding: '16px 20px', borderBottom: `1px solid ${T.border}` }}>
         <div style={{ fontWeight: 600, fontSize: 'var(--text-body, 14px)', color: T.navy }}>
           Permissions by role
-        </div>
-        <div style={{ fontSize: 'var(--text-label, 13px)', color: T.text2, marginTop: 4 }}>
-          Overview of which roles can perform each on-chain operation.
         </div>
       </div>
       <Table paginate={false} headers={['Permission', ...operationalRoles]}>

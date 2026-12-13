@@ -1,6 +1,7 @@
 import { Building2, Image as ImageIcon, Leaf, Package } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { CatalogueMediaError, fetchCatalogueMedia } from './orders.api';
+import { mediaVersion, subscribeMediaVersions } from './catalogue-media-version';
 
 type MediaState = 'loading' | 'missing' | 'denied' | 'failed' | 'ready';
 
@@ -55,12 +56,14 @@ export function CatalogueImage({
   const source = current.source;
   const state = !path && metadataUnavailable ? 'failed' : current.state;
   const { setElement, visible } = useNearViewport();
+  const version = useSyncExternalStore(subscribeMediaVersions, () => mediaVersion(path));
   useEffect(() => {
     let active = true;
     let url = '';
     setMedia({ path, source: '', state: path ? 'loading' : 'missing' });
     if (path && visible) {
-      void fetchCatalogueMedia(path)
+      // The version only exists once a picture was replaced; it keeps older reads from being reused. A first read passes none.
+      void fetchCatalogueMedia(path, ...(version ? [version] : []))
         .then((blob) => {
           if (!active) return;
           url = URL.createObjectURL(blob);
@@ -88,7 +91,7 @@ export function CatalogueImage({
       active = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [path, visible]);
+  }, [path, visible, version]);
   useEffect(() => {
     if (state !== 'loading' || !visible) return;
     const timeout = setTimeout(() => setMedia({ path, source: '', state: 'failed' }), 30_000);

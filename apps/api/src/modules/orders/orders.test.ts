@@ -3099,6 +3099,25 @@ describe('Paginated order summaries', () => {
       .expect(404);
     expect(f.store.decrypt).not.toHaveBeenCalled();
   });
+  it('reads one shipment through the workspace rules and rejects a malformed id', async () => {
+    const f = fixture(outsider);
+    const one = (value: string) =>
+      request(f.app).get(`/api/orders?scope=shipment-detail&shipmentId=${value}`);
+    const read = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (c, m, args) => {
+      // An unknown id reads as empty on chain.
+      if (m === 'transferOrder') return ZeroHash;
+      if (m === 'getRoadShipment') return { orderId: ZeroHash };
+      return read(c, m, args);
+    });
+    await one('nope').expect(400);
+    const result = await one(`0x${'9'.repeat(64)}`).expect(200);
+    expect(result.body.shipments ?? []).toEqual([]);
+    expect(result.body.logistics?.shipments ?? []).toEqual([]);
+    // Only the order of that shipment is read, and this one has none.
+    expect(f.gateway.read.mock.calls.some(([, method]) => method === 'getOrder')).toBe(false);
+    expect(f.store.decrypt).not.toHaveBeenCalled();
+  });
   it('expires snapshots, fails closed on RPC errors and does not poison retries', async () => {
     const f = fixture(),
       clock = vi.spyOn(Date, 'now');
@@ -3943,6 +3962,37 @@ it('finds a product transfer panel through the real shipment view for the VP gat
   expect(panel?.items.some((item: any) => item.holderWallet.toLowerCase() === seller)).toBe(true);
 });
 
+it('shows Company Role VCs attached on the delivery transfer in the order view', async () => {
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  const read = f.gateway.read.getMockImplementation()!;
+  const transferId = id('onward-transfer');
+  const senderVc = id('onward-distributor-vc');
+  const recipientVc = id('onward-retailer-vc');
+  f.gateway.read.mockImplementation(async (contract, method, args = []) => {
+    if (method === 'productDeliveryPolicy') return 1;
+    if (contract === 'productDelivery' || method === 'get')
+      return { mode: 2, stage: 4, distributor: outsider, transferId };
+    if (method === 'getItem') return { ...(await read(contract, method, args)), kind: 2 };
+    if (method === 'getProduct') return { manufacturer: seller, publicCid: '' };
+    if (method === 'productionRecordedAt') return 1700000000;
+    if (method === 'getIngredientLinks') return [];
+    if (method === 'getTransfer')
+      return { senderCredentialId: senderVc, recipientCredentialId: recipientVc };
+    if (method === 'attachedCredentials') return ZeroHash;
+    if (contract === 'credentials' && method === 'getCredential')
+      return { status: 1, issuedAt: 1700000000, expiresAt: 4102444800, issuer: seller };
+    if (contract === 'credentials' && method === 'isCredentialValid') return true;
+    return read(contract, method, args);
+  });
+
+  const result = await f.service.state('session');
+  const items = (result.orders[0] as any).credentialPanel.items;
+  const company = (role: string) => items.find((item: any) => item.holderRole === role);
+  expect(company('DISTRIBUTOR')).toMatchObject({ attached: true, credentialId: senderVc });
+  expect(company('RETAILER')).toMatchObject({ attached: true, credentialId: recipientVc });
+  expect(company('MANUFACTURER')).toMatchObject({ attached: false });
+});
+
 it('logs safe diagnostics without secrets when POST /logistics/prepare hits an unexpected 503', async () => {
   vi.stubEnv('VITE_PUBLIC_APP_URL', 'http://localhost:5173');
   const nowSec = Math.floor(Date.now() / 1000);
@@ -4293,6 +4343,44 @@ it('includes item-level product credentialPanel for Retailer browse when no cust
   );
 });
 
+it('includes ingredient links for an unlisted product on Retailer browse', async () => {
+  const f = fixture(buyer, true, CompanyRole.RETAILER);
+  const productBatchId = id('unlisted-browse-product');
+  const ingredientBatchId = id('unlisted-browse-ingredient');
+  const events = f.gateway.events.bind(f.gateway);
+  f.gateway.events = vi.fn(async (contract: string, event: string, indexed?: unknown[]) =>
+    contract === 'products' && event === 'ProductCreated'
+      ? [{ batchId: productBatchId, manufacturer: seller }]
+      : events(contract, event, indexed),
+  );
+  const read = f.gateway.read.bind(f.gateway);
+  f.gateway.read = vi.fn(async (contract: string, method: string, args: unknown[] = []) => {
+    if (method === 'getProduct' && args[0] === productBatchId)
+      return {
+        manufacturer: seller,
+        totalQuantity: 12n,
+        unit: encodeBytes32String('each'),
+        expiresAt: BigInt(Math.floor(Date.now() / 1000) + 86_400),
+        status: 1,
+        metadataHash: ZeroHash,
+        publicCid: '',
+      };
+    if (method === 'productionRecordedAt') return 1n;
+    if (method === 'productionLocation') return ZeroHash;
+    if (method === 'getIngredientLinks')
+      return args[0] === productBatchId ? [{ batchId: ingredientBatchId, quantity: 1n }] : [];
+    if (method === 'getBatch' && args[0] === ingredientBatchId)
+      return { supplier: seller, unit: encodeBytes32String('g'), status: 1, publicCid: '' };
+    return read(contract, method, args);
+  });
+
+  const state = (await f.service.state('valid', 'browse')) as any;
+  const item = state.catalogue.find((entry: any) => entry.batches.includes(productBatchId));
+  expect(item.batchDetails[0].ingredientLinks).toEqual([
+    expect.objectContaining({ batchId: ingredientBatchId, supplier: seller }),
+  ]);
+});
+
 it('isolates unavailable location details in companyProfile without hiding healthy locations or ignoring integrity mismatches', async () => {
   const f = fixture(seller, true, CompanyRole.MANUFACTURER);
   const healthyLoc = id('healthy-location');
@@ -4428,4 +4516,103 @@ it('filters custody offers by tab on the server, pages them, counts both tabs an
   expect(history.pagination.page).toBe(1);
   expect(history.offers.map((entry) => entry.offerId)).toEqual([all[3]!.offerId, all[0]!.offerId]);
   expect(list).toHaveBeenCalledWith('s', undefined);
+});
+
+describe('re-reading one batch after a confirmed write', () => {
+  const unknownId = () =>
+    Object.assign(new Error('InvalidInput'), { code: 'CALL_EXCEPTION', data: '0xb4fa3fb3' });
+
+  it('returns a Supplier batch the event index does not have yet, and 404 to anyone else', async () => {
+    const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    f.gateway.events.mockResolvedValue([]);
+    const url = `/api/orders/supplier-inventory/${batchId}`;
+    const { body } = await request(f.app).get(url).expect(200);
+    expect(body.catalogue).toHaveLength(1);
+    expect(body.catalogue[0]).toMatchObject({ batches: [batchId], seller, kind: 1 });
+    expect(body.supplierStock).toEqual([
+      expect.objectContaining({ batchId, availableQuantity: '200000' }),
+    ]);
+
+    const foreign = await request(fixture(outsider, true, CompanyRole.SUPPLIER).app)
+      .get(url)
+      .expect(404);
+    expect(foreign.body).not.toHaveProperty('catalogue');
+    await request(fixture(seller, true, CompanyRole.MANUFACTURER).app)
+      .get(url)
+      .expect(404);
+    f.gateway.read.mockRejectedValueOnce(unknownId());
+    await request(f.app).get(url).expect(404);
+    f.gateway.read.mockRejectedValueOnce(new Error('RPC unavailable'));
+    await request(f.app).get(url).expect(503);
+  });
+
+  it('skips other batches custody positions and the detail reads of their orders', async () => {
+    const f = fixture(seller, true, CompanyRole.SUPPLIER);
+    const [own, other] = [id('own-position'), id('other-position')];
+    f.gateway.events.mockImplementation(async (_contract, name) =>
+      name === 'ItemListed'
+        ? [
+            { itemId, batchId },
+            { itemId: id('other-item'), batchId: id('other-batch') },
+          ]
+        : name === 'OrderRequested'
+          ? [{ orderId, seller }]
+          : name === 'CustodyPositionCreated'
+            ? ([
+                { positionId: own, batchId },
+                { positionId: other, batchId: id('other-batch') },
+              ] as any)
+            : [],
+    );
+    const read = f.gateway.read.getMockImplementation()!;
+    f.gateway.read.mockImplementation(async (contract, method) => {
+      if (method === 'custodyPolicy') return 1;
+      if (method === 'getPosition')
+        return { position: { batchId, supplier: seller, distributor: buyer } } as any;
+      // The supplier's only order is for another item.
+      if (method === 'getOrder') return { seller, itemId: id('other-item') } as any;
+      return read(contract, method);
+    });
+    await request(f.app).get(`/api/orders/supplier-inventory/${batchId}`).expect(200);
+    const reads = f.gateway.read.mock.calls as unknown as [string, string, string[]?][];
+    expect(reads.filter(([, method]) => method === 'getPosition').map((call) => call[2])).toEqual([
+      [own],
+    ]);
+    // OrderRequested names no item, so one getOrder per order is the least that can tell them apart.
+    expect(reads.filter(([, method]) => method === 'getOrder')).toHaveLength(1);
+    expect(reads.map(([, method]) => method)).not.toContain('requestedBatch');
+  });
+
+  it('returns one product batch to its Manufacturer only', async () => {
+    const product = (actor: string) => {
+      const f = fixture(actor, true, CompanyRole.MANUFACTURER);
+      const read = f.gateway.read.getMockImplementation()!;
+      f.gateway.read.mockImplementation(async (contract, method) => {
+        if (method === 'getProduct')
+          return {
+            manufacturer: seller,
+            unit: encodeBytes32String('box'),
+            totalQuantity: '5',
+            producedAt: '1',
+            expiresAt: '2',
+            status: '1',
+          } as any;
+        if (method === 'getIngredientLinks') return [{ batchId, quantity: '3' }] as any;
+        return read(contract, method);
+      });
+      return request(f.app).get(`/api/orders/product-batches/${batchId}`);
+    };
+    const { body } = await product(seller).expect(200);
+    expect(body.actorWallet).toBe(seller);
+    expect(body.productBatch).toMatchObject({
+      batchId,
+      manufacturer: seller,
+      manufacturerName: 'Verified Supplier',
+      producedAt: 1,
+      status: 1,
+      ingredients: [{ batchId, quantity: '3' }],
+    });
+    const foreign = await product(outsider).expect(404);
+    expect(foreign.body).not.toHaveProperty('productBatch');
+  });
 });

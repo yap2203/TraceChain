@@ -1191,6 +1191,37 @@ describe('Supplier ingredient-batch API', () => {
     expect(decrypt).not.toHaveBeenCalled();
   });
 
+  it('re-reads one batch as the list shows it, and answers 404 for missing and foreign alike', async () => {
+    await prepareAndAnchor(service, parsedBody());
+    const record = [...records.values()][0]!;
+
+    batch = {
+      supplier: SUPPLIER,
+      status: 1,
+      availableQuantity: '5',
+      totalQuantity: '5',
+      credentialId: record.credentialId,
+      metadataHash: record.metadataHash,
+      encryptedCid: record.encryptedCid,
+    } as ChainIngredientBatch;
+    vi.mocked(gateway.listBatchIds).mockResolvedValue([record.batchId]);
+    const app = createApp({ ingredientBatchService: service });
+    const get = (path: string) =>
+      request(app)
+        .get(`/api/ingredient-batches${path}`)
+        .set('Cookie', 'tracechain_session=test-session');
+    const read = () => get(`/${record.batchId}`);
+    const own = await read().expect(200);
+    expect(own.body.batch).toEqual((await get('')).body.batches[0]);
+
+    batch = { ...batch!, supplier: '0x5000000000000000000000000000000000000005' };
+    const foreign = await read().expect(404);
+    batch = null;
+    const missing = await read().expect(404);
+    expect(foreign.body).toEqual(missing.body);
+    await get('/not-an-id').expect(400);
+  });
+
   it('bounds concurrent registry reads when a Supplier has many batches', async () => {
     const ids = Array.from({ length: 17 }, (_, index) => id(`supplier-batch-${index}`));
     vi.mocked(gateway.listBatchIds).mockResolvedValue(ids);

@@ -5,6 +5,7 @@ import { ArrowRightLeft, FileText, ImagePlus, Pencil, Upload } from 'lucide-reac
 import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
 import {
   getOrders,
+  getProductBatch,
   saveProductPresentation,
   imageFilePayload,
   uploadProductCatalogueImage,
@@ -15,6 +16,9 @@ import { CatalogueImage, CompanyAvatar } from '../../../orders/CatalogueMedia';
 import { ProductBatchCredential } from '../../../orders/ProductBatchCredential';
 
 import { useOperationalData } from '../../../blockchain/useOperationalData';
+import { pendingMinBlock } from '../../../blockchain/min-block';
+import { reconcileRecord } from '../../../blockchain/reconcile-record';
+import { authRequestScope } from '../../../auth/auth-request-scope';
 import {
   createConfiguredProductQrPayload,
   resolveProductTraceability,
@@ -59,13 +63,50 @@ export function ProductBatchDetail({
   onIngredientDetail: (batchId: string) => void;
 }) {
   const { data, error, loading } = useOperationalData();
-  const p = data.productBatches.find(
+  const listed = data.productBatches.find(
     (x) =>
       x.batchId === batchId &&
       data.actorWallet &&
       x.manufacturer.toLowerCase() === data.actorWallet.toLowerCase(),
   );
+  const [fetched, setFetched] = useState<Awaited<ReturnType<typeof getProductBatch>>>();
+  // The server returns this record to its Manufacturer only.
+  const single = fetched?.productBatch.batchId === batchId ? fetched.productBatch : undefined;
+  const p = listed ?? single;
   const productBatchId = p?.batchId;
+  // A product created moments ago may be missing from the list, so read that one record.
+  const [searching, setSearching] = useState(() => pendingMinBlock() !== undefined);
+  const [searchError, setSearchError] = useState('');
+  const found = Boolean(p);
+  useEffect(() => {
+    if (!searching) return;
+    if (found) return setSearching(false);
+    const controller = new AbortController();
+    const ownerScope = authRequestScope();
+    let missing = false;
+    void reconcileRecord(
+      `product-batch:${batchId}`,
+      (signal) =>
+        getProductBatch(batchId, signal).catch((cause) => {
+          missing = cause.code === 'BATCH_NOT_FOUND';
+          if (missing) Object.assign(cause, { status: 409, code: 'PRODUCT_BATCH_PENDING' });
+          throw cause;
+        }),
+      controller.signal,
+      { pendingCode: 'PRODUCT_BATCH_PENDING', message: 'The product is not visible yet.' },
+    )
+      .then((result) => {
+        if (ownerScope === authRequestScope()) setFetched(result);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted && !missing)
+          setSearchError('Could not load this product. Refresh the page to try again.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setSearching(false);
+      });
+    return () => controller.abort();
+  }, [searching, found, batchId]);
   const [traceability, setTraceability] = useState<ProductTraceabilityResponse>();
   const [ingredients, setIngredients] = useState<OrderRecord[]>([]);
   const [storage, setStorage] = useState<OrderRecord[]>([]);
@@ -134,8 +175,10 @@ export function ProductBatchDetail({
     };
   }, [productBatchId]);
 
-  if (error) return <Alert type="error" message={error} />;
-  if (loading) return <LoadingIndicator page layout="detail" label="Loading product batch…" />;
+  if (error && !single) return <Alert type="error" message={error} />;
+  if (!p && searchError) return <Alert type="error" message={searchError} />;
+  if (!p && (loading || searching))
+    return <LoadingIndicator page layout="detail" label="Loading product batch…" />;
   if (!p)
     return (
       <EmptyState
@@ -178,7 +221,8 @@ export function ProductBatchDetail({
     try {
       await uploadProductCatalogueImage(batchId, await imageFilePayload(photo));
       setPhoto(undefined);
-      setListingRevision((value) => value + 1);
+      // A replaced image keeps its path and reloads itself; only a first upload changes the listing.
+      if (!catalogueItem?.imagePath) setListingRevision((value) => value + 1);
     } catch (cause) {
       setPhotoError(
         'Product already created. ' +
@@ -210,10 +254,7 @@ export function ProductBatchDetail({
         </header>
         <div className="batch-detail__layout">
           <div className="batch-detail__main">
-            <Section
-              title="Batch details"
-              note="Signed when the batch was registered; never changes."
-            >
+            <Section title="Batch details">
               <Facts
                 rows={[
                   ['Product', productName],
@@ -401,27 +442,25 @@ export function ProductBatchDetail({
         )}
         {photoError && <Alert type="error" message={photoError} />}
 
-        {data.actorWallet?.toLowerCase() === p.manufacturer.toLowerCase() &&
-          !listingLoading &&
-          !listingError && (
-            <div className="ingredient-modal-actions">
-              <Btn
-                variant="outline"
-                icon={<Pencil size={14} />}
-                onClick={() =>
-                  setEditing({
-                    expectedHash: catalogueItem?.presentationHash ?? `0x${'00'.repeat(32)}`,
-                    description: catalogueItem?.description ?? '',
-                    category: catalogueItem?.category ?? '',
-                    price: String(catalogueItem?.price ?? ''),
-                    currency: catalogueItem?.currency ?? 'MYR',
-                  })
-                }
-              >
-                Edit presentation
-              </Btn>
-            </div>
-          )}
+        {!listingLoading && !listingError && (
+          <div className="ingredient-modal-actions">
+            <Btn
+              variant="outline"
+              icon={<Pencil size={14} />}
+              onClick={() =>
+                setEditing({
+                  expectedHash: catalogueItem?.presentationHash ?? `0x${'00'.repeat(32)}`,
+                  description: catalogueItem?.description ?? '',
+                  category: catalogueItem?.category ?? '',
+                  price: String(catalogueItem?.price ?? ''),
+                  currency: catalogueItem?.currency ?? 'MYR',
+                })
+              }
+            >
+              Edit presentation
+            </Btn>
+          </div>
+        )}
 
         {p.ingredients.length > 0 && (
           <section className="ingredient-detail__custody" aria-label="Linked ingredients">
@@ -554,10 +593,6 @@ export function ProductBatchDetail({
             onChange={(currency) => setEditing({ ...editing, currency })}
             disabled={saving}
           />
-          <p>
-            Listing information only. Product identity, quantities, ingredients and dates stay
-            unchanged.
-          </p>
           <div className="action-row">
             <Btn variant="outline" disabled={saving} onClick={() => setEditing(undefined)}>
               Cancel

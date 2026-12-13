@@ -232,7 +232,7 @@ function BatchEvidenceCard({
       ) : (
         <p role="status" className="m-0 text-sm text-[var(--c-text2)]">
           {detail.attached
-            ? 'Attached to this order. Private batch details remain subject to disclosure permissions.'
+            ? 'Attached to this order.'
             : seller
               ? 'Attached automatically when you approve this order.'
               : 'Not attached to this order yet.'}
@@ -257,11 +257,6 @@ function BatchEvidenceCard({
         <div className="mt-3 grid gap-3">
           {issuerName && (
             <p className="m-0 text-xs text-[var(--c-text2)]">Issued by {issuerName}</p>
-          )}
-          {kind === 'product' && (c?.quality !== undefined || c?.certifications !== undefined) && (
-            <p className="m-0 text-xs text-[var(--c-text2)]">
-              Quality information is Manufacturer-provided, not independent certification.
-            </p>
           )}
           {c && (
             <>

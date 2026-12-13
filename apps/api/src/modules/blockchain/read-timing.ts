@@ -22,10 +22,12 @@ const context = new AsyncLocalStorage<Counts>();
  * reaches it. It reads chain state at the receipt block and must never touch or fill a display cache: this
  * data is shallower than the confirmation depth and is shown only as provisional.
  */
-const tipStore = new AsyncLocalStorage<{ block: number }>();
+const tipStore = new AsyncLocalStorage<{ block: number; tails: Map<string, Promise<unknown>> }>();
 export const runTipRead = <T>(block: number, operation: () => T): T =>
-  tipStore.run({ block }, operation);
+  tipStore.run({ block, tails: new Map() }, operation);
 export const tipReadBlock = () => tipStore.getStore()?.block;
+/** The current tip read, if any; `tails` shares one newest-block log read per contract within it. */
+export const tipReadContext = () => tipStore.getStore();
 export function recordReadDuration(kind: keyof Counts['durations'], milliseconds: number) {
   const counts = context.getStore();
   if (counts) counts.durations[kind] += Math.max(0, milliseconds);
@@ -57,6 +59,11 @@ export function recordRpcEndpoint(label: string, failedOver = false) {
 export function pinsConfirmedReads() {
   return context.getStore()?.pinReads === true;
 }
+/**
+ * Runs `operation` against the newest chain state, even inside a page load or tip read. For role checks.
+ * Server-Timing counts for these calls are not reliable: the queue timer may belong to another request.
+ */
+export const readsCurrentState = <T>(operation: () => T): T => context.exit(operation);
 export function currentConfirmedReadBlock() {
   return context.getStore()?.confirmedBlock;
 }
@@ -69,7 +76,12 @@ let requestSequence = 0;
 export function currentReadContext() {
   const counts = context.getStore();
   return counts
-    ? { req: counts.req, label: counts.label, ordinal: counts.rpc, offsetMs: performance.now() - counts.startedAt }
+    ? {
+        req: counts.req,
+        label: counts.label,
+        ordinal: counts.rpc,
+        offsetMs: performance.now() - counts.startedAt,
+      }
     : undefined;
 }
 // pinReads: only page loads use the confirmed snapshot; actions must check the newest state.

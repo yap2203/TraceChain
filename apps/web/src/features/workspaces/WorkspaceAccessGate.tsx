@@ -44,7 +44,7 @@ export function WorkspaceAccessGate({
             ? 'We could not reach the authentication service. Return to sign-in to try again.'
             : authenticated
               ? state.message
-              : 'Connect your wallet and sign a SIWE message. TraceChain then checks current registry authorization.'}
+              : 'Connect your wallet and sign a SIWE message.'}
       </p>
       {!restoring && (
         <div className="workspace-access-actions">

@@ -294,9 +294,14 @@ the orders, production-flow, custody-transfers and ingredient-batches routers.
   retries for up to 30 s, reads without the header, and keeps checking in the background until the index proves the block.
 - A non-numeric header is rejected with `400 INVALID_REQUEST`. Requests without a session cookie ignore the header so
   the route can answer 401. A cold index (none verified yet) is served without the proof header.
-- **Tip reads.** For single-record GETs only (custody offer, order detail, confirmed order, credential-presentation request, custody transfer, evidence request, company location), a behind index is not waited on: the record is read at the receipt block (`X-Min-Block`) and answered `200` with `X-Read-Source: tip` and `X-Read-Block`. Tip reads bypass every display cache and snapshot, never fill one, and never carry `X-Index-Block`. A block more than 64 ahead of the index is refused (409). Lists and anything assembled from event history keep the 409 wait.
+- **Tip reads.** For single-record GETs only (custody offer, order detail, confirmed order, credential-presentation request, custody transfer, evidence request, company location, one supplier or product batch, one ingredient batch, organisation profile), a behind index is not waited on: the record is read at the receipt block (`X-Min-Block`) and answered `200` with `X-Read-Source: tip` and `X-Read-Block`. Tip reads bypass every display cache and snapshot, never fill one, and never carry `X-Index-Block`. A block more than 64 ahead of the index is refused (409). Lists and anything assembled from event history keep the 409 wait.
 - **Client rule.** The web app keeps the tip body in memory per record until a read carries `X-Index-Block` at or above the tip's block; an older indexed or cached answer never replaces it, and the confirmed read replaces it even when it differs (a reorganised transaction disappears). A "Confirming your latest change…" notice shows meanwhile. If the wait for a list exceeds 30 s the read is served with a visible notice and the block stays pending; it is never dropped silently.
-- Only GET requests are affected. Writes, role checks and every action preflight still read the live chain.
+- **One shipment.** `GET /api/orders?scope=shipment-detail&shipmentId=<bytes32>` answers with the shipment workspace filtered to that shipment, with the same visibility rules; a company that is not part of it gets no shipment row, and a malformed id is `400`. It can be served at the receipt block.
+- **Newest records in tip reads.** A tip read also looks for new order requests, shipments and credential requests in the blocks past the confirmed index (at most 64, never stored). Those blocks only find record ids.
+- **One credential request.** `GET /api/orders/credential-vp/:requestId` returns one item of the `credential-vp` list, to its requester or holder only (others `404 VP_REQUEST_NOT_FOUND`). `?refresh=1` re-verifies instead of using the short verification memo.
+- **One ingredient batch.** `GET /api/orders/supplier-inventory/:batchId` returns the `scope=supplier-inventory` body narrowed to that batch, to its Supplier only (others `404 BATCH_NOT_FOUND`). Custody positions and a shared listing still come from the confirmed index.
+- **One product batch.** `GET /api/orders/product-batches/:batchId` returns `{ actorWallet, productBatch }` (one `productBatches` entry of the operational data), to its Manufacturer only (others `404 BATCH_NOT_FOUND`).
+- Only GET requests are affected. Writes and every action preflight still read the live chain. The session role check always reads the newest block, even on page loads and tip reads (a successful result may be reused for up to the authorization cache time, 15 s by default). A tip read makes its other contract reads at the block the client sent (at most 64 past the index).
 
 ## Environment
 
@@ -503,6 +508,8 @@ to prepare a transaction. TraceChain does not certify that the Supplier document
 
 ### `GET /api/ingredient-batches`
 
+`GET /api/ingredient-batches/:batchId` returns `{ batch }`, one item of this list, to its Supplier only (others `404 BATCH_NOT_FOUND`); it reads the registry by id, so it works before the event index has the batch.
+
 Requires the same Supplier authorization. The API obtains batch IDs from `IngredientBatchRegistered` events, re-reads each batch with `getBatch`, and retrieves authorized private metadata from the batch encrypted IPFS CID. It filters by the authenticated Supplier wallet and does not accept a Supplier wallet query parameter.
 
 ### Production flow endpoints
@@ -695,6 +702,7 @@ SIWE proves control of a wallet address only. Workspace authorization comes from
 
 - `GET /api/blockchain/applications` returns authoritative application records enriched from validated encrypted manifests and requires an authorized System Admin session. It does not download attachments for the list.
 - `GET /api/blockchain/credentials` returns safe Company Role Credential metadata merged with authoritative registry lifecycle state and requires an authorized System Admin session.
+- `GET /api/blockchain/credentials/:credentialId` returns `{ credential }`, one row of that list, read live for a System Admin (`404 CREDENTIAL_NOT_FOUND` otherwise).
 - `GET /api/blockchain/credentials/me` returns the authenticated stakeholder's current linked Company Role credential and stakeholder lifecycle data. It never accepts a wallet parameter and does not expose or decrypt the complete VC.
 - `GET /api/ssi/company-role/me` returns selected signed Company Role VC claims for the authenticated wallet together with current registry lifecycle state. The API decrypts its server-managed encrypted issuance record but never returns raw VC JSON.
 - `POST /api/ssi/company-role/me/verify` retrieves the same current credential and explicitly verifies its signature, issuer, wallet/DID, role, dates, deterministic hash, replacement/lifecycle state, and current authorization. It does not modify login permissions.

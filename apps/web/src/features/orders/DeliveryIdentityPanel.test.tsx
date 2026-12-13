@@ -192,7 +192,8 @@ it('opens a two-step company evidence request for the distributor', async () => 
           { wallet: 'distributor', companyName: 'Bayu Food Logistics', role: 'DISTRIBUTOR' },
         ],
       }}
-      onChanged={vi.fn().mockResolvedValue(undefined)}
+      // The page's list never answers: the buttons must not wait for it.
+      onChanged={vi.fn(() => new Promise<void>(() => {}))}
     />,
   );
   fireEvent.click(await screen.findByRole('button', { name: 'Create evidence request' }));
@@ -229,6 +230,11 @@ it('opens a two-step company evidence request for the distributor', async () => 
   ).toBe(false);
   expect(request.optionalClaims).toContain('companyId');
   expect(request.expiresAt).toBeLessThanOrEqual(custodyDeadline);
+  await waitFor(() =>
+    expect(
+      screen.getAllByRole('button').filter((button) => (button as HTMLButtonElement).disabled),
+    ).toHaveLength(0),
+  );
 });
 
 it('shows a clear review action for a pending request', async () => {

@@ -30,7 +30,6 @@ export function ReceiveProductList({
     <div>
       <SectionTitle
         title="Receive products"
-        sub="On-chain transfers awaiting receipt"
         action={
           <Btn onClick={onScanReceipt} variant="secondary" icon={<QrCode size={14} />}>
             Scan receipt QR

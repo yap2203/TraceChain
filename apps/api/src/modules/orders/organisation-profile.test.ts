@@ -13,6 +13,7 @@ import { JsonProductionFlowRepository } from '../production-flow/production-flow
 import type { AuthService } from '../auth/auth.service.js';
 import type { OrdersGateway } from './orders.gateway.js';
 import type { CredentialContentStore } from '../ssi/encrypted-credential.store.js';
+import { currentConfirmedReadBlock } from '../blockchain/read-timing.js';
 
 const admin = '0x1000000000000000000000000000000000000001';
 const other = '0x2000000000000000000000000000000000000002';
@@ -228,3 +229,21 @@ it.each(['owner', 'recordId', 'contractAddress', 'chainId'])(
     );
   },
 );
+
+it('serves a tip read of the profile without pinning the administrator check to it', async () => {
+  const f = await fixture();
+  Object.assign(f.gateway, { actionIndexBlock: () => 100 });
+  const blocks: Record<string, number | undefined> = {};
+  const read = f.gateway.read.getMockImplementation()!;
+  f.gateway.read.mockImplementation(async (contract, method) => {
+    blocks[method] = currentConfirmedReadBlock();
+    return read(contract, method);
+  });
+  const response = await request(f.app)
+    .get('/api/orders/organisation')
+    .set('Cookie', 's=1')
+    .set('X-Min-Block', '105')
+    .expect(200);
+  expect(response.headers['x-read-source']).toBe('tip');
+  expect(blocks).toEqual({ administrator: undefined, getCompanyBranding: 105 });
+});

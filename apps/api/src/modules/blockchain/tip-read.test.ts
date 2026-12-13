@@ -88,15 +88,49 @@ describe('tip reads', () => {
 
 describe('isTipReadRequest', () => {
   const get = (originalUrl: string) => isTipReadRequest({ method: 'GET', originalUrl });
+  it('excludes lists however Express would still route them', () => {
+    for (const path of [
+      '/api/orders/credential-vp/Available-claims',
+      '/api/orders/credential-vp/AVAILABLE-ingredient-claims/',
+      '/API/Orders/Credential-VP/Available-Claims?resourceId=0x1',
+      '/api/custody-transfers/Discrepancies',
+      '/api/custody-transfers/discrepancies/',
+      '/api/custody-transfers/%44iscrepancies',
+      '/api/orders/credential-vp/%61vailable-claims',
+      '/api/orders/credential-vp/available-claims/%2e%2e/0x1',
+      '/api/orders/credential-vp/available-claims/../0x1',
+      '/api/orders?scope=order-list&scope=order-detail',
+      '/api/orders?scope=Order-Detail',
+    ])
+      expect(get(path), path).toBe(false);
+    // The same routing serves a record under any casing.
+    expect(get('/API/Orders/Credential-VP/0xAbC')).toBe(true);
+  });
+
   it('allows single-record reads only', () => {
     expect(get('/api/orders/custody-offers/0xabc')).toBe(true);
     expect(get('/api/orders?scope=order-detail&orderId=1')).toBe(true);
+    expect(get('/api/orders?scope=shipment-detail&shipmentId=1')).toBe(true);
+    expect(get('/api/orders?scope=shipment-workspace')).toBe(false);
+    expect(get(`/api/orders?${'&'.repeat(1000)}scope=order-detail`)).toBe(false);
     expect(get('/api/orders/confirmed/0x1')).toBe(true);
     expect(get('/api/custody-transfers/0x1')).toBe(true);
     expect(get('/api/production-flow/evidence-requests/0x1')).toBe(true);
     expect(get('/api/orders/custody-offers')).toBe(false);
     expect(get('/api/orders?scope=order-list')).toBe(false);
     expect(get('/api/orders/credential-vp/available-claims')).toBe(false);
+    expect(get('/api/orders/credential-vp/0x1')).toBe(true);
+    expect(get('/api/orders/supplier-inventory/0x1')).toBe(true);
+    expect(get('/api/orders/product-batches/0x1')).toBe(true);
+    expect(get('/api/orders/organisation')).toBe(true);
+    expect(get('/api/orders/organisation/logo')).toBe(false);
+    const batch = `/api/ingredient-batches/0x${'aB'.repeat(32)}`;
+    expect(get(batch)).toBe(true);
+    expect(get(`${batch}/documents/1`)).toBe(false);
+    expect(get('/api/ingredient-batches')).toBe(false);
+    expect(get('/api/ingredient-batches/Workflows')).toBe(false);
+    expect(get(`/api/blockchain/credentials/0x${'ab'.repeat(32)}`)).toBe(false);
+    expect(get('/api/orders?scope=supplier-inventory')).toBe(false);
     expect(get('/api/custody-transfers/discrepancies')).toBe(false);
     expect(
       isTipReadRequest({ method: 'POST', originalUrl: '/api/orders/custody-offers/0x1' }),

@@ -414,7 +414,7 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
     <div className="workspace-flow-page">
       <SectionTitle
         title="Profile & locations"
-        sub="Manage your company details and locations used for orders and deliveries."
+
         action={
           data ? (
             <Btn
@@ -496,7 +496,6 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
           <header className="workspace-profile-section-heading">
             <div>
               <h3>Registered locations</h3>
-              <p>Locations available to your company for operational workflows.</p>
             </div>
             <span>
               {pendingLocation
@@ -698,10 +697,7 @@ export function CompanyProfilePage({ role }: { role: WorkspaceRole }) {
               required
               maxLength={1000}
             />
-            <p className="workspace-list-guidance">
-              Use a new location for a different physical site. Editing current profile details does
-              not move stock or rewrite historical location identifiers.
-            </p>
+
             <div className="action-row">
               {editPending && (
                 <Btn

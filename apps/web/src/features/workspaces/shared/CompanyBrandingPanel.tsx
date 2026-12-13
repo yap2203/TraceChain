@@ -100,10 +100,6 @@ export function CompanyBrandingPanel({ walletAddress }: { walletAddress: string 
       </div>
       {error && <Alert type="error" message={error} />}
       {notice && <Alert type="success" message={notice} />}
-      <p className="company-branding__note">
-        Shown beside your company name in catalogues and evidence lists. It does not change your
-        verified name, credential, role or authorization.
-      </p>
     </div>
   );
 }

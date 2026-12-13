@@ -245,7 +245,6 @@ export function ManufacturerIngredientOrderDetail({
             Respond to evidence request
           </Btn>
         )}
-        {order.custodyOrder && <p>Only confirmed receipt credits production stock.</p>}
         <TechnicalDetails
           fields={[
             { label: 'Order ID', value: order.orderId },
@@ -468,10 +467,7 @@ export function ManufacturerIngredientOrderDetail({
       </div>
 
       {order.custodyOrder && (
-        <Alert
-          type="info"
-          message="Warehouse stock is reserved for this order. Only confirmed Manufacturer receipt credits production stock."
-        />
+        <Alert type="info" message="Warehouse stock is reserved for this order." />
       )}
 
       <div className="workspace-arrival-detail__technical">

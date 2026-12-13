@@ -90,7 +90,14 @@ it('keeps accept separate: disabled until verification passes, then only on clic
     claims: { productName: 'Chocolate' },
     transaction: { data: 'accept' },
   });
-  open(requester);
+  // The page's list never answers: the buttons must not wait for it.
+  render(
+    <ProductPresentationDetail
+      requestId="req"
+      actor={requester}
+      onChanged={() => new Promise(() => {})}
+    />,
+  );
   const accept = (await screen.findByRole('button', {
     name: 'Accept evidence',
   })) as HTMLButtonElement;
@@ -100,6 +107,12 @@ it('keeps accept separate: disabled until verification passes, then only on clic
   expect(mocks.submit).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Accept evidence' }));
   await waitFor(() => expect(mocks.submit).toHaveBeenCalledWith({ data: 'accept' }, requester));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Verify evidence' })).toHaveProperty(
+      'disabled',
+      false,
+    ),
+  );
 });
 
 it.each([

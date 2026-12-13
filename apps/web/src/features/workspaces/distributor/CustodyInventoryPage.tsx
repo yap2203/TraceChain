@@ -16,7 +16,6 @@ export function CustodyInventory({ onTransfer }: { onTransfer: () => void }) {
     <div>
       <SectionTitle
         title="Custody Inventory"
-        sub="Current inventory read from CustodyTransfer"
         action={<Btn onClick={onTransfer}>Transfer to Retailer</Btn>}
       />
       {error && <Alert type="error" message={error} />}{' '}

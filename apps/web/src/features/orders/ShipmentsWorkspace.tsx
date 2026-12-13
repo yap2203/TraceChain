@@ -7,6 +7,7 @@ import { confirmedOrderShipment, shipmentNextAction } from './delivery-state';
 import { shipmentStatusVariant } from '../workspaces/shared/shipment-status';
 import { BackNavigation } from '../../components/ui/BackNavigation';
 import { formatLocationLabel } from './location-format';
+import { reconcileLocation, type PendingLocation } from './location-reconciliation';
 import { reportError, readableError } from '../../components/ui/feedback';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -17,6 +18,7 @@ import { decodeShipmentQr } from '@tracechain/shared';
 import { shipmentAppOrigin } from './shipment-receipt-link';
 import {
   getOrders,
+  invalidateLocationCaches,
   getCustodyOffer,
   getCustodyOffers,
   type CustodyOffer,
@@ -32,6 +34,7 @@ import {
   WorkflowRefreshPendingError,
 } from '../production-flow/production-flow.transaction';
 import { reconcileRecord } from '../blockchain/reconcile-record';
+import { pendingMinBlock } from '../blockchain/min-block';
 import { TransactionSyncBanner } from './TransactionSyncBanner';
 import { authRequestScope } from '../auth/auth-request-scope';
 import { ProductQrDisplay } from '../product-traceability/ProductQrDisplay';
@@ -243,14 +246,17 @@ export function ShipmentsWorkspace({
   const focusedList =
     view === 'shipments' && !selected && !selectedDeliveryOrder && !reviewDeliveryOrderId;
   const loadGeneration = useRef(0);
+  // Bumped when one record is patched in, so a list read started earlier cannot put the old one back.
+  const rowVersion = useRef(0);
   const load = useCallback(
     async (refresh = false) => {
       const generation = ++loadGeneration.current;
+      const rows = rowVersion.current;
       setRefreshing(true);
       setRefreshFailed(false);
       try {
         const result = await getOrders(focusedList ? 'shipment-workspace' : undefined, { refresh });
-        if (generation === loadGeneration.current) setData(result);
+        if (generation === loadGeneration.current && rows === rowVersion.current) setData(result);
         return result;
       } catch (cause) {
         if (generation === loadGeneration.current) setRefreshFailed(true);
@@ -261,6 +267,71 @@ export function ShipmentsWorkspace({
     },
     [focusedList],
   );
+  // The confirmed order is already on screen, so the list follows without blocking. It is applied only
+  // once a read has proven it includes the write, and never over a newer load().
+  const loadBehind = () => {
+    const seen = loadGeneration.current;
+    const rows = rowVersion.current;
+    void getOrders(focusedList ? 'shipment-workspace' : undefined, { refresh: 'sync' })
+      .then((result) => {
+        if (
+          seen === loadGeneration.current &&
+          rows === rowVersion.current &&
+          pendingMinBlock() === undefined
+        )
+          setData(result);
+      })
+      .catch(() => undefined);
+  };
+  /** One shipment, served at the receipt block, so it does not wait for the event index. */
+  const readShipment = async (shipmentId: string) =>
+    (await getOrders('shipment-detail', { shipmentId, refresh: 'sync' })).logistics?.shipments.find(
+      (entry) => same(entry.shipmentId, shipmentId),
+    );
+  const showShipment = (row: OrderRecord) => {
+    rowVersion.current += 1;
+    setData((current) => {
+      if (!current?.logistics) return current;
+      const rows = current.logistics.shipments;
+      return {
+        ...current,
+        logistics: {
+          ...current.logistics,
+          shipments: rows.some((entry) => same(entry.shipmentId, row.shipmentId))
+            ? rows.map((entry) => (same(entry.shipmentId, row.shipmentId) ? row : entry))
+            : [...rows, row],
+        },
+      };
+    });
+  };
+  const showOrder = (row: OrderRecord) => {
+    rowVersion.current += 1;
+    setData(
+      (current) =>
+        current && {
+          ...current,
+          orders: current.orders.map((entry) => (same(entry.orderId, row.orderId) ? row : entry)),
+        },
+    );
+  };
+  /** After a credential action on an order: re-read only that order. */
+  const refreshOrder = async (orderId: string) => {
+    const ownerScope = authRequestScope();
+    const row = (await getOrders('order-detail', { orderId, refresh: 'sync' })).orders.find(
+      (entry) => same(entry.orderId, orderId),
+    );
+    if (ownerScope !== authRequestScope()) return;
+    if (row) showOrder(row);
+    loadBehind();
+  };
+  /** After a credential action: re-read only this shipment. */
+  const refreshShipment = async (shipmentId: string) => {
+    const ownerScope = authRequestScope();
+    const row = await readShipment(shipmentId);
+    if (ownerScope !== authRequestScope()) return;
+    if (row) showShipment(row);
+    loadBehind();
+  };
   useEffect(() => {
     let active = true;
     void load().catch((cause) => {
@@ -390,69 +461,72 @@ export function ShipmentsWorkspace({
   const sign = async (
     prepared: Awaited<ReturnType<typeof prepareOrder>>,
     expectStatusChange = true,
+    createdShipmentId?: string,
   ) => {
-    const previousStatus = shipment?.status;
-    const targetShipmentId = shipment?.shipmentId;
+    // A new shipment has no earlier status: it is done as soon as it can be read.
+    const previousStatus = createdShipmentId ? undefined : shipment?.status;
+    const targetShipmentId = createdShipmentId ?? shipment?.shipmentId;
     const ownerScope = authRequestScope();
     const receipt = await submitProductionTransaction(prepared.transaction, data!.actor);
     setSyncing({ shipmentId: targetShipmentId, txHash: receipt?.hash, status: 'syncing' });
-    let refreshed: OrdersState | undefined;
+    if (targetShipmentId) {
+      const unchanged = (row?: OrderRecord) =>
+        !row ||
+        (expectStatusChange &&
+          previousStatus !== undefined &&
+          Number(row.status) === Number(previousStatus));
+      const apply = (row: OrderRecord) => {
+        showShipment(row);
+        setSyncing(undefined);
+        loadBehind();
+      };
+      const timedOut = () =>
+        setSyncing({ shipmentId: targetShipmentId, txHash: receipt?.hash, status: 'timeout' });
+      let first: OrderRecord | undefined;
+      try {
+        first = await readShipment(targetShipmentId);
+      } catch {
+        timedOut();
+        throw new WorkflowRefreshPendingError();
+      }
+      if (ownerScope !== authRequestScope()) return;
+      if (!unchanged(first)) return apply(first!);
+      // Keep checking in the background; the action itself is already confirmed.
+      syncController.current?.abort();
+      const controller = new AbortController();
+      syncController.current = controller;
+      void reconcileRecord(
+        `shipment:${targetShipmentId}`,
+        async () => {
+          const next = await readShipment(targetShipmentId);
+          if (unchanged(next))
+            throw Object.assign(new Error('Shipment still updating'), {
+              status: 409,
+              code: 'SHIPMENT_INDEX_PENDING',
+            });
+          return next!;
+        },
+        controller.signal,
+        {
+          pendingCode: 'SHIPMENT_INDEX_PENDING',
+          message:
+            'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
+        },
+      ).then(
+        (row) => {
+          if (ownerScope === authRequestScope()) apply(row);
+        },
+        () => {
+          if (ownerScope === authRequestScope()) timedOut();
+        },
+      );
+      return;
+    }
     try {
-      refreshed = await load(true);
+      await load(true);
     } catch {
       setSyncing({ shipmentId: targetShipmentId, txHash: receipt?.hash, status: 'timeout' });
       throw new WorkflowRefreshPendingError();
-    }
-    if (expectStatusChange && targetShipmentId && previousStatus !== undefined) {
-      const currentRow = refreshed?.logistics?.shipments.find((entry) =>
-        same(entry.shipmentId, targetShipmentId),
-      );
-      if (currentRow && Number(currentRow.status) === Number(previousStatus)) {
-        syncController.current?.abort();
-        const controller = new AbortController();
-        syncController.current = controller;
-        void (async () => {
-          try {
-            const reconciled = await reconcileRecord(
-              `shipment:${targetShipmentId}`,
-              async () => {
-                const next = await getOrders(focusedList ? 'shipment-workspace' : undefined, {
-                  refresh: 'sync',
-                });
-                const row = next.logistics?.shipments.find((entry) =>
-                  same(entry.shipmentId, targetShipmentId),
-                );
-                if (!row || Number(row.status) === Number(previousStatus)) {
-                  throw Object.assign(new Error('Shipment still updating'), {
-                    status: 409,
-                    code: 'SHIPMENT_INDEX_PENDING',
-                  });
-                }
-                return next;
-              },
-              controller.signal,
-              {
-                pendingCode: 'SHIPMENT_INDEX_PENDING',
-                message:
-                  'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
-              },
-            );
-            if (ownerScope === authRequestScope()) {
-              setData(reconciled);
-              setSyncing(undefined);
-            }
-          } catch {
-            if (ownerScope === authRequestScope()) {
-              setSyncing({
-                shipmentId: targetShipmentId,
-                txHash: receipt?.hash,
-                status: 'timeout',
-              });
-            }
-          }
-        })();
-        return;
-      }
     }
     if (ownerScope === authRequestScope()) setSyncing(undefined);
   };
@@ -468,7 +542,14 @@ export function ShipmentsWorkspace({
       throw cause;
     }
     try {
-      await sign(prepared, values.action !== 'warehouse-decision');
+      const creates = ['product-dispatch', 'stock-dispatch', 'order-dispatch'].includes(
+        String(values.action),
+      );
+      await sign(
+        prepared,
+        values.action !== 'warehouse-decision',
+        creates ? prepared.resultId : undefined,
+      );
     } catch (cause) {
       if (
         cause instanceof WorkflowRefreshPendingError &&
@@ -479,6 +560,105 @@ export function ShipmentsWorkspace({
       throw cause;
     }
     return prepared;
+  };
+  /** Reads only the confirmed location and puts it in place; the list follows behind. */
+  const showLocation = async (pending: PendingLocation, warehouseName: string) => {
+    const ownerScope = authRequestScope();
+    invalidateLocationCaches();
+    const result = await reconcileLocation(pending, new AbortController().signal).catch(() => {
+      loadBehind();
+      throw new WorkflowRefreshPendingError();
+    });
+    if (ownerScope !== authRequestScope()) return;
+    // A list read that started before this answer must not drop the new row.
+    invalidateLocationCaches();
+    rowVersion.current += 1;
+    const added = { ...result.location, company: result.wallet };
+    const others = <T extends OrderRecord>(rows: T[]) =>
+      rows.filter((entry) => !same(entry.location, added.location));
+    setData(
+      (current) =>
+        current && {
+          ...current,
+          locations: [...others(current.locations), added],
+          logistics:
+            current.logistics && added.warehouse
+              ? {
+                  ...current.logistics,
+                  warehouses: [
+                    ...others(current.logistics.warehouses),
+                    {
+                      location: added.location,
+                      name: warehouseName,
+                      distributor: result.wallet,
+                      address: added.address,
+                    },
+                  ],
+                }
+              : current.logistics,
+        },
+    );
+    loadBehind();
+  };
+  const registerSite = async () => {
+    const actor = data!.actor;
+    const name = siteName.trim();
+    let location = existingSite;
+    let pending: PendingLocation | undefined;
+    if (!location) {
+      const prepared = await prepareOrder({
+        action: 'location',
+        operationId: crypto.randomUUID(),
+        label: name,
+        address: siteAddress.trim(),
+      });
+      const receipt = await submitProductionTransaction(prepared.transaction, actor);
+      location = prepared.resultId;
+      setExistingSite(location);
+      pending = {
+        location,
+        wallet: actor,
+        chainId: prepared.transaction.chainId,
+        contractAddress: prepared.transaction.to,
+        transactionHash: receipt?.hash,
+        confirmed: true,
+      };
+    }
+    let failure: unknown;
+    if (role === 'distributor') {
+      // The server checks the location with a contract read, so no list reload is needed first.
+      try {
+        const prepared = await prepareLogistics({
+          action: 'warehouse',
+          operationId: crypto.randomUUID(),
+          location,
+          name,
+        });
+        const receipt = await submitProductionTransaction(prepared.transaction, actor);
+        const base =
+          pending ??
+          (data!.chainId && data!.ordersAddress
+            ? {
+                location,
+                wallet: actor,
+                chainId: data!.chainId,
+                contractAddress: data!.ordersAddress,
+                confirmed: true,
+              }
+            : undefined);
+        if (base) pending = { ...base, warehouseTransaction: receipt?.hash };
+      } catch (cause) {
+        failure = cause;
+      }
+    }
+    // A confirmed location is shown even when the warehouse step did not finish.
+    if (pending?.transactionHash || pending?.warehouseTransaction)
+      await showLocation(pending, name).catch((cause) => {
+        failure ??= cause;
+      });
+    else if (!failure) loadBehind();
+    if (failure) throw failure;
+    setNotice('Location registered successfully.');
   };
   const verifyLabel = (value: string) => {
     try {
@@ -734,13 +914,13 @@ export function ShipmentsWorkspace({
         }
         setDispatchVc({ attach: false, credentialId: null });
       }
-      const refreshed = await load(true).catch(() => undefined);
+      const row = await readShipment(result.resultId).catch(() => undefined);
+      if (row) showShipment(row);
+      loadBehind();
       // Leave the review: the dispatch is recorded, so it must not offer to record it again.
       setReviewDeliveryOrderId('');
       setView('shipments');
-      if (
-        refreshed?.logistics?.shipments?.some((entry) => same(entry.shipmentId, result.resultId))
-      ) {
+      if (row) {
         navigateShipment(result.resultId);
       } else {
         navigateShipment('');
@@ -791,7 +971,6 @@ export function ShipmentsWorkspace({
             ? 'product-shipments'
             : 'shipments',
       )}
-      subtitle="Track incoming and outgoing shipments."
       icon={<Truck size={30} />}
       status={
         <ReadModelStatus state={data} refreshing={!!data && refreshing} failed={refreshFailed} />
@@ -827,21 +1006,6 @@ export function ShipmentsWorkspace({
                         ? 'Product shipments'
                         : 'Ingredient shipments'
                       : 'Product deliveries'
-      }
-      sub={
-        role === 'supplier'
-          ? 'Track stock sent to custody and deliveries arranged from approved orders.'
-          : role === 'distributor' && section === 'deliveries' && kind === 'ingredient'
-            ? 'Manage ingredient shipments to Manufacturers.'
-            : role === 'distributor'
-              ? section === 'intake'
-                ? 'Review stock arriving at your warehouses.'
-                : 'Track deliveries to Retailers.'
-              : role === 'manufacturer' && kind === 'product'
-                ? 'Track deliveries to warehouses or Retailers.'
-                : role === 'manufacturer'
-                  ? 'Track deliveries from Suppliers.'
-                  : 'Track incoming product deliveries.'
       }
       action={
         <div className="flex flex-wrap items-center gap-3">
@@ -950,10 +1114,7 @@ export function ShipmentsWorkspace({
     at < Number(shipment?.dispatchedAt ?? 0);
   const arrivalReceiptContent = !shipment ? null : arrivalNeedsReview ? (
     <div className="workspace-arrival-receipt">
-      <Alert
-        type="info"
-        message="Accept or reject this custody delivery first. Acceptance does not credit inventory; physical receipt still requires QR verification and a separate confirmation."
-      />
+      <Alert type="info" message="Accept or reject this custody delivery first." />
       {proofPending && (
         <Alert
           type="warning"
@@ -1210,10 +1371,6 @@ export function ShipmentsWorkspace({
               : 'Confirm Receipt'}
         </Btn>
       </div>
-      <p className="workspace-arrival-receipt__metamask-note">
-        MetaMask confirmation is required. Receipt is submitted only after you approve the
-        transaction.
-      </p>
     </div>
   ) : Number(shipment.status) === 4 && intake ? (
     <Alert
@@ -1331,33 +1488,16 @@ export function ShipmentsWorkspace({
               ]}
             />
           )}
-          <p>
-            {role === 'distributor'
-              ? 'A new warehouse uses two explicit MetaMask confirmations: register its location, then publish its warehouse name. If interrupted, select the existing location to finish.'
-              : 'This location belongs to your connected company wallet.'}
-          </p>
+          {role === 'distributor' && (
+            <p>
+              A new warehouse uses two explicit MetaMask confirmations: register its location, then
+              publish its warehouse name. If interrupted, select the existing location to finish.
+            </p>
+          )}
           <div className="action-row">
             <Btn
               disabled={busy || !siteName.trim() || (!existingSite && !siteAddress.trim())}
-              onClick={() =>
-                void run(async () => {
-                  let location = existingSite;
-                  if (!location) {
-                    const prepared = await prepareOrder({
-                      action: 'location',
-                      operationId: crypto.randomUUID(),
-                      label: siteName.trim(),
-                      address: siteAddress.trim(),
-                    });
-                    await sign(prepared, false);
-                    location = prepared.resultId;
-                    setExistingSite(location);
-                  }
-                  if (role === 'distributor')
-                    await submit({ action: 'warehouse', location, name: siteName.trim() });
-                  setNotice('Location registered successfully.');
-                })
-              }
+              onClick={() => void run(registerSite)}
             >
               Register location
             </Btn>
@@ -1385,69 +1525,44 @@ export function ShipmentsWorkspace({
               data={data}
               onChanged={async () => {
                 const ownerScope = authRequestScope();
-                const [offersResult, stateResult] = await Promise.all([
-                  getCustodyOffers({ refresh: true }),
-                  load(true),
-                ]);
-                if (ownerScope !== authRequestScope()) return;
-                setCustodyOffers(offersResult.offers);
-                let target = offersResult.offers.find((entry) =>
-                  same(entry.offerId, pickupOffer.offerId),
+                syncController.current?.abort();
+                const controller = new AbortController();
+                syncController.current = controller;
+                const stillUpdating = () =>
+                  Object.assign(new Error('Handoff shipment still updating'), {
+                    status: 409,
+                    code: 'HANDOFF_INDEX_PENDING',
+                  });
+                // Only this offer and its shipment are read; the lists follow behind.
+                const { offer, row } = await reconcileRecord(
+                  `custody-handoff:${pickupOffer.offerId}`,
+                  async () => {
+                    const { offer } = await getCustodyOffer(pickupOffer.offerId, {
+                      refresh: true,
+                    }).catch((cause) => {
+                      throw (cause as { status?: number }).status === 404 ? stillUpdating() : cause;
+                    });
+                    if (offer.status === 'SCHEDULED' && !offer.shipmentId) throw stillUpdating();
+                    const row = offer.shipmentId ? await readShipment(offer.shipmentId) : undefined;
+                    return { offer, row };
+                  },
+                  controller.signal,
+                  {
+                    pendingCode: 'HANDOFF_INDEX_PENDING',
+                    message:
+                      'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
+                  },
                 );
-                let nextState = stateResult;
-                if (!target || target.status === 'SCHEDULED' || !target.shipmentId) {
-                  syncController.current?.abort();
-                  const controller = new AbortController();
-                  syncController.current = controller;
-                  const reconciled = await reconcileRecord(
-                    `custody-handoff:${pickupOffer.offerId}`,
-                    async () => {
-                      // Each attempt reads only this offer; the full lists load once it has moved on.
-                      const { offer: updatedOffer } = await getCustodyOffer(pickupOffer.offerId, {
-                        refresh: true,
-                      }).catch((cause) => {
-                        throw (cause as { status?: number }).status === 404
-                          ? Object.assign(cause as Error, {
-                              status: 409,
-                              code: 'HANDOFF_INDEX_PENDING',
-                            })
-                          : cause;
-                      });
-                      if (updatedOffer.status === 'SCHEDULED' && !updatedOffer.shipmentId) {
-                        throw Object.assign(new Error('Handoff shipment still updating'), {
-                          status: 409,
-                          code: 'HANDOFF_INDEX_PENDING',
-                        });
-                      }
-                      return updatedOffer;
-                    },
-                    controller.signal,
-                    {
-                      pendingCode: 'HANDOFF_INDEX_PENDING',
-                      message:
-                        'Your action is confirmed on the blockchain. Your records are still updating, so check again in a moment. You do not need to do it again.',
-                    },
-                  );
-                  if (ownerScope !== authRequestScope()) return;
-                  const [nextOffers, nextOrders] = await Promise.all([
-                    getCustodyOffers({ refresh: true }),
-                    getOrders(focusedList ? 'shipment-workspace' : undefined, { refresh: 'sync' }),
-                  ]);
-                  if (ownerScope !== authRequestScope()) return;
-                  setCustodyOffers(nextOffers.offers);
-                  setData(nextOrders);
-                  target = reconciled;
-                  nextState = nextOrders;
+                if (ownerScope !== authRequestScope()) return;
+                setCustodyOffers((current) =>
+                  current.map((entry) => (same(entry.offerId, offer.offerId) ? offer : entry)),
+                );
+                if (row) showShipment(row);
+                if (offer.shipmentId && (row || offer.status !== 'SCHEDULED')) {
+                  setPickupOfferId('');
+                  navigateShipment(offer.shipmentId);
                 }
-                if (target?.shipmentId) {
-                  const hasShipment = (nextState?.logistics?.shipments ?? []).some((entry) =>
-                    same(entry.shipmentId, target!.shipmentId),
-                  );
-                  if (hasShipment || target.status !== 'SCHEDULED') {
-                    setPickupOfferId('');
-                    navigateShipment(target.shipmentId);
-                  }
-                }
+                loadBehind();
               }}
             />
           ) : (
@@ -1488,7 +1603,8 @@ export function ShipmentsWorkspace({
                 await load(true);
               }}
               reconcile={async (ready, signal) => {
-                await reconcileRecord(
+                const ownerScope = authRequestScope();
+                const confirmed = await reconcileRecord(
                   `product-delivery:${productDeliveryOrder.orderId}`,
                   async () => {
                     const next = await getOrders('order-detail', {
@@ -1513,7 +1629,12 @@ export function ShipmentsWorkspace({
                       'Your transaction is confirmed. The latest details are taking longer to appear.',
                   },
                 );
-                await load(true);
+                if (ownerScope !== authRequestScope()) return true;
+                const updated = confirmed.orders.find((entry) =>
+                  same(entry.orderId, productDeliveryOrder.orderId),
+                )!;
+                showOrder(updated);
+                loadBehind();
                 return true;
               }}
             />
@@ -1533,7 +1654,7 @@ export function ShipmentsWorkspace({
                 busy={busy}
                 onBack={() => navigateShipment('')}
                 onRefresh={() => void load(true)}
-                onChanged={() => load(true)}
+                onChanged={() => refreshOrder(productDeliveryOrder.orderId)}
               >
                 {productPanel}
               </DistributorProductDeliveryReview>
@@ -1584,7 +1705,7 @@ export function ShipmentsWorkspace({
             busy={busy}
             onBack={() => setReviewDeliveryOrderId('')}
             onRefresh={() => void run(load)}
-            onChanged={() => load(true)}
+            onChanged={() => refreshOrder(reviewDeliveryOrder.orderId)}
             onRecordDispatch={recordDispatch}
             dispatch={{
               available: available.toString(),
@@ -1896,12 +2017,6 @@ export function ShipmentsWorkspace({
                     : 'Select an authorized Distributor'
                 : label(destination)}
             </p>
-            {role === 'supplier' && kind === 'ingredient' && !distributor && (
-              <Alert
-                type="info"
-                message="Select the authorized Distributor who will receive custody of this ingredient at their warehouse."
-              />
-            )}
             {role === 'supplier' &&
               kind === 'ingredient' &&
               distributor &&
@@ -1956,10 +2071,7 @@ export function ShipmentsWorkspace({
               required
             />
           </div>
-          <p>
-            Confirmed by: {data.actor}. Blockchain recording time is stored separately from your
-            actual dispatch time.
-          </p>
+          <p>Confirmed by: {data.actor}</p>
           <label className="my-[12px] flex items-start gap-[8px]">
             <input
               type="checkbox"
@@ -1982,10 +2094,6 @@ export function ShipmentsWorkspace({
             </a>
           )}
           <h3>4. Review and submit</h3>
-          <p className="workspace-list-guidance">
-            Review the stock, route and dispatch details. Stock changes only after you approve the
-            transaction in MetaMask.
-          </p>
           <div className="action-row">
             <Btn icon={<Truck size={16} />} disabled={busy || !valid} onClick={recordDispatch}>
               Confirm dispatch with MetaMask
@@ -2026,15 +2134,6 @@ export function ShipmentsWorkspace({
                     ? 'Delivery tracking'
                     : 'Shipment tracking'
           }
-          subtitle={
-            distributorIngredientDelivery
-              ? 'Track this warehouse-to-Manufacturer delivery and review the next required action.'
-              : section === 'intake'
-                ? 'Review shipment details and confirm warehouse receipt.'
-                : same(shipment.recipient, data.actor)
-                  ? 'Review shipment details and confirm the physical receipt.'
-                  : 'Follow this shipment from dispatch to verified receipt.'
-          }
           actionTitle={
             distributorIngredientDelivery
               ? 'Next action'
@@ -2068,7 +2167,7 @@ export function ShipmentsWorkspace({
                     productName={shipment.itemName ?? 'Registered shipment'}
                     encodedPayload={shipment.qrPayload}
                     labelTitle="Shipment receipt QR"
-                    instruction="Attach to this shipment. The intended recipient scans this label before confirming physical receipt."
+                    instruction="Attach to this shipment."
                   />
                 )}
                 <CredentialPanelWithModal
@@ -2080,7 +2179,7 @@ export function ShipmentsWorkspace({
                   actorRole={role.toUpperCase()}
                   panel={shipment.credentialPanel}
                   fallbackCredentials={shipment.companyCredentials}
-                  onChanged={() => load()}
+                  onChanged={() => refreshShipment(shipment.shipmentId)}
                 />
               </div>
             ) : undefined

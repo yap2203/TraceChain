@@ -1,3 +1,5 @@
+import { authRequestScope } from '../auth/auth-request-scope';
+import { readChangedVpRequest } from './vp-record';
 import { useListState, ParentListNavigation } from '../../components/ui/ListNavigation';
 import { companyEvidenceNeedsAction } from '../workspaces/action-counts';
 import { BackNavigation } from '../../components/ui/BackNavigation';
@@ -16,7 +18,7 @@ import {
 } from '../production-flow/CompanyRequestFields';
 import { reportError } from '../../components/ui/feedback';
 import { LoadingIndicator } from '../../components/ui/LoadingIndicator';
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { BadgeCheck, Inbox, RefreshCw, Search, Send } from 'lucide-react';
 import {
@@ -44,6 +46,7 @@ import {
   type CustodyOffer,
   type CustodyVpMaterial,
   type CustodyVpRequest,
+  type CustodyVpStatus,
   type CompanyProofRequestRow,
   type OrdersState,
 } from './orders.api';
@@ -142,11 +145,24 @@ export function InformationRequestsWorkspace({
         : (initialDirection ?? (params.get('direction') === 'sent' ? 'sent' : 'received'));
   const reference = params.get('referenceId') ?? params.get('orderId') ?? '',
     context = params.get('context') ?? 'order';
+  const loadGeneration = useRef(0);
+  // Confirmed by receipt: shown at once, and kept while a list answer still has the earlier status.
+  const confirmedVp = useRef(
+    new Map<string, { from: CustodyVpStatus; change: ConfirmedVpChange }>(),
+  );
+  const withConfirmed = useCallback((row: CustodyVpRequest) => {
+    const confirmed = confirmedVp.current.get(row.requestId);
+    return confirmed && row.status === confirmed.from ? { ...row, ...confirmed.change } : row;
+  }, []);
   const load = useCallback(
     async (refresh = false) => {
       setLoading(true);
       setError('');
       setCustodyVpError('');
+      const generation = ++loadGeneration.current;
+      const ownerScope = authRequestScope();
+      const stale = () =>
+        generation !== loadGeneration.current || ownerScope !== authRequestScope();
       try {
         const [requests, vpList] = await Promise.all([
           getInformationRequests(refresh ? { refresh } : undefined),
@@ -155,12 +171,16 @@ export function InformationRequestsWorkspace({
                 setCustodyVpError(
                   reportError(cause, 'Could not load Custody & Ingredient VP requests.'),
                 );
-                return [];
+                return undefined;
               })
             : Promise.resolve([]),
         ]);
+        if (stale()) return;
         setRows(requests.requests);
-        setCustodyVpRequests(Array.isArray(vpList) ? vpList : []);
+        // A failed list read keeps what is on screen.
+        if (vpList) {
+          setCustodyVpRequests(Array.isArray(vpList) ? vpList.map(withConfirmed) : []);
+        }
         setUnreadable(requests.unavailableCount ?? 0);
         setRetryable(requests.retryableCount ?? 0);
         if (
@@ -179,17 +199,17 @@ export function InformationRequestsWorkspace({
             shipments: [],
             locations: [],
           });
-        else
-          setData(
-            await getOrders(
-              context === 'order' ? 'order-detail' : undefined,
-              context === 'order' ? { orderId: reference } : {},
-            ),
+        else {
+          const orders = await getOrders(
+            context === 'order' ? 'order-detail' : undefined,
+            context === 'order' ? { orderId: reference } : {},
           );
+          if (!stale()) setData(orders);
+        }
       } catch (cause) {
-        setError(reportError(cause, 'Information requests unavailable.'));
+        if (!stale()) setError(reportError(cause, 'Information requests unavailable.'));
       } finally {
-        setLoading(false);
+        if (generation === loadGeneration.current) setLoading(false);
       }
     },
     [role, reference, context],
@@ -197,6 +217,30 @@ export function InformationRequestsWorkspace({
   useEffect(() => {
     void load();
   }, [load]);
+  const vpReads = useRef(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    vpReads.current = controller;
+    return () => controller.abort();
+  }, []);
+  /** Shows the confirmed status at once, then lets the server's copy of this record replace it. */
+  const confirmVp = (row: CustodyVpRequest, change: ConfirmedVpChange) => {
+    const { requestId, status: from } = row;
+    const ownerScope = authRequestScope();
+    confirmedVp.current.set(requestId, { from, change });
+    setCustodyVpRequests((list) => list.map(withConfirmed));
+    void load(true);
+    void readChangedVpRequest(requestId, from, vpReads.current.signal)
+      .then((next) => {
+        if (ownerScope !== authRequestScope()) return;
+        confirmedVp.current.set(requestId, { from, change: next });
+        setCustodyVpRequests((list) =>
+          list.map((entry) => (same(entry.requestId, requestId) ? next : entry)),
+        );
+      })
+      // The action is already confirmed, so the status shown stays.
+      .catch(() => undefined);
+  };
   // Clicking the ingredient type remounts the ingredient list, closing any open review.
   const [ingredientMount, setIngredientMount] = useState(0);
   const selected = rows.find((row) => same(row.referenceId, reference) && row.context === context);
@@ -385,7 +429,7 @@ export function InformationRequestsWorkspace({
             role={role}
             actor={data.actor}
             companies={data.companies}
-            onChanged={() => load(true)}
+            onConfirmed={(change) => confirmVp(vpReq, change)}
             onRefresh={() => load(true)}
             refreshing={loading}
           />
@@ -567,7 +611,6 @@ export function InformationRequestsWorkspace({
     <div className="information-requests-page workspace-page">
       <ListPageHeader
         title="Evidence exchange"
-        subtitle="Review requests to share or verify evidence."
         icon={<BadgeCheck size={30} />}
         status={<ReadModelStatus state={data} refreshing={loading} failed={!!error} />}
         refreshDisabled={loading}
@@ -1560,12 +1603,14 @@ function CustodyVpRequestRow({
   );
 }
 
+type ConfirmedVpChange = Pick<CustodyVpRequest, 'status' | 'disclosedClaims'>;
+
 function CustodyVpDetailCard({
   req,
   role,
   actor,
   companies,
-  onChanged,
+  onConfirmed,
   onRefresh,
   refreshing = false,
 }: {
@@ -1573,7 +1618,7 @@ function CustodyVpDetailCard({
   role: WorkspaceRole;
   actor: string;
   companies?: OrdersState['companies'];
-  onChanged: () => Promise<unknown> | void;
+  onConfirmed: (change: ConfirmedVpChange) => void;
   onRefresh?: () => Promise<unknown> | void;
   refreshing?: boolean;
 }) {
@@ -1661,7 +1706,7 @@ function CustodyVpDetailCard({
       );
       setMaterial(null);
       setNotice('Verifiable presentation signed and submitted.');
-      await onChanged();
+      onConfirmed({ status: 'SUBMITTED' });
     } catch (cause) {
       setError(reportError(cause, 'Could not submit verifiable presentation.'));
     } finally {
@@ -1679,7 +1724,7 @@ function CustodyVpDetailCard({
       await rejectCustodyCredentialVp(req.requestId, actor);
       setMaterial(null);
       setNotice('Credential presentation request rejected.');
-      await onChanged();
+      onConfirmed({ status: 'REJECTED' });
     } catch (cause) {
       setError(reportError(cause, 'Could not reject presentation request.'));
     } finally {
@@ -1696,10 +1741,11 @@ function CustodyVpDetailCard({
       const res = await verifyCustodyCredentialVp(req.requestId, actor);
       if (res.status === 'VERIFIED') {
         setNotice('Verifiable presentation verified.');
+        onConfirmed({ status: res.status, disclosedClaims: res.disclosedClaims });
       } else {
         setError(res.reason ?? `Verification status: ${res.status}`);
+        void onRefresh?.();
       }
-      await onChanged();
     } catch (cause) {
       setError(reportError(cause, 'Could not verify presentation.'));
     } finally {
@@ -1919,14 +1965,17 @@ function CustodyVpDetailCard({
                     : 'Waiting for the requester to verify the submitted presentation.'
                   : req.status === 'REQUESTED'
                     ? isHolder
-                      ? 'Mandatory binding fields stay locked. Toggle the requested fields you choose to share.'
-                      : 'The holder will review your request and respond with a verifiable presentation.'
+                      ? 'Choose the fields you want to share.'
+                      : 'Waiting for the holder to respond.'
                     : 'This request is closed.'
           }
         />
       </EvidenceSummaryCard>
 
-      {notice && <Alert type="success" message={notice} />}
+      {/* The server can overrule a confirmed action; no success line then. */}
+      {notice && req.status !== 'REVOKED' && req.status !== 'VERIFICATION_FAILED' && (
+        <Alert type="success" message={notice} />
+      )}
       {error && <Alert type="error" message={error} />}
 
       {issuer?.did && (

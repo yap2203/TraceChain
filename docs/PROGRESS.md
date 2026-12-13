@@ -3392,3 +3392,17 @@ Measured first (live, Sepolia ~450 ms per RPC transport): most warm GETs cost 1.
 - Live run showed `GET /action-counts` costing 15-25 RPC transports (3-4 s) five times in one action. The catch-up watcher probed it. It now probes new `GET /api/orders/index-block` (behind the same gate, no chain reads).
 - `action-counts` now accepts `refresh=sync`; the navigation badges send `sync` right after the session's own write (`forcedRefresh`), `1` otherwise.
 - Not measured live.
+
+## Single-record reads after shipment and credential actions (2026-12-13)
+
+- Shipment actions and pickup handoff re-read one shipment (`GET /api/orders?scope=shipment-detail&shipmentId=`); credential actions on custody offers and shipments re-read only that record; the lists follow behind.
+- Tip reads now find new shipments and credential requests in up to 64 blocks past the confirmed index. These blocks only discover record ids and are never stored.
+- Evidence, create request, delivery identity, custody VP, supplier batch and product batch pages now read one record after their action. New single reads: `GET /api/orders/credential-vp/:requestId`, `supplier-inventory/:batchId`, `product-batches/:batchId`; `organisation` and new orders are served at the receipt block.
+- Security review fixed: tip-read paths are matched case-insensitively (a differently cased URL let a permission check read unconfirmed events).
+- Fixed: the credential panel on Retailer receive-product detail never appeared (it read `shipments`, not `logistics.shipments`); it now uses the single-shipment read. 1080 web tests; not checked in a browser.
+- Also fixed from review: a URL with very many query keys is never a tip read, and `?refresh=1` on one VP request no longer clears the shared verification cache.
+- Verified: API 1021 and web 1079 tests, both type-checks. Not checked in a browser or on a live chain.
+- Then finished T11, T16, T17, T20 and T22: catalogue credential panel, replaced images, newly registered ingredient batch, admin credential page and location registration read only the changed record. New reads: `GET /api/ingredient-batches/:batchId`, `GET /api/blockchain/credentials/:credentialId` (security review: nothing above low; its one low cost finding, the admin read scanning every application, is fixed).
+- A later audit against a stricter five-step flow found 11 actions that still break it; `docs/transaction-refresh-tasks.json` now shows 15 of 26. Verified: API 1023 and web 1089 tests, both type-checks. Not checked in a browser or on a live chain.
+- Role checks now read the newest block on every request. Block pinning is decided per caller (`MultiRpcProvider.send`); ethers' 250 ms call sharing is off there, because both could hand one request's block to another.
+- Not measured live (local chains use 0 confirmations).

@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   camera: vi.fn(),
   offers: vi.fn(),
   media: vi.fn(),
+  confirmed: vi.fn(),
 }));
 vi.mock('../custody-transfers/qr-reader', () => ({
   ZxingTransferQrReader: class {
@@ -69,6 +70,8 @@ vi.mock('./orders.api', () => ({
   getCustodyOffer: vi.fn(),
   prepareLogistics: mocks.prepare,
   prepareOrder: mocks.prepare,
+  invalidateLocationCaches: vi.fn(),
+  getConfirmedCompanyLocation: mocks.confirmed,
 }));
 
 vi.mock('../production-flow/production-flow.transaction', () => ({
@@ -287,7 +290,6 @@ describe('unified warehouse shipments', () => {
         retailer: 'Products arriving',
       }[role];
       expect(screen.getAllByRole('heading', { name: title })).toHaveLength(1);
-      expect(screen.getByText('Track incoming and outgoing shipments.')).toBeTruthy();
       expect(
         screen.queryByRole('heading', { name: /Ingredient shipments|Product shipments/ }),
       ).toBeNull();
@@ -445,7 +447,6 @@ describe('unified warehouse shipments', () => {
     );
 
     expect(await screen.findByRole('heading', { name: 'Custody intake' })).toBeTruthy();
-    expect(screen.getByText('Review shipment details and confirm warehouse receipt.')).toBeTruthy();
     const progress = screen.getByRole('list', { name: 'Shipment progress' });
     expect(within(progress).getAllByRole('listitem')).toHaveLength(4);
     for (const stage of ['Dispatched', 'In Transit', 'Arrived', 'Received'])
@@ -682,7 +683,6 @@ describe('unified warehouse shipments', () => {
     expect(
       await screen.findByRole('heading', { name: 'Ingredients to Manufacturers' }),
     ).toBeTruthy();
-    expect(screen.getByText('Track incoming and outgoing shipments.')).toBeTruthy();
     expect(
       screen.getByText('Awaiting dispatch', { selector: '.ingredient-summary-card span' }),
     ).toBeTruthy();
@@ -1206,6 +1206,40 @@ describe('unified warehouse shipments', () => {
     expect(screen.queryByLabelText(/Receiving location/)).toBeNull();
     expect(screen.queryByLabelText(/Vehicle registration number/)).toBeNull();
   });
+  it('reads only the new shipment after a dispatch', async () => {
+    mocks.get.mockResolvedValue({
+      ...structuredClone(state),
+      actor: supplier,
+      distributors: [{ wallet: carrier, companyName: 'Carrier Dist' }],
+    });
+    mocks.prepare.mockResolvedValue({
+      resultId: shipmentId,
+      transaction: { chainId: 31337, to: carrier, data: '0x01', value: '0x0' },
+    });
+    mocks.sign.mockResolvedValue({ hash: hash('e'), blockNumber: 50 });
+    render(<ShipmentsWorkspace role="supplier" initialView="transfer" initialBatchId={batchId} />);
+    await screen.findByRole('button', { name: 'Confirm dispatch with MetaMask' });
+    fireEvent.change(screen.getByLabelText(/On-chain Distributor/), { target: { value: carrier } });
+    fireEvent.change(screen.getByLabelText(/Dispatch location/), { target: { value: source } });
+    fireEvent.change(screen.getByLabelText(/Actual quantity dispatched/), {
+      target: { value: '5' },
+    });
+    fireEvent.change(screen.getByLabelText(/Actual dispatch date and time/), {
+      target: { value: '2026-01-01T10:00' },
+    });
+    fireEvent.change(screen.getByLabelText(/Expected arrival/), {
+      target: { value: '2026-01-02T10:00' },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm dispatch with MetaMask' }));
+    await waitFor(() =>
+      expect(mocks.get).toHaveBeenCalledWith('shipment-detail', {
+        shipmentId,
+        refresh: 'sync',
+      }),
+    );
+    expect(mocks.get).not.toHaveBeenCalledWith(undefined, { refresh: true });
+  });
 });
 
 function ShipmentRouteProbe() {
@@ -1531,4 +1565,36 @@ it('renders a single Refresh button on product delivery order detail views', asy
   await screen.findByRole('heading', { name: 'Product delivery review' });
   expect(screen.getByLabelText('Product delivery progress')).toBeTruthy();
   expect(screen.getAllByRole('button', { name: 'Refresh' })).toHaveLength(1);
+});
+
+it('shows a registered warehouse from its own read while the list is still loading', async () => {
+  const added = hash('a');
+  mocks.get.mockReset().mockResolvedValueOnce(structuredClone(state));
+  mocks.get.mockReturnValue(new Promise(() => undefined));
+  mocks.prepare.mockResolvedValue({
+    resultId: added,
+    transaction: { chainId: 31337, to: ordersAddress, data: '0x', value: '0x0' },
+  });
+  mocks.sign.mockResolvedValueOnce({ hash: hash('b') }).mockResolvedValueOnce({ hash: hash('c') });
+  mocks.confirmed.mockResolvedValue({
+    wallet: carrier,
+    chainId: 31337,
+    contractAddress: ordersAddress,
+    location: { location: added, label: 'Cold store', warehouse: true },
+  });
+  render(<ShipmentsWorkspace role="distributor" initialView="locations" />);
+  await screen.findByRole('heading', { name: 'Register a warehouse' });
+  fireEvent.change(screen.getByLabelText(/Location name/), { target: { value: 'Cold store' } });
+  fireEvent.change(screen.getByLabelText(/receiving address/), { target: { value: '1 Road' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Register location' }));
+  await screen.findByText('Location registered successfully.');
+  expect(screen.getAllByText(/Cold store/).length).toBeGreaterThan(0);
+  expect(mocks.sign).toHaveBeenCalledTimes(2);
+  expect(mocks.confirmed).toHaveBeenCalledExactlyOnceWith(
+    added,
+    hash('b'),
+    hash('c'),
+    expect.any(AbortSignal),
+  );
+  expect(mocks.get).toHaveBeenCalledTimes(2);
 });

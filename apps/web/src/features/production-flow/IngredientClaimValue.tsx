@@ -139,12 +139,6 @@ export function IngredientClaimValue({
             : String(value ?? 'Unavailable')}
         </p>
       )}
-      {notes && object && name.startsWith('certification') && (
-        <p className="text-sm text-ws-text2">
-          Supplier-provided certification; the stated authority has not independently verified this
-          document through TraceChain.
-        </p>
-      )}
       {object && Array.isArray(object.documents) && (
         <>
           {notes && (

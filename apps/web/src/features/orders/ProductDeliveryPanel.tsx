@@ -1,7 +1,7 @@
 import { notify, reportError } from '../../components/ui/feedback';
 import { useEffect, useRef, useState } from 'react';
 import { Factory, PackageCheck, ShieldCheck, Store, Truck, XCircle } from 'lucide-react';
-import { Alert, Btn, Input, StatusTimeline, WorkflowHelp } from '../workspaces/shared/ui';
+import { Alert, Btn, Input, StatusTimeline } from '../workspaces/shared/ui';
 import {
   attachTransferCompanyCredential,
   prepareLogistics,
@@ -144,7 +144,9 @@ export function ProductDeliveryPanel({
         };
         await reconcile(ready, controller.signal);
       }
-      await onChanged();
+      // `reconcile` already shows the confirmed order. An attached credential also changes the
+      // shipment record, so only that dispatch still waits for the reload.
+      if (!reconcile || (input.action === 'product-order-dispatch' && vc.attach)) await onChanged();
       setSyncing(undefined);
       if (reconcile) setNotice('Product delivery action confirmed on-chain.');
     } catch (cause) {
@@ -300,8 +302,7 @@ export function ProductDeliveryPanel({
         </a>
       )}
       {carrier && stage === 3 && Number(r?.mode) === 2 && (
-        <div className="delivery-action-section grid gap-[12px]">
-          <h4>Record physical dispatch</h4>
+        <div className="grid min-w-0 gap-[12px]">
           {canAttachOwn && (
             <OptionalCompanyVcSelector
               attach={vc.attach}
@@ -314,38 +315,42 @@ export function ProductDeliveryPanel({
               message="Verify the requested Manufacturer company proof before pickup or dispatch."
             />
           )}
-          <Input
-            label="Vehicle registration"
-            value={vehicle}
-            onChange={setVehicle}
-            maxLength={32}
-            required
-          />
-          <Input
-            label="Actual product pickup / dispatch time"
-            type="datetime-local"
-            value={actual}
-            onChange={setActual}
-            required
-          />
-          <Input
-            label="Expected product arrival"
-            type="datetime-local"
-            value={eta}
-            onChange={setEta}
-            required
-          />
-          <label className="flex items-start gap-[8px]">
+          <div className="distributor-dispatch__form-grid">
+            <Input
+              label="Vehicle registration"
+              value={vehicle}
+              onChange={setVehicle}
+              maxLength={32}
+              required
+            />
+            <Input
+              label="Actual product pickup / dispatch time"
+              type="datetime-local"
+              value={actual}
+              onChange={setActual}
+              required
+            />
+            <Input
+              label="Expected product arrival"
+              type="datetime-local"
+              value={eta}
+              onChange={setEta}
+              required
+            />
+          </div>
+          <label className="distributor-dispatch__confirmation">
             <input
               type="checkbox"
               checked={confirmed}
               onChange={(e) => setConfirmed(e.target.checked)}
             />
-            I confirm the full requested quantity is physically collected or dispatched on this
-            route.
+            <span>
+              I confirm the full requested quantity is physically collected or dispatched on this
+              route.
+            </span>
           </label>
           {credentialRequired && <Alert type="warning" message={credentialRequired} />}
-          <div className="action-row">
+          <div className="distributor-delivery-review__footer">
             <Btn
               icon={<Truck size={16} />}
               disabled={busy || stageLocked || !confirmed || !validTransport || proofBlocked}
@@ -401,17 +406,8 @@ export function ProductDeliveryPanel({
           statusOnly={canAttachOwn}
           onChanged={onChanged}
           title={carrier ? 'Shared product details' : undefined}
-          description={
-            carrier
-              ? 'Request and verify specific product credential fields from the Manufacturer. Attachment alone does not disclose private claims.'
-              : undefined
-          }
         />
       )}
-      <WorkflowHelp title="When does stock become available?">
-        Approval and evidence verification do not credit stock. Retailer usable stock changes only
-        after the intended Retailer confirms physical receipt.
-      </WorkflowHelp>
     </section>
   );
 }

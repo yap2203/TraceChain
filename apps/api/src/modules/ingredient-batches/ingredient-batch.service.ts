@@ -753,6 +753,19 @@ export class IngredientBatchService {
     }, Boolean(options?.refresh));
   }
 
+  /** One list entry, read from the batch record itself, so it needs no event index. */
+  async get(sessionId: string | undefined, batchId: string) {
+    const { supplierWallet } = await this.requireSupplierDocumentAccess(sessionId);
+    const [batch] = await this.loadBatchesByIds(supplierWallet, [batchId]);
+    if (!batch)
+      throw new IngredientBatchApiError(
+        'BATCH_NOT_FOUND',
+        'This batch is not available to your company. Refresh your batches.',
+        404,
+      );
+    return { batch };
+  }
+
   private async loadAllBatches(supplierWallet: string) {
     const batchIds = await this.safeGateway(() =>
       this.dependencies.gateway.listBatchIds(supplierWallet),

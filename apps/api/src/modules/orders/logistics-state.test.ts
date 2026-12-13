@@ -193,6 +193,25 @@ describe('on-chain warehouse views', () => {
       supplier,
     });
   });
+  it('reads one shipment with the same participant rules', async () => {
+    const one = async (actor: string) =>
+      (
+        await readLogistics(
+          gateway(),
+          actor,
+          false,
+          false,
+          false,
+          false,
+          'shipments',
+          undefined,
+          false,
+          id('second-leg'),
+        )
+      ).shipments.map((entry) => entry.shipmentId);
+    expect(await one(manufacturer)).toEqual([id('second-leg')]);
+    expect(await one('0x4000000000000000000000000000000000000004')).toEqual([]);
+  });
   it('restricts shipment details to participants, while exposing only public custody availability to buyers', async () => {
     expect(
       (await readLogistics(gateway(), manufacturer)).shipments.map((entry) => entry.shipmentId),

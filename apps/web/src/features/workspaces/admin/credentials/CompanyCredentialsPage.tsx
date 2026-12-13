@@ -3,11 +3,16 @@ import { PaginatedRecords } from '../../../../components/ui/PaginatedTable';
 import { reportError } from '../../../../components/ui/feedback';
 import { LoadingIndicator } from '../../../../components/ui/LoadingIndicator';
 import { BadgeCheck, RefreshCw, Search } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { BrowserProvider } from 'ethers';
 
-import { getCompanyCredentials, type ChainCredential } from '../../../blockchain/blockchain.api';
+import {
+  getCompanyCredential,
+  getCompanyCredentials,
+  type ChainCredential,
+} from '../../../blockchain/blockchain.api';
+import { invalidateReadCache } from '../../shared/read-cache';
 import { sendPreparedTransaction } from '../../../blockchain/blockchain.api';
 import { beginWorkflowProgress } from '../../../blockchain/transaction-progress';
 import { prepareAdministratorCredentialOnChain } from '../../../auth/auth.api';
@@ -48,17 +53,18 @@ export function CompanyCredentials() {
   };
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [reading, setReading] = useState(false);
+  // Single-record reads that a list answer may still trail.
+  const singles = useRef(new Map<string, ChainCredential>());
   const [connectingAdmin, setConnectingAdmin] = useState(false);
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
       const records = (await getCompanyCredentials()).credentials;
-      setCredentials(records);
-      return records;
+      setCredentials(records.map((record) => newest(record, singles.current)));
     } catch (cause) {
       setError(reportError(cause, 'Credential registry read failed.'));
-      return null;
     } finally {
       setLoading(false);
     }
@@ -111,13 +117,25 @@ export function CompanyCredentials() {
         key={selected.credentialId}
         cred={selected}
         onBack={() => selectCredential()}
-        refreshing={loading}
+        refreshing={loading || reading}
         refreshError={error}
         onChanged={async () => {
-          const records = await load();
-          const record = records?.find((item) => item.credentialId === selected.credentialId);
-          if (!record) throw new Error('The company record could not be refreshed.');
-          return record;
+          setReading(true);
+          setError('');
+          try {
+            // A list answer saved before this change must not be served again.
+            invalidateReadCache('blockchain');
+            const { credential } = await getCompanyCredential(selected.credentialId);
+            singles.current.set(credential.credentialId, credential);
+            setCredentials((records) =>
+              records.map((entry) =>
+                entry.credentialId === credential.credentialId ? credential : entry,
+              ),
+            );
+            return credential;
+          } finally {
+            setReading(false);
+          }
         }}
       />
     );
@@ -155,11 +173,7 @@ export function CompanyCredentials() {
     <div className="admin-company-list">
       <SectionTitle
         title="Manage companies"
-        sub={
-          loading
-            ? 'Loading companies…'
-            : `${credentials.length} company records. Manage access, credentials and individual permissions.`
-        }
+        sub={loading ? 'Loading companies…' : `${credentials.length} company records`}
         action={
           <div className="action-row">
             {!administratorConnected && (
@@ -231,8 +245,7 @@ export function CompanyCredentials() {
           </label>
         </div>
         <p className="admin-company-note" role="status">
-          Showing {filtered.length} of {credentials.length} company records · Credential status and
-          company access are recorded separately.
+          Showing {filtered.length} of {credentials.length} company records
         </p>
       </div>
       {error && <LoadFailed message={error} onRetry={() => void load()} />}
@@ -313,6 +326,17 @@ export function CompanyCredentials() {
   );
 }
 
+/** Keeps a single read over a list row whose on-chain update times are older. */
+function newest(listed: ChainCredential, singles: Map<string, ChainCredential>) {
+  const single = singles.get(listed.credentialId);
+  return single &&
+    single.updatedAt >= listed.updatedAt &&
+    single.stakeholderUpdatedAt >= listed.stakeholderUpdatedAt &&
+    (single.updatedAt > listed.updatedAt ||
+      single.stakeholderUpdatedAt > listed.stakeholderUpdatedAt)
+    ? single
+    : listed;
+}
 function date(timestamp: number) {
   return new Date(timestamp * 1_000).toLocaleDateString();
 }

@@ -740,7 +740,13 @@ export class MultiRpcProvider extends JsonRpcProvider {
     private readonly expectedChainId: number,
     configuration: RpcTransportConfiguration,
   ) {
-    super(endpoints.primary, expectedChainId, { staticNetwork: true, batchMaxCount: 1 });
+    // No 250 ms sharing of identical calls: it would hand one caller's block choice to another.
+    // Concurrent identical reads are still shared per endpoint, after the block is chosen.
+    super(endpoints.primary, expectedChainId, {
+      staticNetwork: true,
+      batchMaxCount: 1,
+      cacheTimeout: -1,
+    });
     const ordinaryCount = 1 + Number(!!endpoints.secondary) + Number(!!endpoints.emergency);
     const logCount = endpoints.logsPrimary ? 1 + Number(!!endpoints.logsFallback) : ordinaryCount;
     const create = (label: EndpointLabel, url: string, maxRetries: number): EndpointState => ({
@@ -782,53 +788,55 @@ export class MultiRpcProvider extends JsonRpcProvider {
       endpoint.provider.registerMulticallTarget(address);
   }
 
+  /** Parameter lists `send` pinned to a confirmed block, so a failure can be retried at latest. */
+  private readonly pinnedParams = new WeakSet<object>();
+
+  /**
+   * Pins a page load's eth_call to a confirmed block. Decided here, in the caller's own context: ethers
+   * runs `_send` from a queue timer that belongs to whichever call started the queue. Actions, workflow
+   * reads and role checks must see the newest state and are not pinned.
+   */
+  override async send(method: string, params: Array<unknown> | Record<string, unknown>) {
+    if (
+      method === 'eth_call' &&
+      pinsConfirmedReads() &&
+      Array.isArray(params) &&
+      (params.length < 2 || params[1] === 'latest')
+    ) {
+      const confirmed = currentConfirmedReadBlock() ?? (await this.confirmedHead());
+      if (confirmed !== undefined) {
+        params = [params[0], `0x${confirmed.toString(16)}`];
+        this.pinnedParams.add(params);
+      }
+    }
+    return super.send(method, params);
+  }
+
+  private async confirmedHead() {
+    const head = await this.headBlock();
+    if (typeof head !== 'string') return undefined;
+    const confirmations = integerEnvironment(
+      'CHAIN_EVENT_CONFIRMATIONS',
+      this.expectedChainId === 31_337 ? 0 : 2,
+      0,
+      1_000,
+    );
+    const confirmed = Math.max(0, Number(BigInt(head)) - confirmations);
+    setConfirmedReadBlock(confirmed);
+    return confirmed;
+  }
+
   override async _send(payload: JsonRpcPayload | JsonRpcPayload[]) {
-    let entries = Array.isArray(payload) ? payload : [payload];
+    const entries = Array.isArray(payload) ? payload : [payload];
     // Backend writes are not expected, but if one reaches this provider it is
     // sent to the primary exactly once and never failed over.
     if (entries.some((entry) => !reads.has(entry.method)))
       return this.ordinary[0].provider._send(payload);
-    // Pin to a confirmed block only for page loads. Actions and workflow reads (e.g. right after
-    // the user's own transaction) must see the real latest state.
-    const pinnedCallIds = new Set<number | string>();
-    if (
-      pinsConfirmedReads() &&
-      entries.some(
-        (entry) =>
-          entry.method === 'eth_call' &&
-          Array.isArray(entry.params) &&
-          (entry.params.length < 2 || entry.params[1] === 'latest'),
-      )
-    ) {
-      let confirmed = currentConfirmedReadBlock();
-      if (confirmed === undefined) {
-        const headResult = await this.headBlock();
-        if (typeof headResult === 'string') {
-          const confirmations = integerEnvironment(
-            'CHAIN_EVENT_CONFIRMATIONS',
-            this.expectedChainId === 31_337 ? 0 : 2,
-            0,
-            1_000,
-          );
-          confirmed = Math.max(0, Number(BigInt(headResult)) - confirmations);
-          setConfirmedReadBlock(confirmed);
-        }
-      }
-      if (confirmed !== undefined) {
-        const tag = `0x${confirmed.toString(16)}`;
-        entries = entries.map((entry) => {
-          if (
-            entry.method === 'eth_call' &&
-            Array.isArray(entry.params) &&
-            (entry.params.length < 2 || entry.params[1] === 'latest')
-          ) {
-            pinnedCallIds.add(entry.id);
-            return { ...entry, params: [entry.params[0], tag] };
-          }
-          return entry;
-        });
-      }
-    }
+    const pinnedCallIds = new Set(
+      entries
+        .filter((entry) => this.pinnedParams.has(entry.params as object))
+        .map((entry) => entry.id),
+    );
     const ordinary = entries.filter((entry) => entry.method !== 'eth_getLogs');
     const logs = entries.filter((entry) => entry.method === 'eth_getLogs');
     let ordinaryResults = ordinary.length ? await this.route(ordinary, this.ordinary, false) : [];

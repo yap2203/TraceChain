@@ -188,7 +188,9 @@ describe('Manufacturer requests with Supplier-selected fulfilment', () => {
     expect(within(dialog).getByLabelText(/Requested quantity \(kg\)/)).toBeTruthy();
     expect(within(page).getByRole('heading', { name: 'Batch details' })).toBeTruthy();
     expect(within(page).getByText(item.batchReference)).toBeTruthy();
-    expect(within(page).getByText(item.evidenceAvailability)).toBeTruthy();
+    expect(within(page).getByText('Credential lifecycle').nextElementSibling?.textContent).toBe(
+      'Active',
+    );
   });
 
   it('keeps Supplier, Distributor and unavailable stock balances separate', () => {

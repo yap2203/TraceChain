@@ -67,7 +67,6 @@ export function ReceiveTransferPage() {
             <ShieldCheck size={16} /> Secure recipient action
           </span>
           <h1>Shipment receipt</h1>
-          <p>Review the shipment before confirming physical receipt.</p>
         </section>
         {validation.error ? (
           <section className="receive-transfer-state" role="alert">

@@ -46,6 +46,11 @@ import {
 import { Alert, Badge, Btn, EmptyState, Input } from '../../shared/ui';
 import { chainDate, shortChainId } from '../../shared/operational-format';
 import { textError } from '../../../validation/form-validation';
+import {
+  EVIDENCE_PENDING_MESSAGE,
+  readChangedEvidence,
+  withChangedEvidence,
+} from '../../manufacturer/evidence/changed-evidence';
 
 // Switching Evidence exchange filters remounts this list; showing the last loaded records while
 // it refreshes avoids a blank reload. Keyed by wallet session so nothing crosses accounts.
@@ -64,9 +69,10 @@ export function RetailerEvidenceRequests({ embedded = false }: { embedded?: bool
     () => cachedRecords()?.options ?? [],
   );
   const [loading, setLoading] = useState(() => !cachedRecords());
-  const [requests, setRequests] = useState<ProductionEvidenceRequest[]>(
-    () => cachedRecords()?.requests ?? [],
-  );
+  const [requests, setRequests] = useState<ProductionEvidenceRequest[]>(() => {
+    const rows = cachedRecords()?.requests;
+    return rows ? withChangedEvidence(rows) : [];
+  });
   const [catalogue, setCatalogue] = useState<OrderRecord[]>(() => cachedRecords()?.catalogue ?? []);
   const sibling = useContext(SiblingListContext);
   const [ownStatusFilter, setStatusFilter] = useListState<EvidenceStatusFilter>(
@@ -92,8 +98,9 @@ export function RetailerEvidenceRequests({ embedded = false }: { embedded?: bool
       listEvidenceRequests(),
       getOrders('catalogue'),
     ]);
+    if (scope !== authRequestScope()) return;
     setOptions(available.options);
-    setRequests(current.requests);
+    setRequests(withChangedEvidence(current.requests));
     setCatalogue(orders.catalogue);
     lastLoaded = {
       scope,
@@ -199,7 +206,13 @@ export function RetailerEvidenceRequests({ embedded = false }: { embedded?: bool
       );
       setReview(undefined);
       setReviewId('');
-      await load();
+      // Only the decided request changed, so only it is read again.
+      const row = requests.find((entry) => entry.requestId === review.requestId);
+      if (row && (await readChangedEvidence(row))) setRequests(withChangedEvidence);
+      else {
+        setNotice(EVIDENCE_PENDING_MESSAGE);
+        setRefreshPending(true);
+      }
     } catch (cause) {
       if (cause instanceof WorkflowRefreshPendingError) {
         setNotice(cause.message);
@@ -342,7 +355,6 @@ export function RetailerEvidenceRequests({ embedded = false }: { embedded?: bool
       {!embedded && (
         <ListPageHeader
           title="Ingredient evidence"
-          subtitle="Review evidence about ingredients in received products."
           icon={<FileCheck2 size={30} />}
           refreshDisabled={loading}
           onRefresh={() => void load()}

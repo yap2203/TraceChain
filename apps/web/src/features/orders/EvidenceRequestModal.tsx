@@ -20,7 +20,6 @@ export function EvidenceRequestModal({
   contextDeadline,
   contextDeadlineLabel = 'custody offer',
   configuration,
-  separationNote = 'Evidence sharing does not accept the custody offer or move stock.',
   busy = false,
   onChange,
   onClose,
@@ -42,7 +41,6 @@ export function EvidenceRequestModal({
   contextDeadline?: number;
   contextDeadlineLabel?: string;
   configuration?: ReactNode;
-  separationNote?: string;
   busy?: boolean;
   onChange: (value: {
     required: string[];
@@ -231,7 +229,6 @@ export function EvidenceRequestModal({
           </>
         )}
         {!selected.length && <Alert type="info" message="Select at least one credential field." />}
-        <p className="evidence-request-modal__notice">{separationNote}</p>
       </div>
     </Modal>
   );

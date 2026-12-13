@@ -157,6 +157,19 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
           ),
         );
       }
+      // One shipment through the same builder, so visibility rules are identical to the workspace.
+      if (request.query.scope === 'shipment-detail') {
+        return service.state(
+          session,
+          'shipment-workspace',
+          undefined,
+          refreshMode(request.query.refresh),
+          z
+            .string()
+            .regex(/^0x[0-9a-fA-F]{64}$/)
+            .parse(request.query.shipmentId),
+        );
+      }
       if (request.query.scope === 'order-list') {
         const query = z
           .object({
@@ -219,6 +232,18 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     ),
   );
   const hash = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
+  router.get(
+    '/supplier-inventory/:batchId',
+    action((service, session, request) =>
+      service.supplierInventoryBatch(session, hash.parse(request.params.batchId)),
+    ),
+  );
+  router.get(
+    '/product-batches/:batchId',
+    action((service, session, request) =>
+      service.productBatch(session, hash.parse(request.params.batchId)),
+    ),
+  );
   router.get(
     '/confirmed/:orderId',
     action((service, session, request) =>
@@ -576,6 +601,17 @@ export function createOrdersRouter(resolve: () => OrdersService, cookieName: str
     '/credential-vp/request',
     action((service, session, request) =>
       service.requestCustodyCredentialVp(session, createCustodyVpRequestSchema.parse(request.body)),
+    ),
+  );
+  // After the `available-*` routes, which `:requestId` would otherwise capture.
+  router.get(
+    '/credential-vp/:requestId',
+    action((service, session, request) =>
+      service.getCustodyCredentialVp(
+        session,
+        hash.parse(request.params.requestId),
+        refreshMode(request.query.refresh),
+      ),
     ),
   );
   router.get(

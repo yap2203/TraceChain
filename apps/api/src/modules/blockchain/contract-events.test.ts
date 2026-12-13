@@ -7,11 +7,13 @@ import { Interface, zeroPadValue, type BaseContract, type EventLog } from 'ether
 import {
   configureEventIndexStore,
   queryContractEvents,
+  queryTipContractEvents,
   syncContractEvents,
   confirmedEventIndexBlock,
   warmContractEventIndexes,
   eventIndexReadiness,
 } from './contract-events.js';
+import { runTipRead } from './read-timing.js';
 
 const abi = new Interface([
   'event Supplied(address indexed supplier, uint256 amount)',
@@ -81,6 +83,51 @@ function fixture(deployedAt = 12_000, chainId = 11155111n) {
     },
   };
 }
+
+describe('Tip read record discovery', () => {
+  beforeEach(() => {
+    vi.stubEnv('CHAIN_EVENT_START_BLOCK', '24000');
+    vi.stubEnv('CHAIN_EVENT_CONFIRMATIONS', '2');
+    vi.stubEnv('CHAIN_EVENT_HEAD_CACHE_MS', '0');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+  const blocks = (logs: unknown[]) => (logs as EventLog[]).map((log) => log.blockNumber);
+
+  it('adds newest-block logs only inside a tip read and never stores them', async () => {
+    const f = fixture();
+    await queryContractEvents(f.contract, supplierAFilter);
+    const seen = await runTipRead(24_005, async () => [
+      await queryTipContractEvents(f.contract, supplierAFilter),
+      await queryTipContractEvents(f.contract, notedFilter),
+    ]);
+    expect(blocks(seen[0]!)).toEqual([24_000, 24_004]);
+    // The newest blocks are opt-in: a plain query stays confirmed-only even inside a tip read.
+    expect(
+      blocks(await runTipRead(24_005, () => queryContractEvents(f.contract, supplierAFilter))),
+    ).toEqual([24_000]);
+    // One tail scan serves every filter of the request.
+    expect(f.provider.getLogs.mock.calls.map(([x]) => [x.fromBlock, x.toBlock])).toEqual([
+      [24_000, 24_003],
+      [24_004, 24_005],
+    ]);
+    expect(blocks(await queryTipContractEvents(f.contract, supplierAFilter))).toEqual([24_000]);
+    expect(blocks(await queryContractEvents(f.contract, supplierAFilter))).toEqual([24_000]);
+  });
+  it('bounds the tail and falls back to confirmed history when it cannot be read', async () => {
+    const f = fixture();
+    await queryContractEvents(f.contract, supplierAFilter);
+    await runTipRead(30_000, () => queryTipContractEvents(f.contract, supplierAFilter));
+    expect(f.provider.getLogs.mock.calls.at(-1)![0]).toMatchObject({
+      fromBlock: 24_004,
+      toBlock: 24_067,
+    });
+    f.provider.getLogs.mockRejectedValueOnce(new Error('unavailable'));
+    const logs = await runTipRead(24_005, () =>
+      queryTipContractEvents(f.contract, supplierAFilter),
+    );
+    expect(blocks(logs)).toEqual([24_000]);
+  });
+});
 
 describe('Public chain event pagination', () => {
   it('exposes only verified confirmed progress without another RPC call', async () => {

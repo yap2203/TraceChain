@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readJsonCache, withJsonFileWrite, writeJsonAtomically } from '../storage/json-cache.js';
 import { EventLog, Log, type BaseContract, type Provider } from 'ethers';
-import { countRead, measureRead } from './read-timing.js';
+import { countRead, measureRead, tipReadContext } from './read-timing.js';
 import { isRpcInternalError, isRpcLogRangeError } from './rpc-provider.js';
 
 const DEFAULT_PAGE_SIZE = 5_000;
@@ -123,6 +123,37 @@ export async function queryContractEvents(
 ) {
   const index = await syncContractEvents(contract);
   return matchingEvents(contract, contract.runner!.provider!, index.logs, await topicFilter(event));
+}
+
+/** Widest newest-block range a tip read scans past the index; the min-block gate allows no more. */
+const MAX_TIP_TAIL_BLOCKS = 64;
+
+/**
+ * `queryContractEvents`, plus the logs up to the receipt block of a tip read, so a record created by the
+ * caller's own confirmed write can be found. Opt in per call site: only record discovery may see blocks
+ * shallower than the confirmation depth, never permission or login checks. The extra logs are not stored,
+ * persisted or announced to index listeners.
+ */
+export async function queryTipContractEvents(
+  contract: BaseContract,
+  event: Parameters<BaseContract['queryFilter']>[0],
+) {
+  const index = await syncContractEvents(contract);
+  const provider = contract.runner!.provider!;
+  const tip = tipReadContext();
+  let logs = index.logs;
+  const from = index.lastProcessedBlock + 1;
+  if (tip && tip.block >= from) {
+    let tail = tip.tails.get(index.key) as Promise<StoredLog[]> | undefined;
+    if (!tail) {
+      const to = Math.min(tip.block, from + MAX_TIP_TAIL_BLOCKS - 1);
+      // On an RPC error the answer is the confirmed history, as before.
+      tail = readLogRange(provider, [index.address], from, to).catch(() => []);
+      tip.tails.set(index.key, tail);
+    }
+    logs = deduplicateLogs([...logs, ...(await tail)]);
+  }
+  return matchingEvents(contract, provider, logs, await topicFilter(event));
 }
 
 /** Read-only readiness summary of the existing event indexes; never starts an RPC call. */

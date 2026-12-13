@@ -13,15 +13,7 @@ import {
 
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import type { OrderRecord, OrdersState } from './orders.api';
-import {
-  Alert,
-  Badge,
-  Btn,
-  Card,
-  Input,
-  StatusTimeline,
-  TechnicalDetails,
-} from '../workspaces/shared/ui';
+import { Badge, Btn, Card, Input, StatusTimeline, TechnicalDetails } from '../workspaces/shared/ui';
 
 export function DistributorIngredientDispatchForm({
   data,
@@ -166,7 +158,6 @@ export function DistributorIngredientDispatchForm({
         </span>
         <div>
           <h2>Record ingredient dispatch</h2>
-          <p>Confirm the reserved stock, route and physical road-dispatch details.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           {refreshStatus}
@@ -261,10 +252,6 @@ export function DistributorIngredientDispatchForm({
               </Btn>
             )}
           </div>
-          <Alert
-            type="info"
-            message="Reviewing does not move stock. Stock changes only after you approve the dispatch transaction in MetaMask."
-          />
         </section>
 
         <section className="workspace-arrival-panel" aria-labelledby="road-dispatch-title">
@@ -308,10 +295,6 @@ export function DistributorIngredientDispatchForm({
             />
           </div>
 
-          <Alert
-            type="info"
-            message="The actual dispatch time is recorded separately from the blockchain transaction time."
-          />
           <label className="distributor-dispatch__confirmation">
             <input
               type="checkbox"

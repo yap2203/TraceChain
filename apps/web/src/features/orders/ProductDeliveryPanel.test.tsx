@@ -510,7 +510,7 @@ it('shows Retry verification on temporary outage without auto-rejecting, and req
     status: 'VERIFICATION_FAILED',
     reason: 'Product batch credential verification is temporarily unavailable.',
   });
-  m.rejectVp.mockResolvedValueOnce({ requestId: 'vp-req-1' });
+  m.rejectVp.mockResolvedValueOnce({ requestId: 'vp-req-2' });
 
   const distributorState: OrdersState = {
     actor: distributor,
@@ -557,7 +557,7 @@ it('shows Retry verification on temporary outage without auto-rejecting, and req
           credentialId: '0x' + 'aa'.repeat(32),
           attachmentStatus: 'ACTIVE',
           vpStatus: 'SUBMITTED' as const,
-          vpRequestId: 'vp-req-1',
+          vpRequestId: 'vp-req-2',
           canRequestVp: false,
         },
       ],
@@ -608,7 +608,30 @@ it('shows Retry verification on temporary outage without auto-rejecting, and req
   });
   fireEvent.click(screen.getByRole('button', { name: 'Confirm rejection' }));
   await waitFor(() =>
-    expect(m.rejectVp).toHaveBeenCalledWith('vp-req-1', distributor, 'Missing lab test'),
+    expect(m.rejectVp).toHaveBeenCalledWith('vp-req-2', distributor, 'Missing lab test'),
   );
   expect(m.rejectVp).toHaveBeenCalledTimes(1);
+});
+
+it('does not wait for a full reload once reconcile has shown the confirmed order', async () => {
+  m.prepare.mockResolvedValue({
+    transaction: { chainId: 31337, to: distributor, data: '0x02', value: '0x0' },
+  });
+  m.sign.mockResolvedValue({ hash: '0x' + 'ef'.repeat(32), blockNumber: 12 });
+  const onChanged = vi.fn().mockResolvedValue(undefined);
+  render(
+    <ProductDeliveryPanel
+      data={{ ...base, actor: distributor, role: 'DISTRIBUTOR' }}
+      order={{ ...order, productDelivery: { stage: 3, mode: 2, distributor } }}
+      onChanged={onChanged}
+      reconcile={vi.fn().mockResolvedValue(true)}
+    />,
+  );
+  fireEvent.change(screen.getByLabelText(/Vehicle registration/), {
+    target: { value: 'VAB 1234' },
+  });
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm product pickup & dispatch' }));
+  expect(await screen.findByText('Product delivery action confirmed on-chain.')).toBeTruthy();
+  expect(onChanged).not.toHaveBeenCalled();
 });

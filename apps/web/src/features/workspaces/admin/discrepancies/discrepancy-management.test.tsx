@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AdminCustodyDiscrepancy } from '../../../custody-transfers/custody-transfer.types';
@@ -8,12 +8,14 @@ import DiscrepancyManagementPage from './DiscrepancyManagementPage';
 
 const mocks = vi.hoisted(() => ({
   getCustodyDiscrepancies: vi.fn(),
+  getCustodyTransfer: vi.fn(),
   prepareDiscrepancyResolution: vi.fn(),
   submitProductionTransaction: vi.fn(),
 }));
 
 vi.mock('../../../custody-transfers/custody-transfer.api', () => ({
   getCustodyDiscrepancies: mocks.getCustodyDiscrepancies,
+  getCustodyTransfer: mocks.getCustodyTransfer,
   prepareDiscrepancyResolution: mocks.prepareDiscrepancyResolution,
 }));
 vi.mock('../../../production-flow/production-flow.transaction', () => ({
@@ -83,6 +85,7 @@ describe('Admin receipt discrepancy management', () => {
       },
     });
     mocks.submitProductionTransaction.mockResolvedValue(undefined);
+    mocks.getCustodyTransfer.mockResolvedValue({ ...ITEM, status: 1 });
     render(<DiscrepancyManagementPage />);
     await screen.findByText('Dark Chocolate Bar');
     fireEvent.change(screen.getByLabelText('Decision reason'), {
@@ -96,5 +99,26 @@ describe('Admin receipt discrepancy management', () => {
       reason: 'Verified against the receiving record.',
       transferId: ITEM.transferId,
     });
+  });
+
+  it('updates only the decided record and ignores an older list answer', async () => {
+    mocks.getCustodyDiscrepancies.mockResolvedValueOnce([ITEM]);
+    let olderList!: (items: AdminCustodyDiscrepancy[]) => void;
+    mocks.getCustodyDiscrepancies.mockReturnValueOnce(
+      new Promise((resolve) => (olderList = resolve)),
+    );
+    mocks.prepareDiscrepancyResolution.mockResolvedValue({ transaction: {}, actorWallet: '0x6' });
+    mocks.submitProductionTransaction.mockResolvedValue(undefined);
+    mocks.getCustodyTransfer.mockResolvedValue({ ...ITEM, status: 4 });
+    render(<DiscrepancyManagementPage />);
+    await screen.findByText('Dark Chocolate Bar');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    fireEvent.change(screen.getByLabelText('Decision reason'), { target: { value: 'Checked.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel transfer' }));
+
+    expect(await screen.findByText('Cancelled')).toBeTruthy();
+    await act(async () => olderList([ITEM]));
+    expect(screen.queryByText('Review required')).toBeNull();
+    expect(mocks.getCustodyDiscrepancies).toHaveBeenCalledTimes(2);
   });
 });

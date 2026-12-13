@@ -30,7 +30,6 @@ export { CompanyCard } from './CompanyCard';
 export { ClaimRow } from './ClaimRow';
 export { TechnicalDetails } from './TechnicalDetails';
 export { TechnicalIdentifier } from './TechnicalIdentifier';
-export { WorkflowHelp } from './WorkflowHelp';
 export {
   InventoryFact,
   InventorySkeleton,

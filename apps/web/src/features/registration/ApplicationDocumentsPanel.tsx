@@ -54,9 +54,6 @@ export function ApplicationDocumentsPanel({
           <LockKeyhole size={19} aria-hidden="true" />
           <span>
             <strong>Registration documents{count === undefined ? '' : ` (${count})`}</strong>
-            <small>
-              Private files available only to this company and the current Administrator.
-            </small>
           </span>
           <ChevronDown size={18} aria-hidden="true" />
         </summary>
@@ -203,10 +200,7 @@ function ApplicationDocumentsContent({
   };
   return (
     <Card className={embedded ? 'registration-documents-disclosure__content' : ''}>
-      <SectionTitle
-        title="Registration documents"
-        sub="Private applicant-provided files. Available only to this company and the current Administrator; uploading is not document certification."
-      />
+      <SectionTitle title="Registration documents" />
       {!applicationId && applications.length > 1 && (
         <label>
           Application
@@ -274,10 +268,7 @@ function ApplicationDocumentsContent({
               </p>
               {!readOnly ? (
                 <>
-                  <p>
-                    Attach the original documents again for Admin review. This adds supporting files
-                    without changing the on-chain application or its original hash.
-                  </p>
+                  <p>Attach the original documents again for Admin review.</p>
                   {Object.entries(labels).map(([kind, label]) => (
                     <label key={kind} style={{ display: 'block', margin: '12px 0' }}>
                       <RequiredLabel

@@ -30,7 +30,6 @@ export function ShipmentWorkflowDetail({
   qrVerified,
   busy,
   title = 'Custody Intake',
-  subtitle = 'Review shipment details and confirm warehouse receipt.',
   actionTitle = 'Receipt Confirmation',
   backLabel,
   onBack,
@@ -51,7 +50,6 @@ export function ShipmentWorkflowDetail({
   qrVerified: boolean;
   busy: boolean;
   title?: string;
-  subtitle?: string;
   actionTitle?: string;
   backLabel?: string;
   onBack?: () => void;
@@ -166,7 +164,6 @@ export function ShipmentWorkflowDetail({
         </span>
         <div>
           <h2>{title}</h2>
-          <p>{subtitle}</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           {refreshStatus}
@@ -278,8 +275,8 @@ export function ShipmentWorkflowDetail({
             type="info"
             message={
               workflowVariant === 'ingredient-delivery'
-                ? 'The Manufacturer verifies the physical goods and confirms receipt separately. This view does not submit a transaction.'
-                : 'Verify the shipment QR and physical goods before confirming receipt. The final confirmation is recorded on the blockchain.'
+                ? 'Waiting for the Manufacturer to confirm receipt.'
+                : 'Verify the shipment QR and physical goods before confirming receipt.'
             }
           />
         </section>

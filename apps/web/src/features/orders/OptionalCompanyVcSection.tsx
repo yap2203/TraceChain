@@ -200,7 +200,6 @@ function CredentialAttachSwitch({
 
 export function CredentialAttachmentPanel({
   title = 'Credential attachments',
-  description = 'Attaching a credential links it to this record; private details are only shared after you request and verify them.',
   actor,
   items,
   onAttachCompanyRole,
@@ -214,7 +213,6 @@ export function CredentialAttachmentPanel({
   emptyMessage = 'No credentials configured for this workflow.',
 }: {
   title?: string;
-  description?: string;
   actor?: string;
   items: CredentialAttachmentItem[];
   onAttachCompanyRole?: (item: CredentialAttachmentItem) => Promise<unknown> | void;
@@ -332,7 +330,7 @@ export function CredentialAttachmentPanel({
                 checked={attachingItemId === item.id}
                 disabled={attachingItemId === item.id}
                 label={attachingItemId === item.id ? 'Attaching…' : 'Attach (optional)'}
-                hint="Optional — requires wallet confirmation; does not share private fields"
+                hint="Requires wallet confirmation"
                 ariaLabel="Attach my company credential (optional)"
                 onToggle={() => void onAttachCompanyRole?.(item)}
               />
@@ -401,7 +399,6 @@ export function CredentialAttachmentPanel({
           compact
           icon={<ShieldCheck size={16} aria-hidden="true" />}
           title={title}
-          sub={description}
           action={
             <div className="cred-panel__counts">
               <Badge
@@ -513,7 +510,6 @@ export function OptionalCompanyVcSelector({
               </span>
               <Badge variant={statusBadge.variant} label={statusBadge.label} size="xs" />
             </div>
-            <p className="cred-toggle__hint">Optional. Attach to share identity; skip anytime.</p>
           </div>
           <CredentialAttachSwitch
             checked={isOn}
@@ -608,7 +604,6 @@ export function OptionalCompanyVcSection({
           compact
           icon={<ShieldCheck size={16} aria-hidden="true" />}
           title="Company credentials"
-          sub="Optional company identity attachments; use VP requests to verify claims."
           action={<Badge variant="default" label="Optional" />}
         />
         {notice && <Alert type="success" message={notice} />}
@@ -679,7 +674,6 @@ export function OptionalCompanyVcSection({
                 checked={busy}
                 disabled={busy}
                 label={busy ? 'Attaching…' : 'Attach (optional)'}
-                hint="Optional — not required to continue"
                 ariaLabel="Attach my company credential (optional)"
                 onToggle={() => void handleAttach()}
               />

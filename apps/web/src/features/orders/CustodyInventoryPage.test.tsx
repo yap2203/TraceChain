@@ -252,7 +252,6 @@ describe('shared custody inventory presentation', () => {
     expect(await screen.findByRole('heading', { name: 'Stock at distributors' })).toBeTruthy();
     expect(screen.getByText('Owned flour')).toBeTruthy();
     expect(screen.queryByText('Foreign flour')).toBeNull();
-    expect(screen.getByText('Supplier-owned stock in Distributor custody.')).toBeTruthy();
   });
 
   it('keeps Manufacturer product custody on its product-position source', async () => {
@@ -296,7 +295,6 @@ describe('shared custody inventory presentation', () => {
     expect(await screen.findByRole('heading', { name: 'Stock at distributors' })).toBeTruthy();
     expect(screen.getByText('Manufacturer product')).toBeTruthy();
     expect(screen.queryByText('Registered product')).toBeNull();
-    expect(screen.getByText('Manufacturer-owned stock in Distributor custody.')).toBeTruthy();
   });
 
   it('denies an unrelated custody-detail URL', async () => {

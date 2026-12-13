@@ -13,10 +13,7 @@ export function AdminOverview({ onNav }: { onNav: (tab: string) => void }) {
   if (loading) return <LoadingIndicator page label="Loading records…" />;
   return (
     <div className="grid min-w-0 gap-[20px]">
-      <SectionTitle
-        title="Company approvals"
-        sub="Monitor registrations and open the applications that need your review."
-      />
+      <SectionTitle title="Company approvals" />
       <WorkspaceGuide />
       <div className="workspace-metrics">
         <StatCard

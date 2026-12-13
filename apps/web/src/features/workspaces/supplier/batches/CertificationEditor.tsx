@@ -233,9 +233,6 @@ export function CertificationEditor({
   );
   return (
     <div className="ingredient-certifications">
-      <p className="ingredient-help">
-        Supplier-provided certifications. Not independently verified by the stated authority.
-      </p>
       {error && <Alert type="error" message={error} />}
       {!entries.length && <p>No certifications supplied.</p>}
       {entries.map((entry, index) => (

@@ -55,7 +55,6 @@ describe('OptionalCompanyVcSection', () => {
     render(<OptionalCompanyVcSelector attach={false} onChange={onChange} />);
 
     expect(await screen.findByText('Nordic Farms Ltd (SUPPLIER)')).toBeTruthy();
-    expect(screen.getByText('Optional. Attach to share identity; skip anytime.')).toBeTruthy();
     expect(screen.queryByText('REG-9988')).toBeNull();
     expect(screen.queryByText(/eyJ/)).toBeNull();
 

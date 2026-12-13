@@ -15,15 +15,7 @@ import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
 import { CredentialPanelWithModal } from './CredentialPanelWithModal';
 import { OptionalCompanyVcSelector } from './OptionalCompanyVcSection';
 import { type CredentialPanelItem, type OrderRecord, type OrdersState } from './orders.api';
-import {
-  Alert,
-  Badge,
-  Btn,
-  Card,
-  Input,
-  StatusTimeline,
-  TechnicalDetails,
-} from '../workspaces/shared/ui';
+import { Badge, Btn, Card, Input, StatusTimeline, TechnicalDetails } from '../workspaces/shared/ui';
 
 export function DistributorIngredientDeliveryReview({
   data,
@@ -128,7 +120,6 @@ export function DistributorIngredientDeliveryReview({
         </span>
         <div>
           <h2>Ingredient delivery review</h2>
-          <p>Review the reserved stock, companies and route before recording dispatch.</p>
         </div>
         <Btn variant="outline" icon={<RefreshCw size={16} />} disabled={busy} onClick={onRefresh}>
           Refresh
@@ -232,10 +223,6 @@ export function DistributorIngredientDeliveryReview({
             </p>
             <small>Destination: {destinationName}</small>
           </div>
-          <Alert
-            type="info"
-            message="Opening this review does not prepare or submit a blockchain transaction."
-          />
         </section>
 
         <section
@@ -250,9 +237,8 @@ export function DistributorIngredientDeliveryReview({
               {released ? <PackageCheck size={20} /> : <Clock3 size={20} />}
             </span>
             <p>
-              {released
-                ? 'Confirm the physical stock, route, vehicle and delivery times before recording dispatch.'
-                : `${supplierName} must release this approved order before you can record dispatch.`}
+              {!released &&
+                `${supplierName} must release this approved order before you can record dispatch.`}
             </p>
           </div>
           {canAttachOwn && released && (
@@ -418,7 +404,6 @@ export function DistributorProductDeliveryReview({
         </span>
         <div>
           <h2>Product delivery review</h2>
-          <p>Review the stock, companies and route before recording dispatch.</p>
         </div>
         <Btn variant="outline" icon={<RefreshCw size={16} />} disabled={busy} onClick={onRefresh}>
           Refresh
@@ -558,7 +543,6 @@ export function DistributorProductDeliveryReview({
         statusOnly={canAttachOwn}
         onChanged={onChanged}
         title="Shared product details"
-        description="Request and verify specific product credential fields from the Manufacturer. Attachment alone does not disclose private claims."
       />
 
       <div className="workspace-arrival-detail__technical">

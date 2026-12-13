@@ -39,6 +39,8 @@ import {
   getIngredientBatches,
   type RegisteredIngredientBatch,
 } from '../batches/ingredient-batch.api';
+import { authRequestScope } from '../../../auth/auth-request-scope';
+import { withChangedEvidence } from '../../manufacturer/evidence/changed-evidence';
 
 const canRespond = (request: ProductionEvidenceRequest) =>
   request.status === 1 && request.dueAt * 1000 > Date.now();
@@ -64,6 +66,13 @@ type Sent = {
   expiresAt?: number;
   request?: ProductionEvidenceRequest;
 };
+// Returning from a response remounts the received list: keep its rows on screen while it refreshes.
+let lastReceived: { scope: string; requests: ProductionEvidenceRequest[] } | undefined;
+const cachedReceived = () =>
+  lastReceived?.scope === authRequestScope()
+    ? withChangedEvidence(lastReceived.requests)
+    : undefined;
+
 export function InformationRequests({
   onRespond,
   initialOrderId,
@@ -78,14 +87,17 @@ export function InformationRequests({
   hideDirection?: boolean;
 }) {
   const sibling = useContext(SiblingListContext);
-  const [requests, setRequests] = useState<ProductionEvidenceRequest[]>([]);
+  const receivedOnly = hideDirection && initialDirection === 'received' && !initialOrderId;
+  const [requests, setRequests] = useState<ProductionEvidenceRequest[]>(
+    () => (receivedOnly && cachedReceived()) || [],
+  );
   const [sent, setSent] = useState<Sent[]>([]),
     [selectedOrder, setSelectedOrder] = useState(initialOrderId);
   const [direction, setDirection] = useListState<'received' | 'sent'>(
     'InformationRequestsPage.direction',
     initialOrderId ? 'sent' : initialDirection,
   );
-  const [loading, setLoading] = useState(true),
+  const [loading, setLoading] = useState(() => !(receivedOnly && cachedReceived())),
     [error, setError] = useState(''),
     [sentError, setSentError] = useState(''),
     [ownSearch, setSearch] = useListState('InformationRequestsPage.search', ''),
@@ -96,12 +108,16 @@ export function InformationRequests({
   const search = sibling ? sibling.search : ownSearch;
   const status: EvidenceStatusFilter = sibling ? sibling.status : ownStatus;
   const load = useCallback(async () => {
-    setLoading(true);
+    setLoading(!(receivedOnly && cachedReceived()));
     setError('');
     setSentError('');
-    if (hideDirection && initialDirection === 'received' && !initialOrderId) {
+    if (receivedOnly) {
+      const scope = authRequestScope();
       try {
-        setRequests((await listEvidenceRequests()).requests);
+        const rows = (await listEvidenceRequests()).requests;
+        if (scope !== authRequestScope()) return;
+        lastReceived = { scope, requests: rows };
+        setRequests(withChangedEvidence(rows));
       } catch (cause) {
         setError(reportError(cause, 'Received evidence requests are unavailable.'));
       } finally {
@@ -164,7 +180,7 @@ export function InformationRequests({
       );
     setSent(outgoing.sort((a, b) => a.id.localeCompare(b.id)));
     setLoading(false);
-  }, [hideDirection, initialDirection, initialOrderId]);
+  }, [hideDirection, initialDirection, initialOrderId, receivedOnly]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -400,11 +416,6 @@ export function InformationRequests({
     <div style={{ display: 'grid', gap: 16 }}>
       <SectionTitle
         title={hideDirection ? 'Ingredient evidence requests' : 'Information requests'}
-        sub={
-          hideDirection
-            ? 'Review ingredient information requested from your company.'
-            : 'Keep evidence requested from you separate from company evidence you ask others to provide.'
-        }
         action={
           <Btn
             variant="outline"
@@ -437,11 +448,6 @@ export function InformationRequests({
           </Btn>
         </nav>
       )}
-      <p>
-        {direction === 'received'
-          ? 'Other companies are asking you for ingredient evidence. Review the necessary claims before choosing optional disclosures.'
-          : 'Company identity evidence you requested from Manufacturers or Retailers. Open a request to check the response and verify its proof.'}
-      </p>
       <Input
         label="Search evidence requests"
         type="search"
@@ -450,11 +456,6 @@ export function InformationRequests({
           direction === 'received'
             ? 'Search by requesting company or request ID…'
             : 'Search by company, purpose or request ID…'
-        }
-        hint={
-          hideDirection
-            ? 'Search the requests received by your company.'
-            : 'Results update as you type within the selected Received or Sent tab.'
         }
         value={search}
         onChange={setSearch}

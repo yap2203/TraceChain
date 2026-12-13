@@ -142,7 +142,6 @@ describe('shared stakeholder overview', () => {
       <MemoryRouter>
         <StakeholderOverviewLayout
           title="Overview"
-          description="Activity"
           metrics={[
             { label: 'Loaded orders', icon: <Package />, value: 7, loading: false },
             { label: 'Pending source', icon: <Package />, value: 0, loading: true },
@@ -163,7 +162,6 @@ describe('shared stakeholder overview', () => {
       <MemoryRouter>
         <StakeholderOverviewLayout
           title="Overview"
-          description="Activity"
           metrics={[{ label: 'Orders', icon: <Package />, value: 0 }]}
           tasks={[]}
           snapshot={snapshot()}
@@ -188,7 +186,6 @@ describe('shared stakeholder overview', () => {
       <MemoryRouter initialEntries={['/distributor/overview']}>
         <StakeholderOverviewLayout
           title="Distributor overview"
-          description="Custody stock and shipment activity."
           metrics={[
             { icon: <Package />, label: 'Offers waiting on you', value: 2, onClick: openOffers },
             { icon: <Package />, label: 'Arrivals to receive', value: 1 },
@@ -246,7 +243,6 @@ describe('shared stakeholder overview', () => {
       <MemoryRouter initialEntries={['/supplier/overview']}>
         <StakeholderOverviewLayout
           title="Supplier overview"
-          description="Orders and stock."
           metrics={[]}
           tasks={[]}
           snapshot={snapshot()}

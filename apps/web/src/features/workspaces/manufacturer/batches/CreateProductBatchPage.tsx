@@ -121,8 +121,6 @@ export function CreateProductBatch({
   const [names, setNames] = useState<Record<string, string>>({});
   const [stockLoading, setStockLoading] = useState(true);
   const [stockError, setStockError] = useState('');
-  const [stockConfirmed, setStockConfirmed] = useState(false);
-  const [confirmedStock, setConfirmedStock] = useState<ProductionIngredient[]>([]);
   const [locations, setLocations] = useState<
     { location: string; label: string; address?: string; detailsUnavailable?: boolean }[]
   >([]);
@@ -332,18 +330,6 @@ export function CreateProductBatch({
     setFocusField('');
     setStep(target);
   };
-  const refreshStock = async (location: string) => {
-    try {
-      setConfirmedStock((await listProductionIngredients(location, 'production')).batches);
-      setStockConfirmed(true);
-      setStockError('');
-    } catch {
-      setStockConfirmed(false);
-      setStockError(
-        'Product batch created, but updated ingredient stock could not be loaded. Refresh before creating another batch.',
-      );
-    }
-  };
   const prepareCredentialStep = async (batchId: string) => {
     const response = await fetch(
       `${apiBase}/api/product-batch-credentials/${encodeURIComponent(batchId)}/prepare`,
@@ -435,7 +421,6 @@ export function CreateProductBatch({
       }
       flow.finish();
       setRefreshPending(undefined);
-      await refreshStock(submitted.request.productionLocation ?? '');
       // The product page shows the credential and image state, with the retry actions.
       if (credentialStatus !== 'REGISTERED')
         notify('Product created. Finish registering its credential from the product page.', 'info');
@@ -622,10 +607,6 @@ export function CreateProductBatch({
       </BackNavigation>
       <header className="ingredient-create-header">
         <h2>Create product batch</h2>
-        <p>
-          Record a new product batch from received ingredients. You confirm it in MetaMask at the
-          last step.
-        </p>
       </header>
       <StepProgress
         steps={[
@@ -719,10 +700,6 @@ export function CreateProductBatch({
             <h3 tabIndex={-1} style={{ margin: 0 }}>
               2. Product presentation
             </h3>
-            <p className="ingredient-help" style={{ margin: 0 }}>
-              Select the production location holding your ingredients. Catalogue details below are
-              optional and encrypted separately.
-            </p>
             <SelectField
               label="Production location"
               ariaLabel="Production stock location"
@@ -770,7 +747,6 @@ export function CreateProductBatch({
                 min="0"
                 step="0.01"
                 error={priceError || undefined}
-                hint="Indicative catalogue price only; not a payment or sale price."
               />
               <Input
                 label="Currency code"
@@ -870,9 +846,7 @@ export function CreateProductBatch({
                   </Btn>
                 </>
               )}
-              <small className="ingredient-help">
-                PNG, JPEG or WebP · Up to 2 MB · Manufacturer-provided listing photo.
-              </small>
+              <small className="ingredient-help">PNG, JPEG or WebP · Up to 2 MB</small>
               {imageError && <Alert type="error" message={imageError} />}
             </div>
           </fieldset>
@@ -883,10 +857,6 @@ export function CreateProductBatch({
             <h3 tabIndex={-1} style={{ margin: 0 }}>
               3. Select received ingredients
             </h3>
-            <p className="ingredient-help" style={{ margin: 0 }}>
-              Choose received ingredients and the amount to use. Remaining stock updates
-              automatically; ingredient evidence is optional.
-            </p>
             {stockLoading && (
               <LoadingIndicator page layout="table" label="Reading ingredient stock…" />
             )}
@@ -897,7 +867,7 @@ export function CreateProductBatch({
             {!stockLoading && !stockError && ingredients.length === 0 ? (
               <Alert
                 type="warning"
-                message="No received ingredient stock is available here. Confirm receipt of a Supplier-approved request at this location first. Ingredient evidence is optional."
+                message="No received ingredient stock is available here. Confirm receipt of a Supplier-approved request at this location first."
               />
             ) : (
               <div className="grid gap-3">
@@ -974,10 +944,6 @@ export function CreateProductBatch({
                 })}
               </div>
             )}
-            <Alert
-              type="info"
-              message="Private product details stay encrypted. Only quantities, dates, production location, and ingredient links are recorded on the ledger."
-            />
           </fieldset>
         </div>
 
@@ -1157,7 +1123,7 @@ export function CreateProductBatch({
                 </li>
                 <li>
                   Creating the batch opens MetaMask to confirm the batch and register its product
-                  credential. Adding a photo is a separate optional step.
+                  credential.
                 </li>
               </ul>
             </section>

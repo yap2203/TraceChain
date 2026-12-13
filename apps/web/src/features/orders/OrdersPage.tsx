@@ -29,6 +29,7 @@ import {
   pendingRequestFor,
   useRequestReconciliation,
   type PendingRequest,
+  type RequestBinding,
 } from './request-reconciliation';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -45,6 +46,7 @@ import {
   type OrdersState,
   type OrderRecord,
   type OrderListOptions,
+  type ConfirmedOrder,
 } from './orders.api';
 import {
   Alert,
@@ -90,6 +92,48 @@ const orderError = (cause: unknown) => {
     return 'The order service is unavailable. Try again shortly.';
   return message;
 };
+// By auth scope, so a new page can look up its just-created request before its list has loaded.
+const knownBindings = new Map<string, RequestBinding>();
+/** `partial`: only the just-confirmed request is known while the list is still loading. */
+type ListState = OrdersState & { partial?: boolean };
+
+/** Whether this view's first page, unfiltered and newest first, would list the new request. */
+const leadsList = (row: OrderRecord, actor: string, direction: string, options: OrderListOptions) =>
+  !!row.item &&
+  same(row.buyer, actor) &&
+  direction !== 'received' &&
+  (options.page ?? 1) === 1 &&
+  !options.search &&
+  (options.status ?? 'all') === 'all' &&
+  (options.sort ?? 'newest') === 'newest';
+
+function awaitingList(confirmed: ConfirmedOrder, role: WorkspaceRole, pageSize = 10): ListState {
+  const { actor, chainId, ordersAddress } = confirmed;
+  return {
+    actor,
+    role: role.toUpperCase(),
+    chainId,
+    ordersAddress,
+    orders: [],
+    catalogue: [],
+    locations: [],
+    shipments: [],
+    pagination: { page: 1, pageSize, total: 0, counts: { all: 0 } },
+    partial: true,
+  };
+}
+
+/** Adds the row only; counts stay hidden (`partial`) until a list read includes it. */
+function withCreated(state: ListState, row: OrderRecord): ListState {
+  if (state.orders.some((entry) => same(entry.orderId, row.orderId))) return state;
+  return {
+    ...state,
+    orders: [row, ...state.orders].slice(0, state.pagination?.pageSize),
+    catalogue: [...state.catalogue, row.item],
+    partial: true,
+  };
+}
+
 export function OrdersPage({
   role,
   initialOrderId = '',
@@ -105,7 +149,9 @@ export function OrdersPage({
   initialBatchId?: string;
   fixedDirection?: 'sent' | 'received';
 }) {
-  const [data, setData] = useState<OrdersState>();
+  const [data, setData] = useState<ListState>();
+  // A just-confirmed request the loaded list may not contain yet.
+  const createdRequest = useRef<{ scope: string; row: OrderRecord } | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -186,6 +232,7 @@ export function OrdersPage({
     role,
     mode,
   ]);
+  const listDirection = role === 'supplier' ? 'received' : mode === 'manage' ? direction : 'all';
   const load = useCallback(
     async (refresh = true, verified = false) => {
       const ownerScope = authRequestScope();
@@ -205,7 +252,7 @@ export function OrdersPage({
           summaryList
             ? {
                 ...listOptions,
-                direction: role === 'supplier' ? 'received' : mode === 'manage' ? direction : 'all',
+                direction: listDirection,
                 refresh,
               }
             : browseView
@@ -226,6 +273,17 @@ export function OrdersPage({
               contractAddress: result.ordersAddress,
             });
           dataScope.current = ownerScope;
+          const created = createdRequest.current;
+          let next: ListState = result;
+          if (created?.scope === ownerScope) {
+            if (result.orders.some((entry) => same(entry.orderId, created.row.orderId)))
+              createdRequest.current = undefined;
+            else if (
+              summaryList &&
+              leadsList(created.row, result.actor, listDirection, listOptions)
+            )
+              next = withCreated(result, created.row);
+          }
           const preserveRows =
             !verified && tracking && appliedView.current === viewKey && !result.orders.length;
           setData((previous) =>
@@ -236,7 +294,7 @@ export function OrdersPage({
                     ? { ...previous.readModel, stale: true }
                     : undefined,
                 }
-              : result,
+              : next,
           );
           appliedView.current = viewKey;
           setError('');
@@ -253,14 +311,30 @@ export function OrdersPage({
   );
   const loadLatest = useRef(load);
   loadLatest.current = load;
-  const binding =
+  const loadedBinding =
     dataScope.current === scope && data?.actor && data.chainId && data.ordersAddress
       ? { wallet: data.actor, chainId: data.chainId, contractAddress: data.ordersAddress }
       : undefined;
+  if (loadedBinding) knownBindings.set(scope, loadedBinding);
+  const binding = loadedBinding ?? knownBindings.get(scope);
   const reconciliation = useRequestReconciliation(binding, tab === 'orders', async (result) => {
     invalidateOrderCaches();
     invalidateOperationalData();
     invalidateNavigationActions();
+    // The exact record is already proven, so it is shown without waiting for the list.
+    const row = result.order;
+    if (summaryList && leadsList(row, result.actor, listDirection, listOptions)) {
+      const ownerScope = authRequestScope();
+      createdRequest.current = { scope: ownerScope, row };
+      dataScope.current = ownerScope;
+      setData((current) =>
+        withCreated(current ?? awaitingList(result, role, listOptions.pageSize), row),
+      );
+      setError('');
+      setAvailableRequest(row.orderId);
+      void loadLatest.current(true, true).catch(() => undefined);
+      return;
+    }
     const refreshed = await loadLatest.current(true, true);
     if (!refreshed) throw new Error('The order view changed. Retry loading.');
     setAvailableRequest(result.order.orderId);
@@ -522,11 +596,6 @@ export function OrdersPage({
   const catalogueHeader = (
     <ListPageHeader
       title={role === 'manufacturer' ? 'Supplier ingredients' : 'Browse products'}
-      subtitle={
-        role === 'manufacturer'
-          ? 'Browse supplier ingredients, check stock, or request evidence.'
-          : 'Browse products and send requests.'
-      }
       icon={<ClipboardList size={30} />}
       status={
         <ReadModelStatus
@@ -561,15 +630,6 @@ export function OrdersPage({
                 : 'orders',
             )}
             icon={<ClipboardList size={30} />}
-            subtitle={
-              role === 'supplier'
-                ? 'Review requests from Manufacturers.'
-                : role === 'retailer'
-                  ? 'Track requests to Manufacturers.'
-                  : fixedDirection === 'received'
-                    ? 'Review requests from Retailers.'
-                    : 'Track requests to Suppliers.'
-            }
             status={
               <ReadModelStatus
                 pending={!!reconciliation.pending}
@@ -611,27 +671,6 @@ export function OrdersPage({
                       : 'Browse & requests'
             }
             icon={<ClipboardList size={30} />}
-            subtitle={
-              mode === 'manage'
-                ? role === 'distributor'
-                  ? 'Review assigned deliveries and confirm physical pickup.'
-                  : role === 'manufacturer' && fixedDirection !== 'received'
-                    ? 'Track requests to Suppliers.'
-                    : role === 'retailer'
-                      ? 'Track requests to Manufacturers.'
-                      : role === 'manufacturer'
-                        ? 'Review requests from Retailers.'
-                        : 'Review requests from Manufacturers.'
-                : mode === 'browse'
-                  ? role === 'manufacturer'
-                    ? 'Browse supplier ingredients, check stock, or request evidence.'
-                    : 'Open an item to see its registered details or send a request.'
-                  : role === 'supplier'
-                    ? evidenceOnly
-                      ? 'Manage company evidence linked to this request. Verification does not approve the order automatically.'
-                      : 'Review quantity requests and approve or reject them.'
-                    : 'Find products, request quantities and track delivery. No payments are processed.'
-            }
             status={
               <ReadModelStatus
                 pending={!!reconciliation.pending}
@@ -724,6 +763,11 @@ export function OrdersPage({
           }
         />
       )}
+      {data?.partial && !error && (
+        <p role="status" className="m-0 text-xs font-medium text-[var(--c-text2)]">
+          Updating your order list…
+        </p>
+      )}
       {!data &&
         !error &&
         (tab === 'orders' ? (
@@ -806,11 +850,30 @@ export function OrdersPage({
       {data && selected && !order && (
         <section>
           <BackNavigation onClick={() => setSelected('')}>Back to orders</BackNavigation>
-          <h2>Order unavailable</h2>
-          <Alert
-            type="warning"
-            message="This order was not found or is not available to your company."
-          />
+          {createdRequest.current && same(createdRequest.current.row.orderId, selected) ? (
+            <>
+              <h2>Order still updating</h2>
+              <Alert
+                type="info"
+                message="Your request is confirmed. Its details are not ready yet, so check again in a moment."
+              />
+              <Btn
+                variant="outline"
+                disabled={busy || loading}
+                onClick={() => void run(async () => void (await load()))}
+              >
+                Check for updates
+              </Btn>
+            </>
+          ) : (
+            <>
+              <h2>Order unavailable</h2>
+              <Alert
+                type="warning"
+                message="This order was not found or is not available to your company."
+              />
+            </>
+          )}
         </section>
       )}
       {data && tab === 'orders' && (
@@ -839,7 +902,7 @@ export function OrdersPage({
             )}
           {!selected && !order && !evidenceOnly && (
             <RequestsOverview
-              pending={!!reconciliation.pending}
+              pending={!!reconciliation.pending || !!data.partial}
               recordAvailable={!!availableRequest}
               actor={data.actor}
               direction={direction}
@@ -1333,17 +1396,6 @@ export function OrdersPage({
                 {(seller || buyer) && activeOrder && evidenceOnly && (
                   <details className="orders-stage" open>
                     <summary>Company identity evidence</summary>
-                    <p>
-                      Seller requests a proof → buyer previews and approves sharing → seller
-                      verifies and records the result. This can happen before ingredient evidence is
-                      shared.
-                    </p>
-                    <p>
-                      Request necessary company claims. The presenter chooses optional claims in an
-                      authority-signed selective proof linked to its current Company Role
-                      Credential. Company name and role are always requested; other fields are
-                      shared only if requested. This does not grant access to ingredient evidence.
-                    </p>
                     {seller && (
                       <>
                         <div style={fields}>
@@ -1482,7 +1534,7 @@ export function OrdersPage({
                           type="warning"
                           message={
                             identityMaterial.format === 'COMPANY_IDENTITY_SD_JWT'
-                              ? 'Select the claims to share. Locked claims and the cryptographic binding remain visible. This authority-derived proof references your existing credential; it does not alter that credential.'
+                              ? 'Select the claims to share. Locked claims stay visible.'
                               : 'Full disclosure: this legacy request shares the entire signed Company Role Credential. Optional fields cannot be hidden in this format.'
                           }
                         />
@@ -1621,7 +1673,6 @@ export function OrdersPage({
           contextDeadline={Number(order.expiresAt)}
           contextDeadlineLabel="order"
           busy={busy}
-          separationNote="Evidence sharing does not approve the order or move stock."
           onClose={() => setCompanyRequestOpen(false)}
           onChange={(value) => {
             const claims = normalizeCompanyRequestFields(value.required, value.optional);

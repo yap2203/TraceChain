@@ -283,7 +283,6 @@ export function AppDetail({
           />
           <div>
             <strong>{app.companyName || 'Company name unavailable'}</strong>
-            <span>Applicant-provided logo · presentation only</span>
           </div>
         </div>
         <div style={{ fontWeight: 700, marginBottom: 12 }}>Authoritative local-chain record</div>
@@ -413,7 +412,7 @@ export function AppDetail({
               value={savedExpiry?.slice(0, 10) ?? expirationDate}
               onChange={setExpirationDate}
               readOnly={Boolean(savedExpiry)}
-              hint={savedExpiry ? 'Original issuance expiry. Retained when retrying.' : undefined}
+
               type="date"
               required
             />

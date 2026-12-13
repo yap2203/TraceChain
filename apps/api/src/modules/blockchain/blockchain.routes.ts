@@ -18,6 +18,8 @@ export function createBlockchainRouter(controller: BlockchainController) {
   router.get('/applications/:applicationId/logo', controller.getApplicationLogo);
   router.get('/credentials', controller.listCredentials);
   router.get('/credentials/me', controller.getMyCredential);
+  // After `me`, which `:credentialId` would otherwise capture.
+  router.get('/credentials/:credentialId', controller.getCredentialRecord);
   router.get('/role-permissions', controller.listRolePermissions);
   router.get('/personal-permissions/:account', controller.listPersonalPermissions);
   router.post('/transactions/personal-permission', controller.preparePersonalPermission);

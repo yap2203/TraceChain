@@ -122,11 +122,6 @@ export function ProductQrDisplay({
           Print label
         </Btn>
       </div>
-      <small>
-        {encodedPayload
-          ? 'Contains only version, chain, Orders registry address and request ID. Scanning alone does not confirm receipt.'
-          : 'Contains only version, chain, ProductRegistry address, and product batch ID.'}
-      </small>
     </section>
   );
 }

@@ -103,7 +103,6 @@ export function StakeholderCredentialPage({
     <div className="company-identity-page">
       <SectionTitle
         title="Company identity"
-        sub="Your company's approved role in TraceChain and the status of its credential."
         action={
           <div className="action-row">
             <Btn
@@ -180,9 +179,6 @@ export function StakeholderCredentialPage({
               <dd>{formatDateTime(identity.updatedAt)}</dd>
             </div>
           </dl>
-          <p className="company-identity-note">
-            Read from the on-chain registries, separately from the signature check.
-          </p>
         </Card>
         <Card>
           <div className="company-identity-title-row">
@@ -245,10 +241,6 @@ export function StakeholderCredentialPage({
           { label: 'CredentialRegistry', value: identity.registryReferences.credentialRegistry },
         ]}
       />
-      <p className="company-identity-note">
-        This credential confirms approval to take part in TraceChain in the stated role. It is not a
-        government or independent product certification.
-      </p>
     </div>
   );
 }

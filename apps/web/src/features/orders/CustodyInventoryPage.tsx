@@ -117,7 +117,6 @@ export function CustodyInventoryPage({
   const pageHeader = !params.get('id') ? (
     <ListPageHeader
       title={copy.title}
-      subtitle={copy.subtitle}
       icon={<Warehouse size={30} />}
       status={<ReadModelStatus state={data} refreshing={refreshing} failed={!!error} />}
       refreshDisabled={refreshing || !data}
@@ -127,7 +126,6 @@ export function CustodyInventoryPage({
   ) : (
     <SectionTitle
       title={copy.title}
-      sub={copy.subtitle}
       action={
         <div className="flex flex-wrap items-center gap-3">
           <ReadModelStatus state={data} refreshing={!!data && refreshing} />
@@ -344,7 +342,6 @@ export function CustodyInventoryPage({
               <strong aria-live="polite">
                 {matchingRows.length} {matchingRows.length === 1 ? 'record' : 'records'}
               </strong>
-              <span>{copy.resultNote}</span>
             </div>
             <InventoryViewToggle
               value={view}
@@ -784,24 +781,16 @@ function inventoryCopy(role: InventoryRole, kind: InventoryKind) {
     return kind === 'ingredient'
       ? {
           title,
-          subtitle: 'Stock physically held at your warehouses.',
-          resultNote: 'Physical custody balances for your Distributor company.',
         }
       : {
           title,
-          subtitle: 'Stock physically held at your warehouses.',
-          resultNote: 'Physical custody balances for your Distributor company.',
         };
   if (role === 'manufacturer')
     return {
       title,
-      subtitle: 'Product stock held by Distributors.',
-      resultNote: 'Manufacturer-owned stock in Distributor custody.',
     };
   return {
     title,
-    subtitle: 'Ingredient stock held by Distributors.',
-    resultNote: 'Supplier-owned stock in Distributor custody.',
   };
 }
 

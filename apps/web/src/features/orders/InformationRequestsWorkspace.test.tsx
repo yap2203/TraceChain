@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
@@ -16,6 +16,7 @@ const api = vi.hoisted(() => ({
   vpRespond: vi.fn(),
   vpReject: vi.fn(),
   vpVerify: vi.fn(),
+  vpGet: vi.fn(() => new Promise<unknown>(() => undefined)),
   signVp: vi.fn(),
 }));
 vi.mock('../production-flow/production-flow.api', () => ({
@@ -34,6 +35,7 @@ vi.mock('./orders.api', () => ({
   respondCustodyCredentialVp: api.vpRespond,
   rejectCustodyCredentialVp: api.vpReject,
   verifyCustodyCredentialVp: api.vpVerify,
+  getCustodyCredentialVpRequest: api.vpGet,
 }));
 vi.mock('../production-flow/wallet-presentation', () => ({
   createWalletPresentation: api.signVp,
@@ -621,11 +623,12 @@ it('lets a Supplier review, selectively disclose, and approve or reject Custody 
   api.vpRespond.mockResolvedValue({ requestId });
   api.vpReject.mockResolvedValue({ requestId });
 
-  render(
+  const inbox = (
     <MemoryRouter>
       <InformationRequestsWorkspace role="supplier" initialDirection="received" />
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+  render(inbox);
 
   expect(await screen.findByText('Ingredient batch credential')).toBeTruthy();
   expect(screen.getByText('Verify origin before custody intake')).toBeTruthy();
@@ -653,10 +656,19 @@ it('lets a Supplier review, selectively disclose, and approve or reject Custody 
   );
   expect(api.vpRespond).toHaveBeenCalledWith(requestId, 'signed-wallet-vp', supplier, undefined);
 
-  // Now verify Reject flow
-  fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+  // The list still answers REQUESTED, but the confirmed response is shown and not offered again.
+  await waitFor(() => expect(api.vpList.mock.calls.length).toBeGreaterThan(1));
+  expect(screen.getAllByText('Submitted').length).toBeGreaterThan(0);
+  expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull();
+
+  // Now verify Reject flow on a fresh visit to the still-open request.
+  cleanup();
+  render(inbox);
+  fireEvent.click(await screen.findByRole('button', { name: /Review custody VP request/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Reject' }));
   expect(await screen.findByText('Credential presentation request rejected.')).toBeTruthy();
   expect(api.vpReject).toHaveBeenCalledWith(requestId, supplier);
+  expect(screen.getAllByText('Rejected').length).toBeGreaterThan(0);
 });
 
 it('surfaces Custody VP list errors and formats structured claims, friendly labels, and locked mandatory claims', async () => {
@@ -801,4 +813,44 @@ it('lets a requester filter, open, and verify a submitted Custody VP request fro
   fireEvent.click(verifyBtn);
   expect(await screen.findByText('Verifiable presentation verified.')).toBeTruthy();
   expect(api.vpVerify).toHaveBeenCalledWith(requestId, distributor);
+});
+
+it('replaces the confirmed Custody VP status with the server status for that record', async () => {
+  cleanup();
+  const requestId = '0x' + '99'.repeat(32);
+  api.requests.mockResolvedValue({ actor: distributor, requests: [] });
+  const row = {
+    requestId,
+    status: 'SUBMITTED',
+    resourceType: 'CUSTODY_OFFER',
+    resourceId: '0x' + '88'.repeat(32),
+    credentialKind: 'COMPANY_ROLE',
+    requester: distributor,
+    requesterRole: 'DISTRIBUTOR',
+    holderWallet: supplier,
+    holderRole: 'SUPPLIER',
+    purpose: 'Verify supplier license before intake',
+    requestedClaims: ['companyName'],
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  };
+  api.vpList.mockResolvedValue([row]);
+  api.vpVerify.mockResolvedValue({ status: 'VERIFIED' });
+  api.vpGet.mockResolvedValueOnce({ ...row, status: 'REVOKED' });
+
+  render(
+    <MemoryRouter>
+      <InformationRequestsWorkspace role="distributor" initialDirection="sent" />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText('Company credential')).toBeTruthy();
+  expect(screen.getByText('Submitted')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: /Review custody VP request/ }));
+  expect(await screen.findByRole('button', { name: 'Reject' })).toBeTruthy();
+  const verifyBtn = await screen.findByRole('button', { name: 'Verify & approve' });
+  fireEvent.click(verifyBtn);
+  expect((await screen.findAllByText('Revoked')).length).toBeGreaterThan(0);
+  expect(api.vpGet).toHaveBeenCalledWith(requestId, expect.any(AbortSignal));
+  expect(screen.queryByText('Verifiable presentation verified.')).toBeNull();
 });

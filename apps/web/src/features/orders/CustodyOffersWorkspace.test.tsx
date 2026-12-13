@@ -595,11 +595,6 @@ it('allows Supplier to create a custody offer with or without attaching Company 
     </MemoryRouter>,
   );
 
-  expect(
-    await screen.findByText(
-      /Ingredient Batch VC reference is mandatory and included automatically/i,
-    ),
-  ).toBeTruthy();
   const attachRadio = await screen.findByLabelText('Attach company credential');
 
   // Fill required fields
@@ -729,9 +724,14 @@ it('supports Distributor accept with Company credential, VP request, VP verify, 
   // 2. Verify details on SUBMITTED Supplier Company Role
   fireEvent.click(screen.getByRole('button', { name: 'Verify details' }));
   await waitFor(() => expect(api.verifyVp).toHaveBeenCalledWith(vpReqId, distributor));
+  // A credential action re-reads only this offer, not the whole list.
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(offerId, { refresh: true }));
 
-  // 3. View details opens modal with ONLY disclosedClaims
-  fireEvent.click(screen.getByRole('button', { name: 'View details' }));
+  // The offer read above still says submitted; the confirmed verification stays on screen.
+  expect(screen.queryByRole('button', { name: 'Verify details' })).toBeNull();
+
+  // 3. View details opens modal with ONLY disclosedClaims (the second card is the Distributor's)
+  fireEvent.click(screen.getAllByRole('button', { name: 'View details' })[1]!);
   expect(await screen.findByText('Verified Credential Document')).toBeTruthy();
   expect(screen.getByText('Disclosed Dist Co')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));

@@ -271,47 +271,17 @@
     box-shadow: inset 3px 0 #00e5ff;
   }
   .workspace-page-guide,
-  .workspace-workflow-help {
-    @apply rounded-[10px] border border-solid border-ws-border text-[13px];
-    background: var(--c-surface);
-    color: var(--c-text2);
-  }
   .workspace-page-guide {
     @apply mb-[24px];
   }
   .workspace-page-guide summary,
-  .workspace-workflow-help summary {
-    @apply flex items-center gap-[8px] cursor-pointer p-[12px_16px] font-medium;
-    list-style: none;
-  }
   .workspace-page-guide summary::-webkit-details-marker,
-  .workspace-workflow-help summary::-webkit-details-marker {
-    display: none;
-  }
   .workspace-page-guide summary::after,
-  .workspace-workflow-help summary::after {
-    content: '+';
-    @apply ml-auto text-[18px];
-  }
   .workspace-page-guide[open] summary::after,
-  .workspace-workflow-help[open] summary::after {
-    content: '−';
-  }
   .workspace-page-guide summary svg,
-  .workspace-workflow-help summary svg {
-    @apply shrink-0;
-  }
   .workspace-page-guide summary:focus-visible,
-  .workspace-workflow-help summary:focus-visible {
-    outline: 2px solid var(--c-teal);
-    outline-offset: 2px;
-  }
   .workspace-page-guide ol {
     @apply grid gap-[10px] m-0 p-[0_24px_18px_40px];
-    max-width: 90ch;
-  }
-  .workspace-workflow-help > div {
-    @apply grid gap-[8px] p-[0_16px_16px];
     max-width: 90ch;
   }
   .workspace-start {
@@ -343,10 +313,6 @@
   .workspace-start strong svg {
     @apply shrink-0;
     color: var(--c-teal);
-  }
-  .workspace-start span {
-    @apply text-[12px] leading-relaxed;
-    color: var(--c-text2);
   }
   .workspace-task-toolbar {
     @apply flex flex-wrap items-center gap-[8px] rounded-[12px] p-[12px];
@@ -449,13 +415,6 @@
   }
   .workspace-choice-tabs > button {
     @apply min-w-0;
-  }
-  .workspace-report-note {
-    @apply mb-[20px];
-  }
-  .workspace-report-note > p {
-    @apply text-[13px] mb-[8px];
-    color: var(--c-text2);
   }
   .workspace-secondary-tabs {
     @apply flex flex-wrap gap-[8px];
@@ -2870,12 +2829,6 @@
   .evidence-request-modal__actions {
     @apply flex items-center justify-end gap-[8px];
   }
-  .evidence-request-modal__notice {
-    @apply m-[4px_0_8px] p-[10px_12px] rounded-[8px] text-[12px];
-    color: var(--c-text2);
-    background: color-mix(in srgb, var(--c-teal) 8%, var(--c-surface2));
-    border-left: 3px solid var(--c-teal);
-  }
   .evidence-request-review__summary {
     @apply grid gap-[8px];
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4894,10 +4847,6 @@
   .workspace-arrival-receipt__confirm {
     @apply w-full;
   }
-  .workspace-arrival-receipt__metamask-note {
-    @apply m-0 text-[12px] text-center;
-    color: var(--c-text2);
-  }
   .workspace-arrival-camera {
     @apply grid gap-[8px] p-[10px] rounded-[9px];
     border: 1px solid var(--c-border);
@@ -5519,17 +5468,9 @@
   .distributor-deliveries__group > header {
     @apply flex items-end justify-between gap-[12px] min-w-0;
   }
-  .distributor-deliveries__group > header h3,
-  .distributor-deliveries__group > header p {
-    @apply m-0;
-  }
   .distributor-deliveries__group > header h3 {
-    @apply text-[14px];
+    @apply m-0 text-[14px];
     color: var(--c-navy);
-  }
-  .distributor-deliveries__group > header p {
-    @apply text-[12px] text-right;
-    color: var(--c-text2);
   }
   .distributor-deliveries__group > div {
     @apply grid gap-[12px] min-w-0;
@@ -6109,9 +6050,6 @@
     }
     .distributor-deliveries__group > header {
       @apply items-start flex-col gap-[2px];
-    }
-    .distributor-deliveries__group > header p {
-      @apply text-left;
     }
     .distributor-delivery-card__image {
       @apply h-[190px];

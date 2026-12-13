@@ -1,13 +1,25 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ resolve: vi.fn(), payload: vi.fn(), model: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  resolve: vi.fn(),
+  payload: vi.fn(),
+  model: vi.fn(),
+  reload: vi.fn(),
+  pendingBlock: vi.fn(),
+  single: vi.fn(),
+}));
+vi.mock('../../../blockchain/min-block', async (original) => ({
+  ...(await original<typeof import('../../../blockchain/min-block')>()),
+  pendingMinBlock: mocks.pendingBlock,
+}));
 const batchId = `0x${'11'.repeat(32)}`;
 vi.mock('../../../blockchain/useOperationalData', () => ({
   useOperationalData: () => ({
     loading: false,
     error: '',
+    reload: mocks.reload,
     data: {
       actorWallet: '0x1000000000000000000000000000000000000001',
       productBatches: [
@@ -43,7 +55,10 @@ vi.mock('../../../orders/orders.api', () => ({
     .fn()
     .mockResolvedValue({ data: 'fixture', fileName: 'product.png', mimeType: 'image/png' }),
   uploadProductCatalogueImage: vi.fn().mockResolvedValue({ state: 'COMPLETE' }),
+  fetchCatalogueMedia: vi.fn().mockRejectedValue(new Error('missing')),
+  CatalogueMediaError: class extends Error {},
   saveProductPresentation: vi.fn().mockResolvedValue(undefined),
+  getProductBatch: mocks.single,
   getOrders: vi.fn().mockResolvedValue({
     catalogue: [
       {
@@ -118,6 +133,24 @@ it('resumes a deferred image attachment on the existing product without recreati
     ),
   );
   expect(saveProductPresentation).not.toHaveBeenCalled();
+});
+
+it('replaces an existing image without reading the listing again', async () => {
+  const listing = await getOrders();
+  vi.mocked(getOrders).mockClear();
+  vi.mocked(getOrders).mockResolvedValueOnce({
+    ...listing,
+    catalogue: [{ ...listing.catalogue[0]!, imagePath: '/catalogue/products/1/image' }],
+  });
+  mount();
+  await screen.findByRole('button', { name: 'Change image' });
+  fireEvent.change(screen.getByLabelText('Product image attachment'), {
+    target: { files: [new File(['photo'], 'product.png', { type: 'image/png' })] },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Change image' }));
+  await waitFor(() => expect(uploadProductCatalogueImage).toHaveBeenCalled());
+  await act(async () => undefined);
+  expect(getOrders).toHaveBeenCalledTimes(1);
 });
 
 it('lets the owner edit description and price without changing immutable fields or the photo', async () => {
@@ -214,4 +247,34 @@ it('shows a failed listing retrieval instead of silently treating optional field
   expect(await screen.findByText('Product listing unavailable. Refresh to retry.')).toBeTruthy();
   expect(screen.getByText('Indicative unit price')).toBeTruthy();
   expect(screen.getByText('123 each')).toBeTruthy();
+});
+
+it('shows a product created moments ago from its own read, without a full reload', async () => {
+  const created = `0x${'33'.repeat(32)}`;
+  mocks.pendingBlock.mockReturnValue(12);
+  mocks.single.mockResolvedValue({
+    actorWallet: '0x1000000000000000000000000000000000000001',
+    productBatch: {
+      batchId: created,
+      manufacturer: '0x1000000000000000000000000000000000000001',
+      manufacturerName: 'New Manufacturer',
+      totalQuantity: '7',
+      unit: `0x65616368${'00'.repeat(28)}`,
+      status: 1,
+      producedAt: 1790000000,
+      expiresAt: 2000000000,
+      ingredients: [],
+    },
+  });
+  render(
+    <ProductBatchDetail
+      batchId={created}
+      onBack={vi.fn()}
+      onTransfer={vi.fn()}
+      onIngredientDetail={vi.fn()}
+    />,
+  );
+  expect(screen.queryByText('Product not found')).toBeNull();
+  expect(await screen.findByText('New Manufacturer')).toBeTruthy();
+  expect(mocks.reload).not.toHaveBeenCalled();
 });

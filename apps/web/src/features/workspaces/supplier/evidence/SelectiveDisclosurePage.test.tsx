@@ -54,7 +54,7 @@ it('previews legacy full disclosure read-only, then shares only after explicit a
       allergenInformation: 'None',
     },
   };
-  mocks.details.mockResolvedValue(details);
+  mocks.details.mockResolvedValueOnce(details).mockResolvedValue({ ...details, status: 2 });
   mocks.prepare.mockResolvedValue({ state: 'COMPLETE' });
   const back = vi.fn();
   render(<SelectiveDisclosure request={request} onBack={back} />);
@@ -68,20 +68,24 @@ it('previews legacy full disclosure read-only, then shares only after explicit a
   fireEvent.click(screen.getByRole('button', { name: 'Share full credential' }));
   await waitFor(() => expect(back).toHaveBeenCalledTimes(1));
   expect(mocks.prepare).toHaveBeenCalledWith('request');
+  // Once on open, once to read the changed request before leaving.
+  expect(mocks.details).toHaveBeenCalledTimes(2);
 });
 it('selects one document with its complete certification , leaving another entry and private origin hidden', async () => {
   const id = '11111111-1111-4111-8111-111111111111',
     key = 'certification_' + id.replaceAll('-', ''),
     other = 'certification_' + '3'.repeat(32),
     file = 'certificationDocuments_' + '2'.repeat(32);
-  mocks.details.mockResolvedValue({
+  const details = {
     ...request,
     batchId: 'batch',
     claims: ['certifications', 'certificationDocuments'],
     requiredClaims: ['certifications'],
     reason: 'Review certification',
     credentialFormat: 'SD_JWT_VC',
-  });
+  };
+  // Status 2 afterwards: the read of the changed request must not keep retrying into later tests.
+  mocks.details.mockResolvedValueOnce(details).mockResolvedValue({ ...details, status: 2 });
   mocks.prepare.mockResolvedValue({
     state: 'HOLDER_SIGNATURE_REQUIRED',
     holderSigning: {
@@ -156,14 +160,15 @@ it('shows a closed request as closed, with no response actions', async () => {
 });
 
 it('lets the holder withhold a required field, warns, and still shares', async () => {
-  mocks.details.mockResolvedValue({
+  const details = {
     ...request,
     batchId: 'batch',
     claims: ['countryOfOrigin'],
     requiredClaims: ['countryOfOrigin'],
     reason: 'Origin check',
     credentialFormat: 'SD_JWT_VC',
-  });
+  };
+  mocks.details.mockResolvedValueOnce(details).mockResolvedValue({ ...details, status: 2 });
   mocks.prepare.mockResolvedValue({
     state: 'HOLDER_SIGNATURE_REQUIRED',
     holderSigning: {

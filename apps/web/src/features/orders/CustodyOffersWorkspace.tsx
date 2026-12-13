@@ -292,14 +292,7 @@ function CustodyRequestDetail({
 
   return (
     <div className="workspace-custody-detail">
-      <Alert
-        type="info"
-        message={
-          terminal
-            ? 'No stock moved for this custody offer.'
-            : 'Stock moves only after the physical handoff is confirmed in Shipments.'
-        }
-      />
+      {terminal && <Alert type="info" message="No stock moved for this custody offer." />}
       <Card>
         <div className="workspace-custody-detail__item">
           <Package size={30} aria-hidden="true" />
@@ -470,7 +463,6 @@ function CustodyRequestDetail({
                   disabled={!gate?.canAccept}
                   min={pickup || local()}
                   error={etaError}
-                  hint="Shared with the sender. The handoff time is recorded when the sender confirms it."
                 />
                 {offer.status === 'REQUESTED' && (
                   <OptionalCompanyVcSelector
@@ -757,6 +749,16 @@ export function CustodyOffersWorkspace({
       }
       return 'timeout';
     }
+  };
+  // A credential action changes only this offer, so re-read it instead of the whole list.
+  const refreshOffer = async (offerId: string) => {
+    const ownerScope = authRequestScope();
+    const { offer } = await getCustodyOffer(offerId, { refresh: true });
+    if (ownerScope !== authRequestScope()) return;
+    setOffers((current) =>
+      current.map((entry) => (same(entry.offerId, offer.offerId) ? offer : entry)),
+    );
+    setLinkedOffer((current) => (same(current?.offerId, offer.offerId) ? offer : current));
   };
   const requestedBatchId = params.get('batchId') ?? '';
   const preselectedBatch = useRef('');
@@ -1082,11 +1084,6 @@ export function CustodyOffersWorkspace({
           }
           refreshDisabled={loading || !!busy}
           onRefresh={() => void run('refresh', async () => {})}
-          subtitle={
-            receiver
-              ? 'Review offers and arrange pickup.'
-              : 'Distributor acceptance precedes pickup.'
-          }
         />
       )}
       {error && <Alert type="error" message={error} />}
@@ -1150,7 +1147,7 @@ export function CustodyOffersWorkspace({
           run={run}
           setNotice={setNotice}
           locationLabel={label}
-          onChanged={load}
+          onChanged={() => refreshOffer(selected.offerId)}
           syncing={!!syncing}
           confirmAndReconcile={confirmAndReconcile}
         />
@@ -1295,12 +1292,6 @@ export function CustodyOffersWorkspace({
                 />
               </div>
               <div style={{ display: 'grid', gap: '0.65rem', marginTop: '0.75rem' }}>
-                {kind === 1 && (
-                  <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--c-text2)' }}>
-                    The selected batch&apos;s Ingredient Batch VC reference is mandatory and
-                    included automatically.
-                  </p>
-                )}
                 <OptionalCompanyVcSelector
                   attach={attachCompanyVc}
                   onChange={(attach, credentialId) => {

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { CatalogueImage, CompanyAvatar } from './CatalogueMedia';
-import { fetchCatalogueMedia, getOrders } from './orders.api';
+import { fetchCatalogueMedia, getOrders, uploadIngredientCatalogueImage } from './orders.api';
 import { resetAuthRequestScope } from '../auth/auth-request-scope';
 
 afterEach(() => {
@@ -337,4 +337,28 @@ it('uses an icon-only shipment fallback while preserving missing and failed medi
   ).toBeTruthy();
   expect(screen.getByText('Image could not be loaded').classList.contains('sr-only')).toBe(true);
   expect(screen.queryByText('No image provided')).toBeNull();
+});
+
+it('loads a replaced image again although its path is unchanged', async () => {
+  imageUrls();
+  const path = '/catalogue/ingredients/replaced/image';
+  const fetch = vi.fn(async (_url: string, options?: RequestInit) =>
+    options?.method === 'POST'
+      ? Response.json({ state: 'COMPLETE', actorWallet: '0x1', image: { path } })
+      : new Response(new Blob(['photo'])),
+  );
+  vi.stubGlobal('fetch', fetch);
+  render(<CatalogueImage alt="Replaced image" path={path} />);
+  fireEvent.load(await screen.findByAltText('Replaced image'));
+  const reads = () => fetch.mock.calls.filter(([, options]) => options?.method !== 'POST').length;
+  expect(reads()).toBe(1);
+  await act(() =>
+    uploadIngredientCatalogueImage('replaced', {
+      data: 'x',
+      fileName: 'a.png',
+      mimeType: 'image/png',
+    }),
+  );
+  await act(async () => undefined);
+  expect(reads()).toBe(2);
 });
